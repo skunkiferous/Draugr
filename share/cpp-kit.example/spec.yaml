@@ -1,0 +1,21 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Native Linux C and C++
+description: Build and test C and C++ on the mound's Debian base.
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          - deb.debian.org
+          - dhi.io
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: >-
+            apt-get -o APT::Update::Error-Mode=any update &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+            build-essential clang lld cmake ninja-build pkg-config
+          user: "0"
+          description: Install native compilers and build tools
