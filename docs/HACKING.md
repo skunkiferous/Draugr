@@ -954,6 +954,42 @@ fault. Draugr exists to act on the host, so a test of it must run there. Two hab
 - **Point live verbs at a test repository** under `/mnt/<drive>/Temp`, never at a real project. The
   own fixtures of the suite do exactly that, and `dr_win_root` finds a place for one.
 
+### A second checkout, and the PATH it must not win
+
+An agent editing this repository is editing the same files that `dr-up` and `dr-rm` are made of, and
+`~/draugr` is a symlink, so every edit is live. That is fine while Draugr is the only thing you are
+working on. It is not fine when you want a mound of your own running on another project at the same
+time, because the verb you type is then whatever state the agent left behind.
+
+The answer is a second checkout whose only job is to put `dr-*` on your PATH. Keep it detached at a
+release tag, give it no `tmp/`, and never run anything with a working directory inside it. Both of
+those last two matter: the harnesses in `tmp/` name the development tree on purpose, and from inside
+the copy you would meet an untrusted `.draugr.conf` and a mound name that collides with the one of
+the development tree. Moving the symlink is the whole of the switch, because the line that
+`install.sh --path` writes names `$HOME/draugr` and not a resolved path.
+
+**The test suite has to measure the checkout it was started in, not whichever copy PATH finds
+first.** A suite reads the two in different ways. `run dr-doctor` resolves through PATH, while a
+guard such as `grep -q … "$DR_ROOT/bin/dr-up"` judges by path. When those disagree the run is split
+in half and is wrong in both directions: a fix you just made reads as broken, and, the half that
+loses work, a guard you just deleted still passes, because the other copy still has it. A mutation
+run does not catch it either, since `tmp/mut-*.py` patch files in a checkout that is no longer the
+one executing.
+
+Two things keep that from happening, and both are load-bearing:
+
+- `tests/helper.bash` prepends `"$DR_ROOT/tests/mocks:$DR_ROOT/bin"` at file scope, so the tree
+  under test wins whatever else is on PATH. The mocks stay first, because `tests/forge-ps.bats`
+  removes that exact text to find the real `powershell.exe`.
+- `tests/harness.bats` asserts that `command -v` for three separate verbs answers under `$DR_ROOT`.
+  That line above is one edit away from being lost, and nothing else would say so.
+
+Both copies share all host state: `~/.config/draugr/`, the memory store, `%LOCALAPPDATA%\Draugr` and
+`%ProgramData%\Draugr\forge-parents.json`. That index records a format version and refuses one it
+does not know, so the first time the development tree raises it, `dr-layer thaw` and `drop` from the
+installed copy refuse until you update that copy. That is the guard working as intended, and it
+reads as a bug to anyone who has forgotten which copy answers.
+
 ---
 
 ## Running the checks
