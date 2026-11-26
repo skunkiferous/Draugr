@@ -344,6 +344,33 @@ costs you nothing. `dr-hostport` does the same during a session.
 > there. In the `.draugr.conf` of a project, it applies only after you accept the file with
 > `dr-trust`.
 
+**A port number is not a meaning.** `DRAUGR_HOST_PORTS="5432"` in a committed file says "the
+project database" on the machine where somebody wrote it. On your machine it opens that hole to
+whatever is listening on 5432 *here*. So a project can ask for the meaning instead, and your host
+says what it means:
+
+```bash
+# .draugr.conf — committed, and now true on every machine
+DRAUGR_HOST_PORTS="@db @model"
+DRAUGR_MOUNTS="@plugins:ro"
+```
+
+```console
+$ dr-name set port db 5432
+$ dr-name set path plugins /mnt/c/Code/agent-plugins
+$ dr-name list
+NAME           TYPE   VALUE                      USED BY
+db             port   5432                       DRAUGR_HOST_PORTS
+plugins        path   /mnt/c/Code/agent-plugins  DRAUGR_MOUNTS
+```
+
+The bindings live in `~/.config/draugr/names`, beside `trusted`, and Draugr **reads** that file —
+it never sources it. A name that this host does not bind is never answered with a guess: `dr-up`
+stops and names the one command that fixes it, exactly as it does for a configuration file it
+could not read. `dr-name check` answers the same question for a script, and `dr-doctor` reports
+it with the rest. `DRAUGR_PORTS`, `DRAUGR_MODEL_URL`, `DRAUGR_REQUIRES` and the three store keys
+take a name too; the types are `port` and `path`.
+
 **The agent on your own model**
 
 ```bash
@@ -651,6 +678,7 @@ and use memory only as memory.
 | `dr-hostport` | Let the mound reach a port on *this* machine, at its address of today |
 | `dr-code` | Open VS Code Remote-SSH into the mound, on the clone of the agent |
 | `dr-trust` | Accept a project configuration after you review it |
+| `dr-name` | Say what a name means on *this* host, so a project can ask for `@db` instead of `5432` |
 
 ---
 
@@ -819,7 +847,7 @@ draugr/
 │   ├── dr-sync  dr-log  dr-diff  dr-merge  dr-send  dr-cp
 │   ├── dr-data  dr-mem  dr-skills  dr-plugin
 │   ├── dr-doctor  dr-config  dr-scan  dr-kit  dr-policy  dr-ports  dr-hostport
-│   │   dr-code  dr-setup  dr-trust  dr-dep
+│   │   dr-code  dr-setup  dr-trust  dr-name  dr-dep
 │   └── dr-forge  dr-layer  the forge, and the only two commands that need it.
 │                           Delete them with lib/forge/ and nothing else notices
 ├── lib/

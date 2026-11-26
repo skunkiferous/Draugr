@@ -706,6 +706,11 @@ dr_last_commit_line() {
 DR_CONFIG_USER="${DRAUGR_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/draugr}"
 DR_TRUST_FILE="$DR_CONFIG_USER/trusted"
 
+# What a name means on THIS host. See the named-host-values section below for
+# why it exists and why it is read and never sourced. It is beside `trusted`
+# because it is the same kind of file: one that decides what the mound reaches.
+DR_NAMES_FILE="$DR_CONFIG_USER/names"
+
 # The agents that sbx can run. Draugr has a module for two of them, in
 # lib/agents/. The other eight get default.sh, because Draugr has no specific
 # knowledge of them.
@@ -840,11 +845,12 @@ declare -gra DR_KEYS_BOUNDARY=(
 #                          `dr-up --recreate` is not here, because it builds
 #                          one afterwards.
 #
-# dr-config and dr-trust are absent because they never call dr_context:
-# dr-config explains this situation and dr-trust ends it, so neither may be
-# stopped by it. A command with both kinds of verb sets DR_CONFIG_REPORT_ONLY
-# itself, once it knows which verb it has: dr-dep status, dr-ports with no
-# port, dr-policy without a change, dr-mem status.
+# dr-config, dr-trust and dr-name are absent because they never call
+# dr_context: dr-config explains this situation, and dr-trust and dr-name are
+# the two commands that END it, so none of them may be stopped by it. A gate in
+# front of its own cure locks you out. A command with both kinds of verb sets
+# DR_CONFIG_REPORT_ONLY itself, once it knows which verb it has: dr-dep status,
+# dr-ports with no port, dr-policy without a change, dr-mem status.
 #
 # THE GATE IS ABOUT THE CONFIGURATION, NOT ABOUT THIS COMMAND'S KEYS. It does
 # not try to prove that the command in hand reads the key that was named. A map
@@ -1083,6 +1089,285 @@ _dr_attribute() {
     done
 }
 
+# ---------------------------------------------------------------------------
+# Named host values
+#
+# A .draugr.conf is committed, and it travels. The host facts written in it do
+# not. DRAUGR_HOST_PORTS=5432 means "the project database" on the machine where
+# somebody wrote it; on the next machine that key opens a hole from the mound to
+# whatever is listening on 5432 THERE. The project asked for a meaning and
+# Draugr applied a number. For a path the failure is loud, because the directory
+# is absent. For a port it is silent, and it is the more serious direction.
+#
+# So the project names what it needs, and the host says what each name means:
+#
+#   .draugr.conf            DRAUGR_HOST_PORTS="@db @model"
+#   ~/.config/draugr/names  port  db  5432
+#
+# A LEADING @, AND NOT ${db}, because .draugr.conf is SOURCED. Bash expands
+# ${db} before Draugr ever sees the value - to nothing, or to an unrelated
+# environment variable of that name. A computed value is a documented feature
+# (DRAUGR_PORTS="$(cat .ports)"), so resolution has to run on the resulting
+# string, after sourcing. A leading @ survives the shell untouched.
+#
+# Nothing old breaks: a literal value is still a literal value, and @name means
+# something only where it resolves. AN UNBOUND NAME IS NEVER REPLACED BY A
+# GUESS. The reference stays in the value, and dr_config_require_resolved stops
+# the commands that would act on it - the same gate, with the same exemptions,
+# as a configuration layer Draugr could not read. Both say "Draugr does not know
+# what you asked for", and neither may be answered by picking a value.
+# ---------------------------------------------------------------------------
+
+# The bindings of this host, keyed by name, filled by dr_name_read.
+declare -gA DR_NAME_TYPE=()
+declare -gA DR_NAME_VALUE=()
+declare -gA DR_NAME_LINE=()
+
+# The lines of that file this code will not use, as "<file>:<n>: why". A typo in
+# the table is not the same answer as a missing binding, and it must not read as
+# one. The -g is needed for the reason given at DR_ORIGIN.
+declare -ga DR_NAME_BAD=()
+
+# Every reference the configuration in force actually used, one line each:
+# "<key> <@name> <state>", where the state is `bound` or the reason it is not.
+# dr-config, dr-doctor, dr-name check and the gate all report from this one
+# list, instead of each asking the question again and risking a different
+# answer.
+declare -ga DR_NAME_USED=()
+
+# The keys that accept a name, the type a name must have there, and the shape of
+# one item - because a reference occupies ONE FIELD of an item, and the other
+# fields keep their current syntax:
+#
+#   whole   the whole item is the field        DRAUGR_HOST_PORTS="@db"
+#   head    the field ends at the first ":"    DRAUGR_PORTS="@web:5173"
+#   mount   the item without a :ro/:rw suffix  DRAUGR_MOUNTS="@plugins:ro"
+#   single  the value is one field, not a whitespace-separated list
+#
+# DRAUGR_KIT is deliberately absent: it already gives "@" a meaning, for an OCI
+# digest. DRAUGR_ENV is absent too, because its values are opaque pairs for the
+# agent and silently rewriting one would be a surprise.
+declare -gra DR_NAME_KEYS=(
+    DRAUGR_HOST_PORTS:port:whole
+    DRAUGR_PORTS:port:head
+    DRAUGR_MODEL_URL:port:single
+    DRAUGR_MOUNTS:path:mount
+    DRAUGR_REQUIRES:path:whole
+    DRAUGR_KIT_STORE:path:single
+    DRAUGR_MEM_STORE:path:single
+    DRAUGR_PLUGIN_STORE:path:single
+)
+
+# dr_name_is_name <text>: a name that can never need quoting.
+#
+# Lower case, digits, "_" and "-", and it must not start with a punctuation
+# character. The same reasoning as dr_simple_name: a name appears in a table
+# that is read field by field, and in a command line, so a name that needs
+# quoting is a name that gets mangled somewhere.
+dr_name_is_name() {
+    case "${1:-}" in
+        ''|*[!a-z0-9_-]*) return 1 ;;
+        [!a-z0-9]*)       return 1 ;;
+    esac
+    return 0
+}
+
+# dr_name_value_ok <type> <value>: can this value stand for that type?
+#
+# A port is 1-65535 with NO LEADING ZERO. That is not pedantry: bash arithmetic
+# reads 08 as octal, so `[ 0080 -le 65535 ]` dies with "value too great for
+# base" instead of answering. Refusing the leading zero turns a crash into a
+# refusal, and it refuses port 0 on the way.
+#
+# A path is absolute, and that is all. Existence is NOT tested here: a store
+# directory legitimately does not exist until its first use, and dr-doctor and
+# dr-up already report a missing mount or dependency better than this layer
+# could. `dr-name set` tests it, where a typo is still on the screen.
+dr_name_value_ok() {
+    case "${1:-}" in
+        port)
+            case "${2:-}" in ''|0*|*[!0-9]*) return 1 ;; esac
+            [ "$2" -le 65535 ] || return 1
+            ;;
+        path)
+            case "${2:-}" in /*) ;; *) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+# dr_name_read: load the bindings table, or record why a line is unusable.
+#
+# READ, NEVER SOURCED. Three reasons, and this file has the precedent for each.
+# It is a table, not a program, so it needs none of the computed-value freedom
+# that .draugr.conf has. `dr-name set` has to rewrite it, which you cannot do
+# safely to a file that may hold arbitrary code. And the claim-file rule in
+# _dr_dep_field applies unchanged: any process on this machine can write such a
+# file, and to source it is to make that file this process's code.
+dr_name_read() {
+    DR_NAME_TYPE=(); DR_NAME_VALUE=(); DR_NAME_LINE=(); DR_NAME_BAD=()
+    [ -f "$DR_NAMES_FILE" ] || return 0
+
+    local n=0 line type name value
+    # `|| [ -n "$line" ]` so that a last line with no newline is still a line.
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        # A names file edited on Windows arrives with CRLF, and a trailing \r
+        # would make a plain "5432" fail its own type check for no visible
+        # reason. This project has lost hours to that once already.
+        line=${line%$'\r'}
+        case "$line" in
+            ''|'#'*|[[:space:]]*'#'*) continue ;;
+        esac
+
+        # `read` puts the rest of the line into the last variable. Thus a path
+        # with a space survives whole, and trailing whitespace does not.
+        read -r type name value <<< "$line"
+        [ -n "$type" ] || continue
+        if ! dr_name_is_name "${name:-}"; then
+            DR_NAME_BAD+=("$DR_NAMES_FILE:$n: not a usable name: ${name:-(none)}")
+            continue
+        fi
+
+        # A table with two answers for one name is a configuration bug, and
+        # quietly picking one of them is the exact failure this layer removes.
+        if [ -n "${DR_NAME_TYPE[$name]+set}" ]; then
+            DR_NAME_BAD+=("$DR_NAMES_FILE:$n: $name is already bound on line ${DR_NAME_LINE[$name]}")
+            continue
+        fi
+        case "$type" in
+            port|path) ;;
+            *) DR_NAME_BAD+=("$DR_NAMES_FILE:$n: unknown type: $type"); continue ;;
+        esac
+
+        # The type is checked when the table is READ as well as when dr-name
+        # writes it, because a file edited by hand never went through dr-name.
+        if ! dr_name_value_ok "$type" "${value:-}"; then
+            DR_NAME_BAD+=("$DR_NAMES_FILE:$n: not a $type: ${value:-(none)}")
+            continue
+        fi
+        DR_NAME_TYPE[$name]=$type
+        DR_NAME_VALUE[$name]=$value
+        DR_NAME_LINE[$name]=$n
+    done < "$DR_NAMES_FILE"
+    return 0
+}
+
+# _dr_name_resolve_one <key> <wanted type> <@name> <shape>: look one up.
+#
+# It answers in _DR_NAME_OUT and not on stdout, AND THAT IS NOT A STYLE CHOICE.
+# A command substitution runs in a subshell, so a DR_NAME_USED+= inside one is
+# discarded when the subshell exits: the resolution would work and the report of
+# it would be empty. Nothing in this path may be called with $( ).
+_dr_name_resolve_one() {
+    local key=$1 want=$2 ref=$3 shape=$4 name=${3#@} have
+    _DR_NAME_OUT=
+    if ! dr_name_is_name "$name"; then
+        DR_NAME_USED+=("$key $ref not-a-name"); return 1
+    fi
+    if [ -z "${DR_NAME_TYPE[$name]+set}" ]; then
+        DR_NAME_USED+=("$key $ref unbound"); return 1
+    fi
+
+    # A port where a path belongs is a different mistake from a missing
+    # binding, and it gets its own answer, so the message can say both halves.
+    have=${DR_NAME_TYPE[$name]}
+    if [ "$have" != "$want" ]; then
+        DR_NAME_USED+=("$key $ref wrong-type:$have:$want"); return 1
+    fi
+
+    # A whitespace-separated key cannot carry a path that holds a space: the
+    # consumer splits on whitespace, so one mount would silently become two
+    # bogus ones. Writing such a path literally into DRAUGR_MOUNTS fails exactly
+    # that way today, in silence. Here it is a refusal that names the cause.
+    if [ "$shape" != single ]; then
+        case "${DR_NAME_VALUE[$name]}" in
+            *[[:space:]]*) DR_NAME_USED+=("$key $ref has-space"); return 1 ;;
+        esac
+    fi
+    DR_NAME_USED+=("$key $ref bound")
+    _DR_NAME_OUT=${DR_NAME_VALUE[$name]}
+    return 0
+}
+
+# _dr_name_resolve_key <key> <type> <shape>: rewrite one key in place.
+#
+# A reference that does not resolve is LEFT AS WRITTEN. Dropping the item would
+# leave a shorter list that looks deliberate, and substituting anything would be
+# the guess this whole layer exists to avoid. The gate refuses afterwards, so no
+# command that acts on the key ever sees the reference; the report-only commands
+# that do see it print it as what it is.
+_dr_name_resolve_key() {
+    local key=$1 want=$2 shape=$3
+    # A second `local`, because ${!key} in the same one reads $key before that
+    # assignment has taken effect.
+    local raw=${!key:-}
+    # The cheap test first: almost no key holds a reference, and this runs for
+    # every key on every command.
+    case "$raw" in *@*) ;; *) return 0 ;; esac
+
+    # `parts` and not `out`: dr_agent_known and dr_shquote use a STRING called
+    # out, and one array of that name anywhere in this file makes shellcheck
+    # read both of those as a misused array.
+    local -a items=() parts=()
+    local item head tail
+    if [ "$shape" = single ]; then items=("$raw"); else read -ra items <<< "$raw"; fi
+
+    # Split one item into the field a name may occupy and the rest, resolve the
+    # field, and put the item back together.
+    for item in "${items[@]+"${items[@]}"}"; do
+        head=$item; tail=
+        case "$shape" in
+            head)  case "$item" in *:*)       head=${item%%:*}; tail=":${item#*:}" ;; esac ;;
+            mount) case "$item" in *:ro|*:rw) head=${item%:*};  tail=":${item##*:}" ;; esac ;;
+        esac
+        case "$head" in
+            @*) _dr_name_resolve_one "$key" "$want" "$head" "$shape" && head=$_DR_NAME_OUT ;;
+        esac
+        parts+=("$head$tail")
+    done
+    printf -v "$key" '%s' "${parts[*]}"
+}
+
+# dr_name_resolve_all: the step dr_load_config runs over the final values.
+dr_name_resolve_all() {
+    DR_NAME_USED=()
+    dr_name_read
+    local spec key want shape
+    for spec in "${DR_NAME_KEYS[@]}"; do
+        key=${spec%%:*}
+        want=${spec#*:}; want=${want%%:*}
+        shape=${spec##*:}
+        _dr_name_resolve_key "$key" "$want" "$shape"
+    done
+    return 0
+}
+
+# dr_name_problems: the references that did not resolve, one line each.
+#
+# The gate, dr-doctor and `dr-name check` all ask this, so "did anything fail?"
+# has one answer. An empty output means every reference in force resolved.
+dr_name_problems() {
+    local entry
+    for entry in "${DR_NAME_USED[@]+"${DR_NAME_USED[@]}"}"; do
+        case "$entry" in *' bound') continue ;; esac
+        printf '%s\n' "$entry"
+    done
+}
+
+# dr_name_explain <state>: the state from DR_NAME_USED, as a sentence.
+dr_name_explain() {
+    case "${1:-}" in
+        unbound)      printf 'no binding on this host' ;;
+        not-a-name)   printf 'not a usable name' ;;
+        has-space)    printf 'the path holds a space, and this key is whitespace-separated' ;;
+        wrong-type:*) printf 'bound as %s, needed as %s' "$(printf '%s' "${1#wrong-type:}" | cut -d: -f1)" \
+                             "$(printf '%s' "${1#wrong-type:}" | cut -d: -f2)" ;;
+        *)            printf '%s' "${1:-unknown}" ;;
+    esac
+}
+
 # dr_load_config [repo-root]
 # Sets each DRAUGR_* variable and DR_ORIGIN. Call it one time in each process.
 dr_load_config() {
@@ -1237,6 +1522,19 @@ dr_load_config() {
         DRAUGR_AGENT_ARGS=${!_ak}
         DR_ORIGIN[DRAUGR_AGENT_ARGS]="${DR_ORIGIN[$_ak]:-built-in default} (via $_ak)"
     fi
+
+    # STEP 6: turn each @name in the final values into what it means here.
+    #
+    # AFTER step 4, so that a reference given in the environment resolves too
+    # (DRAUGR_HOST_PORTS=@db dr-up). BEFORE dr_config_require_resolved, which
+    # dr_context calls next, so that the boundary report prints the value in
+    # force rather than the reference that produced it.
+    #
+    # It never dies. The refusal belongs in that one gate, for the same reason
+    # the trust gate is there and not here: dr-config calls dr_load_config
+    # directly in order to EXPLAIN this situation, so it must not be stopped by
+    # it.
+    dr_name_resolve_all
 
     dr_agent_load
 }
@@ -1495,36 +1793,74 @@ dr_context() {
 # activating a security-sensitive configuration, and because the cure is one
 # command. Some commands are exempt: see _dr_config_gate_exempt.
 dr_config_require_resolved() {
-    [ ${#DR_UNTRUSTED_KEYS[@]} -gt 0 ] || return 0
+    local entry key file shown=() hints=() headline=
+    local problems bad
 
-    local entry key file shown=()
-
+    # --- a layer that Draugr did not read -----------------------------------
+    #
     # One line for each key, with the value in force and the layer it came
     # from. The entries are "<key> <file>", so the key is the part before the
     # first space and the file is the rest. A path can hold a space, and a key
     # cannot.
-    dr_error "${#DR_UNTRUSTED_KEYS[@]} setting(s) that decide what the mound may reach are NOT what the project asked for:"
-    for entry in "${DR_UNTRUSTED_KEYS[@]}"; do
-        key=${entry%% *}
-        file=${entry#* }
-        printf '    %-22s in force: %-28s from %s\n' \
-            "$key" "$(_dr_show_value "$key")" "${DR_ORIGIN[$key]:-built-in default}" >&2
-        shown+=("$file")
-    done
-    printf '  %sThose files set them, and Draugr did not read them, so it cannot tell%s\n' \
-        "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %swhat you asked for. The values above are the ones in force.%s\n' \
-        "$_DR_DIM" "$_DR_OFF" >&2
+    if [ ${#DR_UNTRUSTED_KEYS[@]} -gt 0 ]; then
+        dr_error "${#DR_UNTRUSTED_KEYS[@]} setting(s) that decide what the mound may reach are NOT what the project asked for:"
+        for entry in "${DR_UNTRUSTED_KEYS[@]}"; do
+            key=${entry%% *}
+            file=${entry#* }
+            printf '    %-22s in force: %-28s from %s\n' \
+                "$key" "$(_dr_show_value "$key")" "${DR_ORIGIN[$key]:-built-in default}" >&2
+            shown+=("$file")
+        done
+        printf '  %sThose files set them, and Draugr did not read them, so it cannot tell%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %swhat you asked for. The values above are the ones in force.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        hints+=("Read it, then:  dr-trust ${shown[0]}")
+        headline="refusing to act on a configuration Draugr could not read"
+    fi
+
+    # --- a name that this host does not bind --------------------------------
+    #
+    # The same state in the other direction: the project said what it needs and
+    # this host has not said what that means, so the value in force is a
+    # reference and not a number. Reported here, with the trust case, because
+    # the two are one question - "Draugr does not know what you asked for" -
+    # and they must have one exemption policy and one refusal.
+    problems=$(dr_name_problems)
+    if [ -n "$problems" ]; then
+        dr_error "$(printf '%s\n' "$problems" | grep -c .) reference(s) in this configuration name nothing on this host:"
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            key=${entry%% *}; entry=${entry#* }
+            printf '    %-22s %-12s %s\n' \
+                "$key" "${entry%% *}" "$(dr_name_explain "${entry#* }")" >&2
+        done <<< "$problems"
+        printf '  %sA name says what the project needs. This host says what it means.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sWhat is bound here:  dr-name list%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        hints+=("Bind it here, then retry:  dr-name set <type> <name> <value>")
+        [ -n "$headline" ] || headline="refusing to act on a configuration Draugr could not resolve"
+    fi
+
+    # A typo in the bindings table is not the same answer as a missing binding,
+    # so it is never reported as one. It stops the same commands, because a line
+    # Draugr will not use is a name it cannot resolve.
+    if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
+        dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
+        for bad in "${DR_NAME_BAD[@]}"; do printf '    %s\n' "$bad" >&2; done
+        hints+=("Fix those line(s), or rewrite one:  dr-name set <type> <name> <value>")
+        [ -n "$headline" ] || headline="refusing to act on a bindings table Draugr could not read"
+    fi
 
     # An exempt command has said everything above and goes on. Everything else
     # stops here, and names the one command that ends it.
+    [ ${#hints[@]} -gt 0 ] || return 0
     if _dr_config_gate_exempt; then
         printf '  %s%s carries on: it changes nothing that these keys decide.%s\n' \
             "$_DR_DIM" "${DR_PROG:-this command}" "$_DR_OFF" >&2
         return 0
     fi
-    dr_die "refusing to act on a configuration Draugr could not read" \
-        "Read it, then:  dr-trust ${shown[0]}" \
+    dr_die "$headline" "${hints[@]}" \
         "Every key and where it came from:  dr-config"
 }
 

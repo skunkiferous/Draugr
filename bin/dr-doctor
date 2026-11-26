@@ -377,6 +377,41 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     # dr_context stops. Thus the code sets DR_REPO here, and does not assume it.
     DR_REPO=$repo
 
+    # The names this project asked for, and whether this host says what they
+    # mean. dr-doctor is where a person looks when dr-up refuses, so the full
+    # answer belongs here and not only in the refusal. A project that uses no
+    # name says nothing: silence is the right report for a feature not in use.
+    _names_bad=0
+    if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
+        bad "$(basename "$DR_NAMES_FILE") table" "${#DR_NAME_BAD[@]} line(s) cannot be used" \
+            "${DR_NAME_BAD[@]}" \
+            "Rewrite one with:  dr-name set <type> <name> <value>"
+        _names_bad=1
+    fi
+
+    # One line for each reference that did not resolve, each naming the key
+    # that used it, because that is the part of the configuration affected.
+    while IFS= read -r _entry; do
+        [ -n "$_entry" ] || continue
+        _k=${_entry%% *}; _entry=${_entry#* }
+        bad "$_k" "$(dr_name_explain "${_entry#* }"): ${_entry%% *}" \
+            "The project names what it needs. This host says what it means." \
+            "Bind it:  dr-name set <type> ${_entry%% *} <value>" \
+            "What is bound here:  dr-name list"
+        _names_bad=1
+    done < <(dr_name_problems)
+
+    # The names that DID resolve, as one line. The values are the interesting
+    # part: this is where you see that @db is 5432 on this machine.
+    if [ "$_names_bad" -eq 0 ] && [ -n "${DR_NAME_USED[0]:-}" ]; then
+        _shown=
+        for _entry in "${DR_NAME_USED[@]}"; do
+            _ref=${_entry#* }; _ref=${_ref%% *}
+            _shown="${_shown}${_shown:+ }$_ref=${DR_NAME_VALUE[${_ref#@}]}"
+        done
+        ok "names" "$_shown"
+    fi
+
     # A key for one agent REPLACES the general DRAUGR_AGENT_ARGS. The swap
     # comes after Draugr reads ALL the layers, when it knows DRAUGR_AGENT. Thus
     # a DRAUGR_AGENT_ARGS_CLAUDE of the user replaces a DRAUGR_AGENT_ARGS of the

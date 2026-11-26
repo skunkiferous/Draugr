@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# dr-name: say what a name means on THIS host.
+#
+# A project's .draugr.conf is committed, and it travels. The host facts in it do
+# not: DRAUGR_HOST_PORTS=5432 is "the project database" on one machine, and on
+# the next one it opens a hole from the mound to whatever is listening on 5432
+# there. So a project names what it needs - DRAUGR_HOST_PORTS="@db" - and this
+# file says what the name means here.
+#
+# The bindings live in ~/.config/draugr/names, beside `trusted`, and Draugr
+# READS that file. It never sources it.
+#
+#   dr-name                      what is bound here, and what this repo uses
+#   dr-name list                 the same
+#   dr-name get <name>           the value alone, for scripts
+#   dr-name set <type> <n> <v>   bind a name. The types are port and path
+#   dr-name unset <name>         remove a binding
+#   dr-name check                does this repo resolve on this host?
+#
+# The exit codes of check are the three of dr-sync --check-only, for the same
+# reason: 0 every reference resolves, 1 one or more do not, 2 cannot tell,
+# because this is not a repository and there is no project configuration.
+set -euo pipefail
+
+DR_PROG=dr-name
+# readlink -f comes first. install.sh links this file into ~/.local/bin, and
+# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+_dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=../lib/common.sh
+. "$_dr_bin/../lib/common.sh"
+
+# list is the default, because it is the only action that changes nothing, and
+# "what does this host call things?" is the first question.
+action=${1:-list}
+case "$action" in
+    -h|--help) dr_help "$0"; exit 0 ;;
+    list|get|set|unset|check) shift || : ;;
+    *) dr_die "unknown action: $action" "One of: list, get, set, unset, check" ;;
+esac
+
+# --force lets `set` record a path that does not exist yet. Everything else is
+# a positional argument, so a stray option is a mistake worth naming.
+force=
+args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -f|--force) force=1 ;;
+        -h|--help)  dr_help "$0"; exit 0 ;;
+        -*) dr_die "unknown option: $1" "Try: dr-name --help" ;;
+        *)  args+=("$1") ;;
+    esac
+    shift
+done
+
+# THIS COMMAND NEVER CALLS dr_context, for the same reason dr-config and
+# dr-trust do not. dr_context runs dr_config_require_resolved, which stops a
+# command when a name does not resolve - and this is the command that ends that
+# situation. A gate in front of its own cure locks you out.
+#
+# `|| true`, because the bindings are a property of the host: `dr-name list` and
+# `dr-name set` work outside a repository. Without it, `set -e` stops here.
+repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
+dr_load_config "$repo"
+
+# --- writing the table ------------------------------------------------------
+
+# rewrite_without <name>: every line of the file except the ones binding <name>.
+#
+# It walks the RAW TEXT, not the parsed table, so that a comment keeps its place
+# and a line this version could not parse is still removed when its name is
+# rewritten. Otherwise `dr-name set` would leave the broken duplicate behind and
+# the table would still refuse to load.
+rewrite_without() {
+    local want=$1 line type name rest
+    [ -f "$DR_NAMES_FILE" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        # The same CRLF tolerance as dr_name_read: a file edited on Windows
+        # must not grow a second copy of a binding it already has.
+        line=${line%$'\r'}
+        read -r type name rest <<< "$line"
+        case "$line" in
+            ''|'#'*|[[:space:]]*'#'*) printf '%s\n' "$line"; continue ;;
+        esac
+        [ "${name:-}" = "$want" ] || printf '%s\n' "$line"
+    done < "$DR_NAMES_FILE"
+    return 0
+}
+
+# write_table: put the given text in place with a rename, never in place.
+#
+# A stopped write must not leave a half table: this file decides which port is
+# opened into your machine, and a truncated one reads as "nothing is bound".
+# 600 like $DR_TRUST_FILE, and for the same reason - it is a record of what you
+# decided, not a document to share.
+write_table() {
+    mkdir -p "$DR_CONFIG_USER"
+    printf '%s' "$1" > "$DR_NAMES_FILE.tmp"
+    chmod 600 "$DR_NAMES_FILE.tmp"
+    mv "$DR_NAMES_FILE.tmp" "$DR_NAMES_FILE"
+}
+
+# --- the actions ------------------------------------------------------------
+
+case "$action" in
+
+# --- set --------------------------------------------------------------------
+set)
+    [ ${#args[@]} -ge 3 ] || dr_die "set needs a type, a name and a value" \
+        "For example:  dr-name set port db 5432" \
+        "The types are port and path."
+
+    # The value is the rest of the line, joined with single spaces, so that a
+    # Windows path with a space can be bound at all. Where it can be USED is a
+    # separate question, and the warning below answers it.
+    type=${args[0]}; name=${args[1]}
+    value="${args[*]:2}"
+
+    case "$type" in
+        port|path) ;;
+        *) dr_die "unknown type: $type" "The types are port and path." ;;
+    esac
+
+    # The same name rule that dr_name_read applies, so a name this command
+    # writes can never be one the loader then refuses to read back.
+    dr_name_is_name "$name" || dr_die \
+        "not a usable name: $name" \
+        "Lower case, digits, '_' and '-', starting with a letter or a digit." \
+        "A name appears in a table that is read field by field, so a name that" \
+        "needs quoting is a name that gets mangled somewhere."
+
+    # The type test of dr_name_read, applied before the write, so a typo is
+    # refused while you are still looking at it instead of on the next dr-up.
+    dr_name_value_ok "$type" "$value" || case "$type" in
+        port) dr_die "not a port: $value" "A port is 1 to 65535, with no leading zero." ;;
+        path) dr_die "not an absolute path: $value" "A binding has to mean the same thing from any directory." ;;
+    esac
+
+    # A path that is absent is usually a typo, and this is the one moment when
+    # saying so is cheap. --force is for a store directory that its first use
+    # will create.
+    if [ "$type" = path ] && [ ! -e "$value" ] && [ -z "$force" ]; then
+        dr_die "no such path: $value" \
+            "If it does not exist yet, record it anyway with:  dr-name set path $name $value --force"
+    fi
+
+    # A path holding a space cannot travel through a whitespace-separated key.
+    # Writing it there literally fails the same way today, in silence; a name
+    # makes it a refusal at the point of use, so say it at the point of record.
+    case "$value" in
+        *[[:space:]]*) dr_warn "that path holds a space, so DRAUGR_MOUNTS and DRAUGR_REQUIRES cannot use it" ;;
+    esac
+
+    # The replaced value, named. A binding is state, and a silent overwrite of
+    # state is how a machine stops matching what you believe about it.
+    old=
+    if [ -n "${DR_NAME_VALUE[$name]+set}" ]; then old=${DR_NAME_VALUE[$name]}; fi
+
+    # $( ) strips the trailing newline, so the kept text needs its own one back
+    # before the new line is appended. Without it the two join into one line and
+    # the table that comes back is not the table that went in.
+    kept=$(rewrite_without "$name")
+    new="$type  $(printf '%-10s' "$name") $value"
+    nl=$'\n'
+    write_table "${kept:+$kept$nl}$new$nl"
+    if [ -n "$old" ]; then
+        dr_ok "$name is now $type $value, and was $old"
+    else
+        dr_ok "$name is now $type $value"
+    fi
+    ;;
+
+# --- unset ------------------------------------------------------------------
+unset)
+    [ ${#args[@]} -ge 1 ] || dr_die "unset needs a name" "For example:  dr-name unset db"
+    name=${args[0]}
+    [ -n "${DR_NAME_VALUE[$name]+set}" ] || dr_die \
+        "$name is not bound here" "What is bound:  dr-name list"
+
+    # Keep the value for the message. After the rewrite nothing remembers it,
+    # and "removed" without the value tells you nothing you can undo.
+    old=${DR_NAME_VALUE[$name]}
+    kept=$(rewrite_without "$name")
+    nl=$'\n'
+    write_table "${kept:+$kept$nl}"
+    dr_ok "removed $name, which was ${DR_NAME_TYPE[$name]} $old"
+    ;;
+
+# --- get --------------------------------------------------------------------
+#
+# Bare output, for a script:  port=$(dr-name get db)
+get)
+    [ ${#args[@]} -ge 1 ] || dr_die "get needs a name" "For example:  dr-name get db"
+    name=${args[0]}
+    [ -n "${DR_NAME_VALUE[$name]+set}" ] || dr_die \
+        "$name is not bound here" "Bind it with:  dr-name set <type> $name <value>"
+    printf '%s\n' "${DR_NAME_VALUE[$name]}"
+    ;;
+
+# --- check ------------------------------------------------------------------
+#
+# The question dr-doctor and an archive import ask: can this project run here?
+check)
+    [ -n "$repo" ] || { dr_error "not a git repository, so there is no project configuration to check"; exit 2; }
+
+    # A table Draugr cannot read is not a project that resolves. Report it as
+    # its own thing, because a typo on line 3 is not a missing binding.
+    rc=0
+    if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
+        dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
+        printf '    %s\n' "${DR_NAME_BAD[@]}" >&2
+        rc=1
+    fi
+
+    # One line for each reference that did not resolve, with the key that used
+    # it, so you can see which part of the configuration is affected.
+    problems=$(dr_name_problems)
+    if [ -n "$problems" ]; then
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            key=${entry%% *}; entry=${entry#* }
+            printf '  %-22s %-12s %s\n' "$key" "${entry%% *}" "$(dr_name_explain "${entry#* }")" >&2
+        done <<< "$problems"
+        rc=1
+    fi
+
+    # Explicit, not `[ $rc -eq 0 ] && dr_ok …`: with set -e, a false test there
+    # is the last command of the script, and the exit below never runs.
+    if [ "$rc" -eq 0 ]; then dr_ok "every name this repo uses is bound on this host"; fi
+    exit "$rc"
+    ;;
+
+# --- list -------------------------------------------------------------------
+list)
+    if [ ${#DR_NAME_TYPE[@]} -eq 0 ]; then
+        printf 'Nothing is bound on this host (%s).\n' "$DR_NAMES_FILE"
+        printf 'Bind one with:  dr-name set port db 5432\n'
+    else
+        printf '%-14s %-6s %-40s %s\n' "NAME" "TYPE" "VALUE" "USED BY"
+
+        # The keys that used each name come from DR_NAME_USED, which the loader
+        # filled while it resolved. Thus the report cannot disagree with what
+        # actually happened on this run.
+        for name in $(printf '%s\n' "${!DR_NAME_TYPE[@]}" | LC_ALL=C sort); do
+            used=
+            for entry in "${DR_NAME_USED[@]+"${DR_NAME_USED[@]}"}"; do
+                case "$entry" in
+                    *" @$name bound") used="${used}${used:+ }${entry%% *}" ;;
+                esac
+            done
+
+            # A bound path that is gone is worth a word. It is not a refusal:
+            # dr-doctor and dr-up report a missing mount with a better message
+            # than this table could, and a store is created at its first use.
+            note=
+            if [ "${DR_NAME_TYPE[$name]}" = path ] && [ ! -e "${DR_NAME_VALUE[$name]}" ]; then
+                note=" ${_DR_DIM}(absent)${_DR_OFF}"
+            fi
+            printf '%-14s %-6s %-40s %s%b\n' "$name" "${DR_NAME_TYPE[$name]}" \
+                "${DR_NAME_VALUE[$name]}" "${used:-${_DR_DIM}-${_DR_OFF}}" "$note"
+        done
+    fi
+
+    # The other half of the table: what this repo asked for and did not get.
+    # Printed here, under the bindings, because that is where you look when a
+    # value is not what you wrote.
+    problems=$(dr_name_problems)
+    if [ -n "$problems" ]; then
+        printf '\n' >&2
+        dr_error "this configuration uses name(s) that are not bound here:"
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            key=${entry%% *}; entry=${entry#* }
+            printf '  %-22s %-12s %s\n' "$key" "${entry%% *}" "$(dr_name_explain "${entry#* }")" >&2
+        done <<< "$problems"
+        printf '  Bind one with:  dr-name set <type> <name> <value>\n' >&2
+    fi
+
+    # The same report dr-config ends with, for the same reason: a table that is
+    # missing values because a file was not read must say so where you read it.
+    if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
+        printf '\n' >&2
+        dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
+        printf '    %s\n' "${DR_NAME_BAD[@]}" >&2
+    fi
+    ;;
+esac

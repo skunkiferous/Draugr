@@ -12,6 +12,47 @@ people reading the source, not for people calling it.
 
 ### Added
 
+- **`dr-name`, and `@name` in the keys that hold a host fact.** A committed `.draugr.conf` cannot
+  know a host fact. `DRAUGR_HOST_PORTS="5432"` means "the project database" on the machine where
+  somebody wrote it; on the next machine that key opens a hole from the mound to whatever is
+  listening on 5432 *there*. The project asked for a meaning and Draugr applied a number, in
+  silence. So a project can now name what it needs — `DRAUGR_HOST_PORTS="@db"`,
+  `DRAUGR_MOUNTS="@plugins:ro"` — and each host says what the name means, in
+  `~/.config/draugr/names`:
+
+  ```
+  port  db        5432
+  path  plugins   /mnt/c/Code/agent-plugins
+  ```
+
+  `dr-name list`, `get`, `set`, `unset` and `check` manage that table, validating a value before
+  recording it. `check` answers in the three codes of `dr-sync --check-only` — 0 every reference
+  resolves, 1 one or more do not, 2 this is not a repository — so a script can ask. `dr-config`
+  shows the name beside the value it produced and the line it came from, and `dr-doctor` reports
+  the names a project needs with what they resolve to here, which is the fastest answer to "it
+  worked on the other machine".
+
+  The keys that take a name: `DRAUGR_HOST_PORTS`, `DRAUGR_PORTS`, `DRAUGR_MODEL_URL`,
+  `DRAUGR_MOUNTS`, `DRAUGR_REQUIRES`, `DRAUGR_KIT_STORE`, `DRAUGR_MEM_STORE` and
+  `DRAUGR_PLUGIN_STORE`. A reference fills one field of an item and must begin it, so `@web:5173`
+  resolves only the host side of the pair and `@plugins:ro` keeps its mode. `DRAUGR_KIT` takes
+  none, because `@` there already means an OCI digest; `DRAUGR_ENV` takes none, because its values
+  are opaque pairs for the agent.
+
+  **A name that this host does not bind is never answered with a guess.** The reference stays in
+  the value as written, and the commands that would act on it stop — the same gate, with the same
+  exemptions, as a configuration layer Draugr could not read, because both mean "Draugr does not
+  know what you asked for". `dr-config`, `dr-trust` and `dr-name` are never stopped by it: they are
+  the commands that explain and end that state.
+
+  Nothing existing changes. A literal value is still a literal value, and `@name` is syntax that
+  means something only where it resolves. Two details worth knowing in advance: the reference is a
+  leading `@` and not `${db}`, because `.draugr.conf` is *sourced* and bash would expand `${db}`
+  before Draugr saw it; and a path that holds a space can be bound but cannot travel through
+  `DRAUGR_MOUNTS` or `DRAUGR_REQUIRES`, which are whitespace-separated lists — writing such a path
+  there literally fails the same way today, in silence, and through a name it is a refusal that
+  says why.
+
 ### Removed
 
 ### Changed

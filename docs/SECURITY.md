@@ -557,6 +557,39 @@ It cannot stop the use of prompt content as a channel: the application can send 
 read. Path filtering gives you the difference between a *query* and *administration*. That is a
 large difference, but not the same as safety.
 
+### A port number in a shared file is a guess about your machine
+
+`DRAUGR_HOST_PORTS="5432"` in a committed `.draugr.conf` is a statement about *one* machine. On
+yours, that key opens the door above to whatever is listening on 5432 here — which is not
+necessarily the service the project meant. The project asked for a meaning and Draugr applied a
+number, and nothing on screen said so. That is why
+[`DRAUGR_HOST_PORTS="@db"`](CONFIG.md#names-for-host-values) exists: the project names the service
+it needs, and your host says which port that is.
+
+It narrows this hole in one specific way. A reference that your host does not bind is **not**
+opened: `dr-up` stops and names the command that binds it, so a project cannot carry a port number
+onto your machine and have it applied without you saying what it means here. It does not make the
+hole smaller once you have said so — a bound `@db` is exactly as exposed as the number was, and
+everything above still applies.
+
+### The bindings table
+
+`~/.config/draugr/names` is the file that answers "what is `@db` here?". Draugr **reads** it and
+never sources it, for the reason the claim files are read: any process running as you can write
+such a file, and to source it would make it Draugr's own code. It is a table — a type, a name and a
+value — so it needs none of the computed-value freedom that `.draugr.conf` has.
+
+It is `chmod 600`, like `trusted`, and it belongs in the same class of state: **a write to it
+decides which port is opened into this machine**, and which directories a mount can name. An
+attacker who can write it can repoint `@db` at something else before your next `dr-up`. That is the
+same exposure as a write to `trusted`, and it has the same answer — the file is yours, in your
+config directory, and Draugr never writes it on a project's behalf. Only `dr-name` writes it, and
+only when you run it.
+
+A line Draugr cannot use is reported as its own thing and never as a missing binding, because
+"line 3 is a typo" and "this host has not said what `@db` means" need different fixes. Either one
+stops a command that would act.
+
 ## The credential a mound never needs
 
 An agent that cannot reach something will ask for a way in, and the way it names is usually a token.

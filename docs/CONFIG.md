@@ -85,6 +85,85 @@ those, since it builds a mound afterwards.
 
 ---
 
+## Names for host values
+
+`.draugr.conf` is committed, and it travels. The host facts written in it do not.
+`DRAUGR_HOST_PORTS="5432"` means "the project database" on the machine where somebody wrote it. On
+the next machine that key opens a hole from the mound to whatever is listening on 5432 **there**.
+The project asked for a meaning, and Draugr applied a number. For a path the failure is loud, since
+the directory is absent. For a port it is silent, and it is [the more serious
+direction](#draugr_host_ports).
+
+So a project can name what it needs, and each host says what the name means:
+
+```bash
+# <repo>/.draugr.conf — committed, and true on every machine
+DRAUGR_HOST_PORTS="@db @model"
+DRAUGR_PORTS="@web:5173"
+DRAUGR_MOUNTS="@plugins:ro"
+DRAUGR_REQUIRES="@tabulua"
+```
+
+```
+# ~/.config/draugr/names — this host, never committed
+port  db        5432
+port  model     11435
+port  web       8080
+path  plugins   /mnt/c/Code/agent-plugins
+path  tabulua   /mnt/c/Code/TabuLua
+```
+
+Manage the table with [`dr-name`](../README.md#operations), which validates a value before it
+records it:
+
+```bash
+dr-name set port db 5432     # bind, or replace, naming the value it replaced
+dr-name set path plugins /mnt/c/Code/agent-plugins
+dr-name list                 # what is bound, and which keys used each binding
+dr-name get db               # the value alone, for a script
+dr-name unset db
+dr-name check                # does this repo resolve here? 0 yes, 1 no, 2 not a repo
+```
+
+### The rules
+
+**A leading `@`, and not `${db}`.** `.draugr.conf` is *sourced*, so bash would expand `${db}`
+before Draugr ever saw the value — to nothing, or to an unrelated environment variable of that
+name. A computed value is a [documented feature](#where-settings-come-from)
+(`DRAUGR_PORTS="$(cat .ports)"`), so resolution runs on the resulting string, after sourcing. A
+leading `@` survives the shell untouched.
+
+**A reference fills one field of an item, and must begin it.** The other fields keep their current
+meaning: `@web:5173` resolves only the host side of the pair, and `@plugins:ro` keeps its mode.
+`DRAUGR_KIT` takes no name, because it already gives `@` a meaning, for an OCI digest
+(`ghcr.io/org/kit@sha256:…`). `DRAUGR_ENV` takes none either: its values are opaque pairs for the
+agent, and rewriting one would be a surprise.
+
+**Two types, and they are checked.** A `port` is 1 to 65535, with no leading zero. A `path` is
+absolute. A name bound as one and used as the other is refused by name, not silently passed
+through. Existence is tested when you *record* a path, where a typo is still on screen, and not at
+every resolution: a store directory legitimately does not exist until its first use, and
+`dr-doctor` and `dr-up` report a missing mount better than this layer could. `dr-name list` marks a
+bound path that has since gone.
+
+**A name that this host does not bind is never answered with a guess.** The reference stays in the
+value as written, and the commands that would *act* on it stop — the same gate, with the same
+[exemptions](#where-settings-come-from), as a configuration layer Draugr could not read. Both mean
+"Draugr does not know what you asked for". `dr-config`, `dr-trust` and `dr-name` are never stopped
+by it, because they are the commands that explain and end that state.
+
+**A path with a space can be bound, and cannot be used everywhere.** `DRAUGR_MOUNTS` and
+`DRAUGR_REQUIRES` are whitespace-separated lists, so one such path would silently become two bogus
+entries. Writing it there literally fails the same way today, in silence; through a name it is a
+refusal that says why. The single-valued keys — the three stores and `DRAUGR_MODEL_URL` — take it.
+
+**The file is read, never sourced**, and it is `chmod 600` like `trusted`. It is a table, not a
+program; `dr-name` has to rewrite it, which is not safe to do to a file that may hold arbitrary
+code; and any process on this machine can write it, so sourcing it would make that file Draugr's
+code. See [SECURITY.md](SECURITY.md#the-bindings-table) for what that means for the boundary.
+
+---
+
 ## The agent and the mound
 
 ### `DRAUGR_AGENT`
@@ -356,6 +435,8 @@ reference gives only its *name* to that comparison. Draugr cannot see a tag that
 `dr-kit drift` says so, and does not claim that all is clean.
 
 ### `DRAUGR_KIT_STORE`
+> Takes a **name** of type `path`: `DRAUGR_KIT_STORE="@kits"`. See [Names for host values](#names-for-host-values).
+
 Default `~/.config/draugr/kits`. Your library of named kits, shared between repositories. "The Lua
 toolchain" is a fact about you, not about one repo.
 
@@ -379,6 +460,8 @@ between *machines*, `sbx kit pack` and `sbx kit push` already work, and an OCI r
 `DRAUGR_KIT` entry.
 
 ### `DRAUGR_PORTS`
+> Takes a **name** of type `port`: `DRAUGR_PORTS="@web:5173"`. See [Names for host values](#names-for-host-values).
+
 Default empty. `HOST:SANDBOX` pairs, separated by spaces, published to Windows loopback:
 
 ```bash
@@ -402,6 +485,8 @@ They are on the **Windows** loopback, not that of WSL. Thus open them in a Windo
 from inside WSL reaches the own loopback of the WSL VM, and does not connect.
 
 ### `DRAUGR_HOST_PORTS`
+> Takes a **name** of type `port`: `DRAUGR_HOST_PORTS="@db"`. See [Names for host values](#names-for-host-values).
+
 Default empty. **Port numbers** on this machine, separated by spaces, that the mound can reach:
 
 ```bash
@@ -448,6 +533,8 @@ If `dr-hostport` can see that mistake, it warns.
 > the `.draugr.conf` of a project, it applies only after you accept that file with `dr-trust`. That
 > is where you give consent.
 ### `DRAUGR_MOUNTS`
+> Takes a **name** of type `path`: `DRAUGR_MOUNTS="@plugins:ro"`. See [Names for host values](#names-for-host-values).
+
 Default empty. Extra host directories, separated by spaces, each `PATH[:ro]`:
 
 ```bash
@@ -516,6 +603,8 @@ unknown name fails there. Read the spelling from `ollama list`. For Ollama, `qwe
 > [SECURITY.md](SECURITY.md#running-the-agent-on-a-local-model) gives the benefit and the cost.
 
 ### `DRAUGR_MODEL_URL`
+> Takes a **name** of type `port`: `DRAUGR_MODEL_URL="@model"`. See [Names for host values](#names-for-host-values).
+
 Default `11435`. Where that model is served, in one of two spellings:
 
 | Value | Meaning |
@@ -895,6 +984,8 @@ while a conversation is not exported, the same way they already refuse for the m
 `dr-up --recreate --force` and `dr-rm --force` still proceed.
 
 ### `DRAUGR_MEM_STORE`
+> Takes a **name** of type `path`: `DRAUGR_MEM_STORE="@memories"`. See [Names for host values](#names-for-host-values).
+
 Default `~/.local/share/draugr/memory`. Where `dr-mem export` writes: by the host form of the
 project key, then by agent.
 ```text
@@ -921,6 +1012,8 @@ because `sbx cp` is a Windows binary that cannot write to a WSL path.
 ## Plugins
 
 ### `DRAUGR_PLUGIN_STORE`
+> Takes a **name** of type `path`: `DRAUGR_PLUGIN_STORE="@plugins"`. See [Names for host values](#names-for-host-values).
+
 Codex uses an independent `codex/seed` publication beneath this directory, with its own receipt,
 build lock, and rollback copy. Mount the `codex` parent read-only and install generated kits.
 Claude seed variables and `--settings` do not apply. See [Codex plugins](AGENT-SUPPORT.md#codex-plugins).
@@ -990,6 +1083,8 @@ it. [docs/DEPENDENCIES.md](DEPENDENCIES.md) has the full design, with what a cla
 old claim is harmless.
 
 ### `DRAUGR_REQUIRES`
+> Takes a **name** of type `path`: `DRAUGR_REQUIRES="@tabulua"`. See [Names for host values](#names-for-host-values).
+
 Empty by default. **Repository paths**, separated by spaces, whose mounds must run before this one
 is of any use. It was written for the gateway, which gives a forge VM its only way out.
 

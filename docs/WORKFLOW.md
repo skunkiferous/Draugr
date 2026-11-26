@@ -216,6 +216,30 @@ Thus the agent can read a `.env` in the mounted project, and nothing reports it.
 Mounts become fixed when Draugr builds the mound. If the list changed after that, `dr-up` warns, and
 `dr-up --recreate` rebuilds.
 
+### Where the sibling lives is your fact, not the project's
+
+`DRAUGR_MOUNTS="/mnt/c/Code/Sibling:ro"` is committed, and it is true on exactly one machine. On a
+colleague's, or on your laptop, the path is somewhere else and the mount is simply absent. Name it
+instead, and let each host answer:
+
+```bash
+# .draugr.conf, committed
+DRAUGR_MOUNTS="@sibling:ro"
+DRAUGR_REQUIRES="@sibling"
+```
+
+```bash
+dr-name set path sibling /mnt/c/Code/Sibling     # on this machine
+dr-name check                                    # before you wonder why dr-up stopped
+```
+
+`dr-up` refuses while a name is unbound, and names the command — it does not fall back to a guessed
+path. [`dr-doctor`](../README.md#operations) lists the names a project needs and what they resolve
+to here, which is the fastest answer to "it worked on the other machine".
+[CONFIG.md](CONFIG.md#names-for-host-values) has the rules, including the one limit worth knowing in
+advance: a path that holds a space cannot travel through `DRAUGR_MOUNTS` or `DRAUGR_REQUIRES`,
+because both are whitespace-separated lists.
+
 ---
 
 ## Memory
