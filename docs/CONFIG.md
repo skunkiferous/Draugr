@@ -1075,6 +1075,21 @@ The defaults are far above every real data set, memory store and plugin library 
 measured, so a refusal means something surprising arrived. Raise the key if your data genuinely is
 that large. The refusal names which of the two fired and what it measured.
 
+### `DRAUGR_ARCHIVE_MAX`
+Default `2G`. The largest archive `dr-archive export` will write. Takes the same suffixes, and
+empty or `0` turns the check off.
+
+**It is not one of the two keys above, and it is not a boundary key.** Those two bound what a
+*mound* may write onto this host, which is a question about an agent. This one bounds a file you
+asked for, built from host state that was already reviewed when it arrived, so it opens nothing and
+takes no part in the configuration gate. What it guards is the one mistake `dr-archive export`
+makes easy, which is packing a data set nobody meant to move: `DRAUGR_DATA="*"` and a 40 GB
+directory of intermediates are each reasonable on their own.
+
+It is measured **before** the archive is written, so a refusal costs nothing but the measurement.
+`--max-size` raises it for one run and `--no-data` leaves out the part that is almost always the
+largest. The refusal names the measured size and both ways out.
+
 ## Run-state dependencies
 
 One `dr-up` starts the mounds that the mound of this repository needs, if they are not already

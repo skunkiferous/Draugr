@@ -503,6 +503,50 @@ branch, not only the one that you track.
 
 ---
 
+## Moving a project to another machine
+
+Everything Draugr keeps for one project lives in four places on one host, and only two of them
+travel with the repository:
+
+| What | Where it lives | Travels with a `git clone`? |
+|---|---|---|
+| the commits | the repository, plus `refs/draugr/**` | yes |
+| the data files | inside the working tree, gitignored | no |
+| the agent context | `$DRAUGR_MEM_STORE/<key>/<agent>/` | no, and the key is the **Windows path of this repo** |
+| the named kits | the kit store, shared by every repository | no, and it is absolute |
+
+So "put this project on my other machine" used to be four commands, and two of them landed in a
+directory whose name was wrong on arrival, with nothing to report what had been missed. `dr-archive`
+is the one artifact that holds all four:
+
+```bash
+dr-archive export                                  # <project>.draugr.tar.gz, beside you
+dr-archive info    myproject.draugr.tar.gz         # read its MANIFEST, extract nothing
+dr-archive verify  myproject.draugr.tar.gz         # check every hash in a staging copy
+dr-archive import  myproject.draugr.tar.gz --into ~/code/myproject
+```
+
+**Import re-keys rather than unpacks.** The memory store is named after the Windows path of the
+repository, so the name the source used is wrong on the target by construction; the import computes
+the key of *this* host instead. The data files go back to their paths relative to the repository
+root, and the named kits into this host's kit store. Into an **existing** repository the bundle refs
+land under `refs/draugr/imported/<leaf>/*`, never on `draugr/<branch>`, which on your machine
+describes a different mound.
+
+Two things to expect, both deliberate. The configuration arrives **untrusted**, so the first
+`dr-up` refuses until you have read it — that is `dr-trust` doing its job on a file written on
+another machine. And the names come second: until the configuration is trusted nothing has read it,
+so run `dr-trust` and *then* `dr-name check`. `dr-archive info` shows what the source host had bound,
+as a starting point.
+
+`--no-data` leaves out the part that is usually the largest, `--plugins` adds the plugin library
+(opt-in, because it is shared across projects), and
+[`DRAUGR_ARCHIVE_MAX`](CONFIG.md#draugr_archive_max) stops an export that would be bigger than you
+meant. What an archive never carries, and why each one is a refusal, is in
+[SECURITY.md](SECURITY.md#an-archive-is-a-fourth-thing-that-arrives-and-it-comes-from-another-machine).
+
+---
+
 ## What is durable, and what is not
 
 **The clone of the mound is disposable. Your repository is the durable copy.** That is the full

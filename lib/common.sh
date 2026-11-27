@@ -748,6 +748,7 @@ DR_KEYS=(
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
     DRAUGR_PLUGIN_STORE
     DRAUGR_INCOMING_MAX_FILES DRAUGR_INCOMING_MAX_SIZE
+    DRAUGR_ARCHIVE_MAX
     DRAUGR_REQUIRES DRAUGR_EXCLUSIVE DRAUGR_LINGER
     DRAUGR_SCAN DRAUGR_SCAN_PATTERNS DRAUGR_SCAN_FAIL
     DRAUGR_FORGE DRAUGR_FORGE_NOSCAN DRAUGR_FORGE_LAYERS
@@ -949,6 +950,14 @@ _dr_defaults() {
     # what this does and does not prevent.
     DRAUGR_INCOMING_MAX_FILES=100000
     DRAUGR_INCOMING_MAX_SIZE=8G
+
+    # The largest archive dr-archive export will write, before it is written.
+    # It is NOT one of the two limits above, and it is not a boundary key: an
+    # archive is built from host state that was reviewed when it arrived, so
+    # this opens nothing. It is a refusal threshold, against the one mistake
+    # this command makes easy, which is packing a data set nobody meant to
+    # move. --max-size raises it for one run, --no-data drops the largest part.
+    DRAUGR_ARCHIVE_MAX=2G
 
     DRAUGR_BRANCH=               # empty => the branch currently checked out
     DRAUGR_REMOTE=draugr
@@ -4899,6 +4908,81 @@ dr_incoming_publish() {
         fi
     fi
     mv -- "$staged" "$dest" || return 1
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# reading an archive before trusting it
+# ---------------------------------------------------------------------------
+
+# dr_archive_members_ok <file>: may this tar be extracted at all?
+#
+# THREE ANSWERS (docs/HACKING.md): 0 every member is a plain file or a
+# directory with a relative name, 1 one of them is not, 2 tar could not read
+# the file, which is not the same as "it is clean".
+#
+# A WHITELIST, not a list of known-bad shapes. Only `-` and `d` pass, so a
+# device, a fifo, a socket, a symlink and a hard link are all refused by the
+# same line, including any type a later tar grows. GNU tar already refuses
+# some of this on extraction, and the review of this project does not accept a
+# silent default as a guarantee: the refusal has to be visible and tested.
+#
+# TWO PASSES, because one listing cannot answer both questions safely. Types
+# come from the first column of `-tv`, where the name may hold spaces and
+# cannot be split out reliably. Names come from `-t`, one per line.
+#
+# WHAT THIS CANNOT SEE, said here so that nobody treats it as the whole test: a
+# member name holding a newline arrives as two lines through either listing,
+# and each half can look harmless. That is why extraction stages into a
+# directory of its own and dr_incoming_validate_tree runs over the result,
+# where a control character in a name is read from the filesystem rather than
+# from the output of tar. This function is the first of two gates.
+dr_archive_members_ok() {
+    local file=$1 types names bad
+    [ -f "$file" ] || { dr_error "no such archive: $file"; return 2; }
+
+    types=$(tar -tvzf "$file" 2>/dev/null) || { dr_error "could not read $file as a gzipped tar"; return 2; }
+    # cut -c1 and not a field split: the first character is the type, and every
+    # other column of -tv is a different format question.
+    bad=$(printf '%s\n' "$types" | cut -c1 | grep -vE '^[-d]$' | head -1)
+    if [ -n "$bad" ]; then
+        dr_error "the archive holds a member that is not a plain file or a directory (type '$bad')"
+        return 1
+    fi
+
+    names=$(tar -tzf "$file" 2>/dev/null) || { dr_error "could not list the members of $file"; return 2; }
+    # An absolute name, and a `..` as a WHOLE component. The component test is
+    # what matters: a file honestly called `..config` is fine, and `a/../../b`
+    # is not, so a plain substring test would refuse the first and a test of
+    # only the first component would allow the second.
+    bad=$(printf '%s\n' "$names" | grep -E '^/|^\.\./|/\.\./|/\.\.$|^\.\.$' | head -1)
+    if [ -n "$bad" ]; then
+        dr_error "the archive holds a member that would be written outside the staging directory: $bad"
+        return 1
+    fi
+    [ -n "$names" ] || { dr_error "the archive holds nothing"; return 1; }
+    return 0
+}
+
+# dr_archive_manifest <file> <key>: one MANIFEST value, without extracting.
+#
+# `info` exists to answer questions about an archive that nobody has decided
+# to trust yet, so it must not write the archive's bytes anywhere. -O sends
+# the member to stdout and nothing lands on the disk.
+#
+# MANIFEST is key=value and is READ, never sourced, for the reason the claim
+# files are read (_dr_dep_field): a file that arrived from another machine must
+# not become this process's code. The first `=` splits, so a value may hold
+# one.
+#
+# 0 the key is there, 1 it is not, 2 the archive could not be read.
+dr_archive_manifest() {
+    local file=$1 key=$2 out line
+    out=$(tar -xzOf "$file" MANIFEST 2>/dev/null) || { dr_error "no MANIFEST in $file"; return 2; }
+    # grep -m1 and a literal prefix: the first binding wins, and a key is a
+    # simple name so there is nothing in it for a regex to read.
+    line=$(printf '%s\n' "$out" | grep -m1 "^$key=") || return 1
+    printf '%s\n' "${line#*=}"
     return 0
 }
 

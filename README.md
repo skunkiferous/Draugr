@@ -680,6 +680,28 @@ and use memory only as memory.
 | `dr-trust` | Accept a project configuration after you review it |
 | `dr-name` | Say what a name means on *this* host, so a project can ask for `@db` instead of `5432` |
 
+### Moving a project to another machine
+
+Everything Draugr keeps for a project lives in four places on one host: the repository, the data
+files inside it, the agent context in `$DRAUGR_MEM_STORE`, and the named kits in the kit store. Two
+of those are keyed by a path that exists only on this machine, so copying them by hand puts them in
+a directory whose name is wrong on arrival. `dr-archive` is the one file that holds all four, with
+every path inside it relative, and an import that re-keys them to the layout of the target.
+
+| Command | |
+|---|---|
+| `dr-archive export` | Write `<project>.draugr.tar.gz`: the bundle, the data, every agent's context, the named kits |
+| `dr-archive info` | Read its `MANIFEST`. Extracts nothing, so you can look before you trust it |
+| `dr-archive verify` | Check every hash in a staging copy, then remove it |
+| `dr-archive import <file> --into <dir>` | Clone the bundle and re-key the rest to this host |
+
+It never talks to a mound: export reads host state and import writes host state, so every crossing
+of the boundary stays in `dr-mem`, `dr-data` and `dr-send`, where it is already hardened. It also
+never carries your trust store, any credential, or the bindings table — that last one decides which
+port is opened into the importing machine, so `MANIFEST` records what the source host bound, as
+text, and only you write the table. After importing, `dr-trust` the configuration and then run
+`dr-name check`; in that order, because until the file is trusted nothing has read the names.
+
 ---
 
 ## Working with data files

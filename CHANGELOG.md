@@ -12,6 +12,51 @@ people reading the source, not for people calling it.
 
 ### Added
 
+- **`dr-archive`: one project, one file, another machine.** Everything Draugr keeps for a project
+  lives in four places on one host, and only the commits travel with a `git clone`. The data files
+  are gitignored, the named kits are in a store shared by every repository, and the agent context
+  is in a directory named after the **Windows path of the repo**, so a hand copy of it arrives
+  under a name that is wrong on the other machine. "Put this project on my other machine" was four
+  commands, two of which landed in the wrong place, with nothing to report what had been missed.
+
+  `dr-archive export` writes a single `.tar.gz` with every path inside it relative: a git bundle of
+  every branch, tag and `refs/draugr/**`, the `DRAUGR_DATA` files at their paths relative to the
+  repository root, the context of **every** agent found under this repo's key, and the named kits.
+  `info` reads its `MANIFEST` and extracts nothing, so an archive can be looked at before anybody
+  decides to trust it. `verify` checks every hash in a staging copy. `import --into <dir>` clones
+  the bundle and **re-keys** the rest to the layout of the target, which is the reason the command
+  exists rather than a `tar` and a `cp`.
+
+  It never talks to a mound. Export reads host state and import writes host state, so every
+  crossing of the boundary stays in `dr-mem`, `dr-data` and `dr-send`, where it is already
+  hardened. An archive carries no trust record, no credential and **not the bindings table**: that
+  last one decides which port is opened into the importing machine, so carrying it would bind a
+  name there to the number it meant here, which is the mistake `dr-name` exists to prevent.
+  `MANIFEST` records what the source host bound, as text, for a person to read.
+
+  On the way in it is treated as what it is, which is untrusted input from a machine this one has
+  never met: a whitelist that passes only a plain file or a directory with a relative name, then
+  extraction into a directory of its own with `--no-same-owner --no-same-permissions`, then
+  `dr_incoming_validate_tree`, then the hashes **in both directions**. That last point was found by
+  a probe rather than reasoned out: `sha256sum -c` answers for the files its list names and says
+  nothing about the others, so a file *added* to an archive after its list was written passed it
+  untouched, and the data leg of an import publishes by walking the tree rather than the list.
+  The two sets now have to be equal, and the refusal names the files the list does not mention.
+
+  Export refuses before it writes: unfetched commits or uncaptured agent context (naming `dr-sync`
+  or `dr-mem export`), a credential among the data files by the same patterns `dr-scan` uses, and
+  anything over [`DRAUGR_ARCHIVE_MAX`](docs/CONFIG.md#draugr_archive_max), default `2G`, measured
+  before a byte is written. `--no-data` and `--max-size` are the two ways past it. The archive is
+  built by appending each source from where it already is, so a large data set is read once and
+  never copied into staging, and it carries no host identity: fixed owner, stable member order.
+  `dr-doctor` reports `tar`, since `--sort=name` wants GNU tar 1.28 or newer.
+
+  One ordering consequence, because it reads as a bug: after an import the configuration is
+  untrusted by design, so nothing has read it, and the `@names` live in that file. `dr-name check`
+  would therefore find no references and answer `0`. Reported as success that would be a lie at
+  exactly the moment the checklist exists for, so import does not run it. It names `dr-trust` and
+  then `dr-name check`, in that order.
+
 - **`dr-name`, and `@name` in the keys that hold a host fact.** A committed `.draugr.conf` cannot
   know a host fact. `DRAUGR_HOST_PORTS="5432"` means "the project database" on the machine where
   somebody wrote it; on the next machine that key opens a hole from the mound to whatever is

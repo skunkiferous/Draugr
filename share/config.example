@@ -221,6 +221,14 @@
 #DRAUGR_INCOMING_MAX_FILES=100000
 #DRAUGR_INCOMING_MAX_SIZE=8G
 
+# The largest archive `dr-archive export` will write, measured before it writes
+# anything. It is not one of the two limits above: an archive is built from host
+# state that was already reviewed when it arrived, so it opens nothing. It
+# guards the one mistake the command makes easy, which is packing a data set
+# nobody meant to move. --max-size raises it for one run, --no-data drops the
+# largest part of it.
+#DRAUGR_ARCHIVE_MAX=2G
+
 # --- Git behavior -----------------------------------------------------------
 
 # Empty tracks your current branch.

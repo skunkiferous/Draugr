@@ -453,6 +453,66 @@ tree replaces that link with a real directory and leaves the outside file untouc
 for a symlinked file. One flag reverses it: `--keep-dirlinks` writes straight through the link.
 `tests/data.bats` keeps that flag out of the command.
 
+## An archive is a fourth thing that arrives, and it comes from another machine
+
+`dr-archive` moves one project to another host as a single `.tar.gz`. It never talks to a mound:
+export reads host state and import writes host state, so every crossing of the boundary stays in
+`dr-mem`, `dr-data` and `dr-send`, where the three channels above already hardened it. What it
+moves has been reviewed once already.
+
+That keeps it out of the mound boundary and puts it squarely inside a different one. **An archive
+is untrusted input from a machine this one has never met**, and on the way in it is treated like
+the staged pull: nothing is published until all of it has passed.
+
+1. **The member whitelist, before a single byte is written.** Only a plain file and a directory
+   pass, so a symlink, a hard link, a device, a fifo, a socket and any type a later `tar` grows are
+   refused by one line. A name that is absolute, or that holds `..` as a whole component, is
+   refused too. GNU `tar` already declines some of this by itself, and a silent default is not a
+   guarantee this project accepts: the refusal has to be visible and tested.
+2. **Extraction into a directory of its own**, with `--no-same-owner --no-same-permissions`, so
+   the archive does not get to choose who owns what, or what is executable.
+3. **`dr_incoming_validate_tree` over the result.** It refuses a link, a special file and a
+   control character in a name, read from the filesystem rather than from the output of `tar`.
+   That is also what makes plain `sha256sum -c` safe at the next step. It is the second gate for a
+   reason: a member name holding a newline arrives as two lines through any listing, and each half
+   can look harmless, so the first gate cannot see it.
+4. **The hashes, in both directions.** `sha256sum -c` answers for the files its list names and
+   says *nothing at all* about the others, so a file **added** to an archive after its list was
+   written passes that check without being looked at. That is not academic: the data leg of an
+   import publishes by walking the extracted tree rather than the list. So the two sets must be
+   equal, and the refusal names the files the list does not mention. A probe of a repack that
+   added one file and changed none is what found this.
+
+**What never travels, and why each one is a refusal rather than an omission.**
+
+- **The trust store.** Importing it would pre-approve shell code on the new host, which is the one
+  thing `dr-trust` exists to prevent. The `.draugr.conf` arrives inside the bundle, untrusted, so
+  the first `dr-up` there refuses until you have read it. That is the existing mechanism doing the
+  right thing with no new code.
+- **The bindings table**, `~/.config/draugr/names`. The sharpest of the three, because it is the
+  file that decides *which port is opened into the importing machine*. An archive that carried it
+  would bind `@db` on the target to the number it meant on the source, which is
+  [the mistake the name layer exists to prevent](#a-port-number-in-a-shared-file-is-a-guess-about-your-machine),
+  reintroduced through the archive and with the target's own table overwritten. `MANIFEST` records
+  what the source bound, as text, for a person to read.
+- **Any credential.** The sign-in of the agent lives in the mound and never reached the host at
+  all, and the Codex export already excludes credentials, configuration and connection secrets.
+- **The repositories named by `DRAUGR_REQUIRES`.** No recursive archive. Without them the target
+  cannot start, so `REPORT.md` names them.
+
+**One ordering consequence worth stating, because it reads as a bug.** After an import, the
+project configuration is untrusted *by design*, so nothing has read it — and the `@names` a
+project needs live in that file. `dr-name check` therefore finds no references at all and answers
+`0`. Reported as success that would be a lie at exactly the moment the checklist exists for, so
+import does not run it: it names `dr-trust` and then `dr-name check`, in that order. The checklist
+is a post-condition of trusting the file, not of importing it.
+
+Finally, an archive is the one artifact that bundles **untracked** files wholesale, so a gitignored
+`secrets.env` would ride along inside the data. Export therefore runs the same name patterns
+`dr-scan` uses over what it is about to pack, and honours `DRAUGR_SCAN_FAIL`.
+
+---
+
 ## Two more, worth knowing before they bite
 
 - **Never mount `~/.claude` into a sandbox.** It contains `.credentials.json`, the authentication

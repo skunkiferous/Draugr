@@ -127,6 +127,27 @@ else
         "sudo apt install rsync"
 fi
 
+# tar: optional, and the VERSION is the reason this line exists rather than a
+# bare presence test. Only dr-archive needs it, so it is soft. It asks for
+# --sort=name, which arrived in GNU tar 1.28, and for --transform, which lets
+# an export append each source from where it already is instead of copying a
+# data set into staging first. An older tar refuses the flag and says so, which
+# is a clear enough failure; a tar that is not GNU is the case worth naming
+# here, because its message will not be about Draugr.
+if command -v tar >/dev/null 2>&1; then
+    _tarv=$(tar --version 2>/dev/null | head -1)
+    case "$_tarv" in
+        *"GNU tar"*) ok "tar" "${_tarv#tar }" ;;
+        *) soft "tar" "not GNU tar: ${_tarv:-unknown}" \
+               "dr-archive needs --sort=name and --transform, which are GNU extensions." \
+               "Everything else works without tar. sudo apt install tar" ;;
+    esac
+else
+    soft "tar" "not found" \
+        "Only dr-archive needs it. All else works without it." \
+        "sudo apt install tar"
+fi
+
 # ssh: required. Commits, data, AND the terminal of the agent all go through it.
 if command -v ssh >/dev/null 2>&1; then
     ok "ssh" "$(ssh -V 2>&1 | cut -d, -f1)"
