@@ -106,10 +106,17 @@ jobs:
         # Windows-visible scratch directory" stays fatal. That IS the problem
         # that this step must catch.
         run: |
-          if grep '# skip' bats.log \
-               | grep -vE 'skip (no real powershell\.exe - not a Windows host|only the mock is on PATH)$' \
-               | grep . ; then
-            echo "::error::tests skipped - see docs/HACKING.md, 'Pattern: mocking sbx'"
+          bad=$(grep '# skip' bats.log \
+                  | grep -vE 'skip (no real powershell\.exe - not a Windows host|only the mock is on PATH)$' || :)
+          if [ -n "$bad" ]; then
+            printf '%s\n' "$bad"
+            # The reasons go into the annotation as well as the log, because a
+            # job log needs admin rights on this repository while the
+            # annotations do not. Twice in one release a build said only
+            # "tests skipped", and the reason had to be fetched by hand before
+            # anybody could start. An annotation carries no newline, so the
+            # lines are joined.
+            echo "::error::tests skipped for an unlisted reason: $(printf '%s' "$bad" | head -3 | tr '\n' '~') (see docs/HACKING.md, 'Pattern: mocking sbx')"
             exit 1
           fi
           echo "platform skips, allowed: $(grep -c '# skip' bats.log)"

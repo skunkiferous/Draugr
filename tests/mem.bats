@@ -1264,25 +1264,63 @@ _await_agent_exe() {
     return 1
 }
 
+# Why the stand-in did not start, in one line, for the skip reason.
+#
+# "could not start the stand-in" named nothing, and CI skipped on it for a
+# whole release cycle while every local run passed. A job log needs admin
+# rights on this repository and the API gives only an exit code, so the reason
+# has to travel in the TAP line, which the workflow's skip guard prints.
+_standin_why() {
+    local f=$1 out rc=0 n=0 d t
+    if [ ! -e "$f" ]; then
+        printf 'nothing was created at %s' "$f"
+        return 0
+    fi
+    # Run it directly. If the mount is noexec, or the loader is missing, the
+    # message from that attempt is the answer, and nothing else here is.
+    out=$("$f" 0 2>&1) || rc=$?
+    for d in /proc/[0-9]*; do
+        t=$(readlink "$d/exe" 2>/dev/null) || continue
+        case "$t" in *9.9.9*) n=$((n + 1)) ;; esac
+    done
+    printf 'exists x=%s rc=%s%s proc=%s' \
+        "$(if [ -x "$f" ]; then printf yes; else printf no; fi)" \
+        "$rc" \
+        "$(if [ -n "$out" ]; then printf ' [%s]' "$out"; fi)" \
+        "$n"
+}
+
 # A stand-in for the agent: a real binary at the path the agent has.
 # /bin/sleep, because the probe reads the path and never the program.
+#
+# chmod after the copy, not trusting cp to carry the mode. A stand-in that
+# cannot be executed is how this helper failed on the runner for four releases,
+# and the mode is the one cause of that which a test can remove by itself.
 run_fake_agent() {
     local dir=$DR_MOCK_MOUND/home/agent/.local/share/claude/versions
     mkdir -p "$dir"
-    cp /bin/sleep "$dir/9.9.9"
+    cp /bin/sleep "$dir/9.9.9" 2>/dev/null || :
+    chmod +x "$dir/9.9.9" 2>/dev/null || :
     setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
     FAKE_AGENT=$!
-    _await_agent_exe "$dir"
+    _await_agent_exe "$dir" || {
+        DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
+        return 1
+    }
 }
 
 # The same binary, from a directory that is not the agent's. It must not count.
 run_decoy() {
     local dir=$DR_TMP/elsewhere
     mkdir -p "$dir"
-    cp /bin/sleep "$dir/9.9.9"
+    cp /bin/sleep "$dir/9.9.9" 2>/dev/null || :
+    chmod +x "$dir/9.9.9" 2>/dev/null || :
     setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
     DECOY=$!
-    _await_agent_exe "$dir"
+    _await_agent_exe "$dir" || {
+        DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
+        return 1
+    }
 }
 
 stop_fakes() {
@@ -1311,7 +1349,7 @@ stop_fakes() {
     command -v setsid >/dev/null 2>&1 || skip "no setsid"
     make_transcript new 1800000000
     DRAUGR_AGENT=claude dr_agent_load
-    run_fake_agent || { stop_fakes; skip "could not start the stand-in"; }
+    run_fake_agent || { stop_fakes; skip "could not start the stand-in: ${DR_STANDIN_WHY:-no reason recorded}"; }
     run dr_agent_mem_quiesce "$REPO"
     stop_fakes
     [ "$status" -eq 1 ]
@@ -1322,7 +1360,7 @@ stop_fakes() {
     command -v setsid >/dev/null 2>&1 || skip "no setsid"
     make_transcript new 1800000000
     DRAUGR_AGENT=claude dr_agent_load
-    run_decoy || { stop_fakes; skip "could not start the stand-in"; }
+    run_decoy || { stop_fakes; skip "could not start the stand-in: ${DR_STANDIN_WHY:-no reason recorded}"; }
     run dr_agent_mem_quiesce "$REPO"
     stop_fakes
     [ "$status" -eq 0 ]
@@ -1336,7 +1374,7 @@ stop_fakes() {
     dr-mem export >/dev/null 2>&1
 
     printf 'second\n' > "$MEMDIR/a.md"
-    run_fake_agent || { stop_fakes; skip "could not start the stand-in"; }
+    run_fake_agent || { stop_fakes; skip "could not start the stand-in: ${DR_STANDIN_WHY:-no reason recorded}"; }
     run dr-mem export
     stop_fakes
     [ "$status" -ne 0 ]
