@@ -12,6 +12,16 @@ people reading the source, not for people calling it.
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.11.0] — 2026-11-28
+
+### Added
+
 - **`dr-archive`: one project, one file, another machine.** Everything Draugr keeps for a project
   lives in four places on one host, and only the commits travel with a `git clone`. The data files
   are gitignored, the named kits are in a store shared by every repository, and the agent context
@@ -97,6 +107,23 @@ people reading the source, not for people calling it.
   `DRAUGR_MOUNTS` or `DRAUGR_REQUIRES`, which are whitespace-separated lists — writing such a path
   there literally fails the same way today, in silence, and through a name it is a refusal that
   says why.
+
+- **A C and C++ kit, `share/cpp-kit.example/`.** A schema-3 mixin that installs a native toolchain
+  into a mound: GCC, Clang, LLD, Make, CMake, Ninja and pkg-config, from the apt repositories the
+  base image already configures. Copy the directory to `.draugr/kits/cpp`, append that path to
+  [`DRAUGR_KIT`](docs/CONFIG.md#draugr_kit), then run `dr-kit validate` and `dr-up`. An existing
+  mound takes it with `dr-kit apply`. It ships under `share/` as an example, so it is copied into
+  a project and never installed into the kit store that every repository shares. Its network allow
+  is scoped to the install phase, so the kit opens nothing for the agent at runtime.
+
+  The install list includes `libclang-rt-dev`. Testing the kit in a real mound is what found that:
+  without that package Clang cannot link an AddressSanitizer, UndefinedBehaviorSanitizer or
+  ThreadSanitizer build, because Debian ships those runtimes as a package of their own. GCC carries
+  its own, so only Clang was affected.
+
+  The README covers more than the toolchain: the portable CMake and CTest loop, what a UE 5.8 Linux
+  build needs on this Debian 13 base, and which checks belong on a Windows host or a forge VM
+  rather than in the mound.
 
 ### Security
 
@@ -221,12 +248,6 @@ already"*. An archive never talks to a mound, so every crossing of the *mound* b
   by hand is reported and never closed**: the shape of a rule says nothing about who asked for it.
   And an invocation that opens nothing is no longer stopped by the configuration gate, for the
   reason the gate already exempts the commands that only take away.
-
-### Removed
-
-### Changed
-
-### Fixed
 
 ## [0.10.0] — 2026-11-26
 
@@ -2320,7 +2341,8 @@ Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
   name instead.
 - One repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.11.0
 [0.10.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.10.0
 [0.9.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.9.0
 [0.8.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.8.0

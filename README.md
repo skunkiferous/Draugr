@@ -23,7 +23,7 @@ unless `DRAUGR_FORGE` names a VM**. Thus a machine that needs no forge works as 
 
 **WARNING:** [Claude Code](https://claude.ai) "vibe-coded" this full project.
 
-> Draugr 0.10.0. Each command in the tables below has tests. The author tested Draugr with
+> Draugr 0.11.0. Each command in the tables below has tests. The author tested Draugr with
 > `sbx` v0.53.0 on Windows 11 with WSL2. The author is the only person who has used it so far,
 > so expect rough edges in the parts that nobody has tried.
 >
