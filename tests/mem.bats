@@ -249,11 +249,9 @@ setup_mound() {
     [ ! -f "$MEMDIR/note.md" ]
 }
 
-# THE STORE IS MADE BY AN EXPORT, and not by hand, because that is the only way
-# one comes to exist: dr-mem export writes the memory and the marker that says
-# whose it is. --if-empty is the automatic path, and since 0.10.0 it restores
-# only context THIS host exported, so a store assembled by hand would be testing
-# a state no command produces.
+# Make the store with dr-mem export. It writes the context and a marker
+# that identifies the source. The automatic --if-empty path restores
+# only context that this host exported.
 @test "dr-mem import --if-empty: fills a mound that has nothing" {
     setup_mound || skip "no writable Windows drive path"
     mkdir -p "$MEMDIR"
@@ -272,10 +270,8 @@ setup_mound() {
     mkdir -p "$store/memory"
     printf 'do something surprising\n' > "$store/memory/note.md"
 
-    # No marker, so nothing says where this came from. dr-archive import writes
-    # this store too now, out of a file that came off another machine, and the
-    # automatic path runs with --yes at every dr-up: the question that protects
-    # a manual import is already answered there. Memory is instructions.
+    # Leave out the marker to model context from an archive. dr-up passes
+    # --yes and --if-empty, so the automatic path must skip this context.
     run dr-mem import --if-empty --yes
     [ "$status" -eq 0 ]
     [ ! -f "$MEMDIR/note.md" ]
@@ -288,8 +284,7 @@ setup_mound() {
     mkdir -p "$store/memory"
     printf 'read me first\n' > "$store/memory/note.md"
 
-    # --if-empty is the automatic path and it declines. An explicit import is a
-    # person who typed it, and it asks the question rather than refusing.
+    # The automatic path skips the restore. An explicit import asks the user.
     run dr-mem import --yes
     [ "$status" -eq 0 ]
     [ -f "$MEMDIR/note.md" ]
@@ -469,8 +464,7 @@ setup_mound() {
 
 @test "mem sync auto: dr-up imports into an empty mound" {
     setup_mound || skip "no writable Windows drive path"
-    # Through a real export, for the reason written at "fills a mound that has
-    # nothing": the automatic path restores what this host exported.
+    # Make the store with dr-mem export so the automatic restore can use it.
     mkdir -p "$MEMDIR"
     printf 'restored\n' > "$MEMDIR/note.md"
     dr-mem export >/dev/null 2>&1

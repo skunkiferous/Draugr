@@ -127,13 +127,9 @@ else
         "sudo apt install rsync"
 fi
 
-# tar: optional, and the VERSION is the reason this line exists rather than a
-# bare presence test. Only dr-archive needs it, so it is soft. It asks for
-# --sort=name, which arrived in GNU tar 1.28, and for --transform, which lets
-# an export append each source from where it already is instead of copying a
-# data set into staging first. An older tar refuses the flag and says so, which
-# is a clear enough failure; a tar that is not GNU is the case worth naming
-# here, because its message will not be about Draugr.
+# Only dr-archive needs GNU tar. It uses --sort=name, which GNU tar
+# added in 1.28, and --transform to pack files directly from their source.
+# Report an error for other tar implementations as an optional tool issue.
 if command -v tar >/dev/null 2>&1; then
     _tarv=$(tar --version 2>/dev/null | head -1)
     case "$_tarv" in
@@ -357,15 +353,9 @@ else
         "inside your WSL home. docs/SECURITY.md names the locations that work."
 fi
 
-# THE BINDINGS TABLE IS THE SECOND FILE OF THIS KIND, and the question is the
-# same one: whatever can write it decides what it means. A line in it says that
-# `@db` is port 5432 here, and DRAUGR_HOST_PORTS="@db" then opens that port from
-# the mound into this machine. A line changed by something else opens a
-# different one, under a name the project file still spells the same way.
-#
-# Tested here for the reason the trust file is: the table is written rarely and
-# the exposure lasts. dr-name says it at the moment of the write, to somebody
-# who is thinking about the binding.
+# A process with write access to the bindings table can redirect a host
+# port or change a mount path. Report the file's protection here and when
+# dr-name writes it.
 if [ ! -f "$DR_NAMES_FILE" ]; then
     note "bindings table" "none yet, so no name is bound ($DR_NAMES_FILE)"
 elif _priv_why=$(dr_private_why "$DR_NAMES_FILE"); then
@@ -373,9 +363,8 @@ elif _priv_why=$(dr_private_why "$DR_NAMES_FILE"); then
 else
     bad "bindings table" "$_priv_why" \
         "$DR_NAMES_FILE" \
-        "A line in it decides which host port a mound can reach, and which host" \
-        "path it mounts. Whatever can write this file makes that decision, under" \
-        "a name the committed project file spells the same way either way." \
+        "Anyone who can write this file can change which host port a mound can reach." \
+        "They can also change the path that a mound mounts." \
         "Keep it on a Linux file system: unset DRAUGR_CONFIG_HOME, or point it" \
         "inside your WSL home. docs/SECURITY.md names the locations that work."
 fi
@@ -421,10 +410,8 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     # dr_context stops. Thus the code sets DR_REPO here, and does not assume it.
     DR_REPO=$repo
 
-    # The names this project asked for, and whether this host says what they
-    # mean. dr-doctor is where a person looks when dr-up refuses, so the full
-    # answer belongs here and not only in the refusal. A project that uses no
-    # name says nothing: silence is the right report for a feature not in use.
+    # List the names the project needs and their state on this host.
+    # If it uses no names, skip the report.
     _names_bad=0
     if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
         bad "$(basename "$DR_NAMES_FILE") table" "${#DR_NAME_BAD[@]} line(s) cannot be used" \
@@ -433,20 +420,17 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         _names_bad=1
     fi
 
-    # One line for each reference that did not resolve, each naming the key
-    # that used it, because that is the part of the configuration affected.
+    # Print each unresolved reference with the key that uses it.
     while IFS= read -r _entry; do
         [ -n "$_entry" ] || continue
         _k=${_entry%% *}; _entry=${_entry#* }
         bad "$_k" "$(dr_name_explain "${_entry#* }"): ${_entry%% *}" \
-            "The project names what it needs. This host says what it means." \
-            "Bind it:  dr-name set <type> ${_entry%% *} <value>" \
-            "What is bound here:  dr-name list"
+            "To set the binding, run dr-name set <type> ${_entry%% *} <value>" \
+            "To list the bindings, run dr-name list"
         _names_bad=1
     done < <(dr_name_problems)
 
-    # The names that DID resolve, as one line. The values are the interesting
-    # part: this is where you see that @db is 5432 on this machine.
+    # Print the resolved names and their values on one line.
     if [ "$_names_bad" -eq 0 ] && [ -n "${DR_NAME_USED[0]:-}" ]; then
         _shown=
         for _entry in "${DR_NAME_USED[@]}"; do

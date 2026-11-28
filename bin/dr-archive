@@ -1,49 +1,24 @@
 #!/usr/bin/env bash
-# dr-archive: one project, one file, another machine.
+# dr-archive: move a project between hosts in one .tar.gz file.
 #
-# Draugr can already bring every kind of state out of a mound: git through
-# dr-sync, data files through dr-data, and the memories, transcripts, sessions
-# and databases of each agent through dr-mem. Each of those lands in a
-# DIFFERENT place on this host, and two of those places are named after a path
-# that exists only on this machine. Thus "put this project on my other
-# machine" was four commands, two of which arrived in a directory with the
-# wrong name, with nothing to report what had been missed.
-#
-# This is the one artifact: a single .tar.gz holding the host-side truth about
-# one project, every path inside it relative and host-neutral, plus a MANIFEST
-# that RECORDS the host facts of the source instead of applying them.
+# The archive holds a Git bundle, project data, saved agent context, and
+# named kits. It stores relative paths. The MANIFEST records source host
+# values for review. The target host supplies its own bindings.
 #
 #   dr-archive export [--output FILE] [--no-data] [--plugins]
 #                     [--max-size SIZE] [--force]
-#   dr-archive info FILE             read the MANIFEST. Extracts nothing
-#   dr-archive verify FILE           check every hash in a staging copy
+#   dr-archive info FILE             read the MANIFEST without extracting files
+#   dr-archive verify FILE           make sure that every file matches its hash
 #   dr-archive import FILE --into DIR [--dry-run] [--force]
 #
-# IT NEVER TALKS TO A MOUND. Export reads host state and import writes host
-# state, so every crossing of the boundary stays where it is already hardened:
-# in dr-mem, dr-data and dr-send.
+# Export packs files from the host. Import writes files on the target host.
+# Use dr-mem, dr-data, or dr-send to transfer files or commits across the
+# mound boundary. Treat archives as untrusted input. See docs/SECURITY.md.
 #
-# WHAT IT IS NOT is a command that moves files somebody already reviewed. An
-# archive arrives from another machine, and a review after 0.10.0 found seven
-# ways it could act on this one: data written through a link in the destination,
-# a kit installed over the kit every other project here resolves, a provenance
-# marker that made archive context look locally exported, a hash list that sent
-# the check at files of the host. An archive is a FOURTH untrusted thing that
-# arrives, beside a mound's data, its memory and its commits, and
-# docs/SECURITY.md says so under that heading.
-#
-# WHAT NEVER TRAVELS, and why each one is a refusal and not an omission, is in
-# docs/SECURITY.md. The short version: not the trust store, not a credential,
-# not the bindings table. The bindings table is the sharpest of the three,
-# because it is the file that decides which port is opened into the importing
-# machine, and carrying it would bind a name there to the number it meant here.
-#
-# AND WHAT ARRIVES IS NOT ACTIVATED. Import writes the memory store, where the
-# re-keying is the reason this command exists, and the data files, which are the
-# project. A kit lands in a quarantine inside the target, because the kit store
-# is shared by every project on this host. A plugin library is not even
-# unpacked. Context arrives marked as coming from an archive, so `dr-mem import`
-# asks before an agent reads it.
+# The archive excludes the trust store, agent sign-in credentials, and
+# the bindings table. Import puts kits in the target repository and
+# leaves any plugin library in the archive. It marks imported context
+# so that dr-mem import asks before the agent reads it.
 set -euo pipefail
 
 DR_PROG=dr-archive
@@ -63,9 +38,7 @@ case "$action" in
     *) dr_die "unknown action: $action" "One of: export, info, verify, import" ;;
 esac
 
-# Every flag of every verb in one loop, because a per-verb parser is four
-# places for the same option to drift. A verb that does not take one
-# simply never reads it.
+# Use one parser for the options. Each action reads the options it uses.
 output=; into=; no_data=; plugins=; dry_run=; force=; max_size=; file=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -84,35 +57,21 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# info and verify ONLY REPORT, so they carry on over a configuration Draugr
-# could not read, for the reason every reporter does: a command you run to see
-# the state has to work in the state you are looking at. export and import ACT,
-# so the gate fires for them, and dr-archive is deliberately NOT in
-# _dr_config_gate_exempt: an archive built while DRAUGR_DATA came from a layer
-# Draugr could not read would pack the wrong files, which is what the gate is
-# for.
+# Let info and verify report even if Draugr skipped a configuration file.
+# Export and import need the configuration gate. For example, export
+# needs the requested DRAUGR_DATA value to pack the correct files.
 case "$action" in
     info|verify) DR_CONFIG_REPORT_ONLY=1 ;;
 esac
 
-# export is the only verb that must run inside the project. import creates one,
-# and info and verify answer about a file, so those three work from anywhere.
-# They still resolve the configuration and the gate still fires for import,
-# which keeps it honest without demanding a repository that does not exist yet.
+# Run export inside the source repository. The other actions work from
+# any directory. Import still requires the host configuration to resolve.
 if [ "$action" = export ]; then
     dr_context
 else
-    # NO PROJECT LAYER, on purpose, and this is not a shortcut. info and verify
-    # answer about a FILE, and import creates a project rather than acting
-    # inside one. If these read the .draugr.conf of whatever repository you
-    # happen to be standing in, that file would decide which memory store and
-    # which kit store the import writes into: one project answering a question
-    # that was asked about another. A probe caught exactly that, with an import
-    # picking up the configuration of the checkout the command was typed in.
-    #
-    # The user layer and the built-in defaults are the right tiers for a command
-    # whose destination is named on the command line. The gate still runs, over
-    # those layers, so import is still not exempt from it.
+    # Use the user configuration and built-in defaults. An unrelated
+    # project's .draugr.conf must not select the stores for this import.
+    # The configuration gate still applies to import.
     DR_REPO=
     dr_load_config ''
     dr_config_require_resolved
@@ -187,10 +146,8 @@ kit_dirs() {
 # Refuse to pack a project whose state is still inside a mound, using the
 # commands that already answer that question.
 #
-# Each follows the three-answer contract and 2 IS NOT TREATED AS 0. Unfetched
-# work is a refusal, because the archive would quietly be missing it. A mound
-# that cannot be asked is a warning, because an archive of host state is still
-# worth having when the mound is gone.
+# A known missing export or fetch stops the archive. If the command
+# cannot tell, warn that the host copy can be incomplete.
 export_preconditions() {
     local rc=0
     dr-mem check >/dev/null 2>&1 || rc=$?
@@ -217,7 +174,7 @@ export_preconditions() {
     # and the files packed here are the host copy either way.
     if [ -n "${DRAUGR_DATA:-}" ] && [ -z "$no_data" ]; then
         dr-data status >/dev/null 2>&1 || \
-            dr_warn "dr-data status did not answer cleanly; the host copy of the data is what travels"
+            dr_warn "dr-data status failed. The archive will contain the host copy of the data."
     fi
 }
 
@@ -228,18 +185,8 @@ export_preconditions() {
 # DRAUGR_DATA holds patterns, so each one is expanded here and every file under
 # a match is listed.
 #
-# HOST METADATA IS LEFT OUT, and that is a boundary question and not tidiness.
-# DRAUGR_DATA items are patterns, an item with no slash is not anchored, and
-# this walk is recursive: `DRAUGR_DATA="*"` therefore reaches the `.git` of the
-# host, and a repository with a nested checkout in it has more than one. The
-# `.git/config` of a checkout holds the remote URL, and a remote URL is where a
-# credential lives. dr-data has excluded these from every transfer since it was
-# written (dr_data_filters); an archive that packed them would be the one path
-# that did not, while REPORT.md promises that no credential travels.
-#
-# The names of what was left out go in <excluded>, because silently packing
-# fewer files than the pattern names is how a person comes to believe a copy is
-# complete.
+# Leave out host Git and Draugr metadata. A data pattern can reach
+# nested checkouts, whose Git metadata can contain credentials.
 export_data_paths() {
     local excluded=$1
     [ -z "$no_data" ] || return 0
@@ -327,13 +274,8 @@ export_inventory() {
 # policy are the ones dr-scan uses: a second list is a second thing to keep in
 # step with the first.
 #
-# IT TAKES THE WHOLE INVENTORY, not the data leg. The name is the archive's own
-# name for the file, so the leg it came from is in the message.
-#
-# WHAT IT CANNOT SEE is the git history. The bundle carries every commit, and a
-# credential that was removed from the working tree yesterday is still in the
-# commit that added it. No scan over file names can find that, so REPORT.md and
-# docs/SECURITY.md say it in words instead.
+# Scan names from every part of the archive. The scan cannot see
+# inside the Git bundle. REPORT.md warns about secrets in Git history.
 export_scan_gate() {
     local listfile=$1 p found=0
     while IFS= read -r p; do
@@ -354,18 +296,8 @@ export_scan_gate() {
     return 0
 }
 
-# The host facts, RECORDED and not applied.
-#
-# The name layer changed what belongs here. For the eight keys in DR_NAME_KEYS a
-# project says what it needs BY NAME, and that project file is portable and
-# travels inside the bundle. So this records the BINDINGS the source had, with
-# the key and the shape that used them, which tells a reader which field of a
-# compound value the reference occupied. A key still holding a literal host
-# value keeps the old treatment: written as text, never applied.
-#
-# There is no timestamp. Draugr keeps event dates in CHANGELOG.md and nowhere
-# else, the default output name carries none, and the tar members keep their own
-# times for anyone who needs one.
+# Record bindings from the source host so that the reader can set
+# local values on the target. The manifest does not apply them.
 export_manifest() {
     local out=$1 datalist=$2 entry key ref status spec name agentdir kit
     {
@@ -465,63 +397,46 @@ export_report() {
     cat <<EOF
 # $(archive_leaf)
 
-A Draugr archive, written by dr-archive $DRAUGR_VERSION.
+dr-archive $DRAUGR_VERSION wrote this archive.
 
     dr-archive info    $(archive_leaf).draugr.tar.gz
     dr-archive verify  $(archive_leaf).draugr.tar.gz
     dr-archive import  $(archive_leaf).draugr.tar.gz --into ~/code/$(archive_leaf)
 
-## What is in here
+## Archive contents
 
-- the repository, as a git bundle: every branch and tag, and the refs Draugr
-  keeps for the mound
-- $(grep -c . "$datalist" 2>/dev/null || printf 0) data file(s), at their paths relative to the repository root
-- the agent context in the memory store, one directory per agent
-- the named kits this project resolves to in the kit store
+- The Git bundle, with every branch and tag and the refs that Draugr keeps for the mound.
+- $(grep -c . "$datalist" 2>/dev/null || printf 0) data file(s) at paths relative to the repository root.
+- Saved agent context in one directory per agent.
+- Named kits that the project uses from the kit store.
 
-## What is NOT in here, on purpose
+## What the archive leaves out
 
-- **The trust store.** Importing it would pre-approve shell code on the new
-  host, which is the one thing dr-trust exists to prevent. The .draugr.conf
-  arrives inside the bundle, untrusted, so the first dr-up there refuses until
-  you have read it.
-- **Any credential.** The sign-in of the agent lives in the mound and never
-  reached this host.
-- **The bindings table.** It decides which port is opened into the importing
-  machine. Carrying it would bind a name there to the number it meant here,
-  which is the mistake the name layer exists to prevent. MANIFEST records what
-  this host bound, as text, for you to read.
-- **The repositories named by DRAUGR_REQUIRES.** There is no recursive
-  archive. Without them the target cannot start, so bind them there.
-- **The mound itself.** It is meant to be disposable; that is why exporting
-  context exists at all.
+- The trust store. Review the bundled \`.draugr.conf\` before you trust it on the target host.
+- Agent sign-in credentials. These stay in the mound.
+- The bindings table. Set local values on the target so that a name opens the intended host port.
+- The repositories named by \`DRAUGR_REQUIRES\`. Bind them on the target before you start the project.
+- The mound itself. Export saves the agent context so that you can restore it separately.
 
-## What a scan cannot tell you about this file
+## Before sharing
 
-The export refuses to pack a file whose NAME looks like a credential, and it
-leaves the git and Draugr metadata of the host out of the data. Neither of
-those reaches inside \`repo.bundle\`. The bundle carries every commit, and a
-secret that was removed from the working tree is still in the commit that added
-it. If this project ever had one in its history, this file has it.
+The export scans file names for possible credentials and leaves Git and Draugr metadata out of the data.
+The scan cannot see inside \`repo.bundle\`. A secret can still exist in Git history after you remove it from the working tree.
 
 ## After importing
 
-Run \`dr-name check\`. It reports every name this project needs and whether
-this host binds it. MANIFEST holds what the source bound, as a starting point.
+Read the project configuration. Run \`dr-trust\` to accept it.
+Then run \`dr-name check\` in the target repository.
+MANIFEST lists the source host's bindings for reference.
 EOF
 }
 
-# Build the tar DIRECTLY from the sources, never through a second copy.
+# Append each source in place with -C and a name transform. This avoids
+# a second copy of the project data. Compress the archive after all appends
+# because tar -r needs an uncompressed archive.
 #
-# Staging a 2 GB data set only to tar it would double the disk cost of an
-# export, so each source is appended from where it already is, with -C and a
-# name transform. -r cannot append to a compressed archive, so the whole thing
-# is built uncompressed and gzipped at the end.
-#
-# The flags carry no host identity and give a stable member order, so two runs
-# over the same state produce the same layout. Modification times are KEPT: a
-# data file's time is worth more to the person importing it than byte-identical
-# output is to anyone.
+# Use a stable member order and omit host identity from the tar headers.
+# Keep modification times for the files that import restores.
 archive_pack() {
     local stage=$1 datalist=$2 out=$3 pack=$1/pack tmp=$1/archive.tar
     local -a flags=(--sort=name --owner=root --group=root --numeric-owner
@@ -567,24 +482,9 @@ archive_pack() {
             --transform='s|^\./|plugins/|' .
     fi
 
-    # PRIVATE, WHOLE, AND ONLY THEN AT ITS NAME.
-    #
-    # This one file holds the history of a project, its data, and the
-    # transcripts of its agents. Written straight to its name through a
-    # redirection it took whatever the umask of the shell left, it existed under
-    # that name while it was still half written, and an interrupted export left
-    # a partial archive that `info` and `verify` both read as a broken one. So
-    # it is created by mktemp in the DESTINATION directory, which makes the
-    # publication a rename on one filesystem, it gets its mode before a byte of
-    # it exists, and it reaches its name when it is complete.
-    #
-    # THE MODE IS SET AND NOT CHECKED, on purpose. On a Windows drive a Linux
-    # mode keeps nobody out, and Draugr does not read or write an ACL to make it
-    # look otherwise. docs/SECURITY.md names the locations where a mode means
-    # something, and the cure is a location.
-    #
-    # gzip -n leaves the original name and time out of the header, which is one
-    # more piece of this host that does not need to travel.
+    # Write the archive to a private temporary file in the output directory.
+    # Set mode 600 before writing, then rename the complete file into place.
+    # On a Windows drive this mode can be ineffective. See docs/SECURITY.md.
     local outdir=${out%/*} final
     [ "$outdir" != "$out" ] || outdir=.
     final=$(mktemp "$outdir/.draugr-archive.XXXXXXXX") || \
@@ -651,7 +551,8 @@ do_export() {
 
     export_scan_gate "$inventory"
 
-    # Measured BEFORE the tar is written, so that a refusal costs nothing.
+    # Estimate the uncompressed size before writing the tar file.
+    # Include every part that the packer will append, including named kits.
     total=$(bytes_of "$pack/$A_BUNDLE")
     while IFS= read -r n; do
         [ -n "$n" ] || continue
@@ -688,13 +589,8 @@ do_export() {
 
     out=${output:-$(archive_leaf).draugr.tar.gz}
 
-    # A LINK AT THE OUTPUT PATH IS A REFUSAL, AND --force DOES NOT LIFT IT.
-    #
-    # -e is false for a DANGLING link, so the test below never saw one at all,
-    # and the redirection that used to write this file would then create
-    # whatever the link named. With --force it would write through a live link
-    # as well. --force means "replace the archive that is there". It has never
-    # meant "write somewhere else".
+    # Refuse a link even with --force. The flag permits replacement at
+    # the named path. A link can point at a different destination.
     if [ -L "$out" ]; then
         dr_die "the output path is a link: $out" \
             "An archive holds the history of a project, its data and the" \
@@ -718,13 +614,8 @@ do_export() {
 
 # --- info -------------------------------------------------------------------
 
-# EVERY VALUE HERE IS TEXT THE ARCHIVE WROTE, and info prints it before anybody
-# has decided to trust the file it came from. An escape sequence in a manifest
-# value can repaint the report it appears in, and a newline in one can add a
-# line that looks like another field, so nothing reaches the terminal without
-# passing through dr_text_printable first.
-#
-# mf: one value, or "?", ready to print.
+# An untrusted archive supplies these values. Replace control
+# characters before the terminal can interpret them.
 mf() { dr_text_printable "$(dr_archive_manifest "$1" "$2" 2>/dev/null || printf '?')"; }
 
 # The same for a BLOCK of lines. The newlines have to survive, because they are
@@ -785,22 +676,9 @@ staged_manifest() {
 # Extract <file> into a directory of its own and check everything about it, in
 # this order, publishing nothing. The staged tree is printed on stdout.
 #
-# THE ORDER IS THE POINT, and it is the same order dr-data pull uses, for the
-# same reason: nothing is published until all of it has passed.
-#
-#   1. the member whitelist, before a single byte is written
-#   2. how much of it there is, ALSO before a single byte is written. The
-#      inventory says what extraction will write, so the refusal costs the
-#      listing and not the staging volume. dr_incoming_within_limits stays
-#      below as the gate that measures what actually landed.
-#   3. extract with --no-same-owner --no-same-permissions, so the archive
-#      cannot choose who owns what or what is executable
-#   4. dr_incoming_validate_tree over the result, which refuses a link, a
-#      special file and a control character in a name, read from the
-#      filesystem rather than from the output of tar
-#   5. the HASH LIST, parsed before `sha256sum -c` is allowed to read it, and
-#      required to name exactly the staged files and nothing else
-#   6. the hashes
+# Check member types and limits before extraction. Then examine
+# the extracted files and make sure that each file matches its hash.
+# Import uses this same staging copy after it passes those steps.
 inbound_stage() {
     local f=$1 stage tree
     dr_archive_members_ok "$f" || return $?
@@ -825,12 +703,8 @@ inbound_stage() {
         return 1
     fi
 
-    # THE LIST BEFORE THE HASHES, because `sha256sum -c` opens whatever the
-    # list names and the names in it are the archive's. dr_archive_sums_ok
-    # carries the reasoning: the shape of every line, no duplicate, and the
-    # listed set equal to the staged set in BOTH directions. A file the list
-    # does not name would otherwise be published unchecked, because the data
-    # leg of an import walks the extracted tree and not the list.
+    # Read the list before sha256sum -c opens the paths in it.
+    # Require exactly one entry for each extracted file except the list itself.
     if ! dr_archive_sums_ok "$tree" "$A_SUMS"; then
         rm -rf -- "$stage"
         return 1
@@ -872,21 +746,9 @@ import_publish() {
         for agent in "$tree"/context/*; do
             [ -d "$agent" ] || continue
 
-            # THE PROVENANCE MARKER OF THE ARCHIVE DOES NOT ARRIVE.
-            #
-            # dr-mem writes `.draugr-export` beside the context it exported, and
-            # `dr-mem import` reads it as proof that the content came from the
-            # agent of THIS project: a marker naming the current repository
-            # skips the "memory is instructions" question that every other
-            # source gets. The test is a `grep -qxF` over the whole file, so an
-            # archive that carries its own marker needs no luck at all. It can
-            # hold a hundred candidate repository paths, and one of them is the
-            # directory the operator imported into.
-            #
-            # So it is removed, and a marker of this import takes its place.
-            # Context from another machine is exactly the case the question
-            # exists for, and the file that says where it came from should say
-            # so rather than claim to be local.
+            # Remove the source export marker so that dr-mem cannot
+            # mistake archive context for context from this project.
+            # Write a marker that identifies the archive as the source.
             rm -f -- "$agent/.draugr-export"
             printf '%s\n' \
                 '# This context arrived in a Draugr archive, from another machine.' \
@@ -902,20 +764,10 @@ import_publish() {
         done
     fi
 
-    # KITS ARE NOT INSTALLED, and the store is the whole reason.
-    #
-    # $(dr_kit_store) is shared by every project on this host. A kit decides
-    # network policy and can carry install and startup commands, so replacing
-    # one by name is a decision about every OTHER project that resolves that
-    # name, and this import is not where anybody acquires the standing to make
-    # it. The configuration of the archive does not even have to be trusted for
-    # the replacement to take effect: the next dr-up of an unrelated project
-    # reads the store, not this archive.
-    #
-    # They land inside the TARGET instead, which is the project they came with.
-    # dr_kit_resolve searches the repository before the store, so a kit here is
-    # usable without touching anything shared, and `git status` in the target
-    # shows that it arrived.
+    # Put kits inside the target repository. The shared store serves
+    # every project on the host. A kit there can change network rules or
+    # run startup commands for another project.
+    # dr_kit_resolve searches the repository before the shared store.
     if [ -d "$tree/kits" ]; then
         local quarantine=.draugr/imported/kits
         dr_incoming_dir_under "$target" "$quarantine" || return 1
@@ -927,34 +779,20 @@ import_publish() {
             dr_incoming_publish "$kit" "$dest" || return 1
             dr_info "kit $name -> $dest"
         done
-        dr_warn "the kit(s) above were NOT installed into the kit store"
+        dr_warn "the kits listed above are in the project. The shared kit store is unchanged"
         printf '  %sThat store is shared by every project on this host, and a kit decides\n' "$_DR_DIM" >&2
         printf '  network policy and can carry startup commands. Read one first. Then\n' >&2
         printf '  either copy it into %q, or leave it here and\n' "$(dr_kit_store)" >&2
         printf '  point this project at it:  DRAUGR_KIT=%q%s\n' "$quarantine/<name>" "$_DR_OFF" >&2
     fi
 
-    # The data leg merges into the working tree instead of replacing a
-    # directory, so each incoming name is tested component by component. That
-    # is the same reasoning dr-data pull uses, and dr_data_path_safe is the
-    # only thing that refuses a name like `.git.` or `GIT~1`.
-    # AND THE NAME IS NOT THE PLACE. dr_data_path_safe reads the name that
-    # ARRIVED; the link that matters is in the DESTINATION. `mkdir -p` follows
-    # a link and so does `cp`, so with `out` in the target a link to somewhere
-    # else, this leg used to create nothing, write through it, and print the
-    # path inside the repository in the receipt. The link does not even have to
-    # be planted by hand: the bundle above was cloned a moment ago, and a
-    # committed `out -> /etc` is checked out by that clone.
+    # Import merges data into the working tree. dr_data_path_safe
+    # rejects reserved names. Walk the destination one path component
+    # at a time to reject links, including those from the Git checkout.
     #
-    # dr-data pull is safe from the same shape without this, and not by
-    # accident: rsync REPLACES a symlinked destination with a real directory
-    # (measured, bin/dr-data). A cp loop has no such default.
-    #
-    # TWO PASSES. The first one validates every name, descends into the target
-    # one component at a time through dr_incoming_dir_under, tests each
-    # destination, and collects what it would replace. The second one copies.
-    # Thus a refusal leaves no file published: at most it leaves the empty
-    # directories of a tree the operator asked for.
+    # The first pass examines every data file and notes conflicts. The
+    # second pass copies the files. A conflict stops data copies, but
+    # earlier steps can already have written Git refs, context, or kits.
     if [ -d "$tree/data" ]; then
         local rel sub same=0
         local -a rels=() clash=() runnable=()
@@ -968,17 +806,10 @@ import_publish() {
             case "$rel" in */*) sub=${rel%/*} ;; esac
             dr_incoming_dir_under "$target" "$sub" || return 1
             dr_incoming_file_dest_ok "$target" "$target/$rel" || return 1
-            # A file that is already there AND HOLDS THE SAME BYTES is not a
-            # replacement, so it is not a clash and it is not copied either.
+            # Skip a file if its contents match. A tracked data file can
+            # arrive once through the Git bundle and again as data.
             #
-            # That is not a convenience. A data file that is TRACKED arrives
-            # twice: once through the clone of the bundle and once through this
-            # leg. Without the comparison, importing an archive into the fresh
-            # path it was made for refused on the files it had just written
-            # itself. A probe of exactly that is what found this.
-            #
-            # An `if` and not `&&`: a false test as the last command of a loop
-            # body is the status of the body, and set -e ends the command.
+            # Use if so that a false test does not stop the loop under set -e.
             if [ -e "$target/$rel" ]; then
                 if cmp -s "$tree/data/$rel" "$target/$rel"; then
                     same=$((same + 1))
@@ -990,15 +821,13 @@ import_publish() {
             rels+=("$rel")
         done < <(cd "$tree/data" && find . -type f -printf '%P\n' 2>/dev/null)
 
-        # A FILE THAT IS ALREADY THERE IS A REFUSAL, not a replacement. The
-        # copy in the repository can be the one with the work in it, and this
-        # leg knows nothing about which of the two is newer: both sides of an
-        # archive are a project at some moment, and the moments are not ordered.
+        # Require --force to replace a different file. Import cannot
+        # tell which of the two versions contains the work to keep.
         if [ ${#clash[@]} -gt 0 ] && [ -z "$force" ]; then
             dr_error "${#clash[@]} data file(s) are already in $target:"
             printf '    %s\n' "${clash[@]}" >&2
-            printf '  %sNOTHING WAS PUBLISHED. Move them aside, or replace them on\n' "$_DR_DIM" >&2
-            printf '  purpose with --force.%s\n' "$_DR_OFF" >&2
+            printf '  %sNo data files were copied. Move these files aside or\n' "$_DR_DIM" >&2
+            printf '  use --force to replace them.%s\n' "$_DR_OFF" >&2
             return 1
         fi
         for rel in "${rels[@]+"${rels[@]}"}"; do
@@ -1030,7 +859,7 @@ import_publish() {
     # the operator pastes the line. A path with a space or a quote in it must
     # not become two arguments or an unterminated string in their shell.
     if [ -d "$tree/plugins" ] && [ -n "${DRAUGR_PLUGIN_STORE:-}" ]; then
-        dr_warn "the archive carries a plugin library; it is shared across projects"
+        dr_warn "the archive contains a plugin library that projects share"
         printf '  %sIt was NOT published. Unpack it by hand if you want it:%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         printf '  %s  tar -xzf %q plugins/%s\n' "$_DR_DIM" "$file" "$_DR_OFF" >&2
@@ -1040,7 +869,7 @@ import_publish() {
 
 do_import() {
     [ -n "$file" ] || dr_die "name the archive to import" "dr-archive import <file> --into <dir>"
-    [ -n "$into" ] || dr_die "name where the project should go" "dr-archive import $file --into <dir>"
+    [ -n "$into" ] || dr_die "give the target directory" "dr-archive import $file --into <dir>"
 
     local stage tree target leaf
     stage=$(inbound_stage "$file") || exit 1
@@ -1097,26 +926,13 @@ do_import() {
     dr_require_win_path "$target"
     import_publish "$tree" "$target" || dr_die "nothing further was published"
 
-    # THE NAMES CHECKLIST IS PRINTED AND NOT RUN, and there are two reasons.
+    # Print the commands for the operator. A skipped configuration file
+    # makes dr-name check return 2 unless it already found a problem.
+    # Even a trusted configuration can read project files that this import
+    # just wrote, so let the operator run it after review.
     #
-    # The first is what it would mean. The `@db` a project needs lives in
-    # .draugr.conf, which arrives untrusted by design, so nothing has read it.
-    # `dr-name check` then finds no references at all and answers 0, and that 0
-    # means "I saw nothing", not "everything is bound". Reported as success it
-    # would be a lie at exactly the moment the checklist exists for, and a check
-    # that cannot fail in the case it was written for is not a check. (`check`
-    # now answers 2 when a layer was skipped, which fixes the answer; it does
-    # not change what follows.)
-    #
-    # The second is what it would DO. `dr-name check` loads the configuration of
-    # the project, which is to SOURCE a .draugr.conf this host has trusted. Such
-    # a file may read other files of the project, and import has just written
-    # files of the project. Running it as the last step of an import is running
-    # approved shell code over content that arrived a second ago. One line for
-    # the operator is one decision fewer for this command.
-    #
-    # dr_trust_is_trusted and not dr_trust_check: the second one prints its own
-    # warning, and this branch only wants the answer.
+    # Use dr_trust_is_trusted to get the result without the warning that
+    # dr_trust_check prints.
     printf '\n'
     dr_info "what to run next, in this order:"
     if [ -f "$target/.draugr.conf" ] && ! dr_trust_is_trusted "$target/.draugr.conf"; then
@@ -1124,7 +940,7 @@ do_import() {
     fi
     printf '    cd %q && dr-name check\n' "$target" >&2
     printf '  %sdr-name check reports every name this project needs and whether this\n' "$_DR_DIM" >&2
-    printf '  host binds it. What the source host bound:\n' >&2
+    printf '  host binds it. To see the source host bindings, run\n' >&2
     printf '    dr-archive info %q%s\n' "$file" "$_DR_OFF" >&2
 }
 

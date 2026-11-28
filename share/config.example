@@ -119,27 +119,25 @@
 
 # --- Ports and extra material -----------------------------------------------
 
-# A NUMBER IS NOT A MEANING. The keys below are host facts, and a .draugr.conf
-# that your team shares cannot know them: 5432 is the project database here and
-# something else on the next machine. So each one also takes a @name, which this
-# host binds with  dr-name set port db 5432  and resolves at each load. An
-# unbound name is refused, never guessed. See docs/CONFIG.md, "Names for host
-# values". The types are port and path.
+# Use a name such as @db for a host value in shared configuration. For example,
+# dr-name set port db 5432 binds the name to the port on this host. Draugr
+# resolves names when it loads the configuration. A missing binding stops
+# commands that need it. See "Names for host values" in docs/CONFIG.md.
 
 # Published to Windows loopback. Applied at creation. In a session, use dr-ports.
-# A name fills the HOST side of the pair:  DRAUGR_PORTS="@web:5173"
+# A name fills the host side of the pair, as in  DRAUGR_PORTS="@web:5173"
 #DRAUGR_PORTS="5173:5173 8080:8080"
 
 # The other direction: ports on THIS machine that the mound can reach, as bare
 # port numbers. Applied again at each dr-up, because their address changes at
-# each boot, and nothing can pin it. See dr-hostport. This is the key where a
-# shared number is the most dangerous: it opens a hole to whatever is listening
-# on that port HERE. A name is the better spelling:  DRAUGR_HOST_PORTS="@model"
+# each boot, and nothing can pin it. See dr-hostport. A port number opens
+# access to whatever uses that port on this host. In shared configuration,
+# name the service instead, as in DRAUGR_HOST_PORTS="@model".
 #DRAUGR_HOST_PORTS="11434"
 
 # Extra workspaces. Append :ro for read-only. You almost always want that. A
-# read-only mount is safer than a copy of the data. A name fills the path, and
-# keeps the mode:  DRAUGR_MOUNTS="@docs:ro"
+# read-only mount is safer than a copy of the data. A name fills the path and
+# keeps the mode, as in DRAUGR_MOUNTS="@docs:ro".
 #DRAUGR_MOUNTS="/mnt/c/Docs/api:ro"
 
 # --- The own model of the agent ---------------------------------------------
@@ -221,12 +219,9 @@
 #DRAUGR_INCOMING_MAX_FILES=100000
 #DRAUGR_INCOMING_MAX_SIZE=8G
 
-# The largest archive `dr-archive export` will write, measured before it writes
-# anything. It is not one of the two limits above: an archive is built from host
-# state that was already reviewed when it arrived, so it opens nothing. It
-# guards the one mistake the command makes easy, which is packing a data set
-# nobody meant to move. --max-size raises it for one run, --no-data drops the
-# largest part of it.
+# The size limit that dr-archive export applies before it writes the archive.
+# The export uses files that are already on this host. Use --max-size to raise
+# the limit for one run. Use --no-data to leave out the project data.
 #DRAUGR_ARCHIVE_MAX=2G
 
 # --- Git behavior -----------------------------------------------------------

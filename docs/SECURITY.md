@@ -453,136 +453,80 @@ tree replaces that link with a real directory and leaves the outside file untouc
 for a symlinked file. One flag reverses it: `--keep-dirlinks` writes straight through the link.
 `tests/data.bats` keeps that flag out of the command.
 
-## An archive is a fourth thing that arrives, and it comes from another machine
+## Archives from another machine
 
-`dr-archive` moves one project to another host as a single `.tar.gz`. It never talks to a mound:
-export reads host state and import writes host state, so every crossing of the *mound* boundary
-stays in `dr-mem`, `dr-data` and `dr-send`, where the three channels above already hardened it.
+<a name="an-archive-is-a-fourth-thing-that-arrives-and-it-comes-from-another-machine"></a>
 
-**That is not the same as "what it moves has been reviewed already", which is what this page used
-to say.** A review after 0.10.0 found eight ways an archive could act on the importing machine, two
-of them high: data written through a link in the destination, and a kit installed over the kit every
-other project on that host resolves by name. An archive crosses a boundary of its own, and the
-sentence that matters is this one: **an archive is untrusted input from a machine this one has
-never met.** On the way in it is treated like the staged pull — nothing is published until all of it
-has passed.
+`dr-archive` moves one project between hosts in a `.tar.gz` file.
+Export reads files on the source host. Import writes files on the target host.
+Use `dr-mem`, `dr-data`, and `dr-send` to transfer files or commits between a host and a mound.
 
-1. **The member whitelist, before a single byte is written.** Only a plain file and a directory
-   pass, so a symlink, a hard link, a device, a fifo, a socket and any type a later `tar` grows are
-   refused by one line. A name that is absolute, or that holds `..` as a whole component, is
-   refused too. GNU `tar` already declines some of this by itself, and a silent default is not a
-   guarantee this project accepts: the refusal has to be visible and tested.
-2. **How much of it there is, also before a single byte is written.** The inventory of a tar can
-   be read without extracting it, so the byte and file budgets (`DRAUGR_INCOMING_MAX_SIZE`,
-   `DRAUGR_INCOMING_MAX_FILES`) are checked against the member headers first. A compressed archive
-   otherwise fills the staging volume and is then found to be too large. Neither listing is held in
-   a shell variable either: a tar holding ten million members is a few megabytes compressed, and
-   `dr-archive info` extracts nothing and still reads the inventory.
-3. **Extraction into a directory of its own**, with `--no-same-owner --no-same-permissions`, so
-   the archive does not get to choose who owns what, or what is executable.
-4. **`dr_incoming_validate_tree` over the result.** It refuses a link, a special file and a
-   control character in a name, read from the filesystem rather than from the output of `tar`.
-   It is the second gate for a reason: a member name holding a newline arrives as two lines through
-   any listing, and each half can look harmless, so the first gate cannot see it.
-5. **The hash list, parsed before `sha256sum -c` is allowed to read it.** The names in
-   `SHA256SUMS` are the archive's, and nothing ties them to the member names: one line reading
-   `<64 hex>  /etc/shadow` made the check open a file of the host with the permissions of the
-   operator, so the answer depended on a file the archive did not carry, and a line naming a fifo
-   blocked the check for as long as nobody wrote to it. The shape is now exact — 64 lower-case hex
-   digits, two spaces, one relative name — and no name may repeat.
-6. **The hashes, with the two sets equal in both directions.** `sha256sum -c` answers for the files
-   its list names and says *nothing at all* about the others, so a file **added** to an archive
-   after its list was written passed that check without being looked at. That is not academic: the
-   data leg of an import publishes by walking the extracted tree rather than the list. A probe of a
-   repack that added one file and changed none is what found that half; the review found the other,
-   which is a listed name the archive does not carry.
-7. **The destination, which is not the name.** Every check above reads what arrived. `mkdir -p`
-   follows a link and so does `cp`, so with `out` in the target a link to somewhere else, the data
-   leg created nothing, wrote through the link, and printed the path inside the repository in its
-   receipt. Import now descends into the target one component at a time and refuses to create or
-   traverse a link, and it refuses to replace a file that is already there unless you pass
-   `--force`. The link does not have to be planted by hand: the clone that import performs checks
-   out the branch the bundle carries, and a committed `out -> /etc` is a link in a target that was
-   empty a second earlier. (`dr-data pull` is safe from the same shape without any of this, and not
-   by accident: rsync replaces a symlinked destination with a real directory. A `cp` loop has no
-   such default.)
+Treat an archive as untrusted input. The review after 0.10.0 found eight issues, including two with a high severity.
+Import could write data through a link or replace a kit that other projects use.
 
-**What never travels, and why each one is a refusal rather than an omission.**
+Draugr makes sure that the archive passes these steps before it publishes any part of the import.
 
-- **The trust store.** Importing it would pre-approve shell code on the new host, which is the one
-  thing `dr-trust` exists to prevent. The `.draugr.conf` arrives inside the bundle, untrusted, so
-  the first `dr-up` there refuses until you have read it. That is the existing mechanism doing the
-  right thing with no new code.
-- **The bindings table**, `~/.config/draugr/names`. The sharpest of the three, because it is the
-  file that decides *which port is opened into the importing machine*. An archive that carried it
-  would bind `@db` on the target to the number it meant on the source, which is
-  [the mistake the name layer exists to prevent](#a-port-number-in-a-shared-file-is-a-guess-about-your-machine),
-  reintroduced through the archive and with the target's own table overwritten. `MANIFEST` records
-  what the source bound, as text, for a person to read.
-- **Any credential.** The sign-in of the agent lives in the mound and never reached the host at
-  all, and the Codex export already excludes credentials, configuration and connection secrets.
-- **The repositories named by `DRAUGR_REQUIRES`.** No recursive archive. Without them the target
-  cannot start, so `REPORT.md` names them.
+1. Accept only regular files and directories. Reject absolute paths and paths with a `..` component.
+   The allowed types exclude links and special files.
+2. Count the members and sum their sizes before extraction.
+   Apply `DRAUGR_INCOMING_MAX_SIZE` and `DRAUGR_INCOMING_MAX_FILES` to the values in the member headers.
+   Draugr reads the listing one line at a time, including when you run `dr-archive info`.
+3. Extract the archive into a temporary directory with `--no-same-owner --no-same-permissions`.
+   These flags stop the archive from choosing the owner and preserving its exact permissions.
+4. Run `dr_incoming_validate_tree` on the files on disk. Reject links, special files, and names with control characters.
+   A newline in a name can split one entry into two lines in a listing.
+5. Read `SHA256SUMS` before passing it to `sha256sum -c`. Require 64 lowercase hexadecimal digits, two spaces, and a relative file name.
+   Reject repeated names. These rules keep the hash command from reading paths outside the archive.
+6. Require one hash for every extracted file except `SHA256SUMS` itself. Require each listed file to exist.
+   Then make sure that each file matches its hash. Import finds data files in the extracted tree, so it matters that the list covers every file.
 
-**And what arrives is not the same as what is activated.** Import writes two things: the memory
-store, where the re-keying is the reason the command exists, and the data files, which are the
-project.
+Before import copies data files, it examines the destination one path component at a time.
+It refuses links, including links that the Git checkout itself creates.
+If different data already exists at a destination path, import requires `--force`.
+`dr-data pull` uses rsync, which replaces a linked destination directory with a real directory.
 
-- **A kit is not installed.** `$DRAUGR_KIT_STORE` is shared by every project on the host, and a kit
-  decides network policy and can carry install and startup commands. Installing one by name is a
-  decision about every *other* project that resolves that name, and the configuration of the
-  archive does not even have to be trusted for the replacement to take effect — the next `dr-up` of
-  an unrelated project reads the store, not the archive. Kits land in `.draugr/imported/kits/`
-  inside the target, which `git status` there shows you, and the receipt names them.
-  `dr_kit_resolve` searches the repository before the store, so one is usable without touching
-  anything shared.
-- **A plugin library is not even unpacked.** Same reason, one step further: `DRAUGR_PLUGIN_STORE`
-  is a library across projects, so `--plugins` is opt-in on the way out and the way in is a printed
-  `tar` line.
-- **Imported context is marked as imported.** `dr-mem` writes `.draugr-export` beside the context
-  it exported, and `dr-mem import` reads a marker naming the current repository as proof that the
-  content came from the agent of this project — which skips the "memory is instructions" question
-  that every other source gets. The test is a `grep` over the whole file, so an archive carrying its
-  own marker needed no luck: it could hold a hundred candidate repository paths and one of them is
-  the directory you imported into. Import now strips any such marker and writes one that says the
-  context came from an archive. And `dr-mem import --if-empty`, which is the path `dr-up` takes
-  automatically with `--yes`, restores only context *this* host exported.
-- **The names check is printed, not run.** Beside the ordering reason below, `dr-name check` loads
-  the configuration of the project, which is to source a `.draugr.conf` this host has trusted. Such
-  a file can read other files of the project, and import has just written files of the project.
+### What the archive leaves out
 
-**One ordering consequence worth stating, because it reads as a bug.** After an import, the
-project configuration is untrusted *by design*, so nothing has read it — and the `@names` a
-project needs live in that file. `dr-name check` therefore finds no references at all and answers
-`0`. Reported as success that would be a lie at exactly the moment the checklist exists for, so
-import does not run it: it names `dr-trust` and then `dr-name check`, in that order. The checklist
-is a post-condition of trusting the file, not of importing it.
+- The trust store. The bundled `.draugr.conf` needs review and trust on the new host.
+- The bindings table, `~/.config/draugr/names`. A source binding can open the wrong port on the target host.
+  The `MANIFEST` lists the source bindings as text for you to review.
+- Agent sign-in credentials. These stay in the mound. Codex export also excludes configuration and connection secrets.
+- Repositories listed by `DRAUGR_REQUIRES`. The archive covers one repository. `REPORT.md` tells you to bind the required repositories on the target.
 
-**On the way out, three things about what gets packed.**
+### What import writes on the target
 
-An archive is the one artifact that bundles **untracked** files wholesale, so a gitignored
-`secrets.env` would ride along inside the data. Export runs the same name patterns `dr-scan` uses
-over everything it is about to pack — the data, the context, the kits and the plugin library, not
-the data alone, which is all it checked at first — and honours `DRAUGR_SCAN_FAIL`.
+Import places saved agent context in the memory store under the target repository's key.
+It removes any `.draugr-export` marker that came with the archive and adds a marker that identifies the context as imported.
+A marker from the exporting host cannot count as local approval.
+`dr-mem import` asks before it loads the context. The automatic `dr-mem import --if-empty` path restores only context that this host exported.
 
-`DRAUGR_DATA` holds patterns, an item with no slash is not anchored, and the walk is recursive, so
-`DRAUGR_DATA="*"` reaches the `.git` of the host and a repository with a nested checkout has more
-than one. The `.git/config` of a checkout holds the remote URL, and a remote URL is where a
-credential lives. Export leaves git and Draugr metadata out of the data, the way `dr-data` has left
-it out of every transfer since it was written, and it names what it left out: a copy that quietly
-holds fewer files than the pattern asked for is a copy somebody believes is complete.
+Import copies kits to `.draugr/imported/kits/` inside the target repository. The receipt lists them, and `git status` shows them.
+`dr_kit_resolve` searches the repository before the shared store.
+Import leaves the shared kit store alone because a kit can change other projects' network rules or run commands at startup.
 
-**No name scan can see inside the bundle.** `repo.bundle` carries every commit, and a secret
-removed from the working tree yesterday is still in the commit that added it. If a project ever had
-one in its history, its archive has it. `REPORT.md` says so in the file itself.
+Import leaves any plugin library in the archive. The receipt can print a command to extract it.
+The library is shared across projects on the target host.
 
-Finally, the archive is written through a temporary file in the destination directory, with mode
-`600` before a byte of it exists, and renamed into place when it is complete — so there is no
-partial archive under the final name, and no window at that name with the mode of the shell's
-umask. A link at the output path is a refusal, and `--force` does not lift it: `--force` means
-"replace the archive that is there" and has never meant "write somewhere else". The mode is set and
-not checked, for the reason [the trust record's own section](#where-the-trust-record-itself-can-live)
-gives: on a Windows drive a Linux mode keeps nobody out, and the cure is a location.
+Read the project configuration after import. Run `dr-trust` to approve it. Then run `dr-name check` in the target repository.
+While the configuration is untrusted, the command can only report an incomplete result or a problem it already found.
+Import prints both commands. A trusted configuration can run code that reads the repository files that import just wrote.
+
+### What export scans
+
+Export applies the same file name patterns as `dr-scan` to the data, context, kits, and plugin library.
+`DRAUGR_SCAN_FAIL` decides whether a match stops the export.
+
+A pattern such as `DRAUGR_DATA="*"` can match Git metadata, including metadata in a nested checkout.
+Export lists the Git and Draugr metadata it leaves out. A checkout's `.git/config` can contain a credential in a remote URL.
+
+Read `REPORT.md` before sharing an archive. The file name scan cannot see inside `repo.bundle`.
+A secret that you delete from the working tree can still exist in the Git history that the bundle carries.
+
+Export sets mode `600` on a temporary file in the output directory before it writes the archive.
+It renames the file into place only when it is complete.
+If the output path is a link, export refuses it even with `--force`.
+Use a Linux file system if you need mode `600` to protect the file.
+[Where the trust record itself can live](#where-the-trust-record-itself-can-live)
 
 ---
 
@@ -690,78 +634,39 @@ It cannot stop the use of prompt content as a channel: the application can send 
 read. Path filtering gives you the difference between a *query* and *administration*. That is a
 large difference, but not the same as safety.
 
-### A port number in a shared file is a guess about your machine
+### Host ports in shared configuration
 
-`DRAUGR_HOST_PORTS="5432"` in a committed `.draugr.conf` is a statement about *one* machine. On
-yours, that key opens the door above to whatever is listening on 5432 here — which is not
-necessarily the service the project meant. The project asked for a meaning and Draugr applied a
-number, and nothing on screen said so. That is why
-[`DRAUGR_HOST_PORTS="@db"`](CONFIG.md#names-for-host-values) exists: the project names the service
-it needs, and your host says which port that is.
+<a name="a-port-number-in-a-shared-file-is-a-guess-about-your-machine"></a>
 
-It narrows this hole in one specific way. A reference that your host does not bind is **not**
-opened: `dr-up` stops and names the command that binds it, so a project cannot carry a port number
-onto your machine and have it applied without you saying what it means here. It does not make the
-hole smaller once you have said so — a bound `@db` is exactly as exposed as the number was, and
-everything above still applies.
+A shared `.draugr.conf` with `DRAUGR_HOST_PORTS="5432"` opens access to the service that uses port 5432 on the current host.
+Use `DRAUGR_HOST_PORTS="@db"` to let each host name its own port.
+If a binding is missing, `dr-up` stops and prints the command to add it.
+A port opened through a binding gives the mound the same access as a port opened directly.
+[Names for host values](CONFIG.md#names-for-host-values)
 
-**A name also changes what "I stopped asking for that port" means, and that took a second fix.**
-`dr-hostport <port>` cleans up the rules for the port it was *given*, which is right for the case it
-was written for: the address of this host changes at every boot and the port does not. A name
-changes the port. With `@db` moved from 5432 to 5433, the next `dr-up` opened 5433 and nothing ever
-looked at 5432 again — so the old service, or whatever later listens on that number, stayed
-reachable under a project file that still said `@db`. Withdrawing the binding altogether left the
-hole open the same way, and `dr-hostport --close 5432` then stopped at the configuration gate,
-*about the name that was gone*: taking a binding away was the act that made revocation impossible.
+`dr-up` passes the whole list to `dr-hostport --only`. Draugr records the ports that it opens from that project's configuration under `$DR_RUN_DIR`.
+If a binding changes from 5432 to 5433, the next successful run opens 5433 and closes 5432.
+An empty list closes all recorded ports for that project.
 
-Both halves are closed. `dr-up` makes one `dr-hostport --only` call with the whole of
-`DRAUGR_HOST_PORTS`, which opens what is named and closes what Draugr opened from this project's
-configuration and is not named now — an empty list included, since "this project asks for no host
-port" is an instruction. What Draugr opened is recorded per mound under `$DR_RUN_DIR`, so a port you
-opened by hand is **reported and never closed**: the shape of a rule says nothing about who asked
-for it, and a hole somebody opened on purpose is not Draugr's to remove. And an invocation that
-opens nothing is not stopped by the configuration gate, for the reason the gate already exempts the
-commands that only take away: a gate in front of its own cure traps you.
+Draugr reports other rules and leaves them open. The rules themselves cannot tell Draugr who created them.
+If a name no longer resolves, use `dr-hostport --close 5432` to close the port by number.
+The configuration gate lets commands that only report or remove access run.
 
 ### The bindings table
 
-`~/.config/draugr/names` is the file that answers "what is `@db` here?". Draugr **reads** it and
-never sources it, for the reason the claim files are read: any process running as you can write
-such a file, and to source it would make it Draugr's own code. It is a table — a type, a name and a
-value — so it needs none of the computed-value freedom that `.draugr.conf` has.
+Draugr reads `~/.config/draugr/names` as data. Each row holds a type, a name, and a value.
+A process with write access to the table can change which host ports or paths the mound can reach.
+Keep this table with the rest of your private configuration. Only `dr-name` writes it.
 
-It is `chmod 600`, like `trusted`, and it belongs in the same class of state: **a write to it
-decides which port is opened into this machine**, and which directories a mount can name. An
-attacker who can write it can repoint `@db` at something else before your next `dr-up`. That is the
-same exposure as a write to `trusted`, and it has the same answer — the file is yours, in your
-config directory, and Draugr never writes it on a project's behalf. Only `dr-name` writes it, and
-only when you run it.
+`dr-name` creates a temporary file with a unique name and sets mode `600` before it writes the table.
+It then renames the temporary file. A lock protects the whole operation, from the read through the rename, so two writers cannot lose an edit.
+`dr-doctor` reports the protection of the table alongside the trust file.
 
-Being the same class of state, it gets the same three safeguards as `trusted`, and after the
-0.10.0 review it actually has them. It is replaced through a temporary file that is **created**
-rather than spelled: `names.tmp` was a name anything able to write that directory could plant in
-advance, as a link, and then the write landed where the link pointed and the mode was set there
-instead. The mode comes before the content, not after it. And `dr-name set` holds a lock across the
-whole read-modify-replace, because a rename makes each write whole but does not make two of them
-ordered: two `dr-name set` runs both read the table, both edit a copy, and the second rename put
-back a table without the first edit. `dr-doctor` reports the protection of this file beside the
-trust file, because both are written rarely and the exposure lasts.
+Each binding must fit on one line. A newline in a value would add a second row, so `dr-name` refuses the value.
+Draugr reports an invalid row separately from a missing binding. Either problem stops a command that would act on the configuration.
 
-A value that cannot come back as one record is refused before it is written. The table is one
-binding per line, so a newline inside a value wrote a **second** binding, which the reader then
-loaded as a perfectly normal one while the command reported success for the single binding that was
-asked for — a previously unbound port made available to every project that already references that
-name. It takes a caller that gets its path from somewhere else, which is what automation is.
-
-A line Draugr cannot use is reported as its own thing and never as a missing binding, because
-"line 3 is a typo" and "this host has not said what `@db` means" need different fixes. Either one
-stops a command that would act.
-
-And `dr-name check` answers `2` — "could not find out" — when a configuration layer was skipped.
-The references a project declares live in its `.draugr.conf`; untrusted, that file is not read, so
-the check saw no reference at all and said *every name this repo uses is bound*, with status `0`,
-which is the one case it exists for reported as success. A definite problem still answers `1`: `2`
-never collapses into `0` and never hides a `1`.
+If Draugr skips a configuration file, `dr-name check` returns `2` for an incomplete result.
+A problem it already found still returns `1`. It returns `0` only when the review is complete and every name resolves.
 
 ## The credential a mound never needs
 

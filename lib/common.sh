@@ -706,9 +706,8 @@ dr_last_commit_line() {
 DR_CONFIG_USER="${DRAUGR_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/draugr}"
 DR_TRUST_FILE="$DR_CONFIG_USER/trusted"
 
-# What a name means on THIS host. See the named-host-values section below for
-# why it exists and why it is read and never sourced. It is beside `trusted`
-# because it is the same kind of file: one that decides what the mound reaches.
+# The local bindings table lives beside trusted. Both files control
+# what the mound can reach.
 DR_NAMES_FILE="$DR_CONFIG_USER/names"
 
 # The agents that sbx can run. Draugr has a module for two of them, in
@@ -846,18 +845,10 @@ declare -gra DR_KEYS_BOUNDARY=(
 #                          `dr-up --recreate` is not here, because it builds
 #                          one afterwards.
 #
-# dr-config, dr-trust and dr-name are absent because they never call
-# dr_context: dr-config explains this situation, and dr-trust and dr-name are
-# the two commands that END it, so none of them may be stopped by it. A gate in
-# front of its own cure locks you out. A command with both kinds of verb sets
-# DR_CONFIG_REPORT_ONLY itself, once it knows which verb it has: dr-dep status,
-# dr-ports with no port, dr-policy without a change, dr-mem status.
-#
-# THE GATE IS ABOUT THE CONFIGURATION, NOT ABOUT THIS COMMAND'S KEYS. It does
-# not try to prove that the command in hand reads the key that was named. A map
-# of which command depends on which key is a second list to keep in step
-# with the first, and the state it describes (a file Draugr was asked to use
-# and declined to read) is one the whole run is in. One command ends it.
+# dr-config, dr-trust, and dr-name skip dr_context so that they can
+# report or fix an unresolved configuration. Commands with both query
+# and change modes set DR_CONFIG_REPORT_ONLY after parsing their options.
+# Examples include dr-dep status, dr-ports, dr-policy, and dr-mem status.
 _dr_config_gate_exempt() {
     case "${DR_PROG:-}" in
         dr-status|dr-log|dr-diff|dr-ls|dr-doctor) return 0 ;;   # only report
@@ -951,12 +942,8 @@ _dr_defaults() {
     DRAUGR_INCOMING_MAX_FILES=100000
     DRAUGR_INCOMING_MAX_SIZE=8G
 
-    # The largest archive dr-archive export will write, before it is written.
-    # It is NOT one of the two limits above, and it is not a boundary key: an
-    # archive is built from host state that was reviewed when it arrived, so
-    # this opens nothing. It is a refusal threshold, against the one mistake
-    # this command makes easy, which is packing a data set nobody meant to
-    # move. --max-size raises it for one run, --no-data drops the largest part.
+    # The size limit that dr-archive export applies before writing.
+    # --max-size changes it for one run. --no-data leaves out project data.
     DRAUGR_ARCHIVE_MAX=2G
 
     DRAUGR_BRANCH=               # empty => the branch currently checked out
@@ -1101,30 +1088,13 @@ _dr_attribute() {
 # ---------------------------------------------------------------------------
 # Named host values
 #
-# A .draugr.conf is committed, and it travels. The host facts written in it do
-# not. DRAUGR_HOST_PORTS=5432 means "the project database" on the machine where
-# somebody wrote it; on the next machine that key opens a hole from the mound to
-# whatever is listening on 5432 THERE. The project asked for a meaning and
-# Draugr applied a number. For a path the failure is loud, because the directory
-# is absent. For a port it is silent, and it is the more serious direction.
+# The project can set DRAUGR_HOST_PORTS="@db @model". Each host assigns
+# a value to each name, for example port db 5432 in ~/.config/draugr/names.
 #
-# So the project names what it needs, and the host says what each name means:
-#
-#   .draugr.conf            DRAUGR_HOST_PORTS="@db @model"
-#   ~/.config/draugr/names  port  db  5432
-#
-# A LEADING @, AND NOT ${db}, because .draugr.conf is SOURCED. Bash expands
-# ${db} before Draugr ever sees the value - to nothing, or to an unrelated
-# environment variable of that name. A computed value is a documented feature
-# (DRAUGR_PORTS="$(cat .ports)"), so resolution has to run on the resulting
-# string, after sourcing. A leading @ survives the shell untouched.
-#
-# Nothing old breaks: a literal value is still a literal value, and @name means
-# something only where it resolves. AN UNBOUND NAME IS NEVER REPLACED BY A
-# GUESS. The reference stays in the value, and dr_config_require_resolved stops
-# the commands that would act on it - the same gate, with the same exemptions,
-# as a configuration layer Draugr could not read. Both say "Draugr does not know
-# what you asked for", and neither may be answered by picking a value.
+# Draugr resolves @ references after Bash runs .draugr.conf.
+# Keep unresolved references as written. dr_config_require_resolved
+# stops commands that need them. The same exemptions apply when Draugr
+# skips a configuration file.
 # ---------------------------------------------------------------------------
 
 # The bindings of this host, keyed by name, filled by dr_name_read.
@@ -1132,30 +1102,24 @@ declare -gA DR_NAME_TYPE=()
 declare -gA DR_NAME_VALUE=()
 declare -gA DR_NAME_LINE=()
 
-# The lines of that file this code will not use, as "<file>:<n>: why". A typo in
-# the table is not the same answer as a missing binding, and it must not read as
-# one. The -g is needed for the reason given at DR_ORIGIN.
+# The invalid rows, in the form "<file>:<n>: why".
+# Report these separately from missing bindings. See DR_ORIGIN for -g.
 declare -ga DR_NAME_BAD=()
 
-# Every reference the configuration in force actually used, one line each:
-# "<key> <@name> <state>", where the state is `bound` or the reason it is not.
-# dr-config, dr-doctor, dr-name check and the gate all report from this one
-# list, instead of each asking the question again and risking a different
-# answer.
+# The references in the effective configuration, one record per use.
+# Each record has "<key> <@name> <state>". The state is bound or a reason
+# the name cannot resolve. The diagnostics and the gate share this list.
 declare -ga DR_NAME_USED=()
 
-# The keys that accept a name, the type a name must have there, and the shape of
-# one item - because a reference occupies ONE FIELD of an item, and the other
-# fields keep their current syntax:
+# These keys accept names. Each entry gives the required type and field.
 #
 #   whole   the whole item is the field        DRAUGR_HOST_PORTS="@db"
 #   head    the field ends at the first ":"    DRAUGR_PORTS="@web:5173"
 #   mount   the item without a :ro/:rw suffix  DRAUGR_MOUNTS="@plugins:ro"
-#   single  the value is one field, not a whitespace-separated list
+#   single  the value is one field in the key
 #
-# DRAUGR_KIT is deliberately absent: it already gives "@" a meaning, for an OCI
-# digest. DRAUGR_ENV is absent too, because its values are opaque pairs for the
-# agent and silently rewriting one would be a surprise.
+# DRAUGR_KIT uses @ in OCI digests. Draugr passes the DRAUGR_ENV
+# entries to the agent as written.
 declare -gra DR_NAME_KEYS=(
     DRAUGR_HOST_PORTS:port:whole
     DRAUGR_PORTS:port:head
@@ -1167,12 +1131,10 @@ declare -gra DR_NAME_KEYS=(
     DRAUGR_PLUGIN_STORE:path:single
 )
 
-# dr_name_is_name <text>: a name that can never need quoting.
+# dr_name_is_name <text>: does this name need no quotes?
 #
-# Lower case, digits, "_" and "-", and it must not start with a punctuation
-# character. The same reasoning as dr_simple_name: a name appears in a table
-# that is read field by field, and in a command line, so a name that needs
-# quoting is a name that gets mangled somewhere.
+# Allow lowercase letters, digits, "_" and "-". Require a letter or
+# digit first. The table and command line use the same name.
 dr_name_is_name() {
     case "${1:-}" in
         ''|*[!a-z0-9_-]*) return 1 ;;
@@ -1181,32 +1143,14 @@ dr_name_is_name() {
     return 0
 }
 
-# dr_name_value_oneline <value>: can this value come back as ONE record?
+# dr_name_value_oneline <value>: can the table preserve this value?
 #
-# The table holds one binding per line and `dr-name set` writes the value it was
-# given. A newline inside it therefore writes a SECOND record, which the reader
-# then loads as a perfectly normal binding while the command reports success for
-# the one binding that was asked for. That makes a previously unbound port or
-# path available to every project that already references the name, or, as a
-# duplicate, stops every command that needs the table. It takes a caller that
-# gets its path from somewhere else, which is what automation is.
+# A newline starts a second binding. Tabs and carriage returns can
+# change a value. The reader also strips whitespace at either end.
+# Reject values with these characters before writing the table.
 #
-# A carriage return and a tab go with the newline. Neither survives `read`
-# unchanged, so a value holding one is not the value that comes back, and a path
-# that is not the path it prints as is the shape this layer exists to refuse.
-#
-# A FUNCTION OF ITS OWN, because two callers need the same answer and a
-# different sentence: dr_name_value_ok below folds it into "not a usable value",
-# which is what the reader of a hand-edited table needs, and `dr-name set` says
-# what is actually wrong, which is what somebody looking at their own command
-# line needs.
-# Leading and trailing whitespace go with the control characters, and for the
-# same reason rather than for tidiness. `read -r type name value` strips the
-# whitespace around a field, so `/tmp/x ` written into the table comes back as
-# `/tmp/x`: the value Draugr resolves is not the value the command reported
-# recording, and on a Windows destination the two name the same file anyway
-# (dr_name_windows_plain refuses a trailing space for that reason). A binding
-# that does not round-trip is a binding somebody will read and disbelieve.
+# The loader and dr-name set share this test. The command explains
+# the value error while the loader also reports the line number.
 dr_name_value_oneline() {
     case "${1:-}" in
         *[[:cntrl:]]*)            return 1 ;;
@@ -1215,21 +1159,14 @@ dr_name_value_oneline() {
     return 0
 }
 
-# dr_name_value_ok <type> <value>: can this value stand for that type?
+# dr_name_value_ok <type> <value>: does this value fit the type?
 #
-# The round-trip question first, through the one function that answers it, so a
-# value the table could not give back is refused however it arrives: by hand in
-# the file, or through `dr-name set`.
+# First require that the table can preserve the value.
+# A port is 1 to 65535 with no leading zero. Bash arithmetic can
+# interpret a leading zero as octal.
 #
-# A port is 1-65535 with NO LEADING ZERO. That is not pedantry: bash arithmetic
-# reads 08 as octal, so `[ 0080 -le 65535 ]` dies with "value too great for
-# base" instead of answering. Refusing the leading zero turns a crash into a
-# refusal, and it refuses port 0 on the way.
-#
-# A path is absolute, and that is all. Existence is NOT tested here: a store
-# directory legitimately does not exist until its first use, and dr-doctor and
-# dr-up already report a missing mount or dependency better than this layer
-# could. `dr-name set` tests it, where a typo is still on the screen.
+# A path must be absolute. dr-name set tests whether it exists, but
+# the loader accepts a store path before first use creates it.
 dr_name_value_ok() {
     dr_name_value_oneline "${2:-}" || return 1
     case "${1:-}" in
@@ -1245,14 +1182,10 @@ dr_name_value_ok() {
     return 0
 }
 
-# dr_name_read: load the bindings table, or record why a line is unusable.
+# dr_name_read: load the bindings table and record invalid rows.
 #
-# READ, NEVER SOURCED. Three reasons, and this file has the precedent for each.
-# It is a table, not a program, so it needs none of the computed-value freedom
-# that .draugr.conf has. `dr-name set` has to rewrite it, which you cannot do
-# safely to a file that may hold arbitrary code. And the claim-file rule in
-# _dr_dep_field applies unchanged: any process on this machine can write such a
-# file, and to source it is to make that file this process's code.
+# Read the table as data so that it can be rewritten safely. Sourcing
+# the table would run shell code if another process put it there.
 dr_name_read() {
     DR_NAME_TYPE=(); DR_NAME_VALUE=(); DR_NAME_LINE=(); DR_NAME_BAD=()
     [ -f "$DR_NAMES_FILE" ] || return 0
@@ -1261,9 +1194,7 @@ dr_name_read() {
     # `|| [ -n "$line" ]` so that a last line with no newline is still a line.
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
-        # A names file edited on Windows arrives with CRLF, and a trailing \r
-        # would make a plain "5432" fail its own type check for no visible
-        # reason. This project has lost hours to that once already.
+        # Strip a carriage return from a Windows line ending.
         line=${line%$'\r'}
         case "$line" in
             ''|'#'*|[[:space:]]*'#'*) continue ;;
@@ -1278,8 +1209,7 @@ dr_name_read() {
             continue
         fi
 
-        # A table with two answers for one name is a configuration bug, and
-        # quietly picking one of them is the exact failure this layer removes.
+        # Report duplicate names so that the loader cannot silently choose one.
         if [ -n "${DR_NAME_TYPE[$name]+set}" ]; then
             DR_NAME_BAD+=("$DR_NAMES_FILE:$n: $name is already bound on line ${DR_NAME_LINE[$name]}")
             continue
@@ -1289,8 +1219,7 @@ dr_name_read() {
             *) DR_NAME_BAD+=("$DR_NAMES_FILE:$n: unknown type: $type"); continue ;;
         esac
 
-        # The type is checked when the table is READ as well as when dr-name
-        # writes it, because a file edited by hand never went through dr-name.
+        # Test the type here too because the user can edit the table by hand.
         if ! dr_name_value_ok "$type" "${value:-}"; then
             DR_NAME_BAD+=("$DR_NAMES_FILE:$n: not a $type: ${value:-(none)}")
             continue
@@ -1302,12 +1231,10 @@ dr_name_read() {
     return 0
 }
 
-# _dr_name_resolve_one <key> <wanted type> <@name> <shape>: look one up.
+# _dr_name_resolve_one <key> <wanted type> <@name> <shape>: resolve a name.
 #
-# It answers in _DR_NAME_OUT and not on stdout, AND THAT IS NOT A STYLE CHOICE.
-# A command substitution runs in a subshell, so a DR_NAME_USED+= inside one is
-# discarded when the subshell exits: the resolution would work and the report of
-# it would be empty. Nothing in this path may be called with $( ).
+# Set _DR_NAME_OUT and record the use in DR_NAME_USED. Call this function
+# directly. Command substitution would discard the changes in a subshell.
 _dr_name_resolve_one() {
     local key=$1 want=$2 ref=$3 shape=$4 name=${3#@} have
     _DR_NAME_OUT=
@@ -1318,17 +1245,14 @@ _dr_name_resolve_one() {
         DR_NAME_USED+=("$key $ref unbound"); return 1
     fi
 
-    # A port where a path belongs is a different mistake from a missing
-    # binding, and it gets its own answer, so the message can say both halves.
+    # Report a type mismatch separately from a missing binding.
     have=${DR_NAME_TYPE[$name]}
     if [ "$have" != "$want" ]; then
         DR_NAME_USED+=("$key $ref wrong-type:$have:$want"); return 1
     fi
 
-    # A whitespace-separated key cannot carry a path that holds a space: the
-    # consumer splits on whitespace, so one mount would silently become two
-    # bogus ones. Writing such a path literally into DRAUGR_MOUNTS fails exactly
-    # that way today, in silence. Here it is a refusal that names the cause.
+    # A list splits on whitespace. Report a path with spaces before
+    # a mount or dependency can treat it as separate entries.
     if [ "$shape" != single ]; then
         case "${DR_NAME_VALUE[$name]}" in
             *[[:space:]]*) DR_NAME_USED+=("$key $ref has-space"); return 1 ;;
@@ -1339,13 +1263,10 @@ _dr_name_resolve_one() {
     return 0
 }
 
-# _dr_name_resolve_key <key> <type> <shape>: rewrite one key in place.
+# _dr_name_resolve_key <key> <type> <shape>: resolve names in one key.
 #
-# A reference that does not resolve is LEFT AS WRITTEN. Dropping the item would
-# leave a shorter list that looks deliberate, and substituting anything would be
-# the guess this whole layer exists to avoid. The gate refuses afterwards, so no
-# command that acts on the key ever sees the reference; the report-only commands
-# that do see it print it as what it is.
+# Keep unresolved references for the report. The configuration gate
+# stops commands that would act on those values.
 _dr_name_resolve_key() {
     local key=$1 want=$2 shape=$3
     # A second `local`, because ${!key} in the same one reads $key before that
@@ -1392,10 +1313,9 @@ dr_name_resolve_all() {
     return 0
 }
 
-# dr_name_problems: the references that did not resolve, one line each.
+# dr_name_problems: print the unresolved references, one per line.
 #
-# The gate, dr-doctor and `dr-name check` all ask this, so "did anything fail?"
-# has one answer. An empty output means every reference in force resolved.
+# The gate, dr-doctor, and dr-name check share this report.
 dr_name_problems() {
     local entry
     for entry in "${DR_NAME_USED[@]+"${DR_NAME_USED[@]}"}"; do
@@ -1571,17 +1491,10 @@ dr_load_config() {
         DR_ORIGIN[DRAUGR_AGENT_ARGS]="${DR_ORIGIN[$_ak]:-built-in default} (via $_ak)"
     fi
 
-    # STEP 6: turn each @name in the final values into what it means here.
-    #
-    # AFTER step 4, so that a reference given in the environment resolves too
-    # (DRAUGR_HOST_PORTS=@db dr-up). BEFORE dr_config_require_resolved, which
-    # dr_context calls next, so that the boundary report prints the value in
-    # force rather than the reference that produced it.
-    #
-    # It never dies. The refusal belongs in that one gate, for the same reason
-    # the trust gate is there and not here: dr-config calls dr_load_config
-    # directly in order to EXPLAIN this situation, so it must not be stopped by
-    # it.
+    # STEP 6: resolve references in the final values.
+    # Run after the environment overrides so that DRAUGR_HOST_PORTS=@db
+    # dr-up works. Leave any refusal to dr_config_require_resolved so
+    # that dr-config can still report problems.
     dr_name_resolve_all
 
     dr_agent_load
@@ -1775,28 +1688,15 @@ dr_private_file_cure() {
     dr_warn '  is what moves it. docs/SECURITY.md names the locations that work.'
 }
 
-# dr_replace_private <file>: put what arrives on stdin in place of <file>.
+# dr_replace_private <file>: replace <file> with the input from stdin.
 #
-# THE TEMPORARY NAME IS CREATED, NEVER SPELLED. `$file.tmp` is a name that
-# anything able to write the directory can plant in advance, as a link, and then
-# the write below lands wherever that link points and the mode is set there
-# instead. mktemp creates with O_EXCL under a random name, so there is nothing
-# to plant and nothing to guess.
+# Create a unique temporary file with mktemp. A predictable name can
+# already exist as a link. Set mode 600 before writing the contents.
+# Rename the complete file into place so an interrupted write leaves
+# the old file intact.
 #
-# THE MODE COMES BEFORE THE CONTENT. Set afterwards, the bytes sit at the
-# default mode for as long as the write takes, and these are the bytes whose
-# privacy is the whole point.
-#
-# AND THE PUBLICATION IS A RENAME, so a stopped write leaves the old file whole
-# rather than half of a new one. Both files that need this hold a decision of
-# the user: the trust store says which configuration Draugr may run, and the
-# bindings table says which port is opened into this machine. A truncated
-# bindings table reads as "nothing is bound" and a truncated trust store as
-# "nothing is trusted", and being the safe direction by luck is not a design.
-#
-# It does NOT report on the mode it set. dr_private_file is the function that
-# asks whether the mode means anything in the place the file landed, and the
-# callers of this one already call it.
+# Callers use dr_private_file to find out whether the mode protects
+# the file on its file system.
 dr_replace_private() {
     local file=$1 dir=${1%/*} tmp
     [ "$dir" != "$file" ] || dir=.
@@ -1809,19 +1709,10 @@ dr_replace_private() {
     return 0
 }
 
-# dr_text_printable <text>: the same text with nothing in it that moves a cursor.
-#
-# A value read out of a MANIFEST is text that an ARCHIVE wrote, and `dr-archive
-# info` exists to print it before anybody has decided to trust that file. An
-# escape sequence in such a value can repaint the report it appears in, and a
-# newline in it can add a line that looks like another field. So every C0
-# control and DEL becomes a question mark on the way to the terminal.
-#
-# SUBSTITUTED AND NOT REMOVED, so that a value which held one does not read as a
-# clean value. Bytes above 0x7f are left alone: a project leaf can be in any
-# language, and `tr -c '[:print:]'` in the C locale turns each byte of one UTF-8
-# character into a separate question mark, which would make a real name
-# unreadable to fix a problem it does not have.
+# dr_text_printable <text>: replace C0 control bytes and DEL with "?".
+# Archive fields reach the terminal before the reader trusts them.
+# Control characters can move the cursor or add a line to the report.
+# Leave UTF-8 bytes above 0x7f alone so that names stay readable.
 dr_text_printable() {
     printf '%s' "${1:-}" | tr '\000-\037\177' '?'
 }
@@ -1835,16 +1726,10 @@ dr_trust_add() {
     mkdir -p "$DR_CONFIG_USER"
     # Remove the old entries for this path, then record the current hash.
     #
-    # Through dr_replace_private, because `$DR_TRUST_FILE.tmp` was a name
-    # anything able to write this directory could plant as a link, and the mode
-    # was set after the bytes. That function carries the reasoning; this file is
-    # the second of its two writers, and the other one is the bindings table.
+    # Use dr_replace_private to replace the trust file with a private copy.
     #
-    # `|| :` inside the braces and not after the pipeline: grep answers 1 when
-    # it selects no line, which here is the ordinary case of a file holding one
-    # entry for this path and nothing else. With pipefail that 1 becomes the
-    # status of the whole pipeline, and the rewrite would be reported as failed
-    # after it had worked.
+    # Keep || : inside the braces. Under pipefail, grep's status 1 for
+    # no matching lines would otherwise report failure after a valid rewrite.
     if [ -f "$DR_TRUST_FILE" ]; then
         { grep -vF "  $file" "$DR_TRUST_FILE" 2>/dev/null || :; } |
             dr_replace_private "$DR_TRUST_FILE" || \
@@ -1932,11 +1817,8 @@ dr_config_require_resolved() {
 
     # --- a name that this host does not bind --------------------------------
     #
-    # The same state in the other direction: the project said what it needs and
-    # this host has not said what that means, so the value in force is a
-    # reference and not a number. Reported here, with the trust case, because
-    # the two are one question - "Draugr does not know what you asked for" -
-    # and they must have one exemption policy and one refusal.
+    # Report unresolved names here so that skipped configuration files
+    # and missing bindings share one refusal and one set of exemptions.
     problems=$(dr_name_problems)
     if [ -n "$problems" ]; then
         dr_error "$(printf '%s\n' "$problems" | grep -c .) reference(s) in this configuration name nothing on this host:"
@@ -1953,9 +1835,8 @@ dr_config_require_resolved() {
         [ -n "$headline" ] || headline="refusing to act on a configuration Draugr could not resolve"
     fi
 
-    # A typo in the bindings table is not the same answer as a missing binding,
-    # so it is never reported as one. It stops the same commands, because a line
-    # Draugr will not use is a name it cannot resolve.
+    # Report invalid rows separately from missing bindings. Both stop
+    # commands that need the configuration.
     if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
         dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
         for bad in "${DR_NAME_BAD[@]}"; do printf '    %s\n' "$bad" >&2; done
@@ -4253,30 +4134,19 @@ dr_hostport_rules() {
               | .id? // empty' 2>/dev/null
 }
 
-# dr_hostport_record <sandbox>: where Draugr remembers which host ports it
-# opened for one mound FROM THE CONFIGURATION OF A PROJECT.
+# dr_hostport_record <sandbox>: find the list of ports that Draugr
+# opened for this mound from project configuration.
 #
-# WHY A RECORD AT ALL, when dr_hostport_managed can find the rules. The shape
-# says that nothing else wrote a rule BY ACCIDENT. It does not say who asked for
-# it: a rule for 9999 that somebody added by hand looks exactly like one
-# DRAUGR_HOST_PORTS asked for. A reconcile that cannot tell those apart either
-# leaves stale access in place, which is the finding, or closes a hole whose
-# owner opened it on purpose, which is worse.
-#
-# In $DR_RUN_DIR, because that is what this is: run state that Draugr may delete
-# at any time, that is never backed up, and that means nothing on another
-# machine. Losing it costs the reconcile and nothing else - with no record,
-# `--only` closes nothing and REPORTS the rules it cannot judge, which is the
-# honest failure and not a silent one.
+# A rule alone cannot show whether Draugr or a person requested it.
+# Keep the list in $DR_RUN_DIR because it only applies to this host and
+# mound. If the record is absent, --only reports unrequested ports and
+# leaves them open.
 dr_hostport_record() {
     printf '%s/hostports/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
-# dr_hostport_recorded <sandbox>: the ports in that record, one on each line.
-#
-# Only lines that are a bare number. This file is in a directory Draugr says it
-# may delete at any time, so it is read the way every other such file in here is
-# read: as a table whose lines have to earn their place.
+# dr_hostport_recorded <sandbox>: print port numbers from the record.
+# Accept only lines that contain a number.
 dr_hostport_recorded() {
     local f
     f=$(dr_hostport_record "$1")
@@ -4285,10 +4155,7 @@ dr_hostport_recorded() {
 }
 
 # dr_hostport_record_set <sandbox> [port...]: replace the record.
-#
-# No ports removes the file, rather than leaving an empty one. "Draugr opened
-# nothing from the configuration here" and "there is no record" are the same
-# state, and one spelling of it is enough.
+# If there are no ports, remove the file.
 dr_hostport_record_set() {
     local sandbox=$1 f
     shift
@@ -5027,26 +4894,14 @@ dr_incoming_dest_ok() {
     return 0
 }
 
-# dr_incoming_dir_under <root> <relative dir>: make it, and never through a link.
+# dr_incoming_dir_under <root> <relative dir>: make a directory under
+# the root without following links.
 #
-# `mkdir -p` FOLLOWS a link and so does `cp`, and that pair is the whole of the
-# hole this closes. With `sub` in the destination tree a link to somewhere else,
-# `mkdir -p <root>/sub` succeeds in silence and the copy after it writes through
-# the link, with the right path printed in the receipt. dr_data_path_safe cannot
-# see this: it reads the NAME that arrived, and the link is in the destination.
-#
-# The link does not have to be put there by hand. An archive carries a git
-# bundle, the import clones it, and a `sub -> /etc` committed on the branch that
-# clone checks out is a link in a target that was empty a second earlier.
-#
-# dr-data pull is safe from the same shape without this, and not by accident:
-# rsync REPLACES a symlinked destination with a real directory, measured with
-# rsync 3.2.7 and written down in bin/dr-data ("What a destination test would
-# have caught here"). A `cp` loop has no such default, so the walk is explicit.
-#
-# ONE COMPONENT AT A TIME, because only the component being entered can be
-# tested. A resolved whole path says where the chain ends up; it does not say
-# whether Draugr made the links on the way.
+# Inspect each component of the destination. mkdir -p and cp can
+# follow links, including links created by a Git checkout.
+# dr_data_path_safe tests the incoming name. This function protects
+# the place where the files go. dr-data pull has its own protection
+# because rsync replaces a linked destination directory.
 dr_incoming_dir_under() {
     local root=$1 rel=${2:-} dir=$1 comp
     if [ ! -d "$root" ] || [ -L "$root" ]; then
@@ -5067,9 +4922,8 @@ dr_incoming_dir_under() {
             dr_error "the destination is not a directory: $dir"
             return 1
         fi
-        # Plain mkdir and not -p. Every component above this one has just been
-        # tested, so there is nothing left for -p to create, and -p is the flag
-        # that would walk through a link without a word.
+        # Use mkdir after inspecting the parent components.
+        # mkdir -p could follow a link.
         [ -d "$dir" ] || mkdir "$dir" 2>/dev/null || {
             dr_error "could not create $dir"
             return 1
@@ -5078,17 +4932,9 @@ dr_incoming_dir_under() {
     return 0
 }
 
-# dr_incoming_file_dest_ok <root> <dest>: may one FILE be written at <dest>?
-#
-# dr_incoming_dest_ok above answers for a directory about to be REPLACED by a
-# rename. This answers for a single file written into a tree that is merged
-# into, which is the data leg of an archive import: the parent must be a real
-# directory, nothing at the destination may be a link, and the destination has
-# to resolve inside <root>.
-#
-# It says nothing about whether a file is already there. That is a question
-# about what the operator agreed to and not about the boundary, so the caller
-# answers it.
+# dr_incoming_file_dest_ok <root> <dest>: test where one file will go.
+# Require a real parent directory and a path inside <root>. Reject
+# a link at the destination. The caller handles an existing file.
 dr_incoming_file_dest_ok() {
     local root=$1 dest=$2 parent
     [ -n "$root" ] && [ -n "$dest" ] || return 1
@@ -5151,48 +4997,23 @@ dr_incoming_publish() {
 # reading an archive before trusting it
 # ---------------------------------------------------------------------------
 
-# dr_archive_members_ok <file>: may this tar be extracted at all?
+# dr_archive_members_ok <file>: report whether tar can extract the archive.
+# Return 0 for permitted members, 1 for unsafe members, or 2 if tar
+# cannot read the archive.
 #
-# THREE ANSWERS (docs/HACKING.md): 0 every member is a plain file or a
-# directory with a relative name, 1 one of them is not, 2 tar could not read
-# the file, which is not the same as "it is clean".
+# Accept only regular files and directories with relative names. Read
+# types from the first column of tar -tv and names from tar -t. Read
+# each listing one line at a time so that it does not fill memory.
 #
-# A WHITELIST, not a list of known-bad shapes. Only `-` and `d` pass, so a
-# device, a fifo, a socket, a symlink and a hard link are all refused by the
-# same line, including any type a later tar grows. GNU tar already refuses
-# some of this on extraction, and the review of this project does not accept a
-# silent default as a guarantee: the refusal has to be visible and tested.
+# A newline can split a name in the listing. After extraction,
+# dr_incoming_validate_tree examines the names on the file system.
 #
-# TWO PASSES, because one listing cannot answer both questions safely. Types
-# come from the first column of `-tv`, where the name may hold spaces and
-# cannot be split out reliably. Names come from `-t`, one per line.
+# Let awk read to the end. Closing the pipe early would give tar
+# SIGPIPE and turn a refusal into a read failure.
 #
-# WHAT THIS CANNOT SEE, said here so that nobody treats it as the whole test: a
-# member name holding a newline arrives as two lines through either listing,
-# and each half can look harmless. That is why extraction stages into a
-# directory of its own and dr_incoming_validate_tree runs over the result,
-# where a control character in a name is read from the filesystem rather than
-# from the output of tar. This function is the first of two gates.
-#
-# NEITHER LISTING IS HELD IN A VARIABLE, and that is a bound and not a style
-# choice. A tar holding ten million members is a few megabytes compressed, and
-# the old shape read the whole inventory into a shell variable twice before any
-# check reached its own work. `dr-archive info` extracts nothing and still runs
-# this, so a listing that costs the memory of the archive is a cost that arrives
-# before anybody has decided to trust the file. Each pass is an awk that keeps
-# one line.
-#
-# awk ALSO RUNS TAR TO COMPLETION, which is what keeps tar's own status as the
-# status of the pipeline. `head` would close the pipe, tar would die of SIGPIPE,
-# and with pipefail every refusal below would be reported as "could not read
-# it": answer 1 collapsing into answer 2.
-#
-# AND IT MEASURES, in DR_ARCHIVE_MEMBERS and DR_ARCHIVE_BYTES, answered in
-# variables for the reason dr_stage answers in one: the caller needs them, and a
-# third listing pass would decompress the whole stream again. The byte total is
-# the sum of the member headers, which is what extraction will write.
-# dr_archive_within_budget is where that total meets the budget, because `info`
-# writes nothing and has no business refusing over a disk it will not touch.
+# Set DR_ARCHIVE_MEMBERS and DR_ARCHIVE_BYTES from the member headers
+# while listing them. dr_archive_within_budget uses those values before
+# extraction. dr-archive info can report them without extracting.
 DR_ARCHIVE_MEMBERS=0
 DR_ARCHIVE_BYTES=0
 
@@ -5202,23 +5023,9 @@ dr_archive_members_ok() {
     DR_ARCHIVE_MEMBERS=0
     DR_ARCHIVE_BYTES=0
 
-    # PASS ONE, the long listing: the type of each member, the count, the bytes.
-    #
-    # Field 3 is the size of the member. A header that lied about it would break
-    # the archive, because tar finds the next header by that number, so this is
-    # what extraction writes and not a claim the archive makes.
-    #
-    # The first character is the type, taken with substr and not by a field
-    # split: every other column of -tv is a different format question, and a
-    # member name may hold spaces.
-    # `exit "${PIPESTATUS[0]}"` AND NOT pipefail. The status that matters is
-    # tar's: awk succeeds over the empty output of a tar that could not read
-    # the file, and the function would then answer 1 ("it holds nothing")
-    # where the truth is 2 ("could not find out"). pipefail would give the
-    # right answer here, and pipefail is a setting of the CALLER: every dr-*
-    # command sets it and a test that sources this file does not, so a function
-    # whose three answers depend on it has three answers in one context and two
-    # in the other. A test caught exactly that.
+    # Pass one reads types and sizes from the long listing.
+    # The first character gives the type. Field 3 gives the size that tar
+    # uses to locate the next member header.
     pass=$(
         tar -tvzf "$file" 2>/dev/null | awk '
             { n++; b += $3
@@ -5231,9 +5038,7 @@ dr_archive_members_ok() {
     DR_ARCHIVE_BYTES=$(printf '%s\n' "$pass" | sed -n 2p)
     bad=$(printf '%s\n' "$pass" | sed -n 3p)
 
-    # A measurement that is not a number is answer 2 and never a zero. A zero
-    # here would be a budget with nothing to compare, which is a limit reading
-    # as "no limit" one more time.
+    # Return 2 for an invalid measurement. A zero would defeat the limit.
     case "$DR_ARCHIVE_MEMBERS$DR_ARCHIVE_BYTES" in
         ''|*[!0-9]*) dr_error "could not measure the members of $file"; return 2 ;;
     esac
@@ -5243,11 +5048,8 @@ dr_archive_members_ok() {
     fi
     [ "$DR_ARCHIVE_MEMBERS" -gt 0 ] || { dr_error "the archive holds nothing"; return 1; }
 
-    # PASS TWO, the short listing, for the names. An absolute name, and a `..`
-    # as a WHOLE component. The component test is what matters: a file honestly
-    # called `..config` is fine and `a/../../b` is not, so a plain substring
-    # test would refuse the first and a test of only the first component would
-    # allow the second.
+    # Pass two reads names from the short listing. Reject an absolute
+    # name or a full .. component. A name such as ..config is valid.
     bad=$(
         tar -tzf "$file" 2>/dev/null | awk '
             bad == "" && ($0 ~ /^\// || $0 ~ /(^|\/)\.\.(\/|$)/) { bad = $0 }
@@ -5261,22 +5063,9 @@ dr_archive_members_ok() {
     return 0
 }
 
-# dr_archive_within_budget <file>: is there a sane amount of it, BEFORE it lands?
-#
-# dr_incoming_within_limits measures a tree that is already on the disk. For the
-# three channels it was written for, that is all there is: the bytes arrive as
-# part of the transfer that is being reviewed. An archive is different, because
-# the inventory can be read without writing anything, so the refusal can come
-# before the extraction instead of after it. A compressed archive otherwise
-# fills the staging volume and is then found to be too large.
-#
-# It reads what dr_archive_members_ok measured, so it must be called after it.
-# The keys are the ones every other inbound channel uses: a second pair for
-# archives would be a second thing to keep in step with the first.
-#
-# TWO GATES AND NOT ONE. This one reads the headers of an archive that wants
-# something, and dr_incoming_within_limits afterwards measures what actually
-# landed. The first is the cheap answer and the second is the authoritative one.
+# dr_archive_within_budget <file>: apply the limits before extraction.
+# Call after dr_archive_members_ok, which measures the member headers.
+# After extraction, dr_incoming_within_limits measures the actual files.
 dr_archive_within_budget() {
     local file=$1 maxf maxb
     maxf=${DRAUGR_INCOMING_MAX_FILES:-}
@@ -5287,10 +5076,8 @@ dr_archive_within_budget() {
             return 1
         }
     fi
-    # The count is checked the same way the size is, for the reason written out
-    # in dr_incoming_within_limits: a value that is not a number must not reach
-    # `[ "$n" -gt "$maxf" ]`, where the test answers 2, the `if` does not fire,
-    # and a typo has become "no limit".
+    # Reject a value that is not a number before comparing it with the
+    # count. A numeric test on an invalid value can skip the limit.
     case "$maxf" in
         ''|0)     maxf='' ;;
         *[!0-9]*) dr_error "DRAUGR_INCOMING_MAX_FILES is not a number: $maxf"; return 1 ;;
@@ -5308,25 +5095,12 @@ dr_archive_within_budget() {
     return 0
 }
 
-# dr_archive_sums_ok <tree> <sums>: is the hash list safe to hand to sha256sum?
+# dr_archive_sums_ok <tree> <sums>: read the hash list before sha256sum.
+# Require 64 lowercase hexadecimal digits, two spaces, and a relative name.
 #
-# `sha256sum -c` OPENS WHATEVER THE LIST NAMES, and nothing has tied the names
-# in the list to the names of the tar members. A line reading
-# `<64 hex>  /etc/shadow` makes the check read a file of the host with the
-# permissions of the operator, so the answer depends on a file the archive does
-# not carry; a line naming a fifo blocks the check for as long as nobody writes
-# to it. So the list is parsed BEFORE it is used, and the shape is exact: 64
-# lower-case hex digits, two spaces, then one relative name.
-#
-# AND THE TWO SETS MUST BE EQUAL, IN BOTH DIRECTIONS. A staged file the list
-# does not name would be published unchecked, because the data leg of an import
-# walks the tree and not the list. A listed name that is not staged is the line
-# `sha256sum -c` would read from somewhere else. A duplicate name is refused
-# too: two lines for one file means one of them is decoration, and which one
-# gets checked is an accident of order.
-#
-# The list cannot name itself, so it is the one member left out of the
-# comparison, rather than a special case inside it.
+# Require exactly one entry for each staged file except the list itself.
+# An extra entry can direct sha256sum outside the staged files. A missing
+# entry leaves a staged file that import can publish without a hash test.
 dr_archive_sums_ok() {
     local tree=$1 sums=$2 line hash gap name n=0 dup extra missing listed present
     if [ ! -f "$tree/$sums" ]; then
@@ -5382,26 +5156,13 @@ dr_archive_sums_ok() {
     return 0
 }
 
-# dr_archive_manifest <file> <key>: one MANIFEST value, without extracting.
+# dr_archive_manifest <file> <key>: read one MANIFEST value without
+# writing any archive files. Split at the first = and read the value
+# as data. Return 0 for a value, 1 for a missing key, or 2 on a read error.
 #
-# `info` exists to answer questions about an archive that nobody has decided
-# to trust yet, so it must not write the archive's bytes anywhere. -O sends
-# the member to stdout and nothing lands on the disk.
-#
-# MANIFEST is key=value and is READ, never sourced, for the reason the claim
-# files are read (_dr_dep_field): a file that arrived from another machine must
-# not become this process's code. The first `=` splits, so a value may hold
-# one.
-#
-# 0 the key is there, 1 it is not, 2 the archive could not be read.
-# dr_archive_member <file> <name>: the bytes of one member, on stdout.
-#
-# TWO SPELLINGS OF ONE MEMBER. Draugr's own export names them without a prefix
-# (`tar -cf -C pack MANIFEST`), and a `tar -czf out .` of an unpacked copy names
-# the same member `./MANIFEST`. GNU tar does not match one against the other, so
-# a repacked archive answered "no MANIFEST" and `info` printed a question mark
-# for every field - on exactly the archives somebody has altered, which are the
-# ones a reader most wants to see.
+# dr_archive_member <file> <name>: print the bytes of one member.
+# Try <name> and ./<name>. Draugr writes the first form. Repacking
+# an extracted archive with tar -czf out . writes the second form.
 dr_archive_member() {
     local file=$1 name=$2
     tar -xzOf "$file" "$name" 2>/dev/null && return 0
@@ -5698,9 +5459,7 @@ DR_DEP_GRACE=${DR_DEP_GRACE:-300}
 # work (sbx is asked BEFORE one is taken), so a lock still held after minutes
 # belongs to a process that died, not to one that is slow.
 #
-# The names lost their DEP_ because the lock did: two writers need it now, the
-# claims of a resource and the bindings table, and one mechanism with a
-# misleading name is better than two mechanisms with honest ones.
+# The claims and bindings table share these lock settings.
 DR_LOCK_WAIT=${DR_LOCK_WAIT:-30}
 DR_LOCK_STALE=${DR_LOCK_STALE:-300}
 
@@ -5914,17 +5673,13 @@ _dr_lock_age() {
 # processes cannot both create the same one, because the kernel decides. A lock
 # FILE needs O_EXCL, which a shell cannot ask for portably.
 #
-# TWO WRITERS NEED THIS, so it is not named after either: the claims of a
-# resource, under $DR_RUN_DIR, and the bindings table, under $DR_CONFIG_USER.
-# The second one takes it because `dr-name set` reads the table, edits it and
-# replaces it, and two of those at once lose one of the two edits. A rename
-# makes each write whole; it does not make the pair of them ordered.
+# Claims under $DR_RUN_DIR and bindings under $DR_CONFIG_USER
+# share this lock. It keeps a second writer from reading a table
+# before the first writer finishes replacing it.
 #
-# The lock lives INSIDE the directory it guards, not beside it. A sibling named
-# "<key>.lock" is itself a legal claim directory, and the key "foo.lock" spells
-# exactly that one. Beside the directory, breaking an abandoned lock would
-# delete the claims of another resource. Nothing here globs ".lock": the
-# readers match "*.claim".
+# Keep the lock inside the directory it protects. A sibling named
+# <key>.lock can be the claim directory of another resource. Claim
+# readers match only *.claim, so they skip the lock.
 dr_lock_take() {
     local dir=$1 lock=$1/.lock waited=0 broke=0 age
 

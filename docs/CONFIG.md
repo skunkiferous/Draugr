@@ -87,17 +87,13 @@ those, since it builds a mound afterwards.
 
 ## Names for host values
 
-`.draugr.conf` is committed, and it travels. The host facts written in it do not.
-`DRAUGR_HOST_PORTS="5432"` means "the project database" on the machine where somebody wrote it. On
-the next machine that key opens a hole from the mound to whatever is listening on 5432 **there**.
-The project asked for a meaning, and Draugr applied a number. For a path the failure is loud, since
-the directory is absent. For a port it is silent, and it is [the more serious
-direction](#draugr_host_ports).
-
-So a project can name what it needs, and each host says what the name means:
+A shared `.draugr.conf` can refer to a host value by name. Each host stores its own binding, which assigns a value to that name.
+For example, `@db` can refer to port 5432 on one host and port 5433 on another.
+A literal port opens access to whatever service listens on that number on the current host.
+See [host ports](#draugr_host_ports).
 
 ```bash
-# <repo>/.draugr.conf — committed, and true on every machine
+# <repo>/.draugr.conf uses names that each host defines
 DRAUGR_HOST_PORTS="@db @model"
 DRAUGR_PORTS="@web:5173"
 DRAUGR_MOUNTS="@plugins:ro"
@@ -105,7 +101,7 @@ DRAUGR_REQUIRES="@tabulua"
 ```
 
 ```
-# ~/.config/draugr/names — this host, never committed
+# ~/.config/draugr/names belongs to this host
 port  db        5432
 port  model     11435
 port  web       8080
@@ -113,61 +109,48 @@ path  plugins   /mnt/c/Code/agent-plugins
 path  tabulua   /mnt/c/Code/TabuLua
 ```
 
-Manage the table with [`dr-name`](../README.md#operations), which validates a value before it
-records it:
+Use `dr-name` to manage the bindings table. The command tests the value before it records the binding.
 
 ```bash
-dr-name set port db 5432     # bind, or replace, naming the value it replaced
+dr-name set port db 5432     # Set the binding and report any previous value
 dr-name set path plugins /mnt/c/Code/agent-plugins
-dr-name list                 # what is bound, and which keys used each binding
-dr-name get db               # the value alone, for a script
+dr-name list                 # List bindings and the keys that use them
+dr-name get db               # Print only the value for a script
 dr-name unset db
-dr-name check                # does this repo resolve here? 0 yes, 1 no, 2 cannot tell
+dr-name check                # Report whether this host can resolve the names
 ```
 
-`check` follows the project's three-answer rule, and `2` is "could not find out": this is not a
-repository, or a configuration layer was **not read**. That second case is the one worth stating,
-because the answer used to be `0`. The references a project declares live in its `.draugr.conf`;
-untrusted, that file is skipped, so the check saw no reference at all and reported *every name this
-repo uses is bound* — the one case the check exists for, reported as success, to a reader and to
-whatever read the exit status. A definite problem still answers `1`.
+`dr-name check` returns `0` if all references resolve. It returns `1` if it finds a problem.
+If you run it outside a Git repository or Draugr skips a configuration file, it returns `2` for an incomplete result.
+A known problem still returns `1`.
 
 ### The rules
 
-**A leading `@`, and not `${db}`.** `.draugr.conf` is *sourced*, so bash would expand `${db}`
-before Draugr ever saw the value — to nothing, or to an unrelated environment variable of that
-name. A computed value is a [documented feature](#where-settings-come-from)
-(`DRAUGR_PORTS="$(cat .ports)"`), so resolution runs on the resulting string, after sourcing. A
-leading `@` survives the shell untouched.
+Start a reference with `@`. Bash expands `${db}` when it reads `.draugr.conf`.
+Draugr resolves names after Bash runs the file, so names work in computed values such as `DRAUGR_PORTS="$(cat .ports)"`.
+A leading `@` survives that step.
 
-**A reference fills one field of an item, and must begin it.** The other fields keep their current
-meaning: `@web:5173` resolves only the host side of the pair, and `@plugins:ro` keeps its mode.
-`DRAUGR_KIT` takes no name, because it already gives `@` a meaning, for an OCI digest
-(`ghcr.io/org/kit@sha256:…`). `DRAUGR_ENV` takes none either: its values are opaque pairs for the
-agent, and rewriting one would be a surprise.
+Put the reference at the start of the item. The reference fills one field.
+For example, `@web:5173` fills the host port, and `@plugins:ro` keeps the read-only mode.
+`DRAUGR_KIT` uses `@` for an OCI digest such as `ghcr.io/org/kit@sha256:…`.
+Draugr passes the environment entries in `DRAUGR_ENV` to the agent as written.
 
-**Two types, and they are checked.** A `port` is 1 to 65535, with no leading zero. A `path` is
-absolute. A name bound as one and used as the other is refused by name, not silently passed
-through. Existence is tested when you *record* a path, where a typo is still on screen, and not at
-every resolution: a store directory legitimately does not exist until its first use, and
-`dr-doctor` and `dr-up` report a missing mount better than this layer could. `dr-name list` marks a
-bound path that has since gone.
+Use a number from 1 to 65535 for a `port`, with no leading zero. Use an absolute path for a `path`.
+Draugr reports a type mismatch by name. By default, `dr-name set` requires a path to exist when you record it.
+Draugr can resolve a path before a store creates the directory. `dr-name list` marks bindings for paths that are absent.
 
-**A name that this host does not bind is never answered with a guess.** The reference stays in the
-value as written, and the commands that would *act* on it stop — the same gate, with the same
-[exemptions](#where-settings-come-from), as a configuration layer Draugr could not read. Both mean
-"Draugr does not know what you asked for". `dr-config`, `dr-trust` and `dr-name` are never stopped
-by it, because they are the commands that explain and end that state.
+If a name cannot resolve, Draugr keeps the original reference and stops commands that would act on it.
+The same [exemptions](#where-settings-come-from) apply when Draugr skips a configuration file.
+Use `dr-config` to see the problem. If Draugr skipped a file, use `dr-trust` to accept it after review.
+If a binding is missing, use `dr-name` to add it.
 
-**A path with a space can be bound, and cannot be used everywhere.** `DRAUGR_MOUNTS` and
-`DRAUGR_REQUIRES` are whitespace-separated lists, so one such path would silently become two bogus
-entries. Writing it there literally fails the same way today, in silence; through a name it is a
-refusal that says why. The single-valued keys — the three stores and `DRAUGR_MODEL_URL` — take it.
+A binding can hold a path with spaces. `DRAUGR_MOUNTS` and `DRAUGR_REQUIRES` split their entries on whitespace.
+A literal path with spaces splits into separate entries. Draugr reports an error if a name resolves to such a path in either list.
+The three store keys accept paths with spaces. `DRAUGR_MODEL_URL` accepts names of type `port`.
 
-**The file is read, never sourced**, and it is `chmod 600` like `trusted`. It is a table, not a
-program; `dr-name` has to rewrite it, which is not safe to do to a file that may hold arbitrary
-code; and any process on this machine can write it, so sourcing it would make that file Draugr's
-code. See [SECURITY.md](SECURITY.md#the-bindings-table) for what that means for the boundary.
+Draugr reads the table as data and writes it with mode `600`, like `trusted`.
+Keeping shell code out of the file lets `dr-name` rewrite it safely.
+[The bindings table](SECURITY.md#the-bindings-table)
 
 ---
 
@@ -442,7 +425,7 @@ reference gives only its *name* to that comparison. Draugr cannot see a tag that
 `dr-kit drift` says so, and does not claim that all is clean.
 
 ### `DRAUGR_KIT_STORE`
-> Takes a **name** of type `path`: `DRAUGR_KIT_STORE="@kits"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `path`, as in `DRAUGR_KIT_STORE="@kits"`. See [Names for host values](#names-for-host-values).
 
 Default `~/.config/draugr/kits`. Your library of named kits, shared between repositories. "The Lua
 toolchain" is a fact about you, not about one repo.
@@ -467,7 +450,7 @@ between *machines*, `sbx kit pack` and `sbx kit push` already work, and an OCI r
 `DRAUGR_KIT` entry.
 
 ### `DRAUGR_PORTS`
-> Takes a **name** of type `port`: `DRAUGR_PORTS="@web:5173"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `port`, as in `DRAUGR_PORTS="@web:5173"`. See [Names for host values](#names-for-host-values).
 
 Default empty. `HOST:SANDBOX` pairs, separated by spaces, published to Windows loopback:
 
@@ -492,7 +475,7 @@ They are on the **Windows** loopback, not that of WSL. Thus open them in a Windo
 from inside WSL reaches the own loopback of the WSL VM, and does not connect.
 
 ### `DRAUGR_HOST_PORTS`
-> Takes a **name** of type `port`: `DRAUGR_HOST_PORTS="@db"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `port`, as in `DRAUGR_HOST_PORTS="@db"`. See [Names for host values](#names-for-host-values).
 
 Default empty. **Port numbers** on this machine, separated by spaces, that the mound can reach:
 
@@ -511,14 +494,9 @@ correct until the next reboot. Then it fails **closed and silently**: the interc
 sandbox accepts the connection, and drops it, with no error to read. Draugr removes the rules for
 old addresses of this machine when it finds them.
 
-**This key is the list, and `dr-up` makes the rules match it.** One `dr-hostport --only` call opens
-what is named here and closes what Draugr opened from this project's configuration and is not named
-now — the empty list included, since "this project asks for no host port" is an instruction and not
-a no-op. That matters most with a name: `@db` is one line in a committed file and the number it
-means is a line in a file on your host that you can change in a second — and the old port used to
-stay open under the new binding. A port you opened by hand with `dr-hostport <port>` is
-**reported and never closed**: the shape of a rule says nothing about who asked for it, and Draugr
-only removes what it recorded opening.
+`dr-up` calls `dr-hostport --only` with the full list. It opens the requested ports. It closes any recorded port for this project that the list omits.
+An empty list requests that Draugr close every recorded port. If you change the number for `@db`, the next successful run closes the old port.
+`dr-hostport --only` reports ports outside its record so that you can decide whether to close them.
 
 `dr-up` also writes the address into the mound, at `~/.draugr/host.env`:
 
@@ -549,7 +527,7 @@ If `dr-hostport` can see that mistake, it warns.
 > the `.draugr.conf` of a project, it applies only after you accept that file with `dr-trust`. That
 > is where you give consent.
 ### `DRAUGR_MOUNTS`
-> Takes a **name** of type `path`: `DRAUGR_MOUNTS="@plugins:ro"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `path`, as in `DRAUGR_MOUNTS="@plugins:ro"`. See [Names for host values](#names-for-host-values).
 
 Default empty. Extra host directories, separated by spaces, each `PATH[:ro]`:
 
@@ -619,7 +597,7 @@ unknown name fails there. Read the spelling from `ollama list`. For Ollama, `qwe
 > [SECURITY.md](SECURITY.md#running-the-agent-on-a-local-model) gives the benefit and the cost.
 
 ### `DRAUGR_MODEL_URL`
-> Takes a **name** of type `port`: `DRAUGR_MODEL_URL="@model"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `port`, as in `DRAUGR_MODEL_URL="@model"`. See [Names for host values](#names-for-host-values).
 
 Default `11435`. Where that model is served, in one of two spellings:
 
@@ -1000,7 +978,7 @@ while a conversation is not exported, the same way they already refuse for the m
 `dr-up --recreate --force` and `dr-rm --force` still proceed.
 
 ### `DRAUGR_MEM_STORE`
-> Takes a **name** of type `path`: `DRAUGR_MEM_STORE="@memories"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `path`, as in `DRAUGR_MEM_STORE="@memories"`. See [Names for host values](#names-for-host-values).
 
 Default `~/.local/share/draugr/memory`. Where `dr-mem export` writes: by the host form of the
 project key, then by agent.
@@ -1028,7 +1006,7 @@ because `sbx cp` is a Windows binary that cannot write to a WSL path.
 ## Plugins
 
 ### `DRAUGR_PLUGIN_STORE`
-> Takes a **name** of type `path`: `DRAUGR_PLUGIN_STORE="@plugins"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `path`, as in `DRAUGR_PLUGIN_STORE="@plugins"`. See [Names for host values](#names-for-host-values).
 
 Codex uses an independent `codex/seed` publication beneath this directory, with its own receipt,
 build lock, and rollback copy. Mount the `codex` parent read-only and install generated kits.
@@ -1068,10 +1046,8 @@ allowed to land.
 [`docs/SECURITY.md`](SECURITY.md#what-arrives-from-a-mound-and-what-it-has-to-pass) describes the
 sequence. These two keys are the only part of it you set.
 
-Both apply to all three channels, and to a **fourth** thing that arrives: an archive
-(`dr-archive import`, `dr-archive verify`), which comes from another machine rather than from a
-mound. One pair rather than four is deliberate: a limit for each channel is four limits to keep in
-step, and the one that gets forgotten is the one that matters.
+The same two limits apply to all three mound transfers and to archives from another machine.
+Both `dr-archive import` and `dr-archive verify` use these limits.
 
 ### `DRAUGR_INCOMING_MAX_FILES`
 Default `100000`. The largest number of files Draugr publishes from one transfer. Empty or `0`
@@ -1082,38 +1058,27 @@ Default `8G`. The largest total size Draugr publishes from one transfer. Takes `
 `T`. A bare number is bytes. Empty or `0` turns the check off. A value that is not a size is a
 refusal, not a guess, because a typo in a limit must not read as "no limit".
 
-**What these do, and what they do not.** In all three mound channels the bytes are already on this
-disk when the limit is applied: a staged pull transfers first on purpose, so that the tree that was
-reviewed is the tree that gets published, and `sbx cp` has no cap of its own either. Thus this is a
-ceiling on what reaches your **repository, memory store and plugin library**, which are the things
-that outlive the command, and not a disk quota. A transfer that is refused leaves its bytes in the
-staging directory, which the command removes as it exits.
+For mound transfers, Draugr first copies files to a staging directory. This lets it examine the same files it will publish.
+The limits control what reaches the repository, memory store, and plugin library. Draugr removes the temporary files when the command exits.
 
-**An archive is the one case where they fire first.** Its inventory can be read without extracting
-it, so both keys are checked against the member headers before a byte reaches the staging volume,
-and again afterwards against what actually landed. Two gates: the first is the cheap answer, the
-second is the authoritative one.
+For archives, Draugr measures the files from the member headers before it extracts them.
+After extraction, it measures the files in the staging directory again.
 
 The defaults are far above every real data set, memory store and plugin library this project has
 measured, so a refusal means something surprising arrived. Raise the key if your data genuinely is
 that large. The refusal names which of the two fired and what it measured.
 
 ### `DRAUGR_ARCHIVE_MAX`
-Default `2G`. The largest archive `dr-archive export` will write. Takes the same suffixes, and
-empty or `0` turns the check off.
 
-**It is not one of the two keys above, and it is not a boundary key.** Those two bound what
-something *else* may write onto this host. This one bounds a file you asked for, built from state
-that is already on this machine, so it opens nothing and takes no part in the configuration gate.
-What it guards is the one mistake `dr-archive export` makes easy, which is packing a data set
-nobody meant to move: `DRAUGR_DATA="*"` and a 40 GB directory of intermediates are each reasonable
-on their own.
+Default `2G`. This limit applies to the uncompressed size that `dr-archive export` estimates before it writes the archive.
+It includes each part of the archive, including named kits. It accepts the same suffixes as `DRAUGR_INCOMING_MAX_SIZE`.
+Set it to an empty value or `0` to turn off the limit.
 
-It is measured **before** the archive is written, so a refusal costs nothing but the measurement,
-and it counts every leg the packer appends, the named kits included — an estimate that leaves out
-part of what gets packed is an estimate of a different archive. `--max-size` raises it for one run
-and `--no-data` leaves out the part that is almost always the largest. The refusal names the
-measured size and both ways out.
+The export reads files that are already on the host. The limit does not affect which imports or mound transfers Draugr accepts.
+For example, it can stop an export from packing a 40 GB build directory matched by `DRAUGR_DATA="*"`.
+
+If the export exceeds the limit, the error reports the measured size. Use `--max-size` to raise the limit for one run.
+Use `--no-data` to leave out the project data.
 
 ## Run-state dependencies
 
@@ -1123,7 +1088,7 @@ it. [docs/DEPENDENCIES.md](DEPENDENCIES.md) has the full design, with what a cla
 old claim is harmless.
 
 ### `DRAUGR_REQUIRES`
-> Takes a **name** of type `path`: `DRAUGR_REQUIRES="@tabulua"`. See [Names for host values](#names-for-host-values).
+> Accepts a name of type `path`, as in `DRAUGR_REQUIRES="@tabulua"`. See [Names for host values](#names-for-host-values).
 
 Empty by default. **Repository paths**, separated by spaces, whose mounds must run before this one
 is of any use. It was written for the gateway, which gives a forge VM its only way out.

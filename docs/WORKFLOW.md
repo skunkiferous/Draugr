@@ -216,11 +216,9 @@ Thus the agent can read a `.env` in the mounted project, and nothing reports it.
 Mounts become fixed when Draugr builds the mound. If the list changed after that, `dr-up` warns, and
 `dr-up --recreate` rebuilds.
 
-### Where the sibling lives is your fact, not the project's
+### Mount a directory whose path varies by host
 
-`DRAUGR_MOUNTS="/mnt/c/Code/Sibling:ro"` is committed, and it is true on exactly one machine. On a
-colleague's, or on your laptop, the path is somewhere else and the mount is simply absent. Name it
-instead, and let each host answer:
+A shared `.draugr.conf` can refer to a sibling directory by name. Set the path for that name on each host.
 
 ```bash
 # .draugr.conf, committed
@@ -229,16 +227,14 @@ DRAUGR_REQUIRES="@sibling"
 ```
 
 ```bash
-dr-name set path sibling /mnt/c/Code/Sibling     # on this machine
-dr-name check                                    # before you wonder why dr-up stopped
+dr-name set path sibling /mnt/c/Code/Sibling     # Set the path on this host
+dr-name check                                    # Make sure that the host can resolve the names
 ```
 
-`dr-up` refuses while a name is unbound, and names the command — it does not fall back to a guessed
-path. [`dr-doctor`](../README.md#operations) lists the names a project needs and what they resolve
-to here, which is the fastest answer to "it worked on the other machine".
-[CONFIG.md](CONFIG.md#names-for-host-values) has the rules, including the one limit worth knowing in
-advance: a path that holds a space cannot travel through `DRAUGR_MOUNTS` or `DRAUGR_REQUIRES`,
-because both are whitespace-separated lists.
+If a binding is missing, `dr-up` stops and prints the command that adds it.
+`dr-doctor` lists the names that the project needs and their values on this host.
+Use paths without spaces for `DRAUGR_MOUNTS` and `DRAUGR_REQUIRES`. Both keys split their entries on whitespace.
+[Names for host values](CONFIG.md#names-for-host-values)
 
 ---
 
@@ -505,59 +501,42 @@ branch, not only the one that you track.
 
 ## Moving a project to another machine
 
-Everything Draugr keeps for one project lives in four places on one host, and only two of them
-travel with the repository:
+`dr-archive` packs four parts of a project into one file.
 
-| What | Where it lives | Travels with a `git clone`? |
-|---|---|---|
-| the commits | the repository, plus `refs/draugr/**` | yes |
-| the data files | inside the working tree, gitignored | no |
-| the agent context | `$DRAUGR_MEM_STORE/<key>/<agent>/` | no, and the key is the **Windows path of this repo** |
-| the named kits | the kit store, shared by every repository | no, and it is absolute |
+| What | Where Draugr keeps it |
+|---|---|
+| Git history | The repository, including `refs/draugr/**` |
+| Data files | The working tree, including files that Git ignores |
+| Agent context | `$DRAUGR_MEM_STORE/<key>/<agent>/`, where the key depends on the repository's Windows path |
+| Named kits | The kit store that projects share on the host |
 
-So "put this project on my other machine" used to be four commands, and two of them landed in a
-directory whose name was wrong on arrival, with nothing to report what had been missed. `dr-archive`
-is the one artifact that holds all four:
+Run the export from the source repository. On the target host, use `info` to read the archive's `MANIFEST` without extracting it.
+Use `verify` to make sure that every file matches its recorded hash. Then import the archive.
 
 ```bash
-dr-archive export                                  # <project>.draugr.tar.gz, beside you
-dr-archive info    myproject.draugr.tar.gz         # read its MANIFEST, extract nothing
-dr-archive verify  myproject.draugr.tar.gz         # check every hash in a staging copy
+dr-archive export                                  # Write <project>.draugr.tar.gz
+dr-archive info    myproject.draugr.tar.gz
+dr-archive verify  myproject.draugr.tar.gz
 dr-archive import  myproject.draugr.tar.gz --into ~/code/myproject
 ```
 
-**Import re-keys rather than unpacks.** The memory store is named after the Windows path of the
-repository, so the name the source used is wrong on the target by construction; the import computes
-the key of *this* host instead. The data files go back to their paths relative to the repository
-root. Into an **existing** repository the bundle refs land under `refs/draugr/imported/<leaf>/*`,
-never on `draugr/<branch>`, which on your machine describes a different mound.
+Import computes the memory store key from the target repository's Windows path. Data files keep their paths relative to the repository root.
+If the repository already exists, import puts the bundle refs under `refs/draugr/imported/<leaf>/*`. The local mound keeps its `draugr/<branch>` ref.
 
-**What arrives is not the same as what is switched on.** Import writes the memory store and the data
-files. A kit lands in `.draugr/imported/kits/` inside the target and is *not* installed: the kit
-store is shared by every project on this host, and a kit decides network policy and can carry
-startup commands, so putting one there is a decision about your other projects and not about this
-import. `dr_kit_resolve` looks in the repository before the store, so an imported kit is usable
-where it landed. A plugin library is not even unpacked, and the receipt prints the `tar` line.
+Kits go into `.draugr/imported/kits/` in the target. `dr_kit_resolve` searches the repository before the shared kit store.
+Import leaves the shared store alone because a kit can set network policy or run startup commands for other projects.
+The receipt can print a command to unpack the plugin library by hand.
 
-A data file that is already in the target is a **refusal**, not a replacement — the copy in your
-repository may be the one with the work in it — unless you pass `--force`. One that is already there
-with the same bytes is neither, which is the ordinary case of a data file that is tracked and
-therefore arrives twice.
+Import accepts an existing data file if its contents match. This is common when Git tracks the same file.
+If the contents differ, move the existing file aside or use `--force` to replace it.
 
-Three things to expect, all deliberate. The configuration arrives **untrusted**, so the first
-`dr-up` refuses until you have read it — that is `dr-trust` doing its job on a file written on
-another machine. The names come second: until the configuration is trusted nothing has read it, so
-run `dr-trust` and *then* `dr-name check`. Import prints both commands and runs neither, because
-`dr-name check` sources the configuration of a project whose files it has just written.
-`dr-archive info` shows what the source host had bound, as a starting point. And the agent context
-arrives marked as having come from an archive, so `dr-mem import` asks before an agent reads it —
-memory is instructions, and nobody on this machine has seen it yet.
+After import, read the project configuration. Run `dr-trust` to accept it. Then run `dr-name check` in the target repository.
+Import prints both commands. Until you trust the configuration, Draugr cannot read the names it declares.
+Use `dr-archive info` to see what the source host bound. `dr-mem import` asks before an agent reads context from an archive.
 
-`--no-data` leaves out the part that is usually the largest, `--plugins` adds the plugin library
-(opt-in, because it is shared across projects), and
-[`DRAUGR_ARCHIVE_MAX`](CONFIG.md#draugr_archive_max) stops an export that would be bigger than you
-meant. What an archive never carries, and why each one is a refusal, is in
-[SECURITY.md](SECURITY.md#an-archive-is-a-fourth-thing-that-arrives-and-it-comes-from-another-machine).
+Use `--no-data` to leave out project data. Use `--plugins` to include the shared plugin library.
+Use [`DRAUGR_ARCHIVE_MAX`](CONFIG.md#draugr_archive_max) to limit the size of an export.
+[Archive security](SECURITY.md#archives-from-another-machine)
 
 ---
 

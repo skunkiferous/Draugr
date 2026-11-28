@@ -69,6 +69,7 @@ else
     total=$(git -C "$DR_REPO" status --porcelain | wc -l | tr -d ' ')
     blocking=$(dr_data_dirty_blockers "$DR_REPO" | wc -l | tr -d ' ')
 
+    # Describe the current clone, or the clone that dr-up will create.
     if [ "$blocking" -gt 0 ]; then
         tree_note=
         if [ "$tree_state" = clone ]; then

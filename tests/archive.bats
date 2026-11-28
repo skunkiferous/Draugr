@@ -65,7 +65,7 @@ arc_export() {
 @test "dr-archive: no action prints the help and succeeds" {
     run dr-archive
     [ "$status" -eq 0 ]
-    [[ "$output" == *"one project, one file, another machine"* ]]
+    [[ "$output" == *"move a project between hosts in one .tar.gz file"* ]]
 }
 
 @test "dr-archive: an unknown action names the four that exist" {
@@ -487,7 +487,7 @@ arc_import() {
     # a decision about every other project that resolves that name.
     [ -f "$ARC_ROOT/target/.draugr/imported/kits/unreal/spec.yaml" ]
     [ ! -e "$ARC_KIT2/unreal" ]
-    [[ "$output" == *"NOT installed"* ]]
+    [[ "$output" == *"The shared kit store is unchanged"* ]]
 }
 
 @test "dr-archive import: an incoming kit does not replace the kit of another project" {
@@ -663,18 +663,10 @@ arc_import() {
     [[ "$output" == *"--into"* ]]
 }
 
-# --- the post-0.10.0 security review ----------------------------------------
-#
-# docs/SECURITY-REVIEW-POST-0.10.0.md, the eight archive findings. Each test is
-# named by what it refuses rather than by a finding number: a number means
-# nothing in six months and a refusal still does.
+# --- tests from the archive security review ---------------------------------
 
-# F5, High: the data leg wrote through a link in the DESTINATION.
-#
-# dr_data_path_safe reads the name that arrived. `mkdir -p` and `cp` both follow
-# a link, so a link in the target redirected the write, with the right path
-# printed in the receipt. dr-data pull is safe from the same shape only because
-# rsync replaces a symlinked destination with a real directory.
+# A safe incoming name can still point through a link in the target.
+# Import examines the destination before it copies data.
 @test "dr-archive import: a data directory that is a link in the target is refused" {
     arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target
     arc_export "$repo" --output "$DR_TMP/a.tar.gz"
@@ -714,7 +706,8 @@ arc_import() {
     run arc_import "$DR_TMP/a.tar.gz" --into "$target"
     [ "$status" -ne 0 ]
     [[ "$output" == *"already in"* ]]
-    # NOTHING published: not even the file that had no clash.
+    [[ "$output" == *"No data files were copied"* ]]
+    # A conflict stops all data copies, including files that have no conflict.
     run cat "$target/data/one.bin"
     [ "$output" = "the work in it" ]
     [ ! -e "$target/data/two.bin" ]
@@ -722,10 +715,8 @@ arc_import() {
 
 @test "dr-archive import: a data file that is already there with the SAME bytes is not a clash" {
     arc_fixture; local repo=$ARC_REPO
-    # A TRACKED data file arrives twice: once through the clone of the bundle
-    # and once through the data leg. Without a comparison, importing an archive
-    # into the fresh path it was made for refuses on the files it just wrote
-    # itself. The usual case is a gitignored data file, and this is the other.
+    # The bundle and the data section both contain a tracked data file.
+    # Import must accept the second copy if its contents match.
     git -C "$repo" add -A
     git -C "$repo" commit -qm "data tracked on purpose"
     arc_export "$repo" --output "$DR_TMP/a.tar.gz"

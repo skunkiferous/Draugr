@@ -79,9 +79,8 @@ if [ "$mode" = files ]; then
         fi
     done
 
-    # The bindings table is not a layer: it sets no key, and Draugr READS it
-    # rather than sourcing it. It is in this list anyway, because it decides
-    # what @db means, and a file nobody can find is a file nobody maintains.
+    # List the bindings table beside the configuration files so that
+    # users can find it. Draugr reads it as data and it sets no keys.
     if [ -f "$DR_NAMES_FILE" ]; then
         printf '%-46s %-9s %s\n' "$DR_NAMES_FILE" "yes" "n/a (read, never sourced)"
     else
@@ -111,10 +110,8 @@ for k in "${DR_KEYS[@]}"; do
         "$repo"/*) origin="./${origin#"$repo"/}" ;;
     esac
 
-    # A key whose value came through a name shows the name as well. Without it
-    # the table says 5432, the project file says "@db", and nothing on screen
-    # connects the two. An unresolved one is marked, because the value beside it
-    # is then the reference itself and not a number.
+    # Show the name beside its resolved value. Mark unresolved names
+    # because their original references remain in the value column.
     refs=
     for entry in "${DR_NAME_USED[@]+"${DR_NAME_USED[@]}"}"; do
         case "$entry" in
@@ -159,9 +156,7 @@ if [ "$n" -gt 0 ]; then
     printf '  not what you wrote, that is why. Read %s, then run:  dr-trust\n' "$them" >&2
 fi
 
-# The other reason a value is not what you wrote: it is a name this host does
-# not bind, so the value in the table is the reference itself. Same place, same
-# reason - this is the command people run to find out why.
+# Report the names Draugr could not resolve on this host.
 problems=$(dr_name_problems)
 if [ -n "$problems" ] || [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
     printf '\n' >&2
@@ -174,7 +169,7 @@ if [ -n "$problems" ] || [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
         done <<< "$problems"
     fi
 
-    # A line Draugr will not use is its own answer, not a missing binding.
+    # Report invalid rows separately from missing bindings.
     if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
         dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
         printf '    %s\n' "${DR_NAME_BAD[@]}" >&2

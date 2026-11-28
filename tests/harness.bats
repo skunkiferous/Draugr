@@ -23,35 +23,25 @@ teardown() { dr_test_teardown; }
 # inside $DR_TMP. The shift drops the -n.
 fake_sudo() { sudo() { shift; "$@"; }; }
 
-# --- the tree under test must be the tree that runs --------------------------
+# --- the checkout that supplies the test commands -------------------------
 #
-# This repository is edited in one checkout while a second one supplies a
-# stable dr-* to the terminals of the operator. Both have a bin/ that a PATH
-# can name, and a suite reads the two in different ways: `run dr-doctor`
-# resolves through PATH, while a guard such as `grep -q ... "$DR_ROOT/bin/dr-up"`
-# judges by path.
+# run dr-doctor finds the command through PATH. A file assertion can read
+# the development checkout directly. If PATH uses a release checkout, a
+# test can miss a fix or pass because that checkout still has a guard
+# that development removed. The mutation harnesses also need to run from
+# the same checkout that they change.
 #
-# When those two disagree the run is split in half, and it is wrong in BOTH
-# directions. A fix just made reads as broken, because the other copy does not
-# have it. The half that loses work is the opposite one: a guard just deleted
-# still passes, because the other copy still has it. A mutation run cannot
-# catch that either. The tmp/mut-*.py harnesses patch files in this checkout,
-# which is no longer the checkout that executes.
-#
-# tests/helper.bash prepends "$DR_ROOT/tests/mocks:$DR_ROOT/bin" for exactly
-# this reason. That line is one edit away from being lost, and nothing else
-# would say so. This test is what keeps it honest.
+# tests/helper.bash puts "$DR_ROOT/tests/mocks:$DR_ROOT/bin" first on PATH.
+# This test makes sure that the helper keeps using this checkout.
 @test "harness: the dr-* that PATH finds is the one in the tree under test" {
     local cmd found bad=()
-    # Three verbs, not one. They are separate files, so a PATH that reaches
-    # some of this checkout and some of another is caught as well.
+    # Test three commands to catch a PATH that uses both checkouts.
     for cmd in dr-doctor dr-up dr-layer; do
         if ! found=$(command -v "$cmd" 2>/dev/null); then
             bad+=("$cmd is not on PATH at all")
             continue
         fi
-        # A prefix test on the directory, not on the whole path, because
-        # helper.bash may legitimately answer from tests/mocks/ as well.
+        # Allow paths under either bin/ or tests/mocks/ in this checkout.
         case "$found" in
             "$DR_ROOT"/*) ;;
             *) bad+=("$cmd runs $found") ;;

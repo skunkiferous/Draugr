@@ -588,23 +588,13 @@ fi
 # DRAUGR_HOST_PORTS work after a reboot. See dr_host_ip. A failure warns, and
 # does not stop. The mound already runs, and a session without the hole is still
 # a session.
-# ONE CALL WITH THE WHOLE LIST, and not one call for each port.
+# Pass the full list to --only so that it can close previously recorded
+# ports. An empty list closes all recorded ports for this project.
 #
-# A per-port call can only ever ADD. It cleans up the old rules for the port it
-# was given, so a port that left the list, or whose name now means a different
-# number, was never looked at again and stayed open. --only is the list as the
-# truth: it opens what is named and closes what Draugr opened from this
-# configuration before and is not named now. dr-hostport carries the reasoning.
-#
-# THE EMPTY LIST IS A REAL INSTRUCTION HERE - "this project asks for no host
-# port", so none that it asked for before should still be open - which is why
-# the test is not on the value alone. But it is not *no* test either: with no
-# key and no record there is nothing to reconcile, and calling dr-hostport
-# anyway would ask sbx for the policy and exec into the mound to rewrite
-# ~/.draugr/host.env at every single start, for every project that has never
-# used this feature.
-#
-# -s and not -f on the record: an empty one is the same state as none.
+# Skip the call if there is no configured or recorded port. This avoids
+# querying sbx and rewriting ~/.draugr/host.env on every start for
+# projects that do not use host ports. Use -s to treat an empty record
+# the same as an absent one.
 if [ -x "$_dr_bin/dr-hostport" ] &&
    { [ -n "$DRAUGR_HOST_PORTS" ] || [ -s "$(dr_hostport_record "$DRAUGR_SANDBOX")" ]; }; then
     read -ra _hostports <<< "$DRAUGR_HOST_PORTS"

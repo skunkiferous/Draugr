@@ -2,7 +2,7 @@
 schemaVersion: "3"
 kind: mixin
 displayName: Native Linux C and C++
-description: Build and test C and C++ on the mound's Debian base.
+description: Build and test C and C++ in a Debian mound.
 capabilities:
   - type: com.docker.sandbox/network-policy@1
     config:

@@ -259,13 +259,10 @@ mktree() {
     [[ "$output" == *"is not a number"* ]]
 }
 
-# --- the destination, which is not the name ---------------------------------
+# --- destination paths ----------------------------------------------------
 #
-# F5 of docs/SECURITY-REVIEW-POST-0.10.0.md, as the two helpers it added. Every
-# check above reads what ARRIVED. These two read where it is about to go, which
-# is the half a name test cannot answer: `mkdir -p` follows a link and so does
-# `cp`, so a link in the destination tree redirects the write with the right
-# path printed in the receipt.
+# The incoming name alone cannot show whether the destination contains
+# a link. These tests cover the helpers that inspect the destination.
 
 @test "dr_incoming_dir_under: makes the chain under the root" {
     mkdir -p "$DR_TMP/root"
@@ -330,8 +327,8 @@ mktree() {
 }
 
 @test "dr_incoming_file_dest_ok: a destination that resolves out of the root is refused" {
-    # The containment test resolves both sides, so a chain of links that ends
-    # outside is simply somewhere else, whatever the path as written says.
+    # Resolve both paths so that a chain of links cannot hide an outside
+    # destination.
     mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
     run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/outside/f"
     [ "$status" -eq 1 ]
@@ -345,11 +342,10 @@ mktree() {
     [[ "$output" == *"not a plain file"* ]]
 }
 
-# --- the private replacement of trusted state -------------------------------
+# --- replace private host files --------------------------------------------
 #
-# F3 of the same review. Two files need this, and both hold a decision of the
-# user: the trust store says which configuration Draugr may run, and the
-# bindings table says which port is opened into this machine.
+# The trust file and the bindings table both control which resources a
+# mound can reach. They share the same replacement function.
 
 @test "dr_replace_private: writes the content and the mode, by rename" {
     printf 'new\n' | dr_replace_private "$DR_TMP/f"
@@ -388,8 +384,6 @@ mktree() {
 }
 
 @test "dr_text_printable: a byte above 0x7f is left alone" {
-    # A project leaf can be in any language. Replacing each byte of one UTF-8
-    # character with a question mark would make a real name unreadable to fix a
-    # problem it does not have.
+    # Preserve UTF-8 bytes so that names in any language stay readable.
     [ "$(dr_text_printable 'Mjölnir')" = 'Mjölnir' ]
 }

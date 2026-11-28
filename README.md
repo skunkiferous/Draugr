@@ -23,9 +23,8 @@ unless `DRAUGR_FORGE` names a VM**. Thus a machine that needs no forge works as 
 
 **WARNING:** [Claude Code](https://claude.ai) "vibe-coded" this full project.
 
-> **Status: 0.10.0** Each command in the tables below exists and has tests. The
-> mechanics were tested with `sbx` v0.53.0 on Windows 11 + WSL2. Only its author used it until now, so
-> expect rough edges in the places that nobody tried.
+> Draugr 0.10.0. Each command in the tables below has tests. The author tested Draugr with
+> `sbx` v0.53.0 on Windows 11 with WSL2. The author is the only person who has used it so far.
 >
 > This file is the specification. It was written before the code. If the two do not agree, the
 > code has the bug.
@@ -344,13 +343,11 @@ costs you nothing. `dr-hostport` does the same during a session.
 > there. In the `.draugr.conf` of a project, it applies only after you accept the file with
 > `dr-trust`.
 
-**A port number is not a meaning.** `DRAUGR_HOST_PORTS="5432"` in a committed file says "the
-project database" on the machine where somebody wrote it. On your machine it opens that hole to
-whatever is listening on 5432 *here*. So a project can ask for the meaning instead, and your host
-says what it means:
+A shared configuration can use a name such as `@db` for a host port. A binding assigns a local value to a name.
+If a project instead specifies `5432`, a mound can reach whatever service uses port 5432 on that host.
 
 ```bash
-# .draugr.conf — committed, and now true on every machine
+# .draugr.conf uses names that each host defines
 DRAUGR_HOST_PORTS="@db @model"
 DRAUGR_MOUNTS="@plugins:ro"
 ```
@@ -364,12 +361,10 @@ db             port   5432                       DRAUGR_HOST_PORTS
 plugins        path   /mnt/c/Code/agent-plugins  DRAUGR_MOUNTS
 ```
 
-The bindings live in `~/.config/draugr/names`, beside `trusted`, and Draugr **reads** that file —
-it never sources it. A name that this host does not bind is never answered with a guess: `dr-up`
-stops and names the one command that fixes it, exactly as it does for a configuration file it
-could not read. `dr-name check` answers the same question for a script, and `dr-doctor` reports
-it with the rest. `DRAUGR_PORTS`, `DRAUGR_MODEL_URL`, `DRAUGR_REQUIRES` and the three store keys
-take a name too; the types are `port` and `path`.
+Draugr reads the bindings from `~/.config/draugr/names`, beside `trusted`. It treats the file as data.
+If a binding is missing, `dr-up` stops and prints the command to add it.
+Use `dr-name check` in a script. Use `dr-doctor` to see the name report with the other diagnostics.
+See [Names for host values](docs/CONFIG.md#names-for-host-values) for the supported keys and types.
 
 **The agent on your own model**
 
@@ -678,38 +673,31 @@ and use memory only as memory.
 | `dr-hostport` | Let the mound reach a port on *this* machine, at its address of today |
 | `dr-code` | Open VS Code Remote-SSH into the mound, on the clone of the agent |
 | `dr-trust` | Accept a project configuration after you review it |
-| `dr-name` | Say what a name means on *this* host, so a project can ask for `@db` instead of `5432` |
+| `dr-name` | Assign local values to names such as `@db` |
 
 ### Moving a project to another machine
 
-Everything Draugr keeps for a project lives in four places on one host: the repository, the data
-files inside it, the agent context in `$DRAUGR_MEM_STORE`, and the named kits in the kit store. Two
-of those are keyed by a path that exists only on this machine, so copying them by hand puts them in
-a directory whose name is wrong on arrival. `dr-archive` is the one file that holds all four, with
-every path inside it relative, and an import that re-keys them to the layout of the target.
+`dr-archive` packs the Git repository, project data, saved agent context, and named kits into one file.
+It stores relative paths. On import, Draugr uses the target repository's path to place saved context in the new host's memory store.
 
-| Command | |
+| Command | Result |
 |---|---|
-| `dr-archive export` | Write `<project>.draugr.tar.gz`: the bundle, the data, every agent's context, the named kits |
-| `dr-archive info` | Read its `MANIFEST`. Extracts nothing, so you can look before you trust it |
-| `dr-archive verify` | Check every hash in a staging copy, then remove it |
-| `dr-archive import <file> --into <dir>` | Clone the bundle and re-key the rest to this host |
+| `dr-archive export` | Write the repository, data, agent context, and named kits to `<project>.draugr.tar.gz` |
+| `dr-archive info` | Read the archive's `MANIFEST` without extracting files |
+| `dr-archive verify` | Make sure that every file matches its recorded hash, then remove the temporary copy |
+| `dr-archive import <file> --into <dir>` | Import the Git bundle and place the project files on this host |
 
-It never talks to a mound: export reads host state and import writes host state, so every crossing
-of *that* boundary stays in `dr-mem`, `dr-data` and `dr-send`, where it is already hardened. An
-archive crosses a boundary of its own, because it came from another machine, and
-[SECURITY.md](docs/SECURITY.md#an-archive-is-a-fourth-thing-that-arrives-and-it-comes-from-another-machine)
-is where that is written down. It never carries your trust store, any credential, or the bindings
-table — that last one decides which port is opened into the importing machine, so `MANIFEST`
-records what the source host bound, as text, and only you write the table.
+Export and import work with files on the host. Use `dr-mem`, `dr-data`, or `dr-send` to transfer files or commits across the mound boundary.
+Treat archives from another machine as untrusted input. The archive leaves out the trust store, agent sign-in credentials, and the bindings table.
+The `MANIFEST` lists the source host's bindings for reference.
+[Archive security](docs/SECURITY.md#archives-from-another-machine)
 
-**What arrives is not what is switched on.** Import writes the memory store and the data files. A
-kit lands in `.draugr/imported/kits/` inside the target and is *not* installed, because the kit
-store is shared by every project here. A data file that is already in the target is a refusal, not
-a replacement, unless you pass `--force`. The agent context arrives marked as having come from an
-archive, so `dr-mem import` asks before an agent reads it. And after importing, `dr-trust` the
-configuration and then run `dr-name check` — in that order, because until the file is trusted
-nothing has read the names. Import prints both commands and runs neither.
+Import places kits in `.draugr/imported/kits/` and leaves the shared kit store alone.
+If a data file differs from the one at the destination, import requires `--force` to replace it.
+`dr-mem import` asks before it loads context from an archive.
+
+After import, read the project configuration. Run `dr-trust` to accept it. Then run `dr-name check` in the target repository.
+Import prints both commands so that you can run them after review.
 
 ---
 

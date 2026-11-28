@@ -954,41 +954,30 @@ fault. Draugr exists to act on the host, so a test of it must run there. Two hab
 - **Point live verbs at a test repository** under `/mnt/<drive>/Temp`, never at a real project. The
   own fixtures of the suite do exactly that, and `dr_win_root` finds a place for one.
 
-### A second checkout, and the PATH it must not win
+### Separate checkouts for releases and development
 
-An agent editing this repository is editing the same files that `dr-up` and `dr-rm` are made of, and
-`~/draugr` is a symlink, so every edit is live. That is fine while Draugr is the only thing you are
-working on. It is not fine when you want a mound of your own running on another project at the same
-time, because the verb you type is then whatever state the agent left behind.
+`~/draugr` is a symlink, which points to the checkout that provides your `dr-*` commands.
+If it points to the development checkout, each edit takes effect the next time a command runs.
 
-The answer is a second checkout whose only job is to put `dr-*` on your PATH. Keep it detached at a
-release tag, give it no `tmp/`, and never run anything with a working directory inside it. Both of
-those last two matter: the harnesses in `tmp/` name the development tree on purpose, and from inside
-the copy you would meet an untrusted `.draugr.conf` and a mound name that collides with the one of
-the development tree. Moving the symlink is the whole of the switch, because the line that
-`install.sh --path` writes names `$HOME/draugr` and not a resolved path.
+Keep a second checkout at a release tag for daily use. Point `~/draugr` to that checkout.
+`install.sh --path` adds `$HOME/draugr` to PATH, so changing the link switches the commands.
+Keep `tmp/` out of the release checkout. The test harnesses in that directory point to the development checkout.
+Run the release commands from your project. The release checkout can have an untrusted configuration.
+Its mound name can match the development checkout's mound name.
 
-**The test suite has to measure the checkout it was started in, not whichever copy PATH finds
-first.** A suite reads the two in different ways. `run dr-doctor` resolves through PATH, while a
-guard such as `grep -q … "$DR_ROOT/bin/dr-up"` judges by path. When those disagree the run is split
-in half and is wrong in both directions: a fix you just made reads as broken, and, the half that
-loses work, a guard you just deleted still passes, because the other copy still has it. A mutation
-run does not catch it either, since `tmp/mut-*.py` patch files in a checkout that is no longer the
-one executing.
+The test suite must use the checkout that contains the tests. For example, `run dr-doctor` finds its command through PATH.
+An assertion such as `grep -q … "$DR_ROOT/bin/dr-up"` reads directly from the checkout.
+If PATH points to another checkout, a command can miss a fix or pass because it still has a guard that you removed.
+A mutation test under `tmp/mut-*.py` changes the development files, so it also needs the commands from that checkout.
 
-Two things keep that from happening, and both are load-bearing:
+`tests/helper.bash` puts `"$DR_ROOT/tests/mocks:$DR_ROOT/bin"` first on PATH before any test runs.
+Keep the mocks first. `tests/forge-ps.bats` removes that exact prefix to find the real `powershell.exe`.
+`tests/harness.bats` makes sure that three commands resolve to files under `$DR_ROOT`.
 
-- `tests/helper.bash` prepends `"$DR_ROOT/tests/mocks:$DR_ROOT/bin"` at file scope, so the tree
-  under test wins whatever else is on PATH. The mocks stay first, because `tests/forge-ps.bats`
-  removes that exact text to find the real `powershell.exe`.
-- `tests/harness.bats` asserts that `command -v` for three separate verbs answers under `$DR_ROOT`.
-  That line above is one edit away from being lost, and nothing else would say so.
-
-Both copies share all host state: `~/.config/draugr/`, the memory store, `%LOCALAPPDATA%\Draugr` and
-`%ProgramData%\Draugr\forge-parents.json`. That index records a format version and refuses one it
-does not know, so the first time the development tree raises it, `dr-layer thaw` and `drop` from the
-installed copy refuse until you update that copy. That is the guard working as intended, and it
-reads as a bug to anyone who has forgotten which copy answers.
+Both checkouts share `~/.config/draugr/`, the memory store, `%LOCALAPPDATA%\Draugr`, and
+`%ProgramData%\Draugr\forge-parents.json`. The forge index records its file format version.
+If the development checkout writes a newer format, `dr-layer thaw` and `drop` can refuse it in the release checkout.
+Update the release checkout if it no longer supports the format.
 
 ---
 

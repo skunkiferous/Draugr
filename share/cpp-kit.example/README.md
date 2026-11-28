@@ -1,16 +1,14 @@
 # C and C++ mound kit
 
-The v3 mixin in this directory installs GCC, Clang, LLD, Make, CMake, Ninja and
-pkg-config from the base image's configured apt repositories. The Draugr mound
-uses Docker Hardened Debian 13 (trixie), x86_64, with glibc 2.41. The two
-repository hosts are explicitly allowed during installation. Package versions
-follow the base image's Debian repositories.
+A mixin adds tools to a mound kit. This v3 mixin installs GCC, Clang, LLD, Make, CMake, Ninja, and pkg-config.
+The mound uses Docker Hardened Debian 13 (trixie) on x86_64 with glibc 2.41.
+The mixin allows access to the two hosts that supply the Debian packages during installation.
+The base image's apt repositories determine the package versions.
 
 ## Create a mound
 
-In a new project, run `dr-init`, copy this directory to `.draugr/kits/cpp`,
-and set the following in `.draugr.conf`. Append the new path if you
-already use other v3 mixins.
+On the host, run `dr-init` in the new project. Copy this directory to `.draugr/kits/cpp`.
+Set `DRAUGR_KIT` in `.draugr.conf`. If the project already uses v3 mixins, append the new path to the list.
 
 ```bash
 DRAUGR_KIT=".draugr/kit .draugr/kits/cpp"
@@ -22,7 +20,7 @@ dr-kit validate
 dr-up
 ```
 
-For an existing mound, append the mixin and use `dr-kit apply`.
+If the mound already exists, append the mixin. Then run `dr-kit apply`.
 See [Draugr kit configuration](../../docs/CONFIG.md#draugr_kit).
 
 For a portable CMake project, run these inside the mound:
@@ -37,38 +35,35 @@ cmake --build build/clang
 ctest --test-dir build/clang --output-on-failure
 ```
 
-These builds validate Linux binaries against the mound's system libraries.
-For code shared with Unreal, set the C++ standard to match the project's UBT
-target and compile the sources as part of the Unreal module as well. If
-distributing a library to an Unreal module, rebuild it with the target's
-toolchain and ABI settings, including its C++ standard library.
+These builds test the Linux binaries with the mound's system libraries.
+If the code is shared with Unreal, use the C++ standard of the project's UnrealBuildTool (UBT) target.
+Compile the sources as part of the Unreal module too.
+If you distribute a library to the module, rebuild it with the target's toolchain and ABI settings.
+An ABI defines how compiled code works with other binaries. Use the target's C++ standard library.
 
 ## Build a UE 5.8 project on Linux
 
-Epic specifies its **v26 Clang 20.1.8 toolchain and bundled sysroot** for UE 5.8
-and recommends Ubuntu 22.04 or Rocky Linux 8. Debian 13 is the measured mound
-base and needs a build smoke test with the chosen engine and project.
+Epic specifies the v26 Clang 20.1.8 toolchain and its bundled sysroot for UE 5.8.
+A sysroot contains headers and libraries for the target system.
+Epic recommends Ubuntu 22.04 or Rocky Linux 8.
+Run a trial build with the chosen engine and project on the Debian 13 mound.
 [Epic Linux requirements](https://dev.epicgames.com/documentation/unreal-engine/linux-development-requirements-for-unreal-engine?application_version=5.8)
 
-1. Sign in to Epic, accept the Unreal Engine terms and obtain the exact UE 5.8
-   Linux build used for the project. For a source build, link GitHub and accept
-   Epic's organization invitation. Keep the engine archive or source checkout
-   and account credentials outside the shared kit.
+1. Sign in to Epic. Accept the Unreal Engine terms. Get the exact UE 5.8 Linux build for the project.
+   If you build from source, link your GitHub account. Then accept Epic's invitation to its GitHub organization.
+   Keep the engine archive or source checkout and your credentials outside the shared kit.
    [Linux quickstart](https://dev.epicgames.com/documentation/unreal-engine/linux-development-quickstart-for-unreal-engine?application_version=5.8)
    [Epic source access](https://www.unrealengine.com/ue-on-github?lang=en-US)
-2. Stage the archive or checkout locally and expose it through
-   [DRAUGR_MOUNTS](../../docs/CONFIG.md#draugr_mounts). Extract or copy it to a
-   writable Linux location with enough space for intermediates. For a
-   precompiled engine run its
-   `Engine/Build/BatchFiles/Linux/SetupToolchain.sh`. For a source checkout run
-   `./Setup.sh` and follow Epic's source build procedure. If setup needs network
-   access, use the actual denied hosts from `dr-policy --denied` to identify
-   the required downloads.
+2. On the host, place the engine archive or checkout in a local directory. Mount the directory with
+   [`DRAUGR_MOUNTS`](../../docs/CONFIG.md#draugr_mounts).
+   Extract the archive or copy the checkout to a writable Linux directory with room for temporary build files.
+   If the engine is precompiled, run its `Engine/Build/BatchFiles/Linux/SetupToolchain.sh`.
+   If you have a source checkout, run `./Setup.sh`. Then follow Epic's source build procedure.
+   If setup needs network access, use `dr-policy --denied` to find the hosts it could not reach.
    [Epic source build instructions](https://dev.epicgames.com/documentation/unreal-engine/building-unreal-engine-from-source?application_version=5.8)
-3. As the mound's agent user, set `UE_ROOT` to the prepared engine directory
-   and `PROJECT` to the absolute path of the `.uproject`. Use the target names
-   declared by the project. Start with the Editor target, then build the Game
-   target if the engine distribution and project support it.
+3. In the mound, as the agent user, set `UE_ROOT` to the prepared engine directory.
+   Set `PROJECT` to the absolute path of the `.uproject` file. Use the target names that the project declares.
+   Build the Editor target first. If the engine and project support the Game target, build it next.
 
    ```bash
    "$UE_ROOT/Engine/Build/BatchFiles/Linux/Build.sh" MyGameEditor Linux Development "-Project=$PROJECT"
@@ -76,34 +71,29 @@ base and needs a build smoke test with the chosen engine and project.
    ```
 
    UnrealBuildTool builds and links the project, including Unreal's generated
-   code. Running the game or doing a cook/package check is a further test and
-   depends on project assets, plugins and runtime support.
+   code. To test further, run the game or prepare and package its assets.
+   These tests depend on the project's assets, plugins, and runtime support.
    [Epic build configurations](https://dev.epicgames.com/documentation/unreal-engine/compiling-game-projects-in-unreal-engine-using-cplusplus?application_version=5.8)
 
 ## Win64 client with a dedicated server
 
-Use the basic mound for the day-to-day loop, Linux for the first Unreal
-server build, and the Windows forge for the Win64 targets.
+Use the basic mound for daily C++ work. Use Linux for the first Unreal server build. Use the Windows forge for Win64 targets.
 
-| Where | What to verify |
+| Where | What to test |
 | --- | --- |
-| Basic C/C++ mound | Build and test portable gameplay rules, simulation and serialization with CMake and CTest. Keep these sources usable by the Unreal module and keep replication, engine types and platform services in the Unreal-facing code. |
-| Mound with UE 5.8 staged | Compile and link the actual Linux Server target with UnrealBuildTool. Cook and stage its server content, boot the dedicated server headlessly, and exercise any server-side tests supported by the project. |
-| Windows host or forge VM | Build the Win64 Client target for changes that affect Windows, client code, Unreal modules or dependencies. Build Win64 Server too if it is a deployment target. For integration checks, cook and stage the client, connect it to the Linux server, and verify join, replication and gameplay. |
+| Basic C/C++ mound | Build and test portable gameplay rules, simulation, and serialization with CMake and CTest. Keep this code usable from the Unreal module. Keep replication, engine types, and platform services in the code that uses Unreal. |
+| Mound with UE 5.8 installed | Compile and link the Linux Server target with UnrealBuildTool. Cook the content to prepare it for the target. Stage the content, then start the dedicated server without a graphical interface. Run any server tests that the project supports. |
+| Windows host or forge VM | Build the Win64 Client target for changes to Windows code, client code, Unreal modules, or dependencies. If you deploy a Win64 Server, build that target too. For integration tests, cook and stage the client. Connect it to the Linux server. Test joining, replication, and gameplay. |
 
-A standalone pass covers only the sources its tests compile. Unreal reflection
-and generated code, target rules, plugins, and replication need an Unreal
-build or runtime test. Run one Win64 client build and client-to-Linux-server
-connection early to establish that the toolchain, plugin set and networking
-work together. Then reserve the Windows environment for target-specific
-checks and integration milestones. Use matching engine and project revisions
-for the client and server, and test the server on its deployment distro before
-shipping.
+Standalone tests cover the sources they compile.
+Test Unreal reflection, generated code, target rules, plugins, and replication with an Unreal build or a runtime test.
+Build the Win64 client early. Connect it to the Linux server to test the toolchain, plugins, and network together.
+Then use Windows for tests that need it. Use matching engine and project revisions for the client and server.
+Test the server on the Linux distribution where you will deploy it.
 
-Epic's dedicated-server setup uses a C++ multiplayer project and a UE source
-build. Define a Server target with `TargetType.Server` and a Client target
-with `TargetType.Client`, using the project's actual target names. Stage a
-prepared UE 5.8 source build when the project is ready for these checks.
+Epic's dedicated server setup uses a C++ multiplayer project and a UE source build.
+Define a Server target with `TargetType.Server`. Define a Client target with `TargetType.Client`.
+Use the project's target names. When the project is ready, stage a prepared UE 5.8 source build.
 [Epic dedicated server setup](https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine?application_version=5.8)
 
 ```bash
@@ -116,38 +106,33 @@ prepared UE 5.8 source build when the project is ready for these checks.
 & "$env:UE_ROOT\Engine\Build\BatchFiles\Build.bat" MyGameServer Win64 Development "-Project=$env:PROJECT"
 ```
 
-These commands check compile and link. Cook and stage separately for the
-Client and Server targets before running the packaged builds. For a
-connection test across the mound or VM boundary, make the server's configured
-game port reachable from the Windows client. With Unreal's default game
-networking this normally means UDP 7777. Confirm the connection in the
-server log and verify replicated state in the client.
+These commands test compilation and linking. Cook and stage the Client and Server targets separately before you run the packages.
+If the client connects from outside the mound or VM, make the server's game port reachable from Windows.
+Unreal uses UDP 7777 by default. Make sure that the server log records the connection.
+Make sure that the client sees the state that the server sends.
 [Epic client and server cook and test workflow](https://dev.epicgames.com/documentation/unreal-engine/setting-up-dedicated-servers-in-unreal-engine?application_version=5.8)
 
+## Test Windows compatibility
 
-## Check Windows compatibility
-
-Epic's supported desktop cross-compilation path is Windows to Linux. A
-successful Unreal Linux build validates the Linux target. Windows-only code
-paths, libraries, plugins and Windows packaging need their own validation.
+Epic supports cross-compiling from Windows to Linux for desktop builds.
+An Unreal Linux build tests the Linux target.
+Test Windows-only code, libraries, plugins, and packaging on the Windows target.
 [Epic cross-compilation support](https://dev.epicgames.com/documentation/unreal-engine/linux-development-requirements-for-unreal-engine?application_version=5.8)
 
-For standalone code, an optional check is to compile representative translation
-units with `clang --driver-mode=cl --target=x86_64-pc-windows-msvc /Zs` and the project's
-Windows defines, include paths and language flags. For code using Windows or
-MSVC headers, this needs a matching, separately provisioned Windows SDK and
-MSVC headers. Review Microsoft's terms before staging those files on Linux.
-This gives a Windows-target Clang diagnostic pass. It leaves MSVC diagnostics,
-Unreal's Win64 build rules, and linking unverified.
+For standalone code, you can compile selected source files with `clang --driver-mode=cl --target=x86_64-pc-windows-msvc /Zs`.
+Pass the project's Windows defines, include paths, and language flags.
+If the code uses Windows or MSVC headers, supply the matching Windows SDK and MSVC headers separately.
+Read Microsoft's terms before you copy those files to Linux.
+This command reports Clang diagnostics for the Windows target. A Windows build covers MSVC diagnostics, Unreal's Win64 build rules, and linking.
 [Clang command-line reference](https://clang.llvm.org/docs/UsersManual.html#clang-cl)
 [Microsoft license terms](https://visualstudio.microsoft.com/license-terms/)
 
-For a definitive Win64 answer without a VM, run the Unreal build on an existing
-Windows machine with the same project revision, engine build and plugins.
-Epic recommends Visual Studio 2026 for general UE 5.8 development. Use the
-MSVC and Windows SDK versions accepted by the exact UE build. A command-line
-build can run without opening the IDE. The machine owner handles any
-Microsoft and Epic license or account prompts during setup.
+If you need to test Win64 without a VM, run the Unreal build on an existing Windows machine.
+Use the same project revision, engine build, and plugins.
+Epic recommends Visual Studio 2026 for UE 5.8 development.
+Use the MSVC and Windows SDK versions that the specific UE build accepts.
+Run the build from the command line if you want to keep the IDE closed.
+Ask the machine owner to handle any Microsoft and Epic prompts during setup.
 [Epic Windows requirements](https://dev.epicgames.com/documentation/unreal-engine/hardware-and-software-specifications-for-unreal-engine?application_version=5.8)
 
 ```powershell

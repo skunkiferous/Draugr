@@ -149,13 +149,10 @@ foreign_skill() {
 # --- what a 0.0.0.0 bind inside WSL reaches ---------------------------------
 #
 
-# --- the bindings table, which decides which port is opened -----------------
+# --- privacy of the bindings table ------------------------------------------
 #
-# F3, Low, of docs/SECURITY-REVIEW-POST-0.10.0.md. The same question as the
-# trust file above, about the second file of that kind: a line in it says that
-# `@db` is port 5432 here, and DRAUGR_HOST_PORTS="@db" then opens that port from
-# the mound into this machine. Whatever can write the table makes that decision,
-# under a name the committed project file spells the same way either way.
+# A process that can write the table can redirect @db to another port.
+# dr-doctor reports whether the host protects it, as it does for trusted.
 
 @test "dr-doctor: a private bindings table is one green row" {
     printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
