@@ -1239,18 +1239,40 @@ release_transcript() {
 # these tests it can only match inside the stand-in tree. A Claude Code that
 # the person running the suite has installed in WSL cannot make them fail.
 
+# Wait until some process's /proc/<pid>/exe resolves into <dir>. That is the
+# condition dr_agent_mem_quiesce reads, so it is the condition to wait for.
+#
+# This used to wait for a marker file that the spawned shell wrote BEFORE its
+# exec. That proved the shell had started, not that the agent was running, and
+# the probe could read /proc/<pid>/exe while it still pointed at /bin/sh. The
+# two tests that need the agent DETECTED then failed, while the decoy test,
+# which needs it absent, passed. CI runs bats -j 8 and failed that way on every
+# push from 0.8.0 to 0.10.0, while every local run passed.
+#
+# The comparison is the one the probe makes, against the same unresolved path.
+# A helper that waited for something merely close to it would be a second
+# answer that can disagree with the first.
+_await_agent_exe() {
+    local dir=$1 i=0 d t
+    while [ "$i" -lt 200 ]; do
+        for d in /proc/[0-9]*; do
+            t=$(readlink "$d/exe" 2>/dev/null) || continue
+            case "$t" in "$dir"/*) return 0 ;; esac
+        done
+        i=$((i + 1)); sleep 0.05
+    done
+    return 1
+}
+
 # A stand-in for the agent: a real binary at the path the agent has.
 # /bin/sleep, because the probe reads the path and never the program.
 run_fake_agent() {
     local dir=$DR_MOCK_MOUND/home/agent/.local/share/claude/versions
     mkdir -p "$dir"
     cp /bin/sleep "$dir/9.9.9"
-    rm -f "$DR_TMP/agent-up"
-    setsid sh -c ": > \"$DR_TMP/agent-up\"; exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
+    setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
     FAKE_AGENT=$!
-    local i=0
-    while [ ! -f "$DR_TMP/agent-up" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
-    [ -f "$DR_TMP/agent-up" ]
+    _await_agent_exe "$dir"
 }
 
 # The same binary, from a directory that is not the agent's. It must not count.
@@ -1258,12 +1280,9 @@ run_decoy() {
     local dir=$DR_TMP/elsewhere
     mkdir -p "$dir"
     cp /bin/sleep "$dir/9.9.9"
-    rm -f "$DR_TMP/decoy-up"
-    setsid sh -c ": > \"$DR_TMP/decoy-up\"; exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
+    setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
     DECOY=$!
-    local i=0
-    while [ ! -f "$DR_TMP/decoy-up" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
-    [ -f "$DR_TMP/decoy-up" ]
+    _await_agent_exe "$dir"
 }
 
 stop_fakes() {
