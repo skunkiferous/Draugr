@@ -1276,9 +1276,10 @@ _standin_why() {
         printf 'nothing was created at %s' "$f"
         return 0
     fi
-    # Run it directly. If the mount is noexec, or the loader is missing, the
-    # message from that attempt is the answer, and nothing else here is.
-    out=$("$f" 0 2>&1) || rc=$?
+    # Run it directly. If the mount is noexec, the loader is missing, or the
+    # binary is a multi-call one refusing this name, the message from that
+    # attempt is the answer and nothing else here is.
+    out=$("$f" -c : 2>&1) || rc=$?
     for d in /proc/[0-9]*; do
         t=$(readlink "$d/exe" 2>/dev/null) || continue
         case "$t" in *9.9.9*) n=$((n + 1)) ;; esac
@@ -1291,17 +1292,31 @@ _standin_why() {
 }
 
 # A stand-in for the agent: a real binary at the path the agent has.
-# /bin/sleep, because the probe reads the path and never the program.
 #
-# chmod after the copy, not trusting cp to carry the mode. A stand-in that
-# cannot be executed is how this helper failed on the runner for four releases,
-# and the mode is the one cause of that which a test can remove by itself.
+# A copy of the SHELL, and deliberately not of /bin/sleep. A current Ubuntu
+# ships uutils coreutils, where /bin/sleep is a MULTI-CALL binary: it dispatches
+# on argv[0] and refuses to run under another name, with
+#
+#   Security violation: Requested utility `9.9` does not match executable name
+#
+# These three tests skipped on every CI run from 0.8.0 onward for exactly that,
+# while every local run passed, because this host still has the classic
+# coreutils where the copy runs. The shell has no such dispatch.
+#
+# The probe reads the PATH of the executable and never the program, so any
+# long-running binary serves. The trailing `:` keeps the shell itself alive:
+# as the only command, `sleep 30` is exec'd by some shells, and
+# /proc/<pid>/exe would then name sleep rather than this copy.
+#
+# chmod after the copy, because a stand-in that cannot be executed is how this
+# failed for four releases, and the mode is the one cause of that which the
+# test can remove by itself.
 run_fake_agent() {
     local dir=$DR_MOCK_MOUND/home/agent/.local/share/claude/versions
     mkdir -p "$dir"
-    cp /bin/sleep "$dir/9.9.9" 2>/dev/null || :
+    cp /bin/sh "$dir/9.9.9" 2>/dev/null || :
     chmod +x "$dir/9.9.9" 2>/dev/null || :
-    setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
+    setsid sh -c "exec \"$dir/9.9.9\" -c 'sleep 30; :'" >/dev/null 2>&1 &
     FAKE_AGENT=$!
     _await_agent_exe "$dir" || {
         DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
@@ -1313,9 +1328,9 @@ run_fake_agent() {
 run_decoy() {
     local dir=$DR_TMP/elsewhere
     mkdir -p "$dir"
-    cp /bin/sleep "$dir/9.9.9" 2>/dev/null || :
+    cp /bin/sh "$dir/9.9.9" 2>/dev/null || :
     chmod +x "$dir/9.9.9" 2>/dev/null || :
-    setsid sh -c "exec \"$dir/9.9.9\" 30" >/dev/null 2>&1 &
+    setsid sh -c "exec \"$dir/9.9.9\" -c 'sleep 30; :'" >/dev/null 2>&1 &
     DECOY=$!
     _await_agent_exe "$dir" || {
         DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
