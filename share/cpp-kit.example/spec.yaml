@@ -16,6 +16,6 @@ capabilities:
         - command: >-
             apt-get -o APT::Update::Error-Mode=any update &&
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
-            build-essential clang lld cmake ninja-build pkg-config
+            build-essential clang lld libclang-rt-dev cmake ninja-build pkg-config
           user: "0"
           description: Install native compilers and build tools

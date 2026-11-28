@@ -1,6 +1,7 @@
 # C and C++ mound kit
 
 A mixin adds tools to a mound kit. This v3 mixin installs GCC, Clang, LLD, Make, CMake, Ninja, and pkg-config.
+It also installs the Clang sanitizer runtimes (`libclang-rt-dev`), so that Clang can link AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer builds. GCC brings its own sanitizer runtimes.
 The mound uses Docker Hardened Debian 13 (trixie) on x86_64 with glibc 2.41.
 The mixin allows access to the two hosts that supply the Debian packages during installation.
 The base image's apt repositories determine the package versions.
