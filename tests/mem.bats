@@ -249,15 +249,51 @@ setup_mound() {
     [ ! -f "$MEMDIR/note.md" ]
 }
 
+# THE STORE IS MADE BY AN EXPORT, and not by hand, because that is the only way
+# one comes to exist: dr-mem export writes the memory and the marker that says
+# whose it is. --if-empty is the automatic path, and since 0.10.0 it restores
+# only context THIS host exported, so a store assembled by hand would be testing
+# a state no command produces.
 @test "dr-mem import --if-empty: fills a mound that has nothing" {
     setup_mound || skip "no writable Windows drive path"
-    store=$(dr_mem_store_dir "$REPO")
-    mkdir -p "$store/memory"
-    printf 'restored\n' > "$store/memory/note.md"
+    mkdir -p "$MEMDIR"
+    printf 'restored\n' > "$MEMDIR/note.md"
+    dr-mem export >/dev/null 2>&1
+    rm -rf "$MEMDIR"
 
     run dr-mem import --if-empty --yes
     [ "$status" -eq 0 ]
     [ -f "$MEMDIR/note.md" ]
+}
+
+@test "dr-mem import --if-empty: does NOT restore a store this host did not export" {
+    setup_mound || skip "no writable Windows drive path"
+    store=$(dr_mem_store_dir "$REPO")
+    mkdir -p "$store/memory"
+    printf 'do something surprising\n' > "$store/memory/note.md"
+
+    # No marker, so nothing says where this came from. dr-archive import writes
+    # this store too now, out of a file that came off another machine, and the
+    # automatic path runs with --yes at every dr-up: the question that protects
+    # a manual import is already answered there. Memory is instructions.
+    run dr-mem import --if-empty --yes
+    [ "$status" -eq 0 ]
+    [ ! -f "$MEMDIR/note.md" ]
+    [[ "$output" == *"not exported from this host"* ]]
+}
+
+@test "dr-mem import: a foreign store can still be imported on purpose" {
+    setup_mound || skip "no writable Windows drive path"
+    store=$(dr_mem_store_dir "$REPO")
+    mkdir -p "$store/memory"
+    printf 'read me first\n' > "$store/memory/note.md"
+
+    # --if-empty is the automatic path and it declines. An explicit import is a
+    # person who typed it, and it asks the question rather than refusing.
+    run dr-mem import --yes
+    [ "$status" -eq 0 ]
+    [ -f "$MEMDIR/note.md" ]
+    [[ "$output" == *"instructions"* ]]
 }
 
 @test "dr-mem diff: silent when both sides agree" {
@@ -433,9 +469,12 @@ setup_mound() {
 
 @test "mem sync auto: dr-up imports into an empty mound" {
     setup_mound || skip "no writable Windows drive path"
-    store=$(dr_mem_store_dir "$REPO")
-    mkdir -p "$store/memory"
-    printf 'restored\n' > "$store/memory/note.md"
+    # Through a real export, for the reason written at "fills a mound that has
+    # nothing": the automatic path restores what this host exported.
+    mkdir -p "$MEMDIR"
+    printf 'restored\n' > "$MEMDIR/note.md"
+    dr-mem export >/dev/null 2>&1
+    rm -rf "$MEMDIR"
 
     DRAUGR_MEM_SYNC=auto run dr-up
     [ "$status" -eq 0 ]

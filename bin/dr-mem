@@ -499,6 +499,32 @@ import)
         dr_die "$source_dir has no files"
     fi
 
+    # --if-empty RESTORES ONLY WHAT THIS HOST EXPORTED.
+    #
+    # --if-empty is the AUTOMATIC path: DRAUGR_MEM_SYNC=auto runs it at every
+    # dr-up, with --yes, which answers the question further down before anybody
+    # reads it. That is right for the one thing it is for, which is putting your
+    # own context back into a mound that has none. It is not right for context
+    # that something else put in the store. Memory is instructions, an agent
+    # acts on it, and nobody has seen this arrive.
+    #
+    # Since the archive landed, something else does write that store: dr-archive
+    # import, out of a file that came off another machine. It strips the export
+    # marker of the source and writes one of its own, so the test above answers
+    # no and this one declines. Every store a dr-mem export wrote carries the
+    # marker that satisfies it, so no path that worked before stops.
+    #
+    # Only for the STORE. --from and --from-host name a source on the command
+    # line, and a person who typed one has chosen it.
+    if [ -n "$if_empty" ] && [ -z "$trusted" ] && [ "$source_mode" = store ] &&
+       [ "$(list_local "$source_dir" | count_lines)" -gt 0 ]; then
+        dr_warn "the stored context of this project was not exported from this host"
+        printf '  %sSo it is not restored automatically. Memory is instructions, and the\n' "$_DR_DIM" >&2
+        printf '  agent acts on it. Read it, then import it on purpose:\n' >&2
+        printf '    dr-mem import%s\n' "$_DR_OFF" >&2
+        exit 0
+    fi
+
     # Filter BEFORE staging. Neither a final-destination filter nor a later
     # removal can undo a credential that already crossed the boundary.
     # Three answers, and the middle one used to be reported as the first: a

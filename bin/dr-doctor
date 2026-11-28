@@ -357,6 +357,29 @@ else
         "inside your WSL home. docs/SECURITY.md names the locations that work."
 fi
 
+# THE BINDINGS TABLE IS THE SECOND FILE OF THIS KIND, and the question is the
+# same one: whatever can write it decides what it means. A line in it says that
+# `@db` is port 5432 here, and DRAUGR_HOST_PORTS="@db" then opens that port from
+# the mound into this machine. A line changed by something else opens a
+# different one, under a name the project file still spells the same way.
+#
+# Tested here for the reason the trust file is: the table is written rarely and
+# the exposure lasts. dr-name says it at the moment of the write, to somebody
+# who is thinking about the binding.
+if [ ! -f "$DR_NAMES_FILE" ]; then
+    note "bindings table" "none yet, so no name is bound ($DR_NAMES_FILE)"
+elif _priv_why=$(dr_private_why "$DR_NAMES_FILE"); then
+    ok "bindings table" "private to you ($(dr_file_mode "$DR_NAMES_FILE"), $(grep -c . "$DR_NAMES_FILE" 2>/dev/null || echo 0) line(s))"
+else
+    bad "bindings table" "$_priv_why" \
+        "$DR_NAMES_FILE" \
+        "A line in it decides which host port a mound can reach, and which host" \
+        "path it mounts. Whatever can write this file makes that decision, under" \
+        "a name the committed project file spells the same way either way." \
+        "Keep it on a Linux file system: unset DRAUGR_CONFIG_HOME, or point it" \
+        "inside your WSL home. docs/SECURITY.md names the locations that work."
+fi
+
 # --- this project ----------------------------------------------------------
 printf '\n%sThis project%s\n' "$_DR_BOLD" "$_DR_OFF"
 

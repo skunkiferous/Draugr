@@ -529,15 +529,29 @@ dr-archive import  myproject.draugr.tar.gz --into ~/code/myproject
 **Import re-keys rather than unpacks.** The memory store is named after the Windows path of the
 repository, so the name the source used is wrong on the target by construction; the import computes
 the key of *this* host instead. The data files go back to their paths relative to the repository
-root, and the named kits into this host's kit store. Into an **existing** repository the bundle refs
-land under `refs/draugr/imported/<leaf>/*`, never on `draugr/<branch>`, which on your machine
-describes a different mound.
+root. Into an **existing** repository the bundle refs land under `refs/draugr/imported/<leaf>/*`,
+never on `draugr/<branch>`, which on your machine describes a different mound.
 
-Two things to expect, both deliberate. The configuration arrives **untrusted**, so the first
+**What arrives is not the same as what is switched on.** Import writes the memory store and the data
+files. A kit lands in `.draugr/imported/kits/` inside the target and is *not* installed: the kit
+store is shared by every project on this host, and a kit decides network policy and can carry
+startup commands, so putting one there is a decision about your other projects and not about this
+import. `dr_kit_resolve` looks in the repository before the store, so an imported kit is usable
+where it landed. A plugin library is not even unpacked, and the receipt prints the `tar` line.
+
+A data file that is already in the target is a **refusal**, not a replacement — the copy in your
+repository may be the one with the work in it — unless you pass `--force`. One that is already there
+with the same bytes is neither, which is the ordinary case of a data file that is tracked and
+therefore arrives twice.
+
+Three things to expect, all deliberate. The configuration arrives **untrusted**, so the first
 `dr-up` refuses until you have read it — that is `dr-trust` doing its job on a file written on
-another machine. And the names come second: until the configuration is trusted nothing has read it,
-so run `dr-trust` and *then* `dr-name check`. `dr-archive info` shows what the source host had bound,
-as a starting point.
+another machine. The names come second: until the configuration is trusted nothing has read it, so
+run `dr-trust` and *then* `dr-name check`. Import prints both commands and runs neither, because
+`dr-name check` sources the configuration of a project whose files it has just written.
+`dr-archive info` shows what the source host had bound, as a starting point. And the agent context
+arrives marked as having come from an archive, so `dr-mem import` asks before an agent reads it —
+memory is instructions, and nobody on this machine has seen it yet.
 
 `--no-data` leaves out the part that is usually the largest, `--plugins` adds the plugin library
 (opt-in, because it is shared across projects), and

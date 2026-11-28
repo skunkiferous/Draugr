@@ -696,11 +696,20 @@ every path inside it relative, and an import that re-keys them to the layout of 
 | `dr-archive import <file> --into <dir>` | Clone the bundle and re-key the rest to this host |
 
 It never talks to a mound: export reads host state and import writes host state, so every crossing
-of the boundary stays in `dr-mem`, `dr-data` and `dr-send`, where it is already hardened. It also
-never carries your trust store, any credential, or the bindings table — that last one decides which
-port is opened into the importing machine, so `MANIFEST` records what the source host bound, as
-text, and only you write the table. After importing, `dr-trust` the configuration and then run
-`dr-name check`; in that order, because until the file is trusted nothing has read the names.
+of *that* boundary stays in `dr-mem`, `dr-data` and `dr-send`, where it is already hardened. An
+archive crosses a boundary of its own, because it came from another machine, and
+[SECURITY.md](docs/SECURITY.md#an-archive-is-a-fourth-thing-that-arrives-and-it-comes-from-another-machine)
+is where that is written down. It never carries your trust store, any credential, or the bindings
+table — that last one decides which port is opened into the importing machine, so `MANIFEST`
+records what the source host bound, as text, and only you write the table.
+
+**What arrives is not what is switched on.** Import writes the memory store and the data files. A
+kit lands in `.draugr/imported/kits/` inside the target and is *not* installed, because the kit
+store is shared by every project here. A data file that is already in the target is a refusal, not
+a replacement, unless you pass `--force`. The agent context arrives marked as having come from an
+archive, so `dr-mem import` asks before an agent reads it. And after importing, `dr-trust` the
+configuration and then run `dr-name check` — in that order, because until the file is trusted
+nothing has read the names. Import prints both commands and runs neither.
 
 ---
 

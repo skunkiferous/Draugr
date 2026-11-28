@@ -1181,7 +1181,45 @@ dr_name_is_name() {
     return 0
 }
 
+# dr_name_value_oneline <value>: can this value come back as ONE record?
+#
+# The table holds one binding per line and `dr-name set` writes the value it was
+# given. A newline inside it therefore writes a SECOND record, which the reader
+# then loads as a perfectly normal binding while the command reports success for
+# the one binding that was asked for. That makes a previously unbound port or
+# path available to every project that already references the name, or, as a
+# duplicate, stops every command that needs the table. It takes a caller that
+# gets its path from somewhere else, which is what automation is.
+#
+# A carriage return and a tab go with the newline. Neither survives `read`
+# unchanged, so a value holding one is not the value that comes back, and a path
+# that is not the path it prints as is the shape this layer exists to refuse.
+#
+# A FUNCTION OF ITS OWN, because two callers need the same answer and a
+# different sentence: dr_name_value_ok below folds it into "not a usable value",
+# which is what the reader of a hand-edited table needs, and `dr-name set` says
+# what is actually wrong, which is what somebody looking at their own command
+# line needs.
+# Leading and trailing whitespace go with the control characters, and for the
+# same reason rather than for tidiness. `read -r type name value` strips the
+# whitespace around a field, so `/tmp/x ` written into the table comes back as
+# `/tmp/x`: the value Draugr resolves is not the value the command reported
+# recording, and on a Windows destination the two name the same file anyway
+# (dr_name_windows_plain refuses a trailing space for that reason). A binding
+# that does not round-trip is a binding somebody will read and disbelieve.
+dr_name_value_oneline() {
+    case "${1:-}" in
+        *[[:cntrl:]]*)            return 1 ;;
+        [[:space:]]*|*[[:space:]]) return 1 ;;
+    esac
+    return 0
+}
+
 # dr_name_value_ok <type> <value>: can this value stand for that type?
+#
+# The round-trip question first, through the one function that answers it, so a
+# value the table could not give back is refused however it arrives: by hand in
+# the file, or through `dr-name set`.
 #
 # A port is 1-65535 with NO LEADING ZERO. That is not pedantry: bash arithmetic
 # reads 08 as octal, so `[ 0080 -le 65535 ]` dies with "value too great for
@@ -1193,6 +1231,7 @@ dr_name_is_name() {
 # dr-up already report a missing mount or dependency better than this layer
 # could. `dr-name set` tests it, where a typo is still on the screen.
 dr_name_value_ok() {
+    dr_name_value_oneline "${2:-}" || return 1
     case "${1:-}" in
         port)
             case "${2:-}" in ''|0*|*[!0-9]*) return 1 ;; esac
@@ -1736,6 +1775,57 @@ dr_private_file_cure() {
     dr_warn '  is what moves it. docs/SECURITY.md names the locations that work.'
 }
 
+# dr_replace_private <file>: put what arrives on stdin in place of <file>.
+#
+# THE TEMPORARY NAME IS CREATED, NEVER SPELLED. `$file.tmp` is a name that
+# anything able to write the directory can plant in advance, as a link, and then
+# the write below lands wherever that link points and the mode is set there
+# instead. mktemp creates with O_EXCL under a random name, so there is nothing
+# to plant and nothing to guess.
+#
+# THE MODE COMES BEFORE THE CONTENT. Set afterwards, the bytes sit at the
+# default mode for as long as the write takes, and these are the bytes whose
+# privacy is the whole point.
+#
+# AND THE PUBLICATION IS A RENAME, so a stopped write leaves the old file whole
+# rather than half of a new one. Both files that need this hold a decision of
+# the user: the trust store says which configuration Draugr may run, and the
+# bindings table says which port is opened into this machine. A truncated
+# bindings table reads as "nothing is bound" and a truncated trust store as
+# "nothing is trusted", and being the safe direction by luck is not a design.
+#
+# It does NOT report on the mode it set. dr_private_file is the function that
+# asks whether the mode means anything in the place the file landed, and the
+# callers of this one already call it.
+dr_replace_private() {
+    local file=$1 dir=${1%/*} tmp
+    [ "$dir" != "$file" ] || dir=.
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.tmp.XXXXXXXX") || return 1
+    chmod 600 "$tmp" 2>/dev/null || :
+    cat > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    # mv keeps the mode of the SOURCE, so the published file is the 600 one.
+    mv -- "$tmp" "$file" || { rm -f -- "$tmp"; return 1; }
+    return 0
+}
+
+# dr_text_printable <text>: the same text with nothing in it that moves a cursor.
+#
+# A value read out of a MANIFEST is text that an ARCHIVE wrote, and `dr-archive
+# info` exists to print it before anybody has decided to trust that file. An
+# escape sequence in such a value can repaint the report it appears in, and a
+# newline in it can add a line that looks like another field. So every C0
+# control and DEL becomes a question mark on the way to the terminal.
+#
+# SUBSTITUTED AND NOT REMOVED, so that a value which held one does not read as a
+# clean value. Bytes above 0x7f are left alone: a project leaf can be in any
+# language, and `tr -c '[:print:]'` in the C locale turns each byte of one UTF-8
+# character into a separate question mark, which would make a real name
+# unreadable to fix a problem it does not have.
+dr_text_printable() {
+    printf '%s' "${1:-}" | tr '\000-\037\177' '?'
+}
+
 dr_trust_add() {
     local file=$1 hash
     # Record the canonical path, so that the lookup above finds it. See
@@ -1744,9 +1834,21 @@ dr_trust_add() {
     hash=$(_dr_hash "$file")
     mkdir -p "$DR_CONFIG_USER"
     # Remove the old entries for this path, then record the current hash.
+    #
+    # Through dr_replace_private, because `$DR_TRUST_FILE.tmp` was a name
+    # anything able to write this directory could plant as a link, and the mode
+    # was set after the bytes. That function carries the reasoning; this file is
+    # the second of its two writers, and the other one is the bindings table.
+    #
+    # `|| :` inside the braces and not after the pipeline: grep answers 1 when
+    # it selects no line, which here is the ordinary case of a file holding one
+    # entry for this path and nothing else. With pipefail that 1 becomes the
+    # status of the whole pipeline, and the rewrite would be reported as failed
+    # after it had worked.
     if [ -f "$DR_TRUST_FILE" ]; then
-        grep -vF "  $file" "$DR_TRUST_FILE" > "$DR_TRUST_FILE.tmp" 2>/dev/null || :
-        mv "$DR_TRUST_FILE.tmp" "$DR_TRUST_FILE"
+        { grep -vF "  $file" "$DR_TRUST_FILE" 2>/dev/null || :; } |
+            dr_replace_private "$DR_TRUST_FILE" || \
+            dr_die "could not rewrite the trust file $DR_TRUST_FILE"
     fi
     printf '%s  %s\n' "$hash" "$file" >> "$DR_TRUST_FILE"
     # Not a bare chmod. A line in this file is permission for Draugr to SOURCE
@@ -4151,6 +4253,54 @@ dr_hostport_rules() {
               | .id? // empty' 2>/dev/null
 }
 
+# dr_hostport_record <sandbox>: where Draugr remembers which host ports it
+# opened for one mound FROM THE CONFIGURATION OF A PROJECT.
+#
+# WHY A RECORD AT ALL, when dr_hostport_managed can find the rules. The shape
+# says that nothing else wrote a rule BY ACCIDENT. It does not say who asked for
+# it: a rule for 9999 that somebody added by hand looks exactly like one
+# DRAUGR_HOST_PORTS asked for. A reconcile that cannot tell those apart either
+# leaves stale access in place, which is the finding, or closes a hole whose
+# owner opened it on purpose, which is worse.
+#
+# In $DR_RUN_DIR, because that is what this is: run state that Draugr may delete
+# at any time, that is never backed up, and that means nothing on another
+# machine. Losing it costs the reconcile and nothing else - with no record,
+# `--only` closes nothing and REPORTS the rules it cannot judge, which is the
+# honest failure and not a silent one.
+dr_hostport_record() {
+    printf '%s/hostports/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+}
+
+# dr_hostport_recorded <sandbox>: the ports in that record, one on each line.
+#
+# Only lines that are a bare number. This file is in a directory Draugr says it
+# may delete at any time, so it is read the way every other such file in here is
+# read: as a table whose lines have to earn their place.
+dr_hostport_recorded() {
+    local f
+    f=$(dr_hostport_record "$1")
+    [ -f "$f" ] || return 0
+    grep -xE '[0-9]{1,5}' "$f" || true
+}
+
+# dr_hostport_record_set <sandbox> [port...]: replace the record.
+#
+# No ports removes the file, rather than leaving an empty one. "Draugr opened
+# nothing from the configuration here" and "there is no record" are the same
+# state, and one spelling of it is enough.
+dr_hostport_record_set() {
+    local sandbox=$1 f
+    shift
+    f=$(dr_hostport_record "$sandbox")
+    mkdir -p "${f%/*}" 2>/dev/null || return 1
+    if [ $# -eq 0 ]; then
+        rm -f -- "$f"
+        return 0
+    fi
+    printf '%s\n' "$@" > "$f"
+}
+
 # dr_hostport_open <port>: the addresses that are now allowed on <port>, one on
 # each line.
 dr_hostport_open() {
@@ -4877,6 +5027,92 @@ dr_incoming_dest_ok() {
     return 0
 }
 
+# dr_incoming_dir_under <root> <relative dir>: make it, and never through a link.
+#
+# `mkdir -p` FOLLOWS a link and so does `cp`, and that pair is the whole of the
+# hole this closes. With `sub` in the destination tree a link to somewhere else,
+# `mkdir -p <root>/sub` succeeds in silence and the copy after it writes through
+# the link, with the right path printed in the receipt. dr_data_path_safe cannot
+# see this: it reads the NAME that arrived, and the link is in the destination.
+#
+# The link does not have to be put there by hand. An archive carries a git
+# bundle, the import clones it, and a `sub -> /etc` committed on the branch that
+# clone checks out is a link in a target that was empty a second earlier.
+#
+# dr-data pull is safe from the same shape without this, and not by accident:
+# rsync REPLACES a symlinked destination with a real directory, measured with
+# rsync 3.2.7 and written down in bin/dr-data ("What a destination test would
+# have caught here"). A `cp` loop has no such default, so the walk is explicit.
+#
+# ONE COMPONENT AT A TIME, because only the component being entered can be
+# tested. A resolved whole path says where the chain ends up; it does not say
+# whether Draugr made the links on the way.
+dr_incoming_dir_under() {
+    local root=$1 rel=${2:-} dir=$1 comp
+    if [ ! -d "$root" ] || [ -L "$root" ]; then
+        dr_error "the destination root is not a directory of its own: $root"
+        return 1
+    fi
+    local -a comps=()
+    IFS=/ read -ra comps <<< "$rel"
+    for comp in "${comps[@]+"${comps[@]}"}"; do
+        # An empty component is a `//` or a trailing slash, and names nothing.
+        [ -n "$comp" ] || continue
+        dir=$dir/$comp
+        if [ -L "$dir" ]; then
+            dr_error "the destination goes through a link: $dir"
+            return 1
+        fi
+        if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+            dr_error "the destination is not a directory: $dir"
+            return 1
+        fi
+        # Plain mkdir and not -p. Every component above this one has just been
+        # tested, so there is nothing left for -p to create, and -p is the flag
+        # that would walk through a link without a word.
+        [ -d "$dir" ] || mkdir "$dir" 2>/dev/null || {
+            dr_error "could not create $dir"
+            return 1
+        }
+    done
+    return 0
+}
+
+# dr_incoming_file_dest_ok <root> <dest>: may one FILE be written at <dest>?
+#
+# dr_incoming_dest_ok above answers for a directory about to be REPLACED by a
+# rename. This answers for a single file written into a tree that is merged
+# into, which is the data leg of an archive import: the parent must be a real
+# directory, nothing at the destination may be a link, and the destination has
+# to resolve inside <root>.
+#
+# It says nothing about whether a file is already there. That is a question
+# about what the operator agreed to and not about the boundary, so the caller
+# answers it.
+dr_incoming_file_dest_ok() {
+    local root=$1 dest=$2 parent
+    [ -n "$root" ] && [ -n "$dest" ] || return 1
+    parent=${dest%/*}
+    [ "$parent" != "$dest" ] || parent=.
+    if [ ! -d "$parent" ] || [ -L "$parent" ]; then
+        dr_error "the directory that is to hold the file is a link, or is absent: $parent"
+        return 1
+    fi
+    if [ -L "$dest" ]; then
+        dr_error "what is at the destination is a link: $dest"
+        return 1
+    fi
+    if [ -e "$dest" ] && [ ! -f "$dest" ]; then
+        dr_error "what is at the destination is not a plain file: $dest"
+        return 1
+    fi
+    if ! dr_path_contained "$root" "$dest"; then
+        dr_error "the destination is not inside $root: $dest"
+        return 1
+    fi
+    return 0
+}
+
 # dr_incoming_publish <staged> <dest> [<keep>]: the swap, by rename.
 #
 # Never a write in place: a stopped publication must leave the destination as
@@ -4937,30 +5173,212 @@ dr_incoming_publish() {
 # directory of its own and dr_incoming_validate_tree runs over the result,
 # where a control character in a name is read from the filesystem rather than
 # from the output of tar. This function is the first of two gates.
-dr_archive_members_ok() {
-    local file=$1 types names bad
-    [ -f "$file" ] || { dr_error "no such archive: $file"; return 2; }
+#
+# NEITHER LISTING IS HELD IN A VARIABLE, and that is a bound and not a style
+# choice. A tar holding ten million members is a few megabytes compressed, and
+# the old shape read the whole inventory into a shell variable twice before any
+# check reached its own work. `dr-archive info` extracts nothing and still runs
+# this, so a listing that costs the memory of the archive is a cost that arrives
+# before anybody has decided to trust the file. Each pass is an awk that keeps
+# one line.
+#
+# awk ALSO RUNS TAR TO COMPLETION, which is what keeps tar's own status as the
+# status of the pipeline. `head` would close the pipe, tar would die of SIGPIPE,
+# and with pipefail every refusal below would be reported as "could not read
+# it": answer 1 collapsing into answer 2.
+#
+# AND IT MEASURES, in DR_ARCHIVE_MEMBERS and DR_ARCHIVE_BYTES, answered in
+# variables for the reason dr_stage answers in one: the caller needs them, and a
+# third listing pass would decompress the whole stream again. The byte total is
+# the sum of the member headers, which is what extraction will write.
+# dr_archive_within_budget is where that total meets the budget, because `info`
+# writes nothing and has no business refusing over a disk it will not touch.
+DR_ARCHIVE_MEMBERS=0
+DR_ARCHIVE_BYTES=0
 
-    types=$(tar -tvzf "$file" 2>/dev/null) || { dr_error "could not read $file as a gzipped tar"; return 2; }
-    # cut -c1 and not a field split: the first character is the type, and every
-    # other column of -tv is a different format question.
-    bad=$(printf '%s\n' "$types" | cut -c1 | grep -vE '^[-d]$' | head -1)
+dr_archive_members_ok() {
+    local file=$1 pass bad
+    [ -f "$file" ] || { dr_error "no such archive: $file"; return 2; }
+    DR_ARCHIVE_MEMBERS=0
+    DR_ARCHIVE_BYTES=0
+
+    # PASS ONE, the long listing: the type of each member, the count, the bytes.
+    #
+    # Field 3 is the size of the member. A header that lied about it would break
+    # the archive, because tar finds the next header by that number, so this is
+    # what extraction writes and not a claim the archive makes.
+    #
+    # The first character is the type, taken with substr and not by a field
+    # split: every other column of -tv is a different format question, and a
+    # member name may hold spaces.
+    # `exit "${PIPESTATUS[0]}"` AND NOT pipefail. The status that matters is
+    # tar's: awk succeeds over the empty output of a tar that could not read
+    # the file, and the function would then answer 1 ("it holds nothing")
+    # where the truth is 2 ("could not find out"). pipefail would give the
+    # right answer here, and pipefail is a setting of the CALLER: every dr-*
+    # command sets it and a test that sources this file does not, so a function
+    # whose three answers depend on it has three answers in one context and two
+    # in the other. A test caught exactly that.
+    pass=$(
+        tar -tvzf "$file" 2>/dev/null | awk '
+            { n++; b += $3
+              t = substr($0, 1, 1)
+              if (bad == "" && t != "-" && t != "d") bad = t }
+            END { printf "%d\n%d\n%s\n", n, b, bad }'
+        exit "${PIPESTATUS[0]}"
+    ) || { dr_error "could not read $file as a gzipped tar"; return 2; }
+    DR_ARCHIVE_MEMBERS=$(printf '%s\n' "$pass" | sed -n 1p)
+    DR_ARCHIVE_BYTES=$(printf '%s\n' "$pass" | sed -n 2p)
+    bad=$(printf '%s\n' "$pass" | sed -n 3p)
+
+    # A measurement that is not a number is answer 2 and never a zero. A zero
+    # here would be a budget with nothing to compare, which is a limit reading
+    # as "no limit" one more time.
+    case "$DR_ARCHIVE_MEMBERS$DR_ARCHIVE_BYTES" in
+        ''|*[!0-9]*) dr_error "could not measure the members of $file"; return 2 ;;
+    esac
     if [ -n "$bad" ]; then
         dr_error "the archive holds a member that is not a plain file or a directory (type '$bad')"
         return 1
     fi
+    [ "$DR_ARCHIVE_MEMBERS" -gt 0 ] || { dr_error "the archive holds nothing"; return 1; }
 
-    names=$(tar -tzf "$file" 2>/dev/null) || { dr_error "could not list the members of $file"; return 2; }
-    # An absolute name, and a `..` as a WHOLE component. The component test is
-    # what matters: a file honestly called `..config` is fine, and `a/../../b`
-    # is not, so a plain substring test would refuse the first and a test of
-    # only the first component would allow the second.
-    bad=$(printf '%s\n' "$names" | grep -E '^/|^\.\./|/\.\./|/\.\.$|^\.\.$' | head -1)
+    # PASS TWO, the short listing, for the names. An absolute name, and a `..`
+    # as a WHOLE component. The component test is what matters: a file honestly
+    # called `..config` is fine and `a/../../b` is not, so a plain substring
+    # test would refuse the first and a test of only the first component would
+    # allow the second.
+    bad=$(
+        tar -tzf "$file" 2>/dev/null | awk '
+            bad == "" && ($0 ~ /^\// || $0 ~ /(^|\/)\.\.(\/|$)/) { bad = $0 }
+            END { print bad }'
+        exit "${PIPESTATUS[0]}"
+    ) || { dr_error "could not list the members of $file"; return 2; }
     if [ -n "$bad" ]; then
         dr_error "the archive holds a member that would be written outside the staging directory: $bad"
         return 1
     fi
-    [ -n "$names" ] || { dr_error "the archive holds nothing"; return 1; }
+    return 0
+}
+
+# dr_archive_within_budget <file>: is there a sane amount of it, BEFORE it lands?
+#
+# dr_incoming_within_limits measures a tree that is already on the disk. For the
+# three channels it was written for, that is all there is: the bytes arrive as
+# part of the transfer that is being reviewed. An archive is different, because
+# the inventory can be read without writing anything, so the refusal can come
+# before the extraction instead of after it. A compressed archive otherwise
+# fills the staging volume and is then found to be too large.
+#
+# It reads what dr_archive_members_ok measured, so it must be called after it.
+# The keys are the ones every other inbound channel uses: a second pair for
+# archives would be a second thing to keep in step with the first.
+#
+# TWO GATES AND NOT ONE. This one reads the headers of an archive that wants
+# something, and dr_incoming_within_limits afterwards measures what actually
+# landed. The first is the cheap answer and the second is the authoritative one.
+dr_archive_within_budget() {
+    local file=$1 maxf maxb
+    maxf=${DRAUGR_INCOMING_MAX_FILES:-}
+    maxb=''
+    if [ -n "${DRAUGR_INCOMING_MAX_SIZE:-}" ]; then
+        maxb=$(dr_size_bytes "$DRAUGR_INCOMING_MAX_SIZE") || {
+            dr_error "DRAUGR_INCOMING_MAX_SIZE is not a size: $DRAUGR_INCOMING_MAX_SIZE"
+            return 1
+        }
+    fi
+    # The count is checked the same way the size is, for the reason written out
+    # in dr_incoming_within_limits: a value that is not a number must not reach
+    # `[ "$n" -gt "$maxf" ]`, where the test answers 2, the `if` does not fire,
+    # and a typo has become "no limit".
+    case "$maxf" in
+        ''|0)     maxf='' ;;
+        *[!0-9]*) dr_error "DRAUGR_INCOMING_MAX_FILES is not a number: $maxf"; return 1 ;;
+    esac
+    case "$maxb" in ''|0) maxb='' ;; esac
+
+    if [ -n "$maxf" ] && [ "$DR_ARCHIVE_MEMBERS" -gt "$maxf" ]; then
+        dr_error "$file lists $DR_ARCHIVE_MEMBERS members, and DRAUGR_INCOMING_MAX_FILES is $maxf"
+        return 1
+    fi
+    if [ -n "$maxb" ] && [ "$DR_ARCHIVE_BYTES" -gt "$maxb" ]; then
+        dr_error "$file would write $DR_ARCHIVE_BYTES bytes, and DRAUGR_INCOMING_MAX_SIZE is $DRAUGR_INCOMING_MAX_SIZE ($maxb)"
+        return 1
+    fi
+    return 0
+}
+
+# dr_archive_sums_ok <tree> <sums>: is the hash list safe to hand to sha256sum?
+#
+# `sha256sum -c` OPENS WHATEVER THE LIST NAMES, and nothing has tied the names
+# in the list to the names of the tar members. A line reading
+# `<64 hex>  /etc/shadow` makes the check read a file of the host with the
+# permissions of the operator, so the answer depends on a file the archive does
+# not carry; a line naming a fifo blocks the check for as long as nobody writes
+# to it. So the list is parsed BEFORE it is used, and the shape is exact: 64
+# lower-case hex digits, two spaces, then one relative name.
+#
+# AND THE TWO SETS MUST BE EQUAL, IN BOTH DIRECTIONS. A staged file the list
+# does not name would be published unchecked, because the data leg of an import
+# walks the tree and not the list. A listed name that is not staged is the line
+# `sha256sum -c` would read from somewhere else. A duplicate name is refused
+# too: two lines for one file means one of them is decoration, and which one
+# gets checked is an accident of order.
+#
+# The list cannot name itself, so it is the one member left out of the
+# comparison, rather than a special case inside it.
+dr_archive_sums_ok() {
+    local tree=$1 sums=$2 line hash gap name n=0 dup extra missing listed present
+    if [ ! -f "$tree/$sums" ]; then
+        dr_error "the archive has no $sums, so nothing in it can be checked"
+        return 1
+    fi
+    local -a names=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        hash=${line:0:64}
+        gap=${line:64:2}
+        name=${line:66}
+        case "$hash" in
+            *[!0-9a-f]*|'') dr_error "$sums:$n is not 64 hex digits and a name"; return 1 ;;
+        esac
+        [ ${#hash} -eq 64 ] || { dr_error "$sums:$n is not 64 hex digits and a name"; return 1; }
+        [ "$gap" = '  ' ] || { dr_error "$sums:$n does not separate the hash from the name with two spaces"; return 1; }
+        # The same name rules as the member whitelist, plus the backslash,
+        # which is how sha256sum marks a line whose name it had to escape.
+        case "$name" in
+            ''|/*|..|../*|*/../*|*/..|*[[:cntrl:]\\]*)
+                dr_error "$sums:$n names a file that is not inside the archive: $name"
+                return 1 ;;
+        esac
+        names+=("$name")
+    done < "$tree/$sums"
+    [ "$n" -gt 0 ] || { dr_error "$sums is empty, so nothing in the archive can be checked"; return 1; }
+
+    listed=$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
+    dup=$(printf '%s\n' "$listed" | uniq -d | head -1)
+    if [ -n "$dup" ]; then
+        dr_error "$sums names one file twice: $dup"
+        return 1
+    fi
+    # `|| :` inside the braces: grep answers 1 when it selects no line, which
+    # is an archive holding nothing but its own hash list. After the pipe that
+    # 1 would become the status of the whole pipeline under pipefail, and the
+    # assignment would end the command instead of reporting an empty archive.
+    present=$(cd "$tree" && find . -type f -printf '%P\n' |
+        { grep -vxF "$sums" || :; } | LC_ALL=C sort)
+    missing=$(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$present"))
+    if [ -n "$missing" ]; then
+        dr_error "$sums names file(s) that the archive does not carry:"
+        printf '%s\n' "$missing" | sed 's/^/    /' >&2
+        return 1
+    fi
+    extra=$(comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$present"))
+    if [ -n "$extra" ]; then
+        dr_error "the archive holds file(s) that its $sums does not name:"
+        printf '%s\n' "$extra" | sed 's/^/    /' >&2
+        return 1
+    fi
     return 0
 }
 
@@ -4976,9 +5394,24 @@ dr_archive_members_ok() {
 # one.
 #
 # 0 the key is there, 1 it is not, 2 the archive could not be read.
+# dr_archive_member <file> <name>: the bytes of one member, on stdout.
+#
+# TWO SPELLINGS OF ONE MEMBER. Draugr's own export names them without a prefix
+# (`tar -cf -C pack MANIFEST`), and a `tar -czf out .` of an unpacked copy names
+# the same member `./MANIFEST`. GNU tar does not match one against the other, so
+# a repacked archive answered "no MANIFEST" and `info` printed a question mark
+# for every field - on exactly the archives somebody has altered, which are the
+# ones a reader most wants to see.
+dr_archive_member() {
+    local file=$1 name=$2
+    tar -xzOf "$file" "$name" 2>/dev/null && return 0
+    tar -xzOf "$file" "./$name" 2>/dev/null && return 0
+    return 1
+}
+
 dr_archive_manifest() {
     local file=$1 key=$2 out line
-    out=$(tar -xzOf "$file" MANIFEST 2>/dev/null) || { dr_error "no MANIFEST in $file"; return 2; }
+    out=$(dr_archive_member "$file" MANIFEST) || { dr_error "no MANIFEST in $file"; return 2; }
     # grep -m1 and a literal prefix: the first binding wins, and a key is a
     # simple name so there is nothing in it for a regex to read.
     line=$(printf '%s\n' "$out" | grep -m1 "^$key=") || return 1
@@ -5260,12 +5693,16 @@ DR_RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run"
 # takes about a minute. Tests can change the value, so that they do not sleep.
 DR_DEP_GRACE=${DR_DEP_GRACE:-300}
 
-# How long a claimant waits for the lock on a resource, and how old a lock must
-# be before a claimant treats it as abandoned. Everything under the lock is
-# filesystem work (sbx is asked BEFORE it is taken), so a lock still held
-# after minutes belongs to a process that died, not to one that is slow.
-DR_DEP_LOCK_WAIT=${DR_DEP_LOCK_WAIT:-30}
-DR_DEP_LOCK_STALE=${DR_DEP_LOCK_STALE:-300}
+# How long a writer waits for a lock, and how old a lock must be before a
+# writer treats it as abandoned. Everything under a lock here is filesystem
+# work (sbx is asked BEFORE one is taken), so a lock still held after minutes
+# belongs to a process that died, not to one that is slow.
+#
+# The names lost their DEP_ because the lock did: two writers need it now, the
+# claims of a resource and the bindings table, and one mechanism with a
+# misleading name is better than two mechanisms with honest ones.
+DR_LOCK_WAIT=${DR_LOCK_WAIT:-30}
+DR_LOCK_STALE=${DR_LOCK_STALE:-300}
 
 # The SHA-256 of a string, not of a file. It changes a repository path into a
 # file name. It uses the same two tools as _dr_hash, for the same reason.
@@ -5458,12 +5895,12 @@ dr_dep_confirm_others() {
     dr_confirm "$question" || dr_die "cancelled"
 }
 
-# _dr_dep_lock_age <lock>: how many seconds ago the lock was made, or nothing.
+# _dr_lock_age <lock>: how many seconds ago the lock was made, or nothing.
 #
 # A reading that cannot be had is not a zero. The caller must be able to tell
 # "this lock is young" from "I could not read its age", because only the first
 # of those two is a reason to leave it alone AND keep waiting.
-_dr_dep_lock_age() {
+_dr_lock_age() {
     local mtime now
     mtime=$(stat -c %Y "$1" 2>/dev/null) || return 1
     case $mtime in ''|*[!0-9]*) return 1 ;; esac
@@ -5471,18 +5908,24 @@ _dr_dep_lock_age() {
     printf '%s' "$(( now - mtime ))"
 }
 
-# _dr_dep_lock <dir>: take the one lock on the claims of a resource.
+# dr_lock_take <dir>: take the one lock on what <dir> holds.
 #
 # mkdir is the primitive. It creates the directory or it fails, and two
 # processes cannot both create the same one, because the kernel decides. A lock
 # FILE needs O_EXCL, which a shell cannot ask for portably.
 #
-# The lock lives INSIDE the claim directory, not beside it. A sibling named
+# TWO WRITERS NEED THIS, so it is not named after either: the claims of a
+# resource, under $DR_RUN_DIR, and the bindings table, under $DR_CONFIG_USER.
+# The second one takes it because `dr-name set` reads the table, edits it and
+# replaces it, and two of those at once lose one of the two edits. A rename
+# makes each write whole; it does not make the pair of them ordered.
+#
+# The lock lives INSIDE the directory it guards, not beside it. A sibling named
 # "<key>.lock" is itself a legal claim directory, and the key "foo.lock" spells
 # exactly that one. Beside the directory, breaking an abandoned lock would
 # delete the claims of another resource. Nothing here globs ".lock": the
 # readers match "*.claim".
-_dr_dep_lock() {
+dr_lock_take() {
     local dir=$1 lock=$1/.lock waited=0 broke=0 age
 
     while ! mkdir "$lock" 2>/dev/null; do
@@ -5491,12 +5934,12 @@ _dr_dep_lock() {
         # claimants in the section at once, which is the one thing this exists
         # to stop. Breaks are counted, so a clock that reports every directory
         # as ancient cannot spin here.
-        age=$(_dr_dep_lock_age "$lock") || age=''
-        if [ -n "$age" ] && [ "$age" -ge "$DR_DEP_LOCK_STALE" ] && [ "$broke" -lt 3 ]; then
+        age=$(_dr_lock_age "$lock") || age=''
+        if [ -n "$age" ] && [ "$age" -ge "$DR_LOCK_STALE" ] && [ "$broke" -lt 3 ]; then
             broke=$((broke + 1))
             rm -rf "$lock" && continue
         fi
-        [ "$waited" -lt "$DR_DEP_LOCK_WAIT" ] || return 1
+        [ "$waited" -lt "$DR_LOCK_WAIT" ] || return 1
         waited=$((waited + 1))
         sleep 1
     done
@@ -5509,13 +5952,13 @@ _dr_dep_lock() {
     return 1
 }
 
-# _dr_dep_unlock <dir>: give the lock back, if it is still ours.
+# dr_lock_give <dir>: give the lock back, if it is still ours.
 #
 # The owner test is what makes breaking a lock safe. If this process is ever
 # slow enough that another claimant declares the lock abandoned and takes it,
 # the directory in place belongs to that claimant, and removing it
 # hands a third process the same section.
-_dr_dep_unlock() {
+dr_lock_give() {
     local lock=$1/.lock owner
     owner=$(cat "$lock/owner" 2>/dev/null) || return 0
     [ "$owner" = "$$" ] || return 0
@@ -5550,9 +5993,9 @@ dr_dep_claim() {
     # claimant wait on a daemon that is not theirs.
     running=$(dr_sandboxes_running) || rst=$?
 
-    _dr_dep_lock "$dir" || dr_die \
+    dr_lock_take "$dir" || dr_die \
         "another Draugr holds the claims on $key" \
-        "It did not give them back within $DR_DEP_LOCK_WAIT seconds." \
+        "It did not give them back within $DR_LOCK_WAIT seconds." \
         "If nothing else is running, remove:  $dir/.lock"
 
     # Unknown liveness deletes nothing, which is the safe outcome, and it has
@@ -5594,8 +6037,8 @@ dr_dep_claim() {
 
     # The refusals are down here on purpose, after the lock is back. A dr_die
     # inside the section above leaves the lock behind, and the next
-    # claimant waits DR_DEP_LOCK_WAIT seconds on a process that is gone.
-    _dr_dep_unlock "$dir"
+    # claimant waits DR_LOCK_WAIT seconds on a process that is gone.
+    dr_lock_give "$dir"
 
     case $refuse in
         unknown)

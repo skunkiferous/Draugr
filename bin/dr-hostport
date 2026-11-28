@@ -9,6 +9,8 @@
 #   dr-hostport                 what this mound can reach on the host
 #   dr-hostport 11434           open host port 11434, at its current address
 #   dr-hostport --close 11434   close it again
+#   dr-hostport --only 11434    open that one and close the ones Draugr opened
+#                               from this project's configuration before
 #
 # You name only the PORT, never the address. That is the purpose. WSL gets a new
 # address at each boot, and you cannot pin it. A rule with a literal IP is
@@ -17,8 +19,12 @@
 # no error. This command finds the address at each run, and removes its rules
 # for addresses that this machine no longer has.
 #
-# If you put the port in DRAUGR_HOST_PORTS, dr-up does this at each start. Thus
-# it works after a reboot, and you do not have to remember anything.
+# If you put the port in DRAUGR_HOST_PORTS, dr-up does this at each start, with
+# --only and the whole list. Thus it works after a reboot, you do not have to
+# remember anything, and a port you stop asking for stops being open. That last
+# part matters most with a name: DRAUGR_HOST_PORTS="@db" is one line in a
+# committed file, and the number it means is a line in a file on this host that
+# you can change in a second.
 #
 # The address also goes into the mound, at ~/.draugr/host.env, because nothing
 # in there can find it. Nothing sources it for you. A project that wants the
@@ -38,17 +44,40 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 . "$_dr_bin/../lib/common.sh"
 
 # An argument without a dash is a port to open. --close takes a port to close.
+# --only takes the whole list this project asks for, and makes the rules match
+# it: see the reconcile at the end of this file.
 close=()
 open=()
+only=
 while [ $# -gt 0 ]; do
     case "$1" in
         --close|-c) shift; [ -n "${1:-}" ] || dr_die "--close needs a port"; close+=("$1") ;;
+        --only)     only=1 ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
         -*) dr_die "unknown option: $1" "Try: dr-hostport --help" ;;
         *)  open+=("$1") ;;
     esac
     shift
 done
+
+# AN INVOCATION THAT OPENS NOTHING IS NOT STOPPED BY THE CONFIGURATION GATE,
+# and that is this one line.
+#
+# dr_context runs dr_config_require_resolved, which refuses when a reference
+# such as DRAUGR_HOST_PORTS="@db" does not resolve. For an open that is right:
+# Draugr must not guess which port a name meant. For a CLOSE it is the trap
+# _dr_config_gate_exempt describes under "they only take away" - withdrawing a
+# binding would be the act that makes revocation impossible, because the only
+# command that removes the rule would stop at a gate about the name that is
+# gone. `dr-hostport --close 5432` has a number in its hand and needs no name.
+#
+# The same holds for the no-argument query and for `--only` with no ports, which
+# is "this project asks for none": both only report or only take away. This is
+# the pattern the gate documents for a command with both kinds of verb, the one
+# dr-dep status, dr-ports and dr-mem status use.
+if [ ${#open[@]} -eq 0 ]; then
+    DR_CONFIG_REPORT_ONLY=1
+fi
 
 dr_context
 
@@ -145,7 +174,12 @@ _write_host_env() {
 }
 
 # No arguments is a query. That is the usual case, and it must change nothing.
-if [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
+#
+# `--only` with no ports is NOT that query, and the difference matters: it is
+# "this project asks for no host port", which is an instruction to close the
+# ones it asked for before. dr-up sends exactly that when DRAUGR_HOST_PORTS is
+# empty, and a query there would leave every old hole open.
+if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
     ip=$(dr_host_ip) || ip=
     rules=$(_all_rules)
 
@@ -191,14 +225,20 @@ fi
 #
 # The rule list is captured first for the same reason: read through a process
 # substitution, a failed query is an empty loop, which printed "was not open".
-_close_failed=0
-for port in "${close[@]+"${close[@]}"}"; do
+#
+# IT IS A FUNCTION because the reconcile at the end of this file closes a port
+# for the same reason and with the same claim, and two copies of "closed" are
+# two places for that claim to stop being true.
+#
+# 0 the port is not open any more, which includes "it never was". 1 at least
+# one rule for it is still in force.
+_close_port() {
+    local port=$1 rules id n=0 failed=0
     _check_port "$port"
-    _rules=$(dr_hostport_rules "$port") || dr_die \
+    rules=$(dr_hostport_rules "$port") || dr_die \
         "cannot list the policy rules of $DRAUGR_SANDBOX for port $port" \
         "Nothing was removed, and the port may still be open." \
         "Look at it yourself with:  dr-policy"
-    n=0 failed=0
     while IFS= read -r id; do
         [ -n "$id" ] || continue
         if dr_sbx policy rm network --sandbox "$DRAUGR_SANDBOX" --id "$id" >/dev/null; then
@@ -207,16 +247,44 @@ for port in "${close[@]+"${close[@]}"}"; do
             dr_warn "could not remove rule $id. It is still in force."
             failed=$((failed + 1))
         fi
-    done <<< "$_rules"
+    done <<< "$rules"
     if [ "$failed" -gt 0 ]; then
         dr_error "host port $port is NOT closed for $DRAUGR_SANDBOX: $failed rule(s) remain"
         printf '  %sRemoved %s of %s. Run this again, or remove them by id:  dr-policy%s\n' \
             "$_DR_DIM" "$n" "$((n + failed))" "$_DR_OFF" >&2
-        _close_failed=1
-    elif [ "$n" -eq 0 ]; then
+        return 1
+    fi
+    if [ "$n" -eq 0 ]; then
         dr_info "host port $port was not open for $DRAUGR_SANDBOX"
     else
         dr_ok "closed host port $port for $DRAUGR_SANDBOX ($n rule(s))"
+    fi
+    return 0
+}
+
+# _forget_port <port>: the record no longer claims Draugr opened it.
+#
+# A port that was closed by hand must not stay in the record, or the next
+# reconcile reports a port it would close as one it already did.
+_forget_port() {
+    local port=$1 keep=() p
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        [ "$p" = "$port" ] || keep+=("$p")
+    done < <(dr_hostport_recorded "$DRAUGR_SANDBOX")
+    dr_hostport_record_set "$DRAUGR_SANDBOX" "${keep[@]+"${keep[@]}"}" || \
+        dr_warn "could not update the host-port record of $DRAUGR_SANDBOX"
+}
+
+# A close that worked is a close the record must forget. A close that did not
+# is reported by _close_port, and this command ends with 1 rather than going on
+# to open anything: "closed" is a security claim and so is the exit status.
+_close_failed=0
+for port in "${close[@]+"${close[@]}"}"; do
+    if _close_port "$port"; then
+        _forget_port "$port"
+    else
+        _close_failed=1
     fi
 done
 [ "$_close_failed" -eq 0 ] || exit 1
@@ -275,6 +343,70 @@ for port in "${open[@]+"${open[@]}"}"; do
     fi
     _warn_if_loopback_only "$port"
 done
+
+# --- the reconcile ----------------------------------------------------------
+#
+# WHAT A CHANGED BINDING USED TO LEAVE BEHIND. `dr-hostport <port>` cleans up
+# the rules for the port it was GIVEN, which is exactly right for the case it
+# was written for: the address of this host changes at every boot and the port
+# does not. A NAME changes the port. With DRAUGR_HOST_PORTS="@db" and @db moved
+# from 5432 to 5433, the next dr-up opened 5433 and nothing looked at 5432 ever
+# again. The old service, or whatever later listens on that number, stayed
+# reachable from the mound under a project file that still says "@db".
+# Withdrawing the binding altogether left the hole open in the same way, and
+# `dr-hostport --close 5432` then stopped at a gate about the name that was
+# gone (see DR_CONFIG_REPORT_ONLY near the top).
+#
+# So --only makes the rules match the list, and dr-up passes the whole of
+# DRAUGR_HOST_PORTS to one call of it.
+#
+# IT CLOSES ONLY WHAT DRAUGR RECORDED OPENING from the configuration, and it
+# REPORTS every other rule of the same shape. Those were opened by somebody: by
+# hand, or by a Draugr too old to have written a record. A command that silently
+# removed them would be guessing in the other direction, and this one is a hole
+# into the machine of a person who put it there on purpose.
+if [ -n "$only" ]; then
+    _wanted=" ${open[*]+${open[*]}} "
+    _stale=0
+    while IFS= read -r port; do
+        [ -n "$port" ] || continue
+        case "$_wanted" in *" $port "*) continue ;; esac
+        dr_info "host port $port is no longer asked for by this project"
+        if _close_port "$port"; then
+            _stale=$((_stale + 1))
+        else
+            _close_failed=1
+        fi
+    done < <(dr_hostport_recorded "$DRAUGR_SANDBOX")
+
+    # The record becomes the list, whatever happened above: a port that could
+    # not be closed is reported by _close_port and is no longer something
+    # Draugr claims to have opened from the configuration.
+    dr_hostport_record_set "$DRAUGR_SANDBOX" "${open[@]+"${open[@]}"}" || \
+        dr_warn "could not write the host-port record of $DRAUGR_SANDBOX"
+
+    # And the rules that are in force for a port nobody here asked for. Not
+    # closed, named: this is the half the record cannot judge.
+    #
+    # Through _all_rules, which is the reader the no-argument listing and
+    # _write_host_env already use. A second query shaped slightly differently
+    # is a second answer to "what is open", and the two would drift.
+    _others=
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        port=${line##*:}
+        case "$_wanted" in *" $port "*) continue ;; esac
+        case " $_others " in *" $port "*) continue ;; esac
+        _others="$_others $port"
+    done < <(_all_rules)
+    if [ -n "$_others" ]; then
+        dr_warn "host port(s) open to $DRAUGR_SANDBOX that this project does not ask for:$_others"
+        printf '  %sDraugr did not open these, so it does not close them. Each one is a\n' "$_DR_DIM" >&2
+        printf '  hole from the mound to this machine. Close one with:\n' >&2
+        printf '    dr-hostport --close <port>%s\n' "$_DR_OFF" >&2
+    fi
+    [ "$_close_failed" -eq 0 ] || exit 1
+fi
 
 # Both loops end here, so the file is written once, for any number of ports.
 _write_host_env

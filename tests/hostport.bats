@@ -523,3 +523,106 @@ networkingMode=nat
     cd "$DR_ROOT" || return 1
     grep -q 'command -v netsh.exe >/dev/null 2>&1 || return 2' lib/common.sh
 }
+
+# --- the post-0.10.0 security review ----------------------------------------
+#
+# F1, Medium: changing a host-port binding left the old access in force.
+#
+# `dr-hostport <port>` cleans up the rules for the port it was GIVEN, which is
+# right for the case it was written for: the address of this host changes at
+# every boot and the port does not. A NAME changes the port. With
+# DRAUGR_HOST_PORTS="@db" and @db moved from 5432 to 5433, the next dr-up opened
+# 5433 and nothing looked at 5432 again.
+
+@test "dr-hostport --only: opens what is named" {
+    run dr-hostport --only 11434
+    [ "$status" -eq 0 ]
+    grep -q "policy allow network --sandbox $SANDBOX 172.19.192.26:11434" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport --only: closes a port Draugr opened and the project dropped" {
+    # The first call records 11434 as a port this configuration asked for.
+    dr-hostport --only 11434
+    : > "$DR_MOCK_LOG"
+    # The binding now means a different number, so the list does too.
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    run dr-hostport --only 11435
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no longer asked for"* ]]
+    grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
+    grep -q "policy allow network --sandbox $SANDBOX 172.19.192.26:11435" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport --only: with no ports it closes everything it opened" {
+    dr-hostport --only 11434
+    : > "$DR_MOCK_LOG"
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    # An EMPTY list is a real instruction: this project asks for no host port,
+    # so none that it asked for before may still be open. dr-up calls it this
+    # way when DRAUGR_HOST_PORTS is empty.
+    run dr-hostport --only
+    [ "$status" -eq 0 ]
+    grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport --only: a port opened by hand is reported, never closed" {
+    # The shape of a rule says nothing about who asked for it. A rule for 9999
+    # added by hand looks exactly like one DRAUGR_HOST_PORTS asked for, so the
+    # record is what tells them apart, and a hole somebody opened on purpose is
+    # not this command's to remove.
+    export DR_MOCK_ADHOC="172.19.192.26:9999"
+    run dr-hostport --only 11434
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"does not ask for"* ]]
+    [[ "$output" == *"9999"* ]]
+    ! grep -q "policy rm" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport --only: a port that is asked for again is left alone" {
+    dr-hostport --only 11434
+    : > "$DR_MOCK_LOG"
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    run dr-hostport --only 11434
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already open"* ]]
+    ! grep -q "policy rm" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport --close: the record forgets a port that was closed" {
+    dr-hostport --only 11434
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    dr-hostport --close 11434
+    : > "$DR_MOCK_LOG"
+    unset DR_MOCK_ADHOC
+    # Nothing left to reconcile: a port already closed by hand must not be
+    # reported as one this command closed.
+    run dr-hostport --only
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"no longer asked for"* ]]
+}
+
+@test "dr-hostport --close: reaches the rule with a name unresolved" {
+    # WITHDRAWING A BINDING MUST NOT BE WHAT MAKES REVOCATION IMPOSSIBLE. The
+    # project file still says "@db"; the binding is gone. An open must refuse,
+    # because Draugr may not guess the number. A close has the number in hand.
+    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$REPO/.draugr.conf"
+    dr_load_common
+    dr_trust_add "$REPO/.draugr.conf"
+    export DR_MOCK_ADHOC="172.19.192.26:5432"
+
+    run dr-hostport --close 5432
+    [ "$status" -eq 0 ]
+    grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
+}
+
+@test "dr-hostport: an OPEN still refuses while a name is unresolved" {
+    # The other half of the same rule: a number Draugr cannot derive is a
+    # refusal, because opening the wrong port is the finding this layer exists
+    # to prevent.
+    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$REPO/.draugr.conf"
+    dr_load_common
+    dr_trust_add "$REPO/.draugr.conf"
+    run dr-hostport 5432
+    [ "$status" -ne 0 ]
+    ! grep -q "policy allow" "$DR_MOCK_LOG"
+}

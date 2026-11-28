@@ -18,8 +18,10 @@
 #   dr-name check                does this repo resolve on this host?
 #
 # The exit codes of check are the three of dr-sync --check-only, for the same
-# reason: 0 every reference resolves, 1 one or more do not, 2 cannot tell,
-# because this is not a repository and there is no project configuration.
+# reason: 0 every reference resolves, 1 one or more do not, 2 cannot tell. It
+# cannot tell when this is not a repository, and when a configuration layer was
+# not read: the references live in that file, so "nothing failed" is not the
+# same answer as "everything is bound".
 set -euo pipefail
 
 DR_PROG=dr-name
@@ -93,11 +95,43 @@ rewrite_without() {
 # opened into your machine, and a truncated one reads as "nothing is bound".
 # 600 like $DR_TRUST_FILE, and for the same reason - it is a record of what you
 # decided, not a document to share.
+#
+# Through dr_replace_private, which is where the reasoning lives now. The old
+# shape wrote `$DR_NAMES_FILE.tmp`, a name anything able to write this directory
+# could plant in advance as a link, and set the mode after the content. The
+# trust file had the same two defects, and one function serves both writers,
+# because two copies of this would drift.
 write_table() {
     mkdir -p "$DR_CONFIG_USER"
-    printf '%s' "$1" > "$DR_NAMES_FILE.tmp"
-    chmod 600 "$DR_NAMES_FILE.tmp"
-    mv "$DR_NAMES_FILE.tmp" "$DR_NAMES_FILE"
+    printf '%s' "$1" | dr_replace_private "$DR_NAMES_FILE" || \
+        dr_die "could not write $DR_NAMES_FILE"
+
+    # Not a bare chmod. Where the mode is inert, this table belongs to anything
+    # that can write the file, and this table is what decides which port is
+    # opened into this machine. The same sentence as the trust file, out of the
+    # same function, so the two cannot say different things.
+    if ! dr_private_file "$DR_NAMES_FILE" 'the bindings table'; then
+        dr_warn '  So a binding here is not a decision only you can make. dr-doctor repeats this.'
+    fi
+}
+
+# take_lock: everything from the read to the replacement, under one lock.
+#
+# A rename makes each write WHOLE. It does not make two of them ORDERED: both
+# commands read the table, both edit their own copy, and the second rename puts
+# back a table without the first edit. Two `dr-name set` runs then report
+# success and one binding is gone.
+#
+# It is the lock dr_dep_claim uses, under its general name. One mechanism with
+# a name that fits two callers beats two mechanisms with names that fit one.
+take_lock() {
+    mkdir -p "$DR_CONFIG_USER"
+    dr_lock_take "$DR_CONFIG_USER" || dr_die \
+        "another dr-name is editing $DR_NAMES_FILE" \
+        "It did not finish within $DR_LOCK_WAIT seconds." \
+        "If nothing else is running, remove $DR_CONFIG_USER/.lock"
+    # shellcheck disable=SC2064  # the path is wanted as it is now, not at exit
+    trap "dr_lock_give '$DR_CONFIG_USER'" EXIT
 }
 
 # --- the actions ------------------------------------------------------------
@@ -129,6 +163,17 @@ set)
         "A name appears in a table that is read field by field, so a name that" \
         "needs quoting is a name that gets mangled somewhere."
 
+    # A value that cannot be one record, said in its own words. dr_name_value_ok
+    # below asks the same question through the same function, and answers "not
+    # a usable value"; here the person is looking at the command they typed, so
+    # the message is about what they typed.
+    dr_name_value_oneline "$value" || dr_die \
+        "that value does not come back as written: $(printf '%q' "$value")" \
+        "The table is read one line at a time, so a newline in a value would" \
+        "write a SECOND binding, which the reader then loads as a normal one." \
+        "A tab, a carriage return, and a space at either end do not survive the" \
+        "read unchanged, so the value Draugr would resolve is not this one."
+
     # The type test of dr_name_read, applied before the write, so a typo is
     # refused while you are still looking at it instead of on the next dr-up.
     dr_name_value_ok "$type" "$value" || case "$type" in
@@ -159,6 +204,10 @@ set)
     # $( ) strips the trailing newline, so the kept text needs its own one back
     # before the new line is appended. Without it the two join into one line and
     # the table that comes back is not the table that went in.
+    #
+    # The read and the replacement are one section. rewrite_without reads the
+    # FILE, so under the lock it reads what the last writer left.
+    take_lock
     kept=$(rewrite_without "$name")
     new="$type  $(printf '%-10s' "$name") $value"
     nl=$'\n'
@@ -180,6 +229,7 @@ unset)
     # Keep the value for the message. After the rewrite nothing remembers it,
     # and "removed" without the value tells you nothing you can undo.
     old=${DR_NAME_VALUE[$name]}
+    take_lock
     kept=$(rewrite_without "$name")
     nl=$'\n'
     write_table "${kept:+$kept$nl}"
@@ -222,6 +272,28 @@ check)
             printf '  %-22s %-12s %s\n' "$key" "${entry%% *}" "$(dr_name_explain "${entry#* }")" >&2
         done <<< "$problems"
         rc=1
+    fi
+
+    # A LAYER THAT WAS NOT READ MAKES THIS CHECK INCOMPLETE, and the answer for
+    # an incomplete check is 2.
+    #
+    # The references a project declares live in its .draugr.conf. When that file
+    # is not trusted, dr_load_config skips it and records it in DR_UNTRUSTED, so
+    # this command sees no references at all - and said "every name this repo
+    # uses is bound", with status 0, which is the one case the check exists for
+    # reported as success. dr-doctor prints that line and an import used to act
+    # on that status.
+    #
+    # 1 STILL WINS. A problem that was found is a definite answer, and 2 is
+    # "could not find out". Thus 2 never collapses into 0, and it never hides a
+    # 1 either.
+    if [ "$rc" -eq 0 ] && [ ${#DR_UNTRUSTED[@]} -gt 0 ]; then
+        dr_error "this check is incomplete: ${#DR_UNTRUSTED[@]} configuration file(s) were not read"
+        printf '    %s\n' "${DR_UNTRUSTED[@]}" >&2
+        printf '  %sThe names this project needs are declared in there, so "every name is\n' "$_DR_DIM" >&2
+        printf '  bound" is not something this command can say yet. Read the file, then:\n' >&2
+        printf '    dr-trust %s%s\n' "${DR_UNTRUSTED[0]}" "$_DR_OFF" >&2
+        exit 2
     fi
 
     # Explicit, not `[ $rc -eq 0 ] && dr_ok …`: with set -e, a false test there

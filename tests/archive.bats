@@ -476,11 +476,32 @@ arc_import() {
     [ ! -d "$ARC_MEM2/$ARC_KEY" ]
 }
 
-@test "dr-archive import: a named kit lands in the kit store of this host" {
+@test "dr-archive import: a named kit lands in a quarantine, NOT in the shared store" {
     arc_fixture; local repo=$ARC_REPO
     arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    run arc_import "$DR_TMP/a.tar.gz" --into "$ARC_ROOT/target"
+    [ "$status" -eq 0 ]
+
+    # The kit store is shared by every project on this host, and a kit decides
+    # network policy and can carry startup commands. Installing one by name is
+    # a decision about every other project that resolves that name.
+    [ -f "$ARC_ROOT/target/.draugr/imported/kits/unreal/spec.yaml" ]
+    [ ! -e "$ARC_KIT2/unreal" ]
+    [[ "$output" == *"NOT installed"* ]]
+}
+
+@test "dr-archive import: an incoming kit does not replace the kit of another project" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+
+    # The kit already in the store belongs to whoever put it there.
+    mkdir -p "$DR_TMP/kits2/unreal"
+    printf 'mine\n' > "$DR_TMP/kits2/unreal/spec.yaml"
     arc_import "$DR_TMP/a.tar.gz" --into "$ARC_ROOT/target"
-    [ -f "$ARC_KIT2/unreal/spec.yaml" ]
+
+    run cat "$DR_TMP/kits2/unreal/spec.yaml"
+    [ "$output" = "mine" ]
+    [ ! -e "$DR_TMP/kits2/unreal.old" ]
 }
 
 @test "dr-archive import: into an EXISTING repo the refs get their own namespace" {
@@ -551,9 +572,24 @@ arc_import() {
     # dr-name check would answer 0 here, because the file holding @db was never
     # read, and reporting that as "all bound" would be a lie at exactly the
     # moment the checklist exists for. So it says what to run, in which order.
-    [[ "$output" == *"have NOT been checked yet"* ]]
+    [[ "$output" == *"what to run next"* ]]
     [[ "$output" == *"dr-trust"* ]]
     [[ "$output" == *"dr-name check"* ]]
+}
+
+@test "dr-archive import: never RUNS the names check, in either trust state" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+
+    # A dr-name that would be noticed if it ran. The checklist loads the
+    # configuration of the project, which is to SOURCE a .draugr.conf this host
+    # has trusted, and import has just written files of that project.
+    mkdir -p "$DR_TMP/stub"
+    printf '#!/usr/bin/env bash\ntouch "%s/name-ran"\n' "$DR_TMP" > "$DR_TMP/stub/dr-name"
+    chmod +x "$DR_TMP/stub/dr-name"
+
+    PATH="$DR_TMP/stub:$PATH" arc_import "$DR_TMP/a.tar.gz" --into "$ARC_ROOT/target"
+    [ ! -e "$DR_TMP/name-ran" ]
 }
 
 @test "dr-archive import: a data name that targets host git metadata is refused" {
@@ -576,6 +612,36 @@ arc_import() {
     run arc_import "$DR_TMP/evil.tar.gz" --into "$ARC_ROOT/target"
     [ "$status" -ne 0 ]
     [ ! -e "$ARC_ROOT/target/.git/config.evil" ]
+
+    # THE MESSAGE AND NOT ONLY THE STATUS, because on this volume a second
+    # check answers by accident: the member is `data/.GIT/config`, the data leg
+    # strips the `data/`, and `$target/.GIT` IS the `.git` of the clone here, so
+    # the "already there" refusal fires whether or not the NAME was judged. A
+    # mutation that deleted dr_data_path_safe survived on that coincidence.
+    [[ "$output" == *"does not write"* ]]
+}
+
+@test "dr-archive import: --force does not get a reserved data name past the check" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$DR_TMP/evil"
+    tar -xzf "$DR_TMP/a.tar.gz" -C "$DR_TMP/evil"
+    mkdir -p "$DR_TMP/evil/data/.GIT"
+    printf 'core.sshCommand = anything\n' > "$DR_TMP/evil/data/.GIT/config"
+    ( cd "$DR_TMP/evil" && rm -f SHA256SUMS \
+        && find . -type f -printf '%P\n' | sort | xargs sha256sum > "$DR_TMP/sums" \
+        && mv "$DR_TMP/sums" SHA256SUMS )
+    ( cd "$DR_TMP/evil" && tar -czf "$DR_TMP/evil.tar.gz" . )
+
+    # --force says "replace what is already there". It does not say "write a
+    # name Draugr does not write", and this is the case where the clash check
+    # cannot stand in for the name check, because --force is what turns that
+    # one off.
+    run arc_import "$DR_TMP/evil.tar.gz" --into "$ARC_ROOT/target" --force
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"does not write"* ]]
+    run cat "$ARC_ROOT/target/.git/config"
+    [[ "$output" != *"sshCommand"* ]]
 }
 
 @test "dr-archive import: a hostile member stops it before anything is published" {
@@ -595,4 +661,390 @@ arc_import() {
     run dr-archive import "$DR_TMP/a.tar.gz"
     [ "$status" -ne 0 ]
     [[ "$output" == *"--into"* ]]
+}
+
+# --- the post-0.10.0 security review ----------------------------------------
+#
+# docs/SECURITY-REVIEW-POST-0.10.0.md, the eight archive findings. Each test is
+# named by what it refuses rather than by a finding number: a number means
+# nothing in six months and a refusal still does.
+
+# F5, High: the data leg wrote through a link in the DESTINATION.
+#
+# dr_data_path_safe reads the name that arrived. `mkdir -p` and `cp` both follow
+# a link, so a link in the target redirected the write, with the right path
+# printed in the receipt. dr-data pull is safe from the same shape only because
+# rsync replaces a symlinked destination with a real directory.
+@test "dr-archive import: a data directory that is a link in the target is refused" {
+    arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+
+    mkdir -p "$target" "$DR_TMP/outside"
+    git -C "$target" init -q -b main
+    ln -s "$DR_TMP/outside" "$target/data"
+
+    run arc_import "$DR_TMP/a.tar.gz" --into "$target"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"through a link"* ]]
+    [ ! -e "$DR_TMP/outside/one.bin" ]
+}
+
+@test "dr-archive import: a data FILE that is a link in the target is refused" {
+    arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$target/data" "$DR_TMP/outside"
+    git -C "$target" init -q -b main
+    printf 'theirs\n' > "$DR_TMP/outside/one.bin"
+    ln -s "$DR_TMP/outside/one.bin" "$target/data/one.bin"
+
+    run arc_import "$DR_TMP/a.tar.gz" --into "$target"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is a link"* ]]
+    run cat "$DR_TMP/outside/one.bin"
+    [ "$output" = "theirs" ]
+}
+
+@test "dr-archive import: a data file that is already there is a refusal" {
+    arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$target/data"
+    git -C "$target" init -q -b main
+    printf 'the work in it\n' > "$target/data/one.bin"
+
+    run arc_import "$DR_TMP/a.tar.gz" --into "$target"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"already in"* ]]
+    # NOTHING published: not even the file that had no clash.
+    run cat "$target/data/one.bin"
+    [ "$output" = "the work in it" ]
+    [ ! -e "$target/data/two.bin" ]
+}
+
+@test "dr-archive import: a data file that is already there with the SAME bytes is not a clash" {
+    arc_fixture; local repo=$ARC_REPO
+    # A TRACKED data file arrives twice: once through the clone of the bundle
+    # and once through the data leg. Without a comparison, importing an archive
+    # into the fresh path it was made for refuses on the files it just wrote
+    # itself. The usual case is a gitignored data file, and this is the other.
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm "data tracked on purpose"
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+
+    run arc_import "$DR_TMP/a.tar.gz" --into "$ARC_ROOT/target"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already identical"* ]]
+    [ -f "$ARC_ROOT/target/data/one.bin" ]
+}
+
+@test "dr-archive import: --force replaces a data file that is already there" {
+    arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$target/data"
+    git -C "$target" init -q -b main
+    printf 'old\n' > "$target/data/one.bin"
+
+    run arc_import "$DR_TMP/a.tar.gz" --into "$target" --force
+    [ "$status" -eq 0 ]
+    run cat "$target/data/one.bin"
+    [ "$output" = "one" ]
+}
+
+@test "dr-archive import: a runnable data file is reported" {
+    arc_fixture; local repo=$ARC_REPO
+    printf '#!/bin/sh\necho hi\n' > "$repo/data/run.sh"
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    run arc_import "$DR_TMP/a.tar.gz" --into "$ARC_ROOT/target"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"RUNNABLE"* ]]
+    [[ "$output" == *"run.sh"* ]]
+}
+
+# F7, Medium: context arrived carrying the provenance marker of the source.
+#
+# `dr-mem import` reads `.draugr-export` as proof that the content came from the
+# agent of this project, and the test is a grep over the whole file. An archive
+# could therefore carry a marker holding every path it might be imported into.
+@test "dr-archive import: the export marker of the archive does not arrive" {
+    arc_fixture; local repo=$ARC_REPO target=$ARC_ROOT/target tkey
+
+    # A marker that names the directory the operator is about to import into,
+    # which is all it ever took.
+    printf 'repo:    %s\n' "$target" > "$ARC_MEM/$ARC_KEY/claude/.draugr-export"
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    arc_import "$DR_TMP/a.tar.gz" --into "$target"
+
+    tkey=$(cd "$target" && bash -c '. "$DR_ROOT/lib/common.sh"; dr_mem_key_win "$PWD"')
+    [ ! -e "$ARC_MEM2/$tkey/claude/.draugr-export" ]
+    [ -f "$ARC_MEM2/$tkey/claude/.draugr-imported" ]
+    run cat "$ARC_MEM2/$tkey/claude/.draugr-imported"
+    [[ "$output" == *"arrived in a Draugr archive"* ]]
+}
+
+# F8, Medium: the hash list decided which files sha256sum opened.
+#
+# The names in SHA256SUMS are the archive's, and nothing tied them to the member
+# names, so one line could send the check at a file of the host.
+#
+# arc_relist <src> <out>: repack <src> with the hash list replaced by stdin.
+arc_relist() {
+    local src=$1 out=$2
+    rm -rf "$DR_TMP/relist"
+    mkdir -p "$DR_TMP/relist"
+    tar -xzf "$src" -C "$DR_TMP/relist"
+    cat > "$DR_TMP/relist/SHA256SUMS"
+    ( cd "$DR_TMP/relist" && tar -czf "$out" . )
+}
+
+@test "dr-archive verify: a hash list naming a host file is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    printf '%064d  /etc/hostname\n' 0 | arc_relist "$DR_TMP/a.tar.gz" "$DR_TMP/out.tar.gz"
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not inside the archive"* ]]
+}
+
+@test "dr-archive verify: a hash list naming a parent directory is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    printf '%064d  ../outside\n' 0 | arc_relist "$DR_TMP/a.tar.gz" "$DR_TMP/out.tar.gz"
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not inside the archive"* ]]
+}
+
+@test "dr-archive verify: a hash list line of the wrong shape is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    printf 'not-a-hash  MANIFEST\n' | arc_relist "$DR_TMP/a.tar.gz" "$DR_TMP/out.tar.gz"
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"64 hex digits"* ]]
+}
+
+@test "dr-archive verify: a hash list line of hex and nothing else is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    # The LENGTH, which the line above cannot reach: `not-a-hash` is refused
+    # for the characters in it, so with only that case the length test could be
+    # deleted and every test still passed. A mutation found exactly that.
+    printf 'deadbeefaa\n' | arc_relist "$DR_TMP/a.tar.gz" "$DR_TMP/out.tar.gz"
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"64 hex digits"* ]]
+}
+
+@test "dr-archive verify: a hash list that names one file twice is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    # Two lines for one file: which of the two gets checked is an accident of
+    # order, so one of them is decoration.
+    mkdir -p "$DR_TMP/dup"
+    tar -xzf "$DR_TMP/a.tar.gz" -C "$DR_TMP/dup"
+    # Through a second file: grep refuses a file that is its own output.
+    grep MANIFEST "$DR_TMP/dup/SHA256SUMS" > "$DR_TMP/one-line"
+    cat "$DR_TMP/one-line" >> "$DR_TMP/dup/SHA256SUMS"
+    ( cd "$DR_TMP/dup" && tar -czf "$DR_TMP/out.tar.gz" . )
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"twice"* ]]
+}
+
+@test "dr-archive verify: a hash list naming a file the archive lacks is refused" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$DR_TMP/miss"
+    tar -xzf "$DR_TMP/a.tar.gz" -C "$DR_TMP/miss"
+    printf '%064d  data/ghost.bin\n' 0 >> "$DR_TMP/miss/SHA256SUMS"
+    ( cd "$DR_TMP/miss" && tar -czf "$DR_TMP/out.tar.gz" . )
+    run dr-archive verify "$DR_TMP/out.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"does not carry"* ]]
+}
+
+@test "dr-archive import: the MANIFEST comes from the staged copy, not the file" {
+    arc_fixture; local repo=$ARC_REPO other
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    other=$ARC_ROOT/other
+    mkdir -p "$other"
+    git -C "$other" init -q -b main
+    git -C "$other" config user.email t@e.c
+    git -C "$other" config user.name T
+    printf 'mine\n' > "$other/own.txt"
+    git -C "$other" add -A
+    git -C "$other" commit -qm mine
+
+    arc_import "$DR_TMP/a.tar.gz" --into "$other"
+    # The leaf decides the ref namespace, and it is read from the tree whose
+    # hashes were checked rather than from a path that can be replaced.
+    run git -C "$other" for-each-ref --format='%(refname)' 'refs/draugr/imported/arcsrc/**'
+    [ -n "$output" ]
+}
+
+@test "dr-archive import: a leaf that is not one path component is not used" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    # `refs/draugr/imported/$leaf/*` with a leaf of `../../heads` is a refspec
+    # that writes somewhere else, and the leaf is a value the archive wrote.
+    mkdir -p "$DR_TMP/leaf"
+    tar -xzf "$DR_TMP/a.tar.gz" -C "$DR_TMP/leaf"
+    sed -i 's|^leaf=.*|leaf=../../heads|' "$DR_TMP/leaf/MANIFEST"
+    ( cd "$DR_TMP/leaf" && grep -v ' MANIFEST$' SHA256SUMS > s && sha256sum MANIFEST >> s && mv s SHA256SUMS )
+    ( cd "$DR_TMP/leaf" && tar -czf "$DR_TMP/out.tar.gz" . )
+
+    run arc_import "$DR_TMP/out.tar.gz" --into "$ARC_ROOT/target"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not a usable name"* ]]
+}
+
+# F9, Medium: export packed the git metadata of the host, and scanned only data.
+@test "dr-archive export: the .git of a nested checkout is left out of the data" {
+    arc_fixture; local repo=$ARC_REPO
+    mkdir -p "$repo/data/vendor"
+    git -C "$repo/data/vendor" init -q -b main
+    # The config of a checkout holds the remote URL, and a remote URL is where
+    # a credential lives.
+    printf '[remote "origin"]\n\turl = https://t:secret@example.invalid/x\n' \
+        >> "$repo/data/vendor/.git/config"
+
+    run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"left out"* ]]
+    run tar -tzf "$DR_TMP/a.tar.gz"
+    [[ "$output" != *"vendor/.git/config"* ]]
+}
+
+@test "dr-archive export: a credential in a KIT is a refusal, not only in data" {
+    arc_fixture; local repo=$ARC_REPO
+    printf 'k\n' > "$ARC_KIT/unreal/id_rsa"
+    run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"look like credentials"* ]]
+    [[ "$output" == *"kits/unreal/id_rsa"* ]]
+    [ ! -e "$DR_TMP/a.tar.gz" ]
+}
+
+@test "dr-archive export: a credential in the CONTEXT is a refusal too" {
+    arc_fixture; local repo=$ARC_REPO
+    printf 'k\n' > "$ARC_MEM/$ARC_KEY/claude/memory/secrets.env"
+    run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"context/claude/memory/secrets.env"* ]]
+}
+
+# F10, Medium: the inbound limits ran after extraction had written the tree.
+@test "dr-archive verify: past DRAUGR_INCOMING_MAX_SIZE it refuses before extracting" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    # The refusal names the inventory, which is what says the archive is too
+    # large BEFORE a byte of it reaches the staging volume.
+    run env DRAUGR_INCOMING_MAX_SIZE=64 dr-archive verify "$DR_TMP/a.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"would write"* ]]
+    [[ "$output" == *"DRAUGR_INCOMING_MAX_SIZE"* ]]
+}
+
+@test "dr-archive verify: past DRAUGR_INCOMING_MAX_FILES it refuses" {
+    arc_fixture; local repo=$ARC_REPO
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    run env DRAUGR_INCOMING_MAX_FILES=2 dr-archive verify "$DR_TMP/a.tar.gz"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"members"* ]]
+    [[ "$output" == *"DRAUGR_INCOMING_MAX_FILES"* ]]
+}
+
+@test "dr_archive_members_ok: it measures the members and their bytes" {
+    dr_load_common
+    mkdir -p "$DR_TMP/src"
+    printf '0123456789' > "$DR_TMP/src/ten"
+    tar -czf "$DR_TMP/m.tar.gz" -C "$DR_TMP/src" ten
+    dr_archive_members_ok "$DR_TMP/m.tar.gz"
+    [ "$DR_ARCHIVE_MEMBERS" -eq 1 ]
+    [ "$DR_ARCHIVE_BYTES" -eq 10 ]
+}
+
+@test "dr-archive export: the size estimate counts the named kits" {
+    arc_fixture; local repo=$ARC_REPO
+    # A kit larger than the cap and nothing else near it. archive_pack appends
+    # the kits, so an estimate without them is an estimate of another archive.
+    head -c 200000 /dev/zero > "$ARC_KIT/unreal/big.bin"
+    run arc_export "$repo" --output "$DR_TMP/a.tar.gz" --max-size 64K
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the limit is 64K"* ]]
+}
+
+# F11, Medium: the archive was written straight to its name with the shell umask.
+@test "dr-archive export: the archive is private and arrives whole" {
+    arc_fixture; local repo=$ARC_REPO
+    # $DR_TMP is a Linux filesystem, where a mode is a boundary. On a Windows
+    # drive it is not, which is why Draugr sets it and does not check it.
+    run arc_export "$repo" --output "$DR_TMP/m.tar.gz"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$DR_TMP/m.tar.gz")" = 600 ]
+    # And nothing half written left beside it.
+    run find "$DR_TMP" -maxdepth 1 -name '.draugr-archive.*'
+    [ -z "$output" ]
+}
+
+@test "dr-archive export: a link at the output path is refused, even with --force" {
+    arc_fixture; local repo=$ARC_REPO
+    ln -s "$DR_TMP/elsewhere.bin" "$DR_TMP/link.tar.gz"
+    run arc_export "$repo" --output "$DR_TMP/link.tar.gz" --force
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is a link"* ]]
+    # -e is false for a dangling link, so the "exists already" test never saw
+    # one and the redirection created what the link named.
+    [ ! -e "$DR_TMP/elsewhere.bin" ]
+}
+
+# F12, Low: info printed archive-chosen text straight to the terminal.
+@test "dr-archive info: a control character in a MANIFEST value cannot reach the terminal" {
+    arc_fixture; local repo=$ARC_REPO esc
+    arc_export "$repo" --output "$DR_TMP/a.tar.gz"
+    mkdir -p "$DR_TMP/ctl"
+    tar -xzf "$DR_TMP/a.tar.gz" -C "$DR_TMP/ctl"
+    esc=$(printf '\033')
+    printf 'leaf=%s[2J%s[Hmain\nbranch=x\n' "$esc" "$esc" > "$DR_TMP/ctl/MANIFEST"
+    ( cd "$DR_TMP/ctl" && tar -czf "$DR_TMP/out.tar.gz" . )
+
+    # info reads the MANIFEST of a file nobody has decided to trust yet, so an
+    # escape sequence in it would repaint the report it appears in.
+    run dr-archive info "$DR_TMP/out.tar.gz"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$esc[2J"* ]]
+    [[ "$output" == *"?[2J?[Hmain"* ]]
+}
+
+# A name that a TOOL reads as an option, in the two places that take one.
+#
+# Neither is about what an archive does to a host. Both are about an export
+# packing something other than what the pattern named, which is the half of F9
+# that is not a credential: "use the existing data path policy for export and
+# derive scanning, hashing and packing from one validated inventory".
+
+@test "dr-archive export: a data directory named like an option is not read as one" {
+    arc_fixture; local repo=$ARC_REPO
+    mkdir -p "$repo/-d"
+    printf 'mine\n' > "$repo/-d/x.bin"
+    # `find -d -type f` is GNU find's deprecated -depth with NO path, so the
+    # search starts at the current directory - here the repository - and one
+    # odd directory name turns a narrow pattern into "pack everything".
+    run bash -c "cd '$repo' && DRAUGR_DATA='-d' DRAUGR_MEM_STORE='$ARC_MEM' \
+        DRAUGR_KIT_STORE='$ARC_KIT' dr-archive export --output '$DR_TMP/d.tar.gz'"
+    [ "$status" -eq 0 ]
+    run tar -tzf "$DR_TMP/d.tar.gz"
+    [[ "$output" == *"data/-d/x.bin"* ]]
+    [[ "$output" != *"data/README.md"* ]]
+}
+
+@test "dr-archive export: a data FILE named like an option still packs as itself" {
+    arc_fixture; local repo=$ARC_REPO
+    printf 'mine\n' > "$repo/-C"
+    # tar before 1.31 parses a --files-from line beginning with a dash as
+    # options, so this one would make it change directory and pack elsewhere.
+    run bash -c "cd '$repo' && DRAUGR_DATA='-C' DRAUGR_MEM_STORE='$ARC_MEM' \
+        DRAUGR_KIT_STORE='$ARC_KIT' dr-archive export --output '$DR_TMP/c.tar.gz'"
+    [ "$status" -eq 0 ]
+    run tar -tzf "$DR_TMP/c.tar.gz"
+    [[ "$output" == *"data/-C"* ]]
 }

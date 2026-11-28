@@ -258,3 +258,138 @@ mktree() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"is not a number"* ]]
 }
+
+# --- the destination, which is not the name ---------------------------------
+#
+# F5 of docs/SECURITY-REVIEW-POST-0.10.0.md, as the two helpers it added. Every
+# check above reads what ARRIVED. These two read where it is about to go, which
+# is the half a name test cannot answer: `mkdir -p` follows a link and so does
+# `cp`, so a link in the destination tree redirects the write with the right
+# path printed in the receipt.
+
+@test "dr_incoming_dir_under: makes the chain under the root" {
+    mkdir -p "$DR_TMP/root"
+    run dr_incoming_dir_under "$DR_TMP/root" a/b/c
+    [ "$status" -eq 0 ]
+    [ -d "$DR_TMP/root/a/b/c" ]
+}
+
+@test "dr_incoming_dir_under: an empty relative path is the root itself" {
+    mkdir -p "$DR_TMP/root"
+    run dr_incoming_dir_under "$DR_TMP/root" ""
+    [ "$status" -eq 0 ]
+}
+
+@test "dr_incoming_dir_under: a link anywhere in the chain is refused" {
+    mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
+    ln -s "$DR_TMP/outside" "$DR_TMP/root/a"
+    run dr_incoming_dir_under "$DR_TMP/root" a/b
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"through a link"* ]]
+    # And nothing was created on the other side of it.
+    [ ! -e "$DR_TMP/outside/b" ]
+}
+
+@test "dr_incoming_dir_under: a plain file where a directory belongs is refused" {
+    mkdir -p "$DR_TMP/root"
+    printf 'x\n' > "$DR_TMP/root/a"
+    run dr_incoming_dir_under "$DR_TMP/root" a/b
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a directory"* ]]
+}
+
+@test "dr_incoming_dir_under: a root that is itself a link is refused" {
+    mkdir -p "$DR_TMP/real"
+    ln -s "$DR_TMP/real" "$DR_TMP/rootlink"
+    run dr_incoming_dir_under "$DR_TMP/rootlink" a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a directory of its own"* ]]
+}
+
+@test "dr_incoming_file_dest_ok: a plain destination inside the root passes" {
+    mkdir -p "$DR_TMP/root/sub"
+    run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/root/sub/f"
+    [ "$status" -eq 0 ]
+}
+
+@test "dr_incoming_file_dest_ok: a link at the destination is refused" {
+    mkdir -p "$DR_TMP/root/sub"
+    printf 'theirs\n' > "$DR_TMP/elsewhere"
+    ln -s "$DR_TMP/elsewhere" "$DR_TMP/root/sub/f"
+    run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/root/sub/f"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is a link"* ]]
+}
+
+@test "dr_incoming_file_dest_ok: a parent that is a link is refused" {
+    mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
+    ln -s "$DR_TMP/outside" "$DR_TMP/root/sub"
+    run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/root/sub/f"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is a link, or is absent"* ]]
+}
+
+@test "dr_incoming_file_dest_ok: a destination that resolves out of the root is refused" {
+    # The containment test resolves both sides, so a chain of links that ends
+    # outside is simply somewhere else, whatever the path as written says.
+    mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
+    run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/outside/f"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not inside"* ]]
+}
+
+@test "dr_incoming_file_dest_ok: something that is not a plain file is refused" {
+    mkdir -p "$DR_TMP/root/sub/f"
+    run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/root/sub/f"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a plain file"* ]]
+}
+
+# --- the private replacement of trusted state -------------------------------
+#
+# F3 of the same review. Two files need this, and both hold a decision of the
+# user: the trust store says which configuration Draugr may run, and the
+# bindings table says which port is opened into this machine.
+
+@test "dr_replace_private: writes the content and the mode, by rename" {
+    printf 'new\n' | dr_replace_private "$DR_TMP/f"
+    run cat "$DR_TMP/f"
+    [ "$output" = new ]
+    [ "$(stat -c %a "$DR_TMP/f")" = 600 ]
+}
+
+@test "dr_replace_private: the temporary name is created, never spelled" {
+    # `$file.tmp` is a name anything able to write the directory can plant in
+    # advance, as a link, and then the write lands where it points and the mode
+    # is set there instead.
+    mkdir -p "$DR_TMP/d"
+    ln -s "$DR_TMP/victim" "$DR_TMP/d/f.tmp"
+    printf 'new\n' | dr_replace_private "$DR_TMP/d/f"
+    [ ! -e "$DR_TMP/victim" ]
+    run cat "$DR_TMP/d/f"
+    [ "$output" = new ]
+}
+
+@test "dr_replace_private: it replaces, and leaves nothing beside the file" {
+    printf 'old\n' > "$DR_TMP/f"
+    printf 'new\n' | dr_replace_private "$DR_TMP/f"
+    run cat "$DR_TMP/f"
+    [ "$output" = new ]
+    run find "$DR_TMP" -maxdepth 1 -name '.tmp.*'
+    [ -z "$output" ]
+}
+
+# --- text that came from somewhere else, on its way to a terminal -----------
+
+@test "dr_text_printable: every C0 control and DEL becomes a question mark" {
+    [ "$(dr_text_printable "$(printf 'a\tb')")" = 'a?b' ]
+    [ "$(dr_text_printable "$(printf 'a\033[2Jb')")" = 'a?[2Jb' ]
+    [ "$(dr_text_printable 'plain text')" = 'plain text' ]
+}
+
+@test "dr_text_printable: a byte above 0x7f is left alone" {
+    # A project leaf can be in any language. Replacing each byte of one UTF-8
+    # character with a question mark would make a real name unreadable to fix a
+    # problem it does not have.
+    [ "$(dr_text_printable 'Mjölnir')" = 'Mjölnir' ]
+}

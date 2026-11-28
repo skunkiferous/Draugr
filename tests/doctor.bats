@@ -148,6 +148,44 @@ foreign_skill() {
 
 # --- what a 0.0.0.0 bind inside WSL reaches ---------------------------------
 #
+
+# --- the bindings table, which decides which port is opened -----------------
+#
+# F3, Low, of docs/SECURITY-REVIEW-POST-0.10.0.md. The same question as the
+# trust file above, about the second file of that kind: a line in it says that
+# `@db` is port 5432 here, and DRAUGR_HOST_PORTS="@db" then opens that port from
+# the mound into this machine. Whatever can write the table makes that decision,
+# under a name the committed project file spells the same way either way.
+
+@test "dr-doctor: a private bindings table is one green row" {
+    printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
+    chmod 600 "$DRAUGR_CONFIG_HOME/names"
+    run dr-doctor
+    [[ "$output" == *"bindings table"* ]]
+    [[ "$output" == *"private to you"* ]]
+}
+
+@test "dr-doctor: a bindings table that is not private is a failure" {
+    printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
+    chmod 644 "$DRAUGR_CONFIG_HOME/names"
+    run dr-doctor
+    [[ "$output" == *"✗ bindings table"* ]]
+    [[ "$output" == *"which host port a mound can reach"* ]]
+}
+
+@test "dr-doctor: no bindings table at all is a note, not a failure" {
+    rm -f "$DRAUGR_CONFIG_HOME/names"
+    run dr-doctor
+    [[ "$output" == *"no name is bound"* ]]
+    [[ "$output" != *"✗ bindings table"* ]]
+}
+
+@test "dr-doctor: reporting on the bindings table does not change its mode" {
+    printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
+    chmod 644 "$DRAUGR_CONFIG_HOME/names"
+    run dr-doctor
+    [ "$(stat -c %a "$DRAUGR_CONFIG_HOME/names")" = 644 ]
+}
 # dr-doctor is the report half of hardening 3. The two reporters behind it are
 # tested in tests/hostport.bats. These tests are about the LEVEL, and about one
 # sentence that must never appear: on a host whose networking Draugr did not

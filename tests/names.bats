@@ -451,3 +451,130 @@ DRAUGR_MOUNTS="@plugins:ro"
     [ "$status" -ne 0 ]
     [[ "$output" == *"unknown option"* ]]
 }
+
+# --- the post-0.10.0 security review ----------------------------------------
+#
+# docs/SECURITY-REVIEW-POST-0.10.0.md, the four findings in the names layer.
+
+# F2, Medium: a path argument could write a SECOND binding.
+#
+# The table is one record per line and `set` wrote the value it was given. A
+# newline in it therefore bound a name nobody asked for, or duplicated one and
+# stopped every command that needs the table, while the command reported
+# success for the single binding that was requested.
+# $'...' AND NOT "$(printf ...)". A command substitution strips the trailing
+# newline, so `"/tmp$(printf '\n')port db 5432"` is `/tmpport db 5432` and holds
+# no newline at all: the test would pass for a different reason and prove
+# nothing about the one thing it is for. It did, once, before this comment.
+@test "dr-name set: a newline in the value cannot write a second binding" {
+    run dr-name set path two $'/tmp\nport db 5432'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"does not come back"* ]]
+    run dr-name get db
+    [ "$status" -ne 0 ]
+}
+
+@test "dr-name set: a carriage return in the value is refused" {
+    # A path that is not the path it prints as is the shape this layer refuses.
+    run dr-name set path cr $'/tmp/x\r'
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_name_value_ok: a control character is refused for either type" {
+    run dr_name_value_ok path $'/tmp/a\nb'
+    [ "$status" -ne 0 ]
+    run dr_name_value_ok port $'54\t32'
+    [ "$status" -ne 0 ]
+    run dr_name_value_ok path /tmp/plain
+    [ "$status" -eq 0 ]
+}
+
+# F3, Low: the table was written through a predictable temporary name.
+@test "dr-name set: the temporary file is created, not spelled" {
+    # `$DR_NAMES_FILE.tmp` was a name anything able to write this directory
+    # could plant in advance, as a link, and the write landed where it pointed
+    # with the mode set there instead.
+    mkdir -p "$DRAUGR_CONFIG_HOME"
+    ln -s "$DR_TMP/elsewhere" "$DRAUGR_CONFIG_HOME/names.tmp"
+    run dr-name set port db 5432
+    [ "$status" -eq 0 ]
+    [ ! -e "$DR_TMP/elsewhere" ]
+    run dr-name get db
+    [ "$output" = 5432 ]
+}
+
+@test "dr-name set: no temporary file is left beside the table" {
+    dr-name set port db 5432
+    run find "$DRAUGR_CONFIG_HOME" -maxdepth 1 -name '.tmp.*'
+    [ -z "$output" ]
+}
+
+@test "dr-name set: a held lock stops a second writer rather than losing its edit" {
+    # A rename makes each write whole. It does not make two of them ordered:
+    # both read the table, both edit a copy, and the second rename puts back a
+    # table without the first edit.
+    dr-name set port db 5432
+    mkdir -p "$DRAUGR_CONFIG_HOME/.lock"
+    printf '%s\n' 999999 > "$DRAUGR_CONFIG_HOME/.lock/owner"
+    run env DR_LOCK_WAIT=0 dr-name set port web 5173
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"another dr-name is editing"* ]]
+    # And the binding that was there is untouched.
+    rm -rf "$DRAUGR_CONFIG_HOME/.lock"
+    run dr-name get db
+    [ "$output" = 5432 ]
+}
+
+# F4, Low: the preflight reported success with a layer skipped.
+@test "dr-name check: a configuration layer that was not read answers 2" {
+    local repo
+    repo=$(dr_make_repo nm) || return 1
+    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$repo/.draugr.conf"
+
+    # The references a project declares live in that file. Untrusted, it is not
+    # read, so check sees no reference at all - and said "every name this repo
+    # uses is bound", with status 0, which is the one case it exists for.
+    run bash -c "cd '$repo' && dr-name check"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"incomplete"* ]]
+    [[ "$output" == *"dr-trust"* ]]
+}
+
+@test "dr-name check: 1 wins over 2, because a problem found is a definite answer" {
+    local repo
+    repo=$(dr_make_repo nm) || return 1
+    # One layer read and failing, one layer skipped. 2 is "could not find out",
+    # and it must not hide a refusal that was found.
+    printf 'DRAUGR_HOST_PORTS="@missing"\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_MOUNTS="@other:ro"\n' > "$repo/.draugr.conf"
+    run bash -c "cd '$repo' && dr-name check"
+    [ "$status" -eq 1 ]
+}
+
+@test "dr-name check: with every layer read and every name bound it is still 0" {
+    local repo
+    repo=$(dr_make_repo nm) || return 1
+    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$DRAUGR_CONFIG_HOME/config"
+    dr-name set port db 5432
+    run bash -c "cd '$repo' && dr-name check"
+    [ "$status" -eq 0 ]
+}
+
+@test "dr-name set: a trailing space in the value is refused" {
+    # It does not come back. `read -r type name value` strips trailing IFS
+    # whitespace, so the table would answer with a DIFFERENT path from the one
+    # the command reported recording, and a path that is not the path it prints
+    # as is the shape this layer refuses.
+    run dr-name set path ts "/tmp/x "
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"does not come back"* ]]
+}
+
+@test "dr_name_value_oneline: leading and trailing whitespace are refused" {
+    run dr_name_value_oneline "/tmp/x "
+    [ "$status" -ne 0 ]
+    run dr_name_value_oneline " /tmp/x"
+    [ "$status" -ne 0 ]
+    run dr_name_value_oneline "/tmp/x y"
+    [ "$status" -eq 0 ]
+}

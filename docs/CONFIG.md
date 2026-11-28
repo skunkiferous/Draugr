@@ -122,8 +122,15 @@ dr-name set path plugins /mnt/c/Code/agent-plugins
 dr-name list                 # what is bound, and which keys used each binding
 dr-name get db               # the value alone, for a script
 dr-name unset db
-dr-name check                # does this repo resolve here? 0 yes, 1 no, 2 not a repo
+dr-name check                # does this repo resolve here? 0 yes, 1 no, 2 cannot tell
 ```
+
+`check` follows the project's three-answer rule, and `2` is "could not find out": this is not a
+repository, or a configuration layer was **not read**. That second case is the one worth stating,
+because the answer used to be `0`. The references a project declares live in its `.draugr.conf`;
+untrusted, that file is skipped, so the check saw no reference at all and reported *every name this
+repo uses is bound* — the one case the check exists for, reported as success, to a reader and to
+whatever read the exit status. A definite problem still answers `1`.
 
 ### The rules
 
@@ -503,6 +510,15 @@ each boot, and you cannot set it. WSL 2.6.1 has no `natNetwork` value. A rule wi
 correct until the next reboot. Then it fails **closed and silently**: the interception layer of the
 sandbox accepts the connection, and drops it, with no error to read. Draugr removes the rules for
 old addresses of this machine when it finds them.
+
+**This key is the list, and `dr-up` makes the rules match it.** One `dr-hostport --only` call opens
+what is named here and closes what Draugr opened from this project's configuration and is not named
+now — the empty list included, since "this project asks for no host port" is an instruction and not
+a no-op. That matters most with a name: `@db` is one line in a committed file and the number it
+means is a line in a file on your host that you can change in a second — and the old port used to
+stay open under the new binding. A port you opened by hand with `dr-hostport <port>` is
+**reported and never closed**: the shape of a rule says nothing about who asked for it, and Draugr
+only removes what it recorded opening.
 
 `dr-up` also writes the address into the mound, at `~/.draugr/host.env`:
 
@@ -1052,8 +1068,10 @@ allowed to land.
 [`docs/SECURITY.md`](SECURITY.md#what-arrives-from-a-mound-and-what-it-has-to-pass) describes the
 sequence. These two keys are the only part of it you set.
 
-Both apply to all three channels. One pair rather than three is deliberate: a limit for each
-channel is three limits to keep in step, and the one that gets forgotten is the one that matters.
+Both apply to all three channels, and to a **fourth** thing that arrives: an archive
+(`dr-archive import`, `dr-archive verify`), which comes from another machine rather than from a
+mound. One pair rather than four is deliberate: a limit for each channel is four limits to keep in
+step, and the one that gets forgotten is the one that matters.
 
 ### `DRAUGR_INCOMING_MAX_FILES`
 Default `100000`. The largest number of files Draugr publishes from one transfer. Empty or `0`
@@ -1064,12 +1082,17 @@ Default `8G`. The largest total size Draugr publishes from one transfer. Takes `
 `T`. A bare number is bytes. Empty or `0` turns the check off. A value that is not a size is a
 refusal, not a guess, because a typo in a limit must not read as "no limit".
 
-**What these do, and what they do not.** In all three channels the bytes are already on this disk
-when the limit is applied: a staged pull transfers first on purpose, so that the tree that was
+**What these do, and what they do not.** In all three mound channels the bytes are already on this
+disk when the limit is applied: a staged pull transfers first on purpose, so that the tree that was
 reviewed is the tree that gets published, and `sbx cp` has no cap of its own either. Thus this is a
 ceiling on what reaches your **repository, memory store and plugin library**, which are the things
 that outlive the command, and not a disk quota. A transfer that is refused leaves its bytes in the
 staging directory, which the command removes as it exits.
+
+**An archive is the one case where they fire first.** Its inventory can be read without extracting
+it, so both keys are checked against the member headers before a byte reaches the staging volume,
+and again afterwards against what actually landed. Two gates: the first is the cheap answer, the
+second is the authoritative one.
 
 The defaults are far above every real data set, memory store and plugin library this project has
 measured, so a refusal means something surprising arrived. Raise the key if your data genuinely is
@@ -1079,16 +1102,18 @@ that large. The refusal names which of the two fired and what it measured.
 Default `2G`. The largest archive `dr-archive export` will write. Takes the same suffixes, and
 empty or `0` turns the check off.
 
-**It is not one of the two keys above, and it is not a boundary key.** Those two bound what a
-*mound* may write onto this host, which is a question about an agent. This one bounds a file you
-asked for, built from host state that was already reviewed when it arrived, so it opens nothing and
-takes no part in the configuration gate. What it guards is the one mistake `dr-archive export`
-makes easy, which is packing a data set nobody meant to move: `DRAUGR_DATA="*"` and a 40 GB
-directory of intermediates are each reasonable on their own.
+**It is not one of the two keys above, and it is not a boundary key.** Those two bound what
+something *else* may write onto this host. This one bounds a file you asked for, built from state
+that is already on this machine, so it opens nothing and takes no part in the configuration gate.
+What it guards is the one mistake `dr-archive export` makes easy, which is packing a data set
+nobody meant to move: `DRAUGR_DATA="*"` and a 40 GB directory of intermediates are each reasonable
+on their own.
 
-It is measured **before** the archive is written, so a refusal costs nothing but the measurement.
-`--max-size` raises it for one run and `--no-data` leaves out the part that is almost always the
-largest. The refusal names the measured size and both ways out.
+It is measured **before** the archive is written, so a refusal costs nothing but the measurement,
+and it counts every leg the packer appends, the named kits included — an estimate that leaves out
+part of what gets packed is an estimate of a different archive. `--max-size` raises it for one run
+and `--no-data` leaves out the part that is almost always the largest. The refusal names the
+measured size and both ways out.
 
 ## Run-state dependencies
 

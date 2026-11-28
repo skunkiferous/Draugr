@@ -242,7 +242,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
         rm -rf "$dir/.lock"
     ) &
 
-    DR_DEP_LOCK_WAIT=10 run dr_dep_claim gwmound "$REPO" draugr-app true
+    DR_LOCK_WAIT=10 run dr_dep_claim gwmound "$REPO" draugr-app true
     wait
     [ "$status" -ne 0 ]
     [[ "$output" == *"/other/repo"* ]]
@@ -258,7 +258,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     dir=$(dr_dep_dir gwmound)
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
-    DR_DEP_LOCK_WAIT=0 run dr_dep_claim gwmound "$REPO" draugr-app false
+    DR_LOCK_WAIT=0 run dr_dep_claim gwmound "$REPO" draugr-app false
     [ "$status" -ne 0 ]
     [[ "$output" == *"$dir/.lock"* ]]
     [ ! -f "$(dr_dep_claim_file gwmound "$REPO")" ]
@@ -270,7 +270,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
     touch -d "@$(( $(date +%s) - 1000 ))" "$dir/.lock"
-    DR_DEP_LOCK_WAIT=0 DR_DEP_LOCK_STALE=60 run dr_dep_claim gwmound "$REPO" draugr-app true
+    DR_LOCK_WAIT=0 DR_LOCK_STALE=60 run dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$status" -eq 0 ]
     [ -f "$(dr_dep_claim_file gwmound "$REPO")" ]
     [ ! -d "$dir/.lock" ]
@@ -285,9 +285,9 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     # The lock is old enough to break. The only thing that keeps it is that its
     # age cannot be read, and an age that cannot be read is not an age past the
     # limit: breaking on it puts two claimants in the section at once.
-    # shellcheck disable=SC2317  # called from _dr_dep_lock_age, not from here
+    # shellcheck disable=SC2317  # called from _dr_lock_age, not from here
     stat() { return 1; }
-    DR_DEP_LOCK_WAIT=0 DR_DEP_LOCK_STALE=60 run dr_dep_claim gwmound "$REPO" draugr-app true
+    DR_LOCK_WAIT=0 DR_LOCK_STALE=60 run dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$status" -ne 0 ]
     [ -d "$dir/.lock" ]
 }
@@ -318,7 +318,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     dir=$(dr_dep_dir gwmound)
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
-    _dr_dep_unlock "$dir"
+    dr_lock_give "$dir"
     [ -d "$dir/.lock" ]
 }
 

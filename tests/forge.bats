@@ -539,7 +539,7 @@ EOF
     dir=$(dr_dep_dir "vm:mock-vm")
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
-    export DR_DEP_LOCK_WAIT=0
+    export DR_LOCK_WAIT=0
     run dr-forge up
     [ "$status" -eq 0 ]
     [[ "$output" == *"runs. The whole chain"* ]]
