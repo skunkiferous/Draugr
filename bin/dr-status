@@ -27,6 +27,12 @@ esac
 
 dr_context
 
+state=$(dr_sandbox_state "$DRAUGR_SANDBOX")
+tree_state=
+if [ "$state" != absent ]; then
+    tree_state=$(dr_mound_tree_state "$DRAUGR_SANDBOX" "$DR_REPO")
+fi
+
 # A layout in two columns, so that the labels line up and the values are easy to
 # read.
 row() { printf '  %-14s %s\n' "$1" "$2"; }
@@ -64,7 +70,13 @@ else
     blocking=$(dr_data_dirty_blockers "$DR_REPO" | wc -l | tr -d ' ')
 
     if [ "$blocking" -gt 0 ]; then
-        row tree "${_DR_YELLOW}$blocking uncommitted change(s)${_DR_OFF}. The clone does not have them."
+        tree_note=
+        if [ "$tree_state" = clone ]; then
+            tree_note=" The clone does not have them."
+        elif [ "$state" = absent ] && dr_is_true "$DRAUGR_CLONE"; then
+            tree_note=" A new clone starts from committed work only."
+        fi
+        row tree "${_DR_YELLOW}$blocking uncommitted change(s)${_DR_OFF}.${tree_note}"
     else
         row tree "${_DR_GREEN}clean${_DR_OFF} except data"
     fi
@@ -79,7 +91,6 @@ fi
 # Each state names the command that changes it. Thus the status screen also
 # tells you the next command.
 heading "mound"
-state=$(dr_sandbox_state "$DRAUGR_SANDBOX")
 case "$state" in
     running) row state "${_DR_GREEN}running${_DR_OFF}" ;;
     stopped) row state "${_DR_DIM}stopped${_DR_OFF}. dr-go starts it." ;;
@@ -204,7 +215,7 @@ if [ "$state" = absent ]; then
         row clone "${_DR_RED}false${_DR_OFF}. A new mound gets your real working tree, read-write."
     fi
 else
-    case "$(dr_mound_tree_state "$DRAUGR_SANDBOX" "$DR_REPO")" in
+    case "$tree_state" in
         clone)
             row clone "${_DR_GREEN}clone${_DR_OFF}. sbx has your tree read-only; the agent works on its own copy."
             dr_is_true "$DRAUGR_CLONE" || \

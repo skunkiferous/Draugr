@@ -905,6 +905,31 @@ go_rc() {
     [[ "$output" == *"The clone does not have them"* ]]
 }
 
+@test "dr-status: dirty work with no mound describes the future clone" {
+    printf 'wip\n' > "$REPO/scratch.txt"
+    DR_MOCK_STATE=absent run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 uncommitted change(s). A new clone starts from committed work only."* ]]
+    [[ "$output" == *"does not exist. dr-up creates it."* ]]
+    [[ "$output" != *"The clone does not have them"* ]]
+    [ -z "$(calls inspect)" ]
+}
+
+@test "dr-status: dirty work with a bind mount only reports the count" {
+    printf 'wip\n' > "$REPO/scratch.txt"
+    DRAUGR_CLONE=true DR_MOCK_TREE=writable DR_MOCK_STATE=stopped run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 uncommitted change(s)."* ]]
+    [[ "$output" != *"The clone does not have them"* ]]
+    [[ "$output" == *"bind mount"* ]]
+
+    DRAUGR_CLONE=false DR_MOCK_STATE=absent run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 uncommitted change(s)."* ]]
+    [[ "$output" != *"The clone does not have them"* ]]
+    [[ "$output" != *"A new clone starts"* ]]
+}
+
 @test "dr-status: headings stay with their rows when stdout is captured" {
     # Regression: headings went to stderr and rows to stdout. Thus the two
     # streams had separate buffers, and "repo" printed above the "repository"
