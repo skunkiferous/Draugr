@@ -21,7 +21,7 @@ jobs:
       # To move it, take the commit of the release you have read, and change
       # the comment with it. Both jobs below use the same line:
       #   curl -sS https://api.github.com/repos/actions/checkout/tags
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Lint
@@ -53,10 +53,18 @@ jobs:
         # That is each first install. See docs/FORGE.md.
         run: ./tests/lint-native-stderr.sh
 
+      - name: Process patterns in tests that are not scoped to the test
+        # CI runs bats -j 8. An unscoped `pkill -f` in a test matches the
+        # processes of every OTHER test, and killed the stand-in of one that
+        # was running at the same time. Two tests of tests/mem.bats failed
+        # that way on every push from 0.8.0 to 0.10.0, and passed on every
+        # local run. See the header of the script.
+        run: ./tests/lint-pkill-scope.sh
+
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install test dependencies
         # rsync is named, although the runner image has it: the eight
         # `data filters` tests move a real tree with it, and they skip without

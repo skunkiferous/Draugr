@@ -843,6 +843,11 @@ is in a different file?* If yes, it goes here.
     behavior was reverted. A name with no anchor matches a renamed one as a prefix. This happened
     **five** times here. Each time, a revert of the fix and a new run of the test caught it, and a
     read of the test never did. A new test is not finished until somebody saw it fail.
+13. **A `pkill -f` or `pgrep -f` in a test names that test's own tree.** `$DR_TMP` and
+    `$DR_MOCK_MOUND` are per test. An unscoped pattern matches the processes of every other
+    test, and `bats -j 8` runs tests of the same file at the same time, which is how this was
+    measured. Where a pattern cannot carry the tree, kill by pid.
+    `tests/lint-pkill-scope.sh` enforces it, and its header has the four red releases it cost.
 
 ---
 
@@ -998,10 +1003,11 @@ shellcheck --external-sources --shell=bash lib/common.sh lib/agents/*.sh lib/plu
 ./tests/lint-comments.sh                # the comment-density rule, below
 ./tests/lint-inverted.sh                # `! cmd` assertions that cannot fail
 ./tests/lint-native-stderr.sh           # native stderr that `Stop` would make fatal
+./tests/lint-pkill-scope.sh             # test patterns that match another test's processes
 bats -j 8 tests/                        # -j 8 takes the suite from ~280s to ~70s
 ```
 
-All five must be clean before a commit, and CI runs exactly these.
+All six must be clean before a commit, and CI runs exactly these.
 
 The shellcheck list is written out here, because `.github/workflows/ci.yml` writes it out, and the
 two already drifted once. The workflow got `lib/agents/`, `.githooks/` and `share/ollama-proxy/`,

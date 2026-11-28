@@ -1290,7 +1290,18 @@ stop_fakes() {
         pkill -P "$p" 2>/dev/null || :
         kill "$p" 2>/dev/null || :
     done
-    pkill -f "/.local/share/claude/versions/9.9.9" 2>/dev/null || :
+    # Scoped to this test's OWN mound tree. Unscoped, this pattern matched the
+    # stand-in of every test at once. CI runs bats -j 8, so whichever of the two
+    # tests that start one finished first killed the other's, the probe then
+    # found nothing, and both of them failed on every push from 0.8.0 to 0.10.0
+    # while every local run passed. The decoy line below was always scoped, and
+    # the decoy test never failed: that difference is what named the cause.
+    #
+    # The guard matters. $DR_MOCK_MOUND empty would leave a pattern that is a
+    # substring of every tree's path, which is the unscoped behaviour again.
+    if [ -n "${DR_MOCK_MOUND:-}" ]; then
+        pkill -f "$DR_MOCK_MOUND/home/agent/.local/share/claude/versions/9.9.9" 2>/dev/null || :
+    fi
     pkill -f "$DR_TMP/elsewhere/9.9.9" 2>/dev/null || :
     FAKE_AGENT=; DECOY=
 }

@@ -867,6 +867,18 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [ "$status" -eq 0 ]
 }
 
+# The same shape, for the same reason. This rule came from four red releases
+# in a row, and tmp/predict-ci.sh cannot find it, because a race between
+# tests needs real contention. So the wiring is asserted rather than trusted.
+@test "the pkill-scope rule is a check, and it is wired in" {
+    [ -x "$DR_ROOT/tests/lint-pkill-scope.sh" ]
+    grep -q 'lint-pkill-scope.sh' "$DR_ROOT/tests/lint-comments.sh"
+    grep -q 'lint-pkill-scope.sh' "$DR_ROOT/.github/workflows/ci.yml"
+    # It passes on this tree. Assert that, and do not assume it.
+    run "$DR_ROOT/tests/lint-pkill-scope.sh"
+    [ "$status" -eq 0 ]
+}
+
 # AN INTERPRETER WITH NO PIN IS A BUILD THAT BREAKS ON THE SCHEDULE OF SOMEBODY
 # ELSE. uv took 3.15.2, pyyaml had no cp315 wheel, and the install tried to
 # compile it in a guest with no compiler.
