@@ -501,14 +501,14 @@ branch, not only the one that you track.
 
 ## Moving a project to another machine
 
-`dr-archive` packs four parts of a project into one file.
+`dr-archive` packs four parts of a project into one file. A `git clone` carries only the first.
 
-| What | Where Draugr keeps it |
-|---|---|
-| Git history | The repository, including `refs/draugr/**` |
-| Data files | The working tree, including files that Git ignores |
-| Agent context | `$DRAUGR_MEM_STORE/<key>/<agent>/`, where the key depends on the repository's Windows path |
-| Named kits | The kit store that projects share on the host |
+| What | Where Draugr keeps it | Travels with a `git clone`? |
+|---|---|---|
+| Git history | The repository, including `refs/draugr/**` | Yes |
+| Data files | The working tree, including files that Git ignores | No |
+| Agent context | `$DRAUGR_MEM_STORE/<key>/<agent>/`, where the key depends on the repository's Windows path | No |
+| Named kits | The kit store that projects share on the host | No |
 
 Run the export from the source repository. On the target host, use `info` to read the archive's `MANIFEST` without extracting it.
 Use `verify` to make sure that every file matches its recorded hash. Then import the archive.

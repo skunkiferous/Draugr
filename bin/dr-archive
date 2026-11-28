@@ -298,6 +298,8 @@ export_scan_gate() {
 
 # Record bindings from the source host so that the reader can set
 # local values on the target. The manifest does not apply them.
+#
+# The manifest holds no timestamp. Draugr keeps event dates in CHANGELOG.md.
 export_manifest() {
     local out=$1 datalist=$2 entry key ref status spec name agentdir kit
     {
@@ -420,7 +422,8 @@ dr-archive $DRAUGR_VERSION wrote this archive.
 
 ## Before sharing
 
-The export scans file names for possible credentials and leaves Git and Draugr metadata out of the data.
+The export scans file names for possible credentials. By default it refuses to write the
+archive if it finds one. The export leaves Git and Draugr metadata out of the data.
 The scan cannot see inside \`repo.bundle\`. A secret can still exist in Git history after you remove it from the working tree.
 
 ## After importing

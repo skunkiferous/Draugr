@@ -514,7 +514,7 @@ Import prints both commands. A trusted configuration can run code that reads the
 ### What export scans
 
 Export applies the same file name patterns as `dr-scan` to the data, context, kits, and plugin library.
-`DRAUGR_SCAN_FAIL` decides whether a match stops the export.
+`DRAUGR_SCAN_FAIL` decides whether a match stops the export. Its default, `block`, stops it.
 
 A pattern such as `DRAUGR_DATA="*"` can match Git metadata, including metadata in a nested checkout.
 Export lists the Git and Draugr metadata it leaves out. A checkout's `.git/config` can contain a credential in a remote URL.

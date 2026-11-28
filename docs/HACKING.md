@@ -962,13 +962,15 @@ If it points to the development checkout, each edit takes effect the next time a
 Keep a second checkout at a release tag for daily use. Point `~/draugr` to that checkout.
 `install.sh --path` adds `$HOME/draugr` to PATH, so changing the link switches the commands.
 Keep `tmp/` out of the release checkout. The test harnesses in that directory point to the development checkout.
-Run the release commands from your project. The release checkout can have an untrusted configuration.
+Never run a command with its working directory inside the release checkout.
+That checkout can have an untrusted configuration.
 Its mound name can match the development checkout's mound name.
 
 The test suite must use the checkout that contains the tests. For example, `run dr-doctor` finds its command through PATH.
 An assertion such as `grep -q … "$DR_ROOT/bin/dr-up"` reads directly from the checkout.
 If PATH points to another checkout, a command can miss a fix or pass because it still has a guard that you removed.
-A mutation test under `tmp/mut-*.py` changes the development files, so it also needs the commands from that checkout.
+A mutation test under `tmp/mut-*.py` changes the development files. If PATH runs another checkout,
+the mutation survives and reports a passing check that never ran.
 
 `tests/helper.bash` puts `"$DR_ROOT/tests/mocks:$DR_ROOT/bin"` first on PATH before any test runs.
 Keep the mocks first. `tests/forge-ps.bats` removes that exact prefix to find the real `powershell.exe`.

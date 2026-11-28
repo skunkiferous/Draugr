@@ -355,8 +355,8 @@ if [ -n "$only" ]; then
     done < <(_all_rules)
     if [ -n "$_others" ]; then
         dr_warn "host port(s) open to $DRAUGR_SANDBOX that this project does not ask for:$_others"
-        printf '  %sDraugr left these ports open. The mound can still reach them.\n' "$_DR_DIM" >&2
-        printf '  To close a port, run\n' >&2
+        printf '  %sDraugr did not open these ports, so it does not close them.\n' "$_DR_DIM" >&2
+        printf '  The mound can reach them. To close a port, run\n' >&2
         printf '    dr-hostport --close <port>%s\n' "$_DR_OFF" >&2
     fi
     [ "$_close_failed" -eq 0 ] || exit 1

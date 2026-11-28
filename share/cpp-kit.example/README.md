@@ -123,7 +123,8 @@ For standalone code, you can compile selected source files with `clang --driver-
 Pass the project's Windows defines, include paths, and language flags.
 If the code uses Windows or MSVC headers, supply the matching Windows SDK and MSVC headers separately.
 Read Microsoft's terms before you copy those files to Linux.
-This command reports Clang diagnostics for the Windows target. A Windows build covers MSVC diagnostics, Unreal's Win64 build rules, and linking.
+This command reports Clang diagnostics for the Windows target. It does not check MSVC diagnostics,
+Unreal's Win64 build rules, or linking. A Windows build checks those.
 [Clang command-line reference](https://clang.llvm.org/docs/UsersManual.html#clang-cl)
 [Microsoft license terms](https://visualstudio.microsoft.com/license-terms/)
 

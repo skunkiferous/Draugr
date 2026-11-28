@@ -4900,8 +4900,14 @@ dr_incoming_dest_ok() {
 # Inspect each component of the destination. mkdir -p and cp can
 # follow links, including links created by a Git checkout.
 # dr_data_path_safe tests the incoming name. This function protects
-# the place where the files go. dr-data pull has its own protection
-# because rsync replaces a linked destination directory.
+# the place where the files go.
+#
+# Test one component at a time. A resolved whole path shows where the
+# chain ends. It does not show whether Draugr created a link on the way.
+#
+# dr-data pull has its own protection because rsync replaces a linked
+# destination directory (measured with rsync 3.2.7; see the note in
+# bin/dr-data, "What a destination test would have caught here").
 dr_incoming_dir_under() {
     local root=$1 rel=${2:-} dir=$1 comp
     if [ ! -d "$root" ] || [ -L "$root" ]; then
