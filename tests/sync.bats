@@ -762,6 +762,61 @@ fake_mound_source() {
     [[ "$output" != *"delivered and merged"* ]] || return 1
 }
 
+@test "dr-send: the receipt names the commit the mound got, not the host tip" {
+    # The race the security review found. The sent mark is written from $branch
+    # on the HOST, after the mound has already fetched. So if the host branch
+    # moves in between, that mark names a commit the mound never received, and a
+    # receipt copied from it reports work as merged that is not in there.
+    #
+    # /run/sandbox/source is a SNAPSHOT here, which is what makes the window
+    # reachable in a test: the mound fetches the snapshot, and the host commit
+    # made after it is not in there.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit first
+    fake_mound_source
+    delivered=$(git -C "$REPO" rev-parse HEAD)
+    host_commit second
+    dr-send --merge >/dev/null 2>&1
+
+    # The receipt is the delivered commit. Read from the sent mark instead, it
+    # would be the host tip.
+    [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" = "$delivered" ]
+    [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" != "$delivered" ]
+}
+
+@test "dr-send: a mound that cannot answer records no receipt" {
+    # The three-answer rule, applied to a receipt. A record Draugr could not
+    # verify is worse than no record: dr-status would stop asking for the merge
+    # on the strength of it. The merge itself worked, so this is a warning and
+    # not a failure.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit
+    fake_mound_source
+    DR_MOCK_FAIL_AT=rev-parse run dr-send --merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not read host/main inside the mound"* ]]
+    [[ "$output" == *"the merge itself worked"* ]]
+    run git -C "$REPO" rev-parse --verify --quiet refs/draugr/merged/main
+    [ "$status" -ne 0 ]
+}
+
+@test "dr-status: an older delivery merged does not make the newer one merged" {
+    # The other half of the same fix, and the reason it is safe. dr_send_state
+    # compares the two refs for EQUALITY, so a mound that merged an older
+    # commit answers `unmerged`, and the advice comes back. That answer is true.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit first
+    fake_mound_source
+    host_commit second
+    dr-send --merge >/dev/null 2>&1
+    run dr-status
+    [[ "$output" == *"delivered, not merged"* ]]
+    [[ "$output" != *"delivered and merged"* ]] || return 1
+}
+
 @test "dr-sync: after --merge it does not repeat dr-send --merge either" {
     # dr-sync carries the same advice, from the same function, so it carried the
     # same wrong instruction.

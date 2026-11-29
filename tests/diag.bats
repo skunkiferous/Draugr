@@ -212,6 +212,20 @@ entry_nested() {
 
 # --- what dr-up says when a START is refused ---------------------------------
 
+@test "dr-up: the recorded log is printed without control characters" {
+    # dr-up prints the log of another process. An escape sequence in it can
+    # clear the screen, or write a line that reads as Draugr's own report. Both
+    # places that print this log use the same filter.
+    export DR_MOCK_STATE=stopped DR_MOCK_FAIL=exec
+    export DR_MOCK_DAEMON_NESTED_ERR="$(printf 'boom\033[2Jwiped (os error 32)')"
+    run dr-up
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"boom?[2Jwiped"* ]]
+    # And the remedy still arrives. The filter touches C0 bytes only, so the
+    # signature beside them stays readable.
+    [[ "$output" == *"disk is held open"* ]]
+}
+
 @test "dr-up: a refused start names the daemon that holds the disk" {
     # Before this, the start path said only "Look at: dr-ls". After a hard
     # reset, a start went down it. The log held the cause nine times, and the
@@ -262,6 +276,51 @@ http_start() {
 daemon_up() {
     mkdir -p "$LOGDIR"
     jq -cn '{time:"t",level:"INFO",msg:"api server started successfully"}' >> "$LOG"
+}
+
+@test "dr_sbx_disk_held: the one signature that earns a daemon restart" {
+    dr_load_common
+    dr_sbx_disk_held "failed to start runtime: ... (os error 32)"
+    dr_sbx_disk_held "the process cannot access the file: used by another process"
+
+    # Everything else gets the general advice. `sbx daemon stop` stops every
+    # running mound on the machine, so a 500 of another kind must not ask for
+    # it. dr-up and dr-doctor both decide it here, so they cannot disagree.
+    ! dr_sbx_disk_held "status 500" || return 1
+    ! dr_sbx_disk_held "no such kit 'vim'" || return 1
+    ! dr_sbx_disk_held "" || return 1
+}
+
+@test "dr_sbx_last_start_failed: a control character cannot reach the terminal" {
+    # This text comes from the log of another process and goes straight into a
+    # report. An escape sequence in it can clear the screen, move the cursor, or
+    # write a line that reads as Draugr's own.
+    http_start draugr-x 500 "$(printf 'boom\033[2Jwiped')"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"boom?[2Jwiped"* ]]
+}
+
+@test "dr_sbx_last_start_failed: an embedded newline cannot add a line" {
+    # The answer is ONE line. A second line inside it is indented by the caller
+    # and then reads as another fact in the report.
+    http_start draugr-x 500 "$(printf 'first\nsecond')"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+    [ "${#lines[@]}" -eq 1 ]
+    [[ "$output" == *"first?second"* ]]
+}
+
+@test "dr_sbx_last_start_failed: the filter leaves the signature readable" {
+    # The filter replaces C0 bytes only. If it touched the rest, dr_sbx_disk_held
+    # would stop matching and the real remedy would go missing.
+    http_start draugr-x 500 "failed to start runtime: ... (os error 32)"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+    dr_sbx_disk_held "$output"
 }
 
 @test "dr_sbx_last_start_failed: with no log, it cannot find out" {

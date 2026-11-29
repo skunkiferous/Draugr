@@ -531,3 +531,30 @@ wedge_log() {
     run dr-doctor
     [[ "$output" != *"agent continue"* ]] || return 1
 }
+
+@test "dr-doctor: a start that failed for another reason gets no restart advice" {
+    # The advice is not free. `sbx daemon stop` stops every running mound on
+    # this machine, so for a start that failed for some other reason it costs
+    # the work in those mounds. Only the disk signature earns it, and dr-up
+    # decides it with the same function.
+    export DR_MOCK_STATE=stopped
+    wedge_log "failed to start runtime: no such kit 'vim'"
+    run dr-doctor
+    [[ "$output" == *"mound last start"* ]]
+    [[ "$output" == *"no such kit"* ]]
+    [[ "$output" == *"dr-up prints the whole error"* ]]
+    [[ "$output" != *"sbx daemon stop"* ]] || return 1
+}
+
+@test "dr-doctor: a daemon error with an escape sequence prints no escape" {
+    # The report quotes the log of another process. The quote goes through the
+    # printable filter in dr_sbx_last_start_failed, so what arrives here is
+    # already safe to print.
+    export DR_MOCK_STATE=stopped
+    wedge_log "$(printf 'boom\033[2Jwiped (os error 32)')"
+    run dr-doctor
+    [[ "$output" == *"boom?[2Jwiped"* ]]
+    # And the remedy is still the right one: the filter must not hide the
+    # signature it is printed next to.
+    [[ "$output" == *"sbx daemon stop"* ]]
+}

@@ -90,6 +90,42 @@ people reading the source, not for people calling it.
   The recorded commit is compared with the delivered one for **equality**, not ancestry, so a later
   `dr-send` asks for a merge again instead of counting as merged for ever.
 
+### Security
+
+Four findings from a review of the changes above, in the order they are worth reading.
+
+- **`dr-doctor` advised a daemon restart for any failed start.** `sbx daemon stop` stops every
+  running mound on the machine, and only one start failure is evidence that stopping it will help:
+  the daemon holding the disk images of a mound open. The advice now follows the error. The one
+  signature that earns it lives in `dr_sbx_disk_held`, and `dr-up` tests the same text with the same
+  function, so the two commands cannot come to disagree about one error. Every other refused start
+  is still reported, and points at `dr-up`, which prints the whole error and the remedy that fits
+  it.
+
+- **Log text from sandboxd reached the terminal unfiltered.** `dr-doctor` quoted the recorded start
+  error, and `dr-up` printed the recorded log, both as the daemon wrote them. A control character
+  there can move the cursor or add a line that reads as Draugr's own report, and truncating the
+  quote does not remove one. Both now pass the text through `dr_text_printable`, which `dr-archive`
+  already used for the same reason. The answer of `dr_sbx_last_start_failed` is one line, so an
+  embedded newline becomes `?` as well. The signature above is ASCII, so the filter cannot hide it.
+
+- **The merge receipt could name a commit the mound never received.** `dr-send` writes the sent mark
+  from your branch on the host, *after* the mound has fetched, so a branch that moves in that window
+  leaves the mark ahead of what the mound got. The receipt was copied from that mark, and
+  `dr-status` would then report work as merged that is not in the mound. The receipt now records the
+  commit the mound reports on `host/<branch>`, asked of the mound after the merge, and a question
+  that gets no answer records nothing. `dr_send_state` compares the two refs for equality, so the
+  same race now answers `unmerged` and asks for another `dr-send`, which is true.
+
+- **The clipboard channel is now in the safety model.** `docs/SECURITY.md` describes it: `sbx` has a
+  Wayland clipboard bridge whose settings are off by default, Draugr sets `WAYLAND_DISPLAY=none` for
+  Codex so that a copy falls back to OSC 52, and the host terminal performs that copy. This opens
+  nothing that `sbx` had closed — the bridge setting never governed the terminal, and an attach
+  connects the agent's own pty to your terminal, so any process in any mound can emit that sequence
+  whatever Draugr sets. What follows is still worth knowing: a mound can put text in your clipboard
+  that you paste somewhere later, the control is the terminal's own, and the read direction has not
+  been measured here.
+
 ## [0.11.0] — 2026-11-28
 
 ### Added

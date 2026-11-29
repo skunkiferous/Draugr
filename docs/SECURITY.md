@@ -409,6 +409,45 @@ The `*.sbx` block that `dr-setup` installs uses `SendEnv LANG LC_*`, an allowlis
 crosses. Thus the wildcard was only a risk. It sent nothing, but was ready to send your tokens on
 the day that a later `sbx` accepts them. A test fails if it ever comes back.
 
+### The terminal is a channel too, and the clipboard uses it
+
+That heading is about **variables**. The allowlist decides which of them are offered to the
+sandbox. It says nothing about the terminal, and the terminal is a channel of its own.
+
+An attach connects the stdout of the agent to your terminal. That is what an attach *is*. So any
+program in a mound can write an escape sequence that your terminal acts on, and one of those
+sequences, OSC 52, sets the host clipboard. This is true of every mound and every agent, and it
+does not depend on any Draugr setting.
+
+`sbx` offers a second, separate path: a clipboard bridge on the Wayland socket of the mound. Its
+settings `clipboard.textCopy` and `clipboard.imagePaste` govern that bridge, and both are off by
+default. **They do not govern the terminal.**
+
+Draugr sets `WAYLAND_DISPLAY=none` for every Codex session. Codex then finds no bridge and falls
+back to OSC 52, and the copy reaches your clipboard. Measured with `sbx 0.53.0`, Codex 0.171.0 and
+Windows Terminal. Without it, Codex copies into the bridge, the bridge accepts, `sbx` forwards
+nothing while its setting is off, and Codex reports a copy that never happened.
+
+**This does not open something `sbx` had closed.** The bridge setting was never in force for the
+terminal, and the terminal path was open to every process in the mound either way. What the
+variable changes is which of the two paths Codex prefers.
+
+What follows from it is worth knowing anyway:
+
+- **A mound can put text in your clipboard.** You may paste it into a shell later, long after you
+  stopped thinking about where it came from. Treat a paste you did not just copy yourself the way
+  you treat a file that arrived from a mound.
+- **The control is the terminal's, not Draugr's and not `sbx`'s.** A terminal that does not act on
+  OSC 52 closes this for every program in every mound. Draugr has no key for it, and a key would
+  not close it: it would only stop the clipboard feature of Codex from using a path that stays
+  open.
+- **The read direction is a separate question, and nobody has measured it here.** OSC 52 also has
+  a form that asks the terminal for the current clipboard. Whether this terminal answers one from
+  inside a mound is not known, so do not assume either answer.
+
+`docs/TROUBLESHOOTING.md` describes the same mechanism from the other side: what to do when a copy
+inside Codex does not arrive.
+
 ---
 
 ## What arrives from a mound, and what it has to pass

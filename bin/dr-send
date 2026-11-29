@@ -183,14 +183,31 @@ dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" merge --ff-only "host/$branch" \
 # merge that had worked. A user ran that advice, saw the same screen, and
 # reported it.
 #
-# At what the sent ref holds, and not at HEAD. dr_send_state compares the two
-# for equality, and a commit made after the send has to bring "Use dr-send"
-# back rather than count as merged. The two are equal by construction here,
-# because the mark above was written from $branch in this same run.
+# AT THE COMMIT THE MOUND HAS, asked of the mound. Not at the sent ref, and not
+# at HEAD. The sent mark above is written from $branch on the HOST, and the
+# mound fetched before that line ran. So if your branch moved in between, the
+# mark names a commit the mound never received, and a receipt copied from it
+# would say "merged" about work that is not in there.
+#
+# This also turns that race into the right answer instead of a wrong one.
+# dr_send_state compares the merged ref with the sent ref for EQUALITY, so a
+# mound that merged an older commit answers `unmerged`, and dr-status asks for
+# another dr-send. That is true, and it is what you want it to say.
+#
+# A question that got no answer records nothing: an empty or failed rev-parse
+# must not become a receipt. The cut removes the \r that sbx can add.
 #
 # After the merge, never before it. A merge that failed must record nothing.
-git -C "$DR_REPO" update-ref "$(dr_merged_ref)" "$(git -C "$DR_REPO" rev-parse "$(dr_sent_ref)")" \
-    || dr_warn "could not record the merge. dr-status can still ask you to run dr-send --merge."
+_merged=$(dr_sbx exec "$DRAUGR_SANDBOX" \
+              git -C "$clone" rev-parse "host/$branch" 2>/dev/null) || _merged=
+_merged=${_merged%%[[:space:]]*}
+if [ -n "$_merged" ]; then
+    git -C "$DR_REPO" update-ref "$(dr_merged_ref)" "$_merged" \
+        || dr_warn "could not record the merge. dr-status can still ask you to run dr-send --merge."
+else
+    dr_warn "could not read host/$branch inside the mound, so the merge is not recorded."
+    dr_info "the merge itself worked. dr-status can still ask you to run dr-send --merge."
+fi
 
 dr_ok "the mound is now at your $branch"
 

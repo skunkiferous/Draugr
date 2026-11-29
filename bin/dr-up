@@ -398,8 +398,12 @@ create_failed() {
     detail=$(dr_sbx_log_error "$_log_mark") || detail=
     if [ -n "$detail" ]; then
         dr_heading "sandboxd recorded:"
+        # One line at a time, each through the printable filter. This text is
+        # from the log of another process, so it passes the same test as the
+        # answer of dr_sbx_last_start_failed. Per line, because here the line
+        # structure is what is being printed.
         while IFS= read -r line; do
-            printf '  %s\n' "$line" >&2
+            printf '  %s\n' "$(dr_text_printable "$line")" >&2
         done <<<"$detail"
         printf '\n' >&2
     fi
@@ -442,8 +446,12 @@ start_failed() {
     detail=$(dr_sbx_log_error "$_log_mark") || detail=
     if [ -n "$detail" ]; then
         dr_heading "sandboxd recorded:"
+        # One line at a time, each through the printable filter. This text is
+        # from the log of another process, so it passes the same test as the
+        # answer of dr_sbx_last_start_failed. Per line, because here the line
+        # structure is what is being printed.
         while IFS= read -r line; do
-            printf '  %s\n' "$line" >&2
+            printf '  %s\n' "$(dr_text_printable "$line")" >&2
         done <<<"$detail"
         printf '\n' >&2
     fi
@@ -458,17 +466,17 @@ start_failed() {
     # The advice never says `sbx daemon start`. That command runs in the
     # FOREGROUND, so a reader who pastes it gets a daemon in the terminal. Each
     # ordinary sbx command starts a detached daemon.
-    case $detail in
-        *"os error 32"* | *"used by another process"*)
-            dr_die "could not start $DRAUGR_SANDBOX, because its disk is held open" \
-                "After a hard reset, sandboxd opens the images of a sandbox that still" \
-                "has a runtime record. Then it cannot open them again to boot it. The" \
-                "daemon itself holds the file." \
-                "Stop the daemon. The next sbx command starts a new, detached daemon:" \
-                "  sbx daemon stop" \
-                "  dr-up"
-            ;;
-    esac
+    # The pattern lives in dr_sbx_disk_held, because dr-doctor tests the same
+    # text and the two must not drift apart.
+    if dr_sbx_disk_held "$detail"; then
+        dr_die "could not start $DRAUGR_SANDBOX, because its disk is held open" \
+            "After a hard reset, sandboxd opens the images of a sandbox that still" \
+            "has a runtime record. Then it cannot open them again to boot it. The" \
+            "daemon itself holds the file." \
+            "Stop the daemon. The next sbx command starts a new, detached daemon:" \
+            "  sbx daemon stop" \
+            "  dr-up"
+    fi
 
     # Each other refused start. One remedy fits all of them: a daemon that came
     # back from a crash can hold state that only a restart clears.

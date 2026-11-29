@@ -456,7 +456,34 @@ dr_sbx_last_start_failed() {
                      end' 2>/dev/null) || return 2
     [ "$out" = unknown ] && return 2
     [ -n "$out" ] || return 0
-    printf '%s\n' "$out"
+    # Through the printable filter, because this text comes from the log of
+    # another process and it goes to a terminal. A control character there can
+    # move the cursor or add a line to the report that reads as Draugr's own.
+    # An embedded newline becomes "?" as well, and that is right: this answer
+    # is ONE line, and a second line inside it is the thing to prevent. The
+    # signature that dr_sbx_disk_held looks for is ASCII, so the filter cannot
+    # hide it.
+    printf '%s\n' "$(dr_text_printable "$out")"
+    return 1
+}
+
+# dr_sbx_disk_held <text>: 0 when this error text is the one start failure that
+# has a remedy of its own, the daemon holding the disk images of a mound open.
+#
+# ONE place, because two commands read it. dr-up names the remedy at the moment
+# of the failure, and dr-doctor warns beforehand about a failure that already
+# happened. A copy of the pattern in each is two patterns that drift apart, and
+# then the two commands disagree about the same error.
+#
+# A test found the holder. Before `sbx daemon stop` the .img file was held open,
+# and after it the file was free, so the process that holds it is the daemon.
+# This text is the only evidence that the disk is the cause. Every other refused
+# start gets the general advice, because stopping the daemon stops every running
+# mound with it, and that is too much to advise on a guess.
+dr_sbx_disk_held() {
+    case "${1:-}" in
+        *"os error 32"* | *"used by another process"*) return 0 ;;
+    esac
     return 1
 }
 

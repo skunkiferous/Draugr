@@ -567,18 +567,33 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         _start_why=$(dr_sbx_last_start_failed "$DRAUGR_SANDBOX") || _start_rc=$?
         case "$_start_rc" in
             0) ok "mound last start" "no failure recorded for $DRAUGR_SANDBOX" ;;
-            # Cut the quoted line. These error strings run to a few hundred
-            # characters, and the part that identifies the failure is at the
-            # front. dr-up prints the whole thing at the moment of the failure.
-            1) soft "mound last start" "$DRAUGR_SANDBOX failed, and nothing since says otherwise" \
+            # The remedy depends on the error, and only one error earns a
+            # daemon restart. `sbx daemon stop` stops every running mound on
+            # this machine, so advising it for a start that failed for another
+            # reason costs the work in those mounds. dr_sbx_disk_held holds the
+            # test, and dr-up acts on the same one.
+            1) _start_adv=(
+                   "dr-up prints the whole error and names the remedy that fits it."
+                   "Then:  dr-up"
+               )
+               if dr_sbx_disk_held "$_start_why"; then
+                   _start_adv=(
+                       "A daemon that came back from a crash can hold the disk of a mound"
+                       "open. Then every start returns 500, and no state here shows it."
+                       "Stop the daemon. The next sbx command starts a new, detached one:"
+                       "  sbx daemon stop"
+                       "Then:  dr-up"
+                       'Details: "block device" in docs/TROUBLESHOOTING.md'
+                   )
+               fi
+               # Cut the quoted line. These error strings run to a few hundred
+               # characters, and the part that identifies the failure is at the
+               # front. The text already came through the printable filter, in
+               # dr_sbx_last_start_failed.
+               soft "mound last start" "$DRAUGR_SANDBOX failed, and nothing since says otherwise" \
                    "sandboxd recorded:" \
                    "  ${_start_why:0:200}" \
-                   "A daemon that came back from a crash can hold the disk of a mound" \
-                   "open. Then every start returns 500, and no state here shows it." \
-                   "Stop the daemon. The next sbx command starts a new, detached one:" \
-                   "  sbx daemon stop" \
-                   "Then:  dr-up" \
-                   'Details: "block device" in docs/TROUBLESHOOTING.md' ;;
+                   "${_start_adv[@]}" ;;
         esac
     fi
 
