@@ -12,6 +12,16 @@ people reading the source, not for people calling it.
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.12.0] — 2026-11-29
+
+### Added
+
 - **`DRAUGR_AGENT_CONTINUE=true` resumes the last session, whatever the agent calls that.**
   `DRAUGR_AGENT_ARGS` holds the own flags of the agent, so a `--continue` in it is the spelling of
   Claude Code and a codex mound fails at every attach on it. One value in `~/.config/draugr/config`
@@ -42,10 +52,6 @@ people reading the source, not for people calling it.
   worked, or a later start of the daemon, which is what the cure produces. A wedge you have already
   cured is therefore silent. It reports only for a stopped mound, and it never starts one to find
   out, for the reason `dr-status` does not either.
-
-### Removed
-
-### Changed
 
 ### Fixed
 
@@ -2458,7 +2464,8 @@ Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
   name instead.
 - One repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.12.0
 [0.11.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.11.0
 [0.10.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.10.0
 [0.9.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.9.0
