@@ -239,3 +239,132 @@ entry_nested() {
     [[ "$output" == *"sbx daemon stop"* ]]
     [[ "$output" != *"sbx daemon start"* ]]
 }
+
+# --- the last start of a mound ----------------------------------------------
+#
+# A different shape of entry from the ones above. The HOST-side API of sbx logs
+# one line for each request it answers, and that line carries the name of the
+# sandbox, the outcome and the cause together. Measured on sbx 0.53.0:
+#
+#   "msg":"http request","uri":"/sandbox/<name>/start",
+#   "route":"/sandbox/:name/start","status":500,"error":"code=500, ..."
+
+http_start() {
+    local name=$1 status=$2 err=${3:-}
+    mkdir -p "$LOGDIR"
+    jq -cn --arg u "/sandbox/$name/start" --argjson s "$status" --arg e "$err" \
+        '{time:"t",level:"INFO",msg:"http request",uri:$u,
+          route:"/sandbox/:name/start",status:$s,error:$e}' >> "$LOG"
+}
+
+# What the cure leaves behind. `sbx daemon stop` plus any sbx command gives a
+# new daemon, and the new daemon writes this line.
+daemon_up() {
+    mkdir -p "$LOGDIR"
+    jq -cn '{time:"t",level:"INFO",msg:"api server started successfully"}' >> "$LOG"
+}
+
+@test "dr_sbx_last_start_failed: with no log, it cannot find out" {
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_sbx_last_start_failed: with no name, it cannot find out" {
+    http_start draugr-x 200
+    dr_load_common
+    run dr_sbx_last_start_failed ""
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_sbx_last_start_failed: a log with no start of this mound is a 2, not a 0" {
+    # The difference that matters. A 0 here would read as "this mound started
+    # cleanly", about a mound the log says nothing about.
+    http_start draugr-other 500 "boom"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_sbx_last_start_failed: a start that worked is clean, and says nothing" {
+    http_start draugr-x 200
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_sbx_last_start_failed: a failed start answers 1 and quotes the cause" {
+    http_start draugr-x 500 \
+        "code=500, message=failed to start runtime, internal=os error 32"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"os error 32"* ]]
+}
+
+@test "dr_sbx_last_start_failed: a later start that worked supersedes the failure" {
+    http_start draugr-x 500 "boom"
+    http_start draugr-x 200
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 0 ]
+}
+
+@test "dr_sbx_last_start_failed: a later daemon start supersedes it, being the cure" {
+    http_start draugr-x 500 "boom"
+    daemon_up
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 0 ]
+}
+
+@test "dr_sbx_last_start_failed: an EARLIER daemon start supersedes nothing" {
+    # Order is the whole test. Read without it, every wedge looks cured, because
+    # a daemon start is in the log of every machine.
+    daemon_up
+    http_start draugr-x 500 "boom"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+}
+
+@test "dr_sbx_last_start_failed: another mound's failure is not this mound's" {
+    http_start draugr-other 500 "boom"
+    http_start draugr-x 200
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 0 ]
+    run dr_sbx_last_start_failed draugr-other
+    [ "$status" -eq 1 ]
+}
+
+@test "dr_sbx_last_start_failed: a torn final line does not hide the failure" {
+    # The daemon writes this file while Draugr reads it.
+    http_start draugr-x 500 "boom"
+    printf '{"time":"t","level":"INFO","msg":"htt' >> "$LOG"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+}
+
+@test "dr_sbx_last_start_failed: a 500 with no cause text is still a failure" {
+    # jq's // falls through on null and on false, and NOT on an empty string.
+    # The real log holds entries at status 500 whose `error` is "", and with //
+    # the answer was an empty string, which this function reports as clean. A
+    # wedge read as a clean start is the one outcome that must not happen.
+    http_start draugr-x 500 ""
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 1 ]
+    [[ "$output" == *500* ]]
+}
+
+@test "dr_sbx_last_start_failed: a status below 500 is not a failed start" {
+    # 499 is a client that went away. It is in the real log 19 times, and it is
+    # not a wedge.
+    http_start draugr-x 499 "client closed"
+    dr_load_common
+    run dr_sbx_last_start_failed draugr-x
+    [ "$status" -eq 0 ]
+}

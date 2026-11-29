@@ -9,7 +9,12 @@ export PATH="$DR_ROOT/tests/mocks:$DR_ROOT/bin:$PATH"
 # ~/.config/draugr. Thus a run can never trust something on the machine of the
 # developer.
 dr_test_setup() {
-    DR_TMP=$(mktemp -d)
+    # pwd -P resolves the path. mktemp -d answers $TMPDIR, and that can be a
+    # symbolic link. /proc/<pid>/exe and /proc/<pid>/fd always report the
+    # resolved path, so a test that compares one of them against a path built
+    # from $DR_TMP cannot match while $DR_TMP still holds the link. Three tests
+    # in tests/mem.bats do exactly that comparison.
+    DR_TMP=$(cd "$(mktemp -d)" && pwd -P)
     export DR_TMP
     export DRAUGR_SBX="$DR_ROOT/tests/mocks/sbx"
     export DRAUGR_CONFIG_HOME="$DR_TMP/config"

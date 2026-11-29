@@ -95,6 +95,47 @@ modules() {
     [ "$(dirname "$dir")" = "/home/agent/.claude/projects/-c-src-myproject" ]
 }
 
+# --- DRAUGR_AGENT_CONTINUE ---------------------------------------------------
+#
+# The key says "resume the last session". Each agent spells that differently,
+# and the spelling lives in the module, not in the key.
+
+@test "agent continue: each module gives the words of its own agent" {
+    dr_load_common
+
+    DRAUGR_AGENT=claude dr_agent_load
+    run dr_agent_continue_args
+    [ "${lines[0]}" = --continue ]
+    # Only the long form. -c means the same to Claude Code, and nothing to a
+    # reader of the attach line.
+    [ "${#lines[@]}" -eq 1 ]
+
+    # Two words, and a SUBCOMMAND. bin/dr-go puts them in front for that
+    # reason, so the order here is part of the answer.
+    DRAUGR_AGENT=codex dr_agent_load
+    run dr_agent_continue_args
+    [ "${lines[0]}" = resume ]
+    [ "${lines[1]}" = --last ]
+
+    # An agent that nobody measured guesses nothing. A guess arrives as an
+    # unknown flag, or as a PROMPT, and the session then starts on that text.
+    DRAUGR_AGENT=gemini dr_agent_load
+    run dr_agent_continue_args
+    [ -z "$output" ]
+}
+
+@test "agent continue: the key is a boolean, and the flag itself is a mistake" {
+    dr_load_common
+    DRAUGR_AGENT_CONTINUE=true dr_agent_continue_valid
+    DRAUGR_AGENT_CONTINUE=on dr_agent_continue_valid
+    DRAUGR_AGENT_CONTINUE= dr_agent_continue_valid
+    DRAUGR_AGENT_CONTINUE=false dr_agent_continue_valid
+
+    # The mistake that this check exists for. dr_is_true reads it as "no", so
+    # without the check the key names the thing you want and does nothing.
+    ! DRAUGR_AGENT_CONTINUE=--continue dr_agent_continue_valid || return 1
+}
+
 @test "agents: dr_agent_known lists the modules and leaves out the default" {
     run dr_agent_known
     [[ "$output" == *claude* ]]

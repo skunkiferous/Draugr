@@ -199,6 +199,23 @@ go_pty() {
     [ -z "$(calls ssh)" ]
 }
 
+@test "dr-go: a codex session carries the variables of its module" {
+    export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
+    go_pty
+    [[ "$(decode_rc)" == *"export WAYLAND_DISPLAY=none"* ]]
+}
+
+@test "dr-go: DRAUGR_ATTACH=sbx keeps the variables of the codex module" {
+    # Plain sbx run has no rcfile. It would start codex without the variable,
+    # and the copy would fail again, with no word on the screen.
+    export DRAUGR_ATTACH=sbx DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
+    go_pty
+    [ -z "$(calls run)" ]
+    rc=$(calls exec | grep 'base64 -d' | head -1 |
+        sed 's/.*printf %s //; s/ | base64.*//' | base64 -d)
+    [[ "$rc" == *"export WAYLAND_DISPLAY=none"* ]]
+}
+
 @test "dr-go: an unknown transport refuses before creating anything" {
     export DRAUGR_ATTACH=telnet
     DR_MOCK_STATE=absent run dr-go
@@ -352,6 +369,87 @@ go_pty() {
     mkdir -p "$DR_MEMDIR"
     go_pty
     [[ "$(decode_rc)" == *"--continue"* ]]
+}
+
+# --- DRAUGR_AGENT_CONTINUE ---------------------------------------------------
+#
+# One key, and the words of the configured agent. These tests assert the string
+# that reaches the shell of the mound, because that is the only place where a
+# wrong translation is visible.
+
+@test "dr-go: DRAUGR_AGENT_CONTINUE writes the flag of Claude Code" {
+    export DRAUGR_AGENT_CONTINUE=true
+    dr_mound_memory_dir "$REPO"
+    mkdir -p "$DR_MEMDIR"
+    : > "${DR_MEMDIR%/memory}/4d1e8f02.jsonl"
+    go_pty
+    [[ "$(decode_rc)" == *"claude --continue"* ]]
+}
+
+@test "dr-go: DRAUGR_AGENT_CONTINUE writes the subcommand of Codex, in front" {
+    # `codex --model x resume --last` is not accepted. Thus the words go before
+    # the other arguments, and this test fails if they go after them.
+    export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
+    export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"
+    dr_mound_codex_dir
+    mkdir -p "$DR_CODEXDIR/sessions/a"
+    : > "$DR_CODEXDIR/sessions/a/rollout.jsonl"
+    go_pty
+    [[ "$(decode_rc)" == *"codex resume --last --model gpt-5.6-terra"* ]]
+}
+
+@test "dr-go: a configured resume --last is not written a second time" {
+    # `codex resume --last resume --last` is a refusal, and the key and the
+    # argument both say the same thing. One of the two has to win.
+    export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
+    export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="resume --last"
+    dr_mound_codex_dir
+    mkdir -p "$DR_CODEXDIR/sessions/a"
+    : > "$DR_CODEXDIR/sessions/a/rollout.jsonl"
+    go_pty
+    [ "$(decode_rc | grep -o 'resume --last' | wc -l)" -eq 1 ]
+}
+
+@test "dr-go: the command line wins over DRAUGR_AGENT_CONTINUE" {
+    # The same rule as for DRAUGR_AGENT_ARGS. It is also how you say "not
+    # today", so there is no second escape hatch to learn.
+    export DRAUGR_AGENT_CONTINUE=true
+    dr_mound_memory_dir "$REPO"
+    mkdir -p "$DR_MEMDIR"
+    : > "${DR_MEMDIR%/memory}/4d1e8f02.jsonl"
+    go_pty -- --settings /x/s.json
+    [[ "$(decode_rc)" == *"claude --settings /x/s.json;"* ]]
+    [[ "$(decode_rc)" != *"--continue"* ]] || return 1
+}
+
+@test "dr-go: --bare wins over DRAUGR_AGENT_CONTINUE" {
+    export DRAUGR_AGENT_CONTINUE=true
+    dr_mound_memory_dir "$REPO"
+    mkdir -p "$DR_MEMDIR"
+    : > "${DR_MEMDIR%/memory}/4d1e8f02.jsonl"
+    go_pty --bare
+    [[ "$(decode_rc)" != *"--continue"* ]] || return 1
+}
+
+@test "dr-go: DRAUGR_AGENT_CONTINUE adds nothing for an unmeasured agent" {
+    # Nothing, and not a guess. The attach happens, with the arguments that the
+    # configuration asked for and no others.
+    export DRAUGR_AGENT=gemini DR_MOCK_AGENT=gemini
+    export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="--flag-of-its-own"
+    go_pty
+    [[ "$(decode_rc)" == *"gemini --flag-of-its-own"* ]]
+    [[ "$(decode_rc)" != *"--continue"* ]] || return 1
+}
+
+@test "dr-go: a DRAUGR_AGENT_CONTINUE that is not a boolean is refused" {
+    # Before anything is created, as with DRAUGR_ATTACH. And the message names
+    # the mistake, because "--continue" is the value people reach for.
+    export DRAUGR_AGENT_CONTINUE=--continue
+    DR_MOCK_STATE=absent run dr-go
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_AGENT_CONTINUE is '--continue'"* ]]
+    [[ "$output" == *"true/false key"* ]]
+    [ -z "$(calls create)" ]
 }
 
 # --- dr-shell ----------------------------------------------------------------

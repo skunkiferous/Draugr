@@ -449,6 +449,20 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"not trusted"* ]]
 }
 
+@test "untrusted config: an untrusted continue key stops a command that acts" {
+    # DRAUGR_AGENT_CONTINUE writes an argument for the agent, which is what
+    # puts the key beside it on the list. A session that resumes instead of
+    # starting fresh also carries the instructions of a conversation that was
+    # held under a configuration Draugr cannot see here.
+    h6_repo 'DRAUGR_AGENT_CONTINUE=true
+' || skip "no writable Windows drive path"
+
+    run dr-scan
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act"* ]]
+    [[ "$output" == *"DRAUGR_AGENT_CONTINUE"* ]]
+}
+
 @test "untrusted config: a key is matched whole, not as a prefix" {
     # The = is part of the pattern for exactly this. DRAUGR_DATA decides what
     # leaves this host and is on the list. DRAUGR_DATA_CHMOD is not on it, and

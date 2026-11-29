@@ -46,6 +46,20 @@
 # To pass nothing for one run:  dr-go --bare
 #DRAUGR_AGENT_ARGS=
 
+# "Resume the last session", for whatever agent this project runs. Empty is off.
+#
+# The key above holds the flags of the AGENT, so a --continue in it is the
+# spelling of Claude Code, and a codex mound fails at each attach on it. This key
+# holds the intention, and Draugr writes the words of the configured agent:
+# --continue for claude, and the `resume --last` subcommand for codex. For an
+# agent whose words Draugr has not measured, it writes nothing and dr-doctor says
+# so. Put the own flag of such an agent in DRAUGR_AGENT_ARGS_<AGENT> instead.
+#
+# It is a true/false key. DRAUGR_AGENT_CONTINUE="--continue" is a refusal.
+# The command line replaces it, as it replaces the key above: dr-go --bare, or
+# dr-go -- <other args>.
+#DRAUGR_AGENT_CONTINUE=true
+
 # One for each agent. If you run more than one agent, use these in THIS file. The
 # key above holds the flags of the agent. Thus a machine-wide value goes to each
 # agent, also to the agents that do not know it. "--settings" belongs to Claude

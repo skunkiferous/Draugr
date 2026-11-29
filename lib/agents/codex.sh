@@ -439,6 +439,29 @@ dr_agent_launch_args() {
         ((.removed // [])[] | "-c", ("plugins."+(.|tojson)+".enabled=false"))' "$file"
 }
 
+# dr_agent_session_env: the variables of every Codex session.
+#
+# The clipboard. sbx gives each mound WAYLAND_DISPLAY, and a clipboard bridge
+# on that socket. Codex copies into the bridge, and the bridge accepts. But sbx
+# sends nothing on to the host while its setting clipboard.textCopy is off, and
+# off is its default. So Codex says that it copied, and the host clipboard does
+# not change. With no socket of that name, the copy fails at once, and Codex
+# falls back to OSC 52. The terminal on the host turns that into a real copy.
+# A test with sbx 0.53.0, Codex 0.171.0 and Windows Terminal showed both.
+#
+# The cost: Codex cannot paste an image through sbx either. That needs
+# clipboard.imagePaste, which is also off by default. If you turn both
+# settings on, DRAUGR_ENV can set the variable back, because it comes later.
+dr_agent_session_env() { printf 'WAYLAND_DISPLAY=none\n'; }
+
+# DRAUGR_AGENT_CONTINUE in the words of Codex. It is a SUBCOMMAND and not a
+# flag, so it only works in front of the other arguments, and dr-go puts it
+# there.
+#
+# dr_agent_session_prepare below recognises exactly this pair. Thus a mound
+# with no thread drops it again, and the arguments after it survive.
+dr_agent_continue_args() { printf '%s\n' resume --last; }
+
 # Codex continues with a subcommand. Keep native selection when database
 # contents or current-directory eligibility cannot be established safely.
 dr_agent_session_flags()   { return 0; }

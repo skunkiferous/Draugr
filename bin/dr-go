@@ -7,12 +7,16 @@
 # DRAUGR_AGENT_ARGS. --bare then means "not today". When you leave the agent,
 # you come back here. The mound continues to run until you run dr-stop.
 #
+# Those are the own flags of the agent. For "always resume the last session",
+# which every agent spells differently, use DRAUGR_AGENT_CONTINUE=true instead.
+# Then Draugr writes the argument of the configured agent.
+#
 # Ctrl-Z suspends the agent, and gives you a shell INSIDE the mound. fg brings
 # you back to the session as it was. Ctrl-D leaves, as usual.
 #
 #   dr-go                  go, with DRAUGR_AGENT_ARGS if you set any
 #   dr-go -- --continue    go, and continue the last session of the agent
-#   dr-go --bare           go with NO agent arguments, and ignore DRAUGR_AGENT_ARGS
+#   dr-go --bare           go with NO agent arguments, and ignore the configured ones
 #   dr-go --dirty          skip the clean-tree test, only this time
 set -euo pipefail
 
@@ -59,6 +63,11 @@ dr_model_check
 # for the refusal, not for the pairs.
 dr_env_pairs >/dev/null
 
+# And for DRAUGR_AGENT_CONTINUE, which is a true/false key. It is checked here
+# and not where it is read, because a mistyped value is a fault of the
+# configuration whatever this one command line asks for.
+dr_agent_continue_check
+
 # If the command line said nothing, use the configured arguments. The
 # command line REPLACES them, and does not add to them. All the configuration
 # layers follow the same rule: a flag wins over a configuration file. It is also
@@ -66,6 +75,41 @@ dr_env_pairs >/dev/null
 if [ -z "$args_given" ] && [ -n "$DRAUGR_AGENT_ARGS" ]; then
     read -ra agent_args <<< "$DRAUGR_AGENT_ARGS"
     dr_debug "agent args from ${DR_ORIGIN[DRAUGR_AGENT_ARGS]}: $DRAUGR_AGENT_ARGS"
+fi
+
+# DRAUGR_AGENT_CONTINUE, in the words of this agent.
+#
+# It follows the same rule as the key above: it is configuration, so the
+# command line wins over it. Thus `dr-go --bare` and `dr-go -- …` both mean
+# "not today" for both keys, and there is no second escape hatch to learn.
+cont_words=()
+if [ -z "$args_given" ] && dr_is_true "$DRAUGR_AGENT_CONTINUE"; then
+    mapfile -t cont_words < <(dr_agent_continue_args)
+fi
+
+# IN FRONT of the other arguments, because the Codex form is a subcommand, and
+# a subcommand after a flag is not accepted.
+#
+# Not a second time, though. If the configured arguments already begin with
+# these words, the agent would get `resume --last resume --last`, and codex
+# refuses that. A --continue later in the list is left alone: Claude Code
+# accepts the flag two times, and no other agent reads these words.
+if [ ${#cont_words[@]} -gt 0 ]; then
+    cont_dup=1
+    for ((cont_i = 0; cont_i < ${#cont_words[@]}; cont_i++)); do
+        if [ "${agent_args[cont_i]:-}" != "${cont_words[cont_i]}" ]; then
+            cont_dup=; break
+        fi
+    done
+    if [ -z "$cont_dup" ]; then
+        agent_args=("${cont_words[@]}" ${agent_args[0]+"${agent_args[@]}"})
+    fi
+    dr_debug "DRAUGR_AGENT_CONTINUE: ${cont_words[*]}${cont_dup:+ (already there)}"
+elif dr_is_true "$DRAUGR_AGENT_CONTINUE" && [ -z "$args_given" ]; then
+    # Said once, where it is decided. dr-doctor reports the same thing as a
+    # warning, because a key that does nothing is worth one line in a report
+    # and not a line on every attach.
+    dr_debug "DRAUGR_AGENT_CONTINUE is on, and Draugr has no words for $DRAUGR_AGENT"
 fi
 
 # --- the two reasons to refuse ----------------------------------------------
@@ -387,9 +431,14 @@ if [ "$DRAUGR_ATTACH" = ssh ]; then
         dr_ssh_attach "$mound" "$DRAUGR_AGENT" ${agent_args[0]+"${agent_args[@]}"} || rc=$?
     fi
 else
+    # The variables of the agent module need the rcfile too. Plain sbx run has
+    # none, so it would start the agent without them, and say nothing.
+    agentenv=$(dr_agent_session_env) || dr_die \
+        "the module of $DRAUGR_AGENT could not name the variables of its session"
+
     # For an empty array, ${arr[0]+-- "${arr[@]}"} expands to nothing, not to
     # one empty string. Thus no extra "--" goes to the agent.
-    if [ -n "$DRAUGR_MODEL$DRAUGR_ENV" ] || { [ "$DRAUGR_AGENT" = codex ] && [ -n "$DRAUGR_PLUGIN_STORE" ]; }; then
+    if [ -n "$DRAUGR_MODEL$DRAUGR_ENV$agentenv" ] || { [ "$DRAUGR_AGENT" = codex ] && [ -n "$DRAUGR_PLUGIN_STORE" ]; }; then
         # Both transports must apply the same provider and environment setup.
         mound=$(dr_path_mound "$DR_REPO")
         remote=$(dr_attach_remote "$mound" "$DRAUGR_AGENT" ${agent_args[0]+"${agent_args[@]}"})

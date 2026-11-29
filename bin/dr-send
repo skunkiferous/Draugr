@@ -178,4 +178,25 @@ dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" merge --ff-only "host/$branch" \
         "The agent has commits of its own, so this needs a real merge." \
         "Fetch its work first with dr-sync, or merge inside the mound:  dr-shell"
 
+# Record the merge in the HOST repository. Until now nothing here saw it, so
+# dr-status kept printing "delivered, not merged. Use dr-send --merge." after a
+# merge that had worked. A user ran that advice, saw the same screen, and
+# reported it.
+#
+# At what the sent ref holds, and not at HEAD. dr_send_state compares the two
+# for equality, and a commit made after the send has to bring "Use dr-send"
+# back rather than count as merged. The two are equal by construction here,
+# because the mark above was written from $branch in this same run.
+#
+# After the merge, never before it. A merge that failed must record nothing.
+git -C "$DR_REPO" update-ref "$(dr_merged_ref)" "$(git -C "$DR_REPO" rev-parse "$(dr_sent_ref)")" \
+    || dr_warn "could not record the merge. dr-status can still ask you to run dr-send --merge."
+
 dr_ok "the mound is now at your $branch"
+
+# <remote>/<branch> moves only on a dr-sync, so this screen is out of date until
+# then. dr-send does not run the sync itself: it fetches the work of the agent,
+# which can bring back commits you have not looked at, and that is your choice
+# to make and not a side effect of a send.
+printf '  %sYour view of the mound updates on the next:  dr-sync%s\n' \
+    "$_DR_DIM" "$_DR_OFF" >&2

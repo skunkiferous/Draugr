@@ -414,3 +414,120 @@ alias_log_line() {
     [ "$status" -eq 0 ]
     [ "$output" = "junction $ALIAS_WIN" ]
 }
+
+# --- the last start of this mound --------------------------------------------
+#
+# The wedge: after a hard reset, sandboxd holds the disk of a mound open, and
+# every start returns 500 while `sbx ls` stays correct. Nothing in the state
+# shows it, so the report reads the last start out of the daemon log. The log
+# lives under the throwaway sbx root of dr_fake_sbx_root, so a test can write
+# one. See dr_sbx_last_start_failed.
+
+wedge_log() {
+    local dir="$DR_TMP/sbxroot/sandboxes/state/sandboxd"
+    mkdir -p "$dir"
+    jq -cn --arg u "/sandbox/$DR_MOCK_NAME/start" --arg e "$1" \
+        '{time:"t",level:"INFO",msg:"http request",uri:$u,
+          route:"/sandbox/:name/start",status:500,error:$e}' > "$dir/daemon.log"
+}
+
+@test "dr-doctor: a wedged last start is a warning, with the daemon-stop cure" {
+    export DR_MOCK_STATE=stopped
+    wedge_log "code=500, message=failed to start runtime, internal=os error 32"
+    run dr-doctor
+    [[ "$output" == *"mound last start"* ]]
+    [[ "$output" == *"os error 32"* ]]
+    [[ "$output" == *"sbx daemon stop"* ]]
+}
+
+@test "dr-doctor: a mound that runs gets no last-start line" {
+    # It has started. Whatever the log holds about an earlier attempt is history.
+    export DR_MOCK_STATE=running
+    wedge_log "os error 32"
+    run dr-doctor
+    [[ "$output" != *"mound last start"* ]] || return 1
+}
+
+@test "dr-doctor: a mound that does not exist gets no last-start line" {
+    # A record of a start belongs to a mound. Once that mound is removed the
+    # record describes nothing anybody can fix, so it must not be raised.
+    export DR_MOCK_STATE=absent
+    wedge_log "os error 32"
+    run dr-doctor
+    [[ "$output" != *"mound last start"* ]] || return 1
+}
+
+@test "dr-doctor: a wedged last start is a warning and not a fault" {
+    # The level is the point. The evidence is a log entry, the mound can be
+    # startable again by now, and only an attempted start settles it. A fault
+    # would also make dr-doctor exit non-zero, which is what this reads.
+    export DR_MOCK_STATE=stopped
+    wedge_log "os error 32"
+    run dr-doctor
+    # The marker carries the level: soft prints ! and bad prints a cross. The
+    # exit code cannot carry it here, because this fixture has no *.sbx block in
+    # its ssh config, and that is a fault of its own.
+    [[ "$output" == *"! mound last start"* ]]
+    [[ "$output" != *"✗ mound last start"* ]] || return 1
+}
+
+@test "dr-doctor: an unreachable daemon does not stop the report" {
+    # dr_sandbox_state dies when `sbx ls --json` fails, and dr-doctor is the
+    # command you run when it does. The daemon line says it once, with the
+    # elevation advice. The last-start check must add nothing and must not stop
+    # the run before the verdict.
+    export DR_MOCK_STATE=stopped DR_MOCK_FAIL=ls
+    wedge_log "os error 32"
+    run dr-doctor
+    [[ "$output" == *"sandbox daemon"* ]]
+    [[ "$output" != *"mound last start"* ]] || return 1
+    # The verdict is the last thing dr-doctor prints, so this says the report
+    # ran to its end rather than dying in the middle of it.
+    [[ "$output" == *"problem(s) to fix"* ]]
+}
+
+@test "dr-doctor: with no daemon log, the last-start line stays away" {
+    # Answer 2 prints nothing. A line on every machine with no log would be
+    # noise, and this must not read as a failure either.
+    export DR_MOCK_STATE=stopped
+    run dr-doctor
+    [[ "$output" != *"mound last start"* ]] || return 1
+}
+
+# --- DRAUGR_AGENT_CONTINUE ---------------------------------------------------
+#
+# Three lines, three levels. The translation is a fact (ok), a key that no
+# argument can serve is a warning, and a value that dr-go refuses is a fault.
+
+@test "dr-doctor: DRAUGR_AGENT_CONTINUE shows the words it writes" {
+    DRAUGR_AGENT_CONTINUE=true run dr-doctor
+    [[ "$output" == *"agent continue"* ]]
+    [[ "$output" == *"claude --continue"* ]]
+}
+
+@test "dr-doctor: a continue key that no argument can serve is a warning" {
+    # The key is on, and nothing reaches the agent. No other output says so,
+    # and the remedy is the own flag of that agent.
+    DRAUGR_AGENT=gemini DRAUGR_AGENT_CONTINUE=true run dr-doctor
+    [[ "$output" == *"! agent continue"* ]]
+    [[ "$output" == *"DRAUGR_AGENT_ARGS_GEMINI"* ]]
+}
+
+@test "dr-doctor: shell runs no agent, so the continue key is not a warning" {
+    DRAUGR_AGENT=shell DRAUGR_AGENT_CONTINUE=true run dr-doctor
+    [[ "$output" != *"agent continue"* ]] || return 1
+}
+
+@test "dr-doctor: a DRAUGR_AGENT_CONTINUE that is not a boolean is a fault" {
+    # dr-doctor reports it. It must not die on it: this is the command you run
+    # to find out what is wrong.
+    DRAUGR_AGENT_CONTINUE=--continue run dr-doctor
+    [[ "$output" == *"agent continue"* ]]
+    [[ "$output" == *"problem(s) to fix"* ]]
+}
+
+@test "dr-doctor: a continue key that is off says nothing" {
+    # A feature that you did not ask for is not a finding.
+    run dr-doctor
+    [[ "$output" != *"agent continue"* ]] || return 1
+}

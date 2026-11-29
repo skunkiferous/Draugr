@@ -160,7 +160,16 @@ fi
 # them with dr-send", also directly after a dr-send that worked. A second send
 # changed nothing, so the loop had no exit.
 if [ "$behind" -gt 0 ] && [ -z "$quiet" ]; then
-    if [ "$(dr_send_state)" = unmerged ]; then
+    send_state=$(dr_send_state)
+    if [ "$send_state" = merged ]; then
+        # The host records a merge, and the fetch that just ran still left you
+        # ahead. Thus the merge went to a branch this fetch does not track, or
+        # the mound moved its branch afterwards. Name neither dr-send nor
+        # dr-send --merge: the commits are delivered, and they are merged.
+        dr_info "the mound merged your $behind commit(s), and this fetch did not bring them back on $tracking"
+        printf '  %sLook at which branch the mound is on:  dr-status%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    elif [ "$send_state" = unmerged ]; then
         dr_info "the mound has your $behind commit(s) on host/$DRAUGR_BRANCH, not merged"
         printf '  %sThe agent decides when to take them:  git merge host/%s%s\n' \
             "$_DR_DIM" "$DRAUGR_BRANCH" "$_DR_OFF" >&2

@@ -261,6 +261,52 @@ provider. `DRAUGR_MODEL` does that. No host `config.toml` or login is copied.
 > jq -r '.. | .id? // empty' ~/.codex/models_cache.json | sort -u
 > ```
 
+### `DRAUGR_AGENT_CONTINUE`
+Default empty, which is off. Set it to `true`, and every `dr-go` resumes the last session of the
+agent:
+
+```bash
+DRAUGR_AGENT_CONTINUE=true
+```
+
+This key holds the *intention*. `DRAUGR_AGENT_ARGS` holds the own flags of the agent, written as
+that agent spells them, and every agent spells this one differently. Draugr writes the words of the
+configured agent:
+
+| `DRAUGR_AGENT` | what reaches the agent |
+|---|---|
+| `claude` | `--continue` |
+| `codex` | `resume --last` |
+
+The Codex form is a subcommand, so Draugr puts it in **front** of `DRAUGR_AGENT_ARGS`. Thus
+`DRAUGR_AGENT_ARGS_CODEX="--model gpt-6.1-sol"` becomes
+`codex resume --last --model gpt-6.1-sol`. If your arguments already begin with those words, Draugr
+does not write them a second time, because `codex resume --last resume --last` is a refusal.
+
+For every other agent Draugr has no measured answer, and it does not guess one. A guess arrives at
+the agent as a flag it does not know, or as a *prompt*, and then the session starts on that text.
+`dr-doctor` reports the key as inert instead, and names the key to put the own flag of that agent
+in:
+
+```text
+! agent continue   Draugr has no continue argument for gemini
+```
+
+The command line **replaces** this key, exactly as it replaces `DRAUGR_AGENT_ARGS`. There is one
+rule for both, and no second way to say "not today":
+
+| | |
+|---|---|
+| `dr-go --bare` | pass the agent nothing, this once |
+| `dr-go -- --model opus` | pass these instead, this once |
+
+It is a true/false key, and not the argument itself. `DRAUGR_AGENT_CONTINUE="--continue"` is a
+refusal and not a quiet "no". That value names the thing you want, and every other key that reads
+a true/false value would simply do nothing with it.
+
+A new mound has no session to continue. `dr-go` drops the argument for that one run, exactly as it
+drops a `--continue` that you typed, and the section above describes that.
+
 ### `DRAUGR_AGENT_ARGS_<AGENT>`
 Default **unset**. These are the only keys with no built-in value, on purpose. There is one for
 each agent. When that agent is the configured one, it wins over `DRAUGR_AGENT_ARGS`:
@@ -786,6 +832,12 @@ and is not silent about it. With two values and a hidden winner, you lose an aft
 ```
 dr-go: DRAUGR_ENV sets ANTHROPIC_BASE_URL, and that replaces the value from DRAUGR_MODEL
 ```
+
+The module of an agent can also set variables for **each** of its sessions, with or without a
+model. They come first of all, so `DRAUGR_MODEL` and `DRAUGR_ENV` can replace them, and a
+replacement is reported in the same way. Today only Codex has one: `WAYLAND_DISPLAY=none`, which
+makes its copies reach the clipboard of Windows. See
+[Codex says it copied, but nothing arrives in the Windows clipboard](TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard).
 
 It reaches **only the session of the agent**, not `dr-shell`. A shell in the mound is to look
 around, and it starts with no rcfile.

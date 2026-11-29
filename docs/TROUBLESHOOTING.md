@@ -129,6 +129,35 @@ with it all that the agent did not commit.
 With `ssh`, Ctrl+Z suspends the agent, and leaves you in a shell **inside the mound**. `fg` takes
 you back, with the session as you left it.
 
+### Codex says it copied, but nothing arrives in the Windows clipboard
+
+`sbx` gives each mound a clipboard bridge, through `WAYLAND_DISPLAY`. Codex copies into it, and the
+bridge accepts the copy. But `sbx` sends nothing on to Windows while its setting
+`clipboard.textCopy` is off, and off is its default. Thus Codex reports a copy, and the clipboard of
+Windows does not change. Ctrl+Insert even removes the highlight, because Codex removes it only
+after a copy that worked.
+
+Draugr starts each Codex session with `WAYLAND_DISPLAY=none`. Then Codex finds no bridge, and falls
+back to OSC 52, an escape sequence that asks the terminal to do the copy. Windows Terminal does it.
+Codex now calls the copy unconfirmed, and the highlight stays, because a terminal never answers.
+Both are normal. If you still see the old behaviour, the session started before that change, or in
+`dr-shell`, which gets none of the variables of the agent.
+
+If your terminal does not do OSC 52, there are two other ways:
+
+- **Select with the terminal, not with Codex.** In Windows Terminal, hold Shift while you drag.
+  Codex then never sees the selection, and the terminal copies it.
+- **Turn the bridge on, and give it back to Codex.** That is one setting of `sbx`, for each mound
+  on the machine. Each process in each mound can then write to your clipboard.
+
+  ```bash
+  sbx settings set clipboard.textCopy true
+  DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"     # then: dr-go
+  ```
+
+  `dr-go` then says that `DRAUGR_ENV` replaces the value that Draugr sets for Codex. That is the
+  report of your own choice, not an error.
+
 ### Codex refuses every prompt: "model is not supported ... with a ChatGPT account"
 
 ```text
@@ -418,14 +447,40 @@ That is why the default is `false`.
 
 ### Sandbox will not start: "block device … used by another process"
 
-A previous VM did not shut down cleanly.
+Every start returns `500 Internal Server Error: failed to start runtime`, and the daemon log names
+the cause:
 
-```powershell
-sbx stop <name>
-sbx ls                 # confirm it is actually stopped
+```
+failed to open block device <...>.img: The process cannot access the file because it is
+being used by another process. (os error 32)
 ```
 
-If it stays, reboot. This is a host problem, below all that Draugr can reach.
+**The daemon itself holds the file.** After a hard reset, the startup recovery of sandboxd opens the
+block images of a sandbox that still has a runtime record, and then cannot open them again to boot
+the VM. Measured: before `sbx daemon stop` the `.img` file could not be opened exclusively, and
+after it the file was free. `sbx ls` is correct throughout, and the sandbox really is stopped, so
+nothing in the state shows the problem. **No reboot is needed.**
+
+```powershell
+sbx daemon stop
+```
+
+Then any Draugr or sbx command starts a new, detached daemon:
+
+```bash
+dr-up
+```
+
+Do not run `sbx daemon start` by hand: that command runs in the foreground, and leaves a daemon in
+your terminal.
+
+**`dr-up` says this.** A failed start prints what sandboxd recorded, and this signature gets its own
+message with the two commands above.
+
+**`dr-doctor` says it before you try.** Its line `mound last start` reads the last start of this
+mound from the daemon log. It warns only when that start failed and nothing since says otherwise:
+a later start that worked, or a later start of the daemon, both count as "otherwise". So a cured
+wedge is silent, and the warning means the next `dr-up` is likely to fail the same way.
 
 ### sbx cannot find its own files: every start fails with `GetFileAttributesEx …\sboxd-…`
 

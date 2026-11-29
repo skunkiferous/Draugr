@@ -12,11 +12,83 @@ people reading the source, not for people calling it.
 
 ### Added
 
+- **`DRAUGR_AGENT_CONTINUE=true` resumes the last session, whatever the agent calls that.**
+  `DRAUGR_AGENT_ARGS` holds the own flags of the agent, so a `--continue` in it is the spelling of
+  Claude Code and a codex mound fails at every attach on it. One value in `~/.config/draugr/config`
+  could not serve two agents. The new key holds the *intention*, and `lib/agents/<agent>.sh` holds
+  the spelling: `--continue` for claude, and the `resume --last` subcommand for codex, which goes in
+  front of `DRAUGR_AGENT_ARGS` because a subcommand after a flag is not accepted. Arguments that
+  already begin with those words are not given them twice.
+
+  For every other agent Draugr writes nothing and guesses nothing: a wrong guess reaches the agent
+  as an unknown flag, or as a prompt the session then starts on. `dr-doctor` reports the key as
+  inert for that agent and names `DRAUGR_AGENT_ARGS_<AGENT>` to write its own flag in. It is a
+  true/false key, and `DRAUGR_AGENT_CONTINUE="--continue"` is a refusal rather than a quiet "no",
+  because that value names the thing you want. The command line replaces the key exactly as it
+  replaces `DRAUGR_AGENT_ARGS`, so `dr-go --bare` and `dr-go -- …` both still mean "not today", and
+  a mound with no session to continue drops the argument for that one run as before.
+
+- **`dr-doctor` says when the last start of the mound failed.** After a hard reset, the startup
+  recovery of sandboxd opens the block images of a sandbox that still has a runtime record, and then
+  cannot open them again to boot the VM. Every start returns `500 Internal Server Error: failed to
+  start runtime`, and the cure is `sbx daemon stop`, after which any sbx command starts a new,
+  detached daemon. Nothing in the state shows this: the daemon answers, `sbx ls` is correct, and the
+  mound really is stopped, so only an actual start fails. `dr-up` already diagnoses it at the moment
+  of the failure. `dr-doctor` now says it beforehand.
+
+  Its line `mound last start` reads the last start of this mound out of the daemon log of sbx, where
+  one entry carries the name of the sandbox, the status and the cause together. It warns only when
+  that start failed **and nothing since says otherwise** — a later start of the same mound that
+  worked, or a later start of the daemon, which is what the cure produces. A wedge you have already
+  cured is therefore silent. It reports only for a stopped mound, and it never starts one to find
+  out, for the reason `dr-status` does not either.
+
 ### Removed
 
 ### Changed
 
 ### Fixed
+
+- **A copy inside Codex never reached the Windows clipboard.** `sbx` gives each mound a clipboard
+  bridge through `WAYLAND_DISPLAY`, and Codex copies into it. The bridge accepts, so Codex reports
+  a copy, but `sbx` sends nothing on while `clipboard.textCopy` is off, which is its default. A
+  drag-select or Ctrl+Insert in Codex looked like a copy and left the clipboard as it was. Codex
+  sessions now start with `WAYLAND_DISPLAY=none`: Codex finds no bridge, falls back to OSC 52, and
+  Windows Terminal makes the copy. Codex calls it unconfirmed, because a terminal never answers.
+  Tested on `sbx` 0.53.0 with Codex 0.171.0. The value comes from a new function of the agent
+  modules, `dr_agent_session_env`, whose lines go into the attach rcfile before those of
+  `DRAUGR_MODEL` and `DRAUGR_ENV`. Thus `DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"` gives the bridge
+  back to a host that turned `clipboard.textCopy` on, and `dr-go` says that it replaced the value.
+  `DRAUGR_ATTACH=sbx` now takes the rcfile path for Codex too, because plain `sbx run` has no
+  rcfile and would drop the variable without a word. See
+  [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard).
+
+- **`dr-merge` opened a text editor, on some merges and not others.** git asks for a commit message
+  whenever a merge writes a commit, and a fast-forward writes none, which is why the editor appeared
+  only sometimes. `dr-merge` is one verb with one job, and the message it asked you to write was the
+  message git had already composed. It now passes `--no-edit`. `dr-merge --edit` still opens the
+  editor: that flag already went through to `git merge`, and the default is no longer added on top
+  of it.
+
+- **`dr-status` asked for a merge that had already happened.** It printed `3 commit(s) delivered, not
+  merged. Use dr-send --merge.`; you ran that command, it succeeded, and the screen did not change.
+  It could not change. `dr-send --merge` merges `host/<branch>` **inside the mound** and wrote
+  nothing in the host repository, so neither the count nor the state moved, and `dr-sync` repeated
+  the same advice. This is the loop that `refs/draugr/sent/<branch>` was added to break, one step
+  later, and the same user reported it a second time.
+
+  `dr-send --merge` now records the merge in `refs/draugr/merged/<branch>`, and the send state has a
+  third answer, `merged`. `dr-status` prints `delivered and merged into the mound. dr-sync refreshes
+  this view.` — naming the one command that moves `<remote>/<branch>` — and `dr-sync` says the same
+  rather than asking for another merge.
+
+  `<remote>/<branch>` deliberately does not move. It is the only ref in the repository that reaches
+  the fetched work of the agent, so moving it can leave those commits unreachable at the next `gc`.
+  For the same reason `dr-send --merge` does not run `dr-sync` for you: that fetch can bring back
+  commits you have not looked at, which is your choice and not a side effect of a send.
+
+  The recorded commit is compared with the delivered one for **equality**, not ancestry, so a later
+  `dr-send` asks for a merge again instead of counting as merged for ever.
 
 ## [0.11.0] — 2026-11-28
 
@@ -124,6 +196,15 @@ people reading the source, not for people calling it.
   The README covers more than the toolchain: the portable CMake and CTest loop, what a UE 5.8 Linux
   build needs on this Debian 13 base, and which checks belong on a Windows host or a forge VM
   rather than in the mound.
+
+### Fixed
+
+- **`dr-status` said the clone did not have your uncommitted changes, when there was no clone.** The
+  `tree` row added "The clone does not have them." to any count of uncommitted changes, whether the
+  mound held a clone of the repository or the working tree itself, and whether a mound existed at
+  all. It now says that only for a mound that really is a clone. For a repository with no mound yet
+  it says "A new clone starts from committed work only.", which is the fact that matters before the
+  first `dr-up`.
 
 ### Security
 

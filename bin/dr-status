@@ -126,9 +126,17 @@ if git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" >/dev/null; then
         # so found this. The tracking ref here is from a removed mound. A new
         # mound clones from HEAD. Thus dr-up brings these in from the start, and
         # no send is necessary.
+        # One call, three answers. See dr_send_state.
+        send_state=$(dr_send_state)
         if [ "$state" = absent ]; then
             row unsent "${_DR_DIM}$behind commit(s) not in $tracking. dr-up clones them into the new mound.${_DR_OFF}"
-        elif [ "$(dr_send_state)" = unmerged ]; then
+        elif [ "$send_state" = merged ]; then
+            # The merge happened inside the mound, and $tracking moves only on a
+            # dr-sync. Thus the count above is still right, and the one command
+            # that changes this row is dr-sync. Naming dr-send --merge here was
+            # the loop a user reported: they ran it, and the screen did not move.
+            row unsent "${_DR_DIM}$behind commit(s) delivered and merged into the mound. dr-sync refreshes this view.${_DR_OFF}"
+        elif [ "$send_state" = unmerged ]; then
             row unsent "${_DR_DIM}$behind commit(s) delivered, not merged. Use dr-send --merge.${_DR_OFF}"
         else
             row unsent "${_DR_DIM}$behind commit(s) not in $tracking. Use dr-send.${_DR_OFF}"

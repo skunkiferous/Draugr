@@ -200,6 +200,46 @@ teardown() { dr_test_teardown; }
     [[ "$output" != *"discardthis"* ]]
 }
 
+# GIT_MERGE_AUTOEDIT=1 is not a trick to make the test convenient. Without a
+# tty, git's default_edit_option() answers "no editor", so the whole editor path
+# is dead under bats and a test of it would pass with or without --no-edit.
+# Measured with git 2.43.0: bare merge rc=0, GIT_MERGE_AUTOEDIT=1 rc=1 with
+# GIT_EDITOR=false. The variable puts back the one condition a terminal
+# supplies, which is the condition the user had when nano appeared.
+#
+# A real merge, not a fast-forward: both sides hold a commit the other does not.
+# Only such a merge writes a commit, and only then has git a message to ask
+# about.
+@test "dr-merge: a real merge writes its commit without opening an editor" {
+    dr_mound_commit "$MOUND" "agent work"
+    dr-sync >/dev/null 2>&1
+    printf 'mine\n' > mine.txt
+    git add -A && git commit -qm "host commit"
+    export GIT_MERGE_AUTOEDIT=1 GIT_EDITOR=false
+    run dr-merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"merged"* ]]
+    # HEAD^2 resolves only on a commit with two parents. Thus this states that
+    # the merge really wrote a merge commit, and did not fast-forward.
+    run git rev-parse --verify HEAD^2
+    [ "$status" -eq 0 ]
+}
+
+@test "dr-merge: --edit still gets the editor" {
+    # The escape hatch, and the guard against adding --no-edit on top of it.
+    # With the editor failing on purpose, the merge must fail. If --no-edit were
+    # added anyway it would come after --edit, git would take the last one, and
+    # the merge would succeed.
+    dr_mound_commit "$MOUND" "agent work"
+    dr-sync >/dev/null 2>&1
+    printf 'mine\n' > mine.txt
+    git add -A && git commit -qm "host commit"
+    export GIT_MERGE_AUTOEDIT=1 GIT_EDITOR=false
+    run dr-merge --edit
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"merge failed"* ]]
+}
+
 # --- dr-rm's safety check ----------------------------------------------------
 
 @test "dr-rm: refuses while the mound holds unfetched commits" {
@@ -630,6 +670,120 @@ fake_mound_source() {
 }
 
 
+
+# --- delivered AND merged -----------------------------------------------------
+#
+# The second half of the same loop. dr-send --merge merges host/<branch> inside
+# the mound and wrote nothing in the host, so dr-status went on saying "Use
+# dr-send --merge" after a merge that had worked. The user ran the advice, saw
+# the same screen, and reported it. refs/draugr/merged/<branch> is what the host
+# now has to read instead of guessing.
+#
+# <remote>/<branch> deliberately does not move. Thus the counts in these tests
+# stay as they were, and the command named is dr-sync.
+
+@test "dr-send --merge: records the merge in the host repository" {
+    fake_mound_clone main >/dev/null
+    host_commit
+    fake_mound_source
+    run dr-send --merge
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" \
+      = "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" ]
+}
+
+@test "dr-send --merge: names dr-sync as the thing that refreshes the view" {
+    fake_mound_clone main >/dev/null
+    host_commit
+    fake_mound_source
+    run dr-send --merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"dr-sync"* ]]
+}
+
+@test "dr-send --merge: a merge that did not happen records nothing" {
+    # The mound is on another branch, so dr-send refuses before the merge. A ref
+    # written here would make dr-status report a merge that never ran.
+    fake_mound_clone simple-english >/dev/null
+    host_commit
+    fake_mound_source
+    run dr-send --merge
+    [ "$status" -ne 0 ]
+    run git -C "$REPO" rev-parse --verify --quiet refs/draugr/merged/main
+    [ "$status" -ne 0 ]
+}
+
+@test "dr-status: after --merge it names dr-sync, not dr-send --merge" {
+    # The bug as reported. Every line of this test was true of the old output
+    # except the one that matters.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit
+    fake_mound_source
+    dr-send --merge >/dev/null 2>&1
+    run dr-status
+    [[ "$output" == *"delivered and merged"* ]]
+    [[ "$output" == *"dr-sync"* ]]
+    [[ "$output" != *"dr-send --merge"* ]] || return 1
+}
+
+@test "dr-status: a commit made after the merge asks for dr-send again" {
+    # not-sent is read BEFORE merged. A new local commit is something the mound
+    # has not got, whatever it merged before.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit
+    fake_mound_source
+    dr-send --merge >/dev/null 2>&1
+    host_commit second
+    run dr-status
+    [[ "$output" == *"Use dr-send."* ]]
+    [[ "$output" != *"delivered and merged"* ]] || return 1
+}
+
+@test "dr-status: a later delivery is not merged because an earlier one was" {
+    # Equality, and not ancestry. The merged ref names WHICH delivery the mound
+    # merged. Under an ancestor test the first merge would make every later
+    # delivery read as merged too, and the advice would go missing exactly when
+    # it is needed.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit
+    fake_mound_source
+    dr-send --merge >/dev/null 2>&1
+    host_commit second
+    # /run/sandbox/source is a snapshot taken above, so it does not hold the
+    # commit just made. dr-send fetches the host branch through it.
+    rm -rf "$DR_MOCK_MOUND/run/sandbox/source"
+    fake_mound_source
+    dr-send >/dev/null 2>&1
+    run dr-status
+    [[ "$output" == *"delivered, not merged"* ]]
+    [[ "$output" != *"delivered and merged"* ]] || return 1
+}
+
+@test "dr-sync: after --merge it does not repeat dr-send --merge either" {
+    # dr-sync carries the same advice, from the same function, so it carried the
+    # same wrong instruction.
+    fake_mound_clone main >/dev/null
+    dr-sync >/dev/null 2>&1
+    host_commit
+    fake_mound_source
+    dr-send --merge >/dev/null 2>&1
+    # The tree dr-send merges in and the tree dr-sync fetches from are two
+    # different trees here, and dr-sync's extra refspec is a forced wildcard
+    # one. With no refs/remotes/host/main in the fetched tree, that refspec
+    # PRUNES refs/draugr/sent/main - the fetch prints
+    # "[deleted] (none) -> refs/draugr/sent/main" - the state falls back to
+    # not-sent, and the run asks for a dr-send. That pruning is the documented
+    # correction for a mark the mound no longer backs, so this line makes the
+    # two trees agree instead of working around it.
+    deliver
+    run dr-sync
+    [[ "$output" == *"merged your 1 commit(s)"* ]]
+    [[ "$output" != *"dr-send --merge"* ]] || return 1
+    [[ "$output" != *"Send them with"* ]] || return 1
+}
 # --- dr-send: a ref the clone cannot read ------------------------------------
 #
 # From the field: `git fetch` reads every ref before it transfers anything, so

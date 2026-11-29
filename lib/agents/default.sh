@@ -59,6 +59,11 @@
 #   dr_agent_model_env <url> <model> <fast>
 #                                 the KEY=value lines to export into the attach
 #                                 rcfile, one on each line, for those three values
+#   dr_agent_session_env          the KEY=value lines to export into EVERY
+#                                 attach rcfile of this agent, with or without
+#                                 DRAUGR_MODEL, one on each line. Nothing if the
+#                                 agent needs none. DRAUGR_ENV comes after
+#                                 them, so a value that the user set wins
 #   dr_agent_session_flags        the arguments of this agent that work only
 #                                 if a session already exists, one on each
 #                                 line. Nothing if Draugr knows none
@@ -68,6 +73,10 @@
 #                                 continue. A WORD, not an exit code, because a
 #                                 failed call into the mound must not mean
 #                                 "there is no session"
+#   dr_agent_continue_args        the words of this agent for "resume the most
+#                                 recent session", one on each line, for
+#                                 DRAUGR_AGENT_CONTINUE. Nothing when Draugr
+#                                 does not know them
 #
 # pack, unpack, and list are the important part of the contract. They are three
 # views of one thing: the PACKED TREE. What pack writes is what the store holds,
@@ -162,6 +171,10 @@ dr_agent_plugin_cli()       { return 1; }
 dr_agent_model_supported() { return 1; }
 dr_agent_model_env()       { return 1; }
 
+# Nothing that Draugr knows of goes into the session of this agent. An empty
+# answer exports nothing, so it cannot be a wrong guess.
+dr_agent_session_env() { return 0; }
+
 # Native command arguments can configure providers that do not use env vars.
 dr_agent_model_args() { return 0; }
 dr_agent_launch_args() { return 0; }
@@ -191,3 +204,13 @@ dr_agent_mem_host_hint() {
 # that the argument was to continue is then out of reach.
 dr_agent_session_flags()   { return 0; }
 dr_agent_session_present() { printf 'unknown\n'; }
+
+# The words for DRAUGR_AGENT_CONTINUE, and why an agent that nobody measured
+# gets none.
+#
+# A guess here is worse than silence. The spelling is not in the name of the
+# agent: --continue is Claude Code, `resume --last` is a Codex SUBCOMMAND, and
+# -c means --config to Codex. A wrong guess reaches the agent as a flag that it
+# does not know, or as a PROMPT, and then the session starts on that text.
+# dr-doctor reports the key as inert for this agent instead.
+dr_agent_continue_args() { return 0; }

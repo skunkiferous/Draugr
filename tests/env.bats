@@ -173,3 +173,53 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"PROMPT_COMMAND="* ]]
     [[ "$output" == *"148"* ]]
 }
+
+# --- what the agent module adds ----------------------------------------------
+
+@test "dr_attach_rc: a codex session does not see the clipboard bridge of sbx" {
+    # sbx drops what Codex copies into the bridge, and Codex still reports a
+    # copy. With no socket, Codex falls back to OSC 52, which reaches the host.
+    DRAUGR_AGENT=codex
+    dr_agent_load
+    run dr_attach_rc codex
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"export WAYLAND_DISPLAY=none"* ]]
+}
+
+@test "dr_attach_rc: the module variables come first, so the others can replace them" {
+    # The general setup of the agent, then the model, then the user. A stand-in
+    # module, because no real module and no model share a name today.
+    dr_agent_session_env() { printf 'MODULE_VAR=1\n'; }
+    DRAUGR_MODEL="qwen3.8:27b"
+    DRAUGR_ENV="ZZZ=1"
+    run dr_attach_rc claude
+    [ "$status" -eq 0 ]
+    agent_line=$(printf '%s\n' "$output" | grep -n "export MODULE_VAR=" | cut -d: -f1)
+    model_line=$(printf '%s\n' "$output" | grep -n "ANTHROPIC_BASE_URL" | cut -d: -f1)
+    env_line=$(printf '%s\n' "$output" | grep -n "export ZZZ=" | cut -d: -f1)
+    [ "$agent_line" -lt "$model_line" ]
+    [ "$model_line" -lt "$env_line" ]
+}
+
+@test "dr_attach_rc: DRAUGR_ENV can put the bridge back, and says so" {
+    # For a host that turned clipboard.textCopy on. The value of the user wins,
+    # but two values and a hidden winner can cost an afternoon.
+    DRAUGR_AGENT=codex
+    dr_agent_load
+    DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"
+    run dr_attach_rc codex
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"replaces the value that Draugr sets for Codex"* ]]
+    last=$(printf '%s\n' "$output" | grep "export WAYLAND_DISPLAY=" | tail -1)
+    [ "$last" = "export WAYLAND_DISPLAY=wayland-0" ]
+}
+
+@test "dr_attach_rc: a module that fails writes no rcfile at all" {
+    # Not even its first lines. A session with half of its setup looks
+    # correct, and nothing on the screen says which half is missing.
+    dr_agent_session_env() { return 1; }
+    run dr_attach_rc claude
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"bashrc"* ]]
+    [[ "$output" != *"PROMPT_COMMAND"* ]]
+}

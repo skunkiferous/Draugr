@@ -417,7 +417,9 @@ dr_agent_load() {
 ```
 
 The adapter interface also includes source preparation before staging, context-home discovery,
-import readiness, native launch/provider argument lines, and argument-vector session preparation.
+import readiness, native launch/provider argument lines, the variables of every session
+(`dr_agent_session_env`, exported before `DRAUGR_MODEL` and `DRAUGR_ENV`), and argument-vector
+session preparation.
 The latter returns `DR_AGENT_SESSION_ARGS` and `DR_AGENT_SESSION_DROPPED`. It must preserve unknown
 native requests. Native argument helpers emit one argument per line, not shell code. Codex plugins
 load `lib/plugins/codex.sh` only from `dr-plugin`. Their receipt and published packages stay under

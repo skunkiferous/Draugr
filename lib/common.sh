@@ -373,6 +373,93 @@ dr_sbx_state_alias() {
     [ "$daemon" != running ]
 }
 
+# dr_sbx_last_start_failed <sandbox>: did the last start of this sandbox fail,
+# and is that failure still the last word?
+#
+# WHAT IT IS FOR. After a hard reset, the startup recovery of sandboxd opens the
+# block images of a sandbox that still has a runtime record, and then cannot
+# open them again to boot the VM. Every start returns 500. A test found the
+# holder: before `sbx daemon stop` the .img file could not be opened
+# exclusively, and after it the file was free. The daemon itself holds it.
+#
+# NO STATE ON THIS MACHINE SHOWS IT. The daemon answers, `sbx ls` is correct,
+# and the sandbox really is stopped. Only a start fails. Thus the only evidence
+# a report can read is what the daemon wrote down.
+#
+# WHAT IT READS, measured on a real daemon.log of sbx 0.53.0. The host-side API
+# writes one entry for each request it answers:
+#
+#   "msg":"http request","uri":"/sandbox/draugr-researcher/start",
+#   "route":"/sandbox/:name/start","status":500,
+#   "error":"code=500, message=failed to start runtime, internal=..."
+#
+# The name is in `uri`, the outcome in `status`, and the cause in `error` of
+# that same entry. dr_sbx_log_error needs a second pass into nested JSON; this
+# does not, because this entry carries its own cause.
+#
+# TWO THINGS SUPERSEDE A FAILURE, and both must, or this cries wolf:
+#   - a LATER start of the same sandbox that did not fail. The log on the
+#     machine where this was written holds two 500s for one mound and a later
+#     200 for it, so the case is real and not hypothetical.
+#   - a LATER start of the daemon, "api server started successfully", which is
+#     exactly what the cure produces.
+#
+# BY POSITION IN THE FILE, never by time. The entries carry an RFC3339 time with
+# an offset, the offset changes with daylight saving, and then string order is
+# not time order. An index needs no clock, which is why dr_sbx_log_mark counts
+# bytes as well.
+#
+# BOUNDED TO THE LAST 4 MB, and the bound is safe in one direction only. The
+# whole file cost 1.9 s on a 24 MB log, and the last 4 MB cost 0.23 s; dr-doctor
+# runs this on every call. Both superseding events happen AFTER the failure, so
+# both are nearer the end of the file than it is. A window that holds the
+# failure therefore holds its cure as well. Cutting the window can only hide the
+# failure and make this quieter. It cannot produce a false alarm.
+#
+# THREE ANSWERS (docs/HACKING.md):
+#   0  the last start of this sandbox did not fail, or something superseded it
+#   1  it failed, and nothing since says otherwise. stdout is what sbx recorded
+#   2  could not find out: no jq, no log, or no start of this sandbox in it
+dr_sbx_last_start_failed() {
+    local name=${1:-} log out
+    [ -n "$name" ] || return 2
+    command -v jq >/dev/null 2>&1 || return 2
+    log=$(dr_sbx_daemon_log) || return 2
+    # fromjson? for the reason dr_sbx_log_error gives: the daemon writes this
+    # file while this code reads it, so the last line can be half written. The
+    # byte bound can also cut the FIRST line, and the same ? drops it.
+    #
+    # "unknown" rather than an empty answer for "no start of this sandbox in
+    # the window". Empty already means "nothing to report", and a 2 must never
+    # read as a 0.
+    #
+    # A LENGTH TEST for the cause, and not `// "status ..."`. jq's // falls
+    # through on null and on false, and NOT on an empty string. The real log
+    # holds entries at status 500 whose `error` is "", so with // an empty
+    # cause printed nothing, [ -n "$out" ] below then answered 0, and a wedge
+    # would have been reported as a clean start. Measured with
+    # tmp/probe-wedge-jq.sh before this went in.
+    out=$(tail -c 4000000 "$log" 2>/dev/null \
+              | jq -srR --arg uri "/sandbox/$name/start" \
+                  'split("\n") | map(fromjson?) | to_entries
+                   | (map(select(.value.msg == "http request"
+                                 and .value.uri == $uri)) | last) as $start
+                   | (map(select(.value.msg
+                                 == "api server started successfully"))
+                      | last) as $up
+                   | if $start == null then "unknown"
+                     elif (($start.value.status // 0) < 500) then empty
+                     elif ($up != null and $up.key > $start.key) then empty
+                     elif (($start.value.error // "") | length) > 0
+                     then $start.value.error
+                     else "status \($start.value.status)"
+                     end' 2>/dev/null) || return 2
+    [ "$out" = unknown ] && return 2
+    [ -n "$out" ] || return 0
+    printf '%s\n' "$out"
+    return 1
+}
+
 # ---------------------------------------------------------------------------
 # Path translation
 #
@@ -736,7 +823,7 @@ dr_agent_args_key() {
 # dr-doctor compares the configuration with it. If a configuration file has an
 # unknown DRAUGR_* key, Draugr reports it and does not ignore it.
 DR_KEYS=(
-    DRAUGR_AGENT DRAUGR_AGENT_ARGS DRAUGR_ATTACH DRAUGR_SANDBOX DRAUGR_MEMORY DRAUGR_CPUS DRAUGR_CLONE
+    DRAUGR_AGENT DRAUGR_AGENT_ARGS DRAUGR_AGENT_CONTINUE DRAUGR_ATTACH DRAUGR_SANDBOX DRAUGR_MEMORY DRAUGR_CPUS DRAUGR_CLONE
     DRAUGR_TEMPLATE DRAUGR_KIT DRAUGR_KIT_STORE DRAUGR_PORTS DRAUGR_HOST_PORTS DRAUGR_MOUNTS
     DRAUGR_MODEL DRAUGR_MODEL_URL DRAUGR_MODEL_FAST
     DRAUGR_ENV
@@ -827,6 +914,7 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_SCAN DRAUGR_SCAN_PATTERNS DRAUGR_SCAN_FAIL   # the credential guard
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_DELETE     # what leaves, what is deleted
     DRAUGR_AGENT_ARGS                    # what the agent is told it may do
+    DRAUGR_AGENT_CONTINUE                # resume, rather than start fresh
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
 )
 
@@ -863,6 +951,16 @@ _dr_defaults() {
     # dr-go gives this to the agent after "--". If it is empty, nothing
     # changes. To continue the last session by default, set it to "--continue".
     DRAUGR_AGENT_ARGS=
+
+    # "Resume the last session", whatever the configured agent calls that.
+    #
+    # It is a separate key because DRAUGR_AGENT_ARGS holds the flags of the
+    # AGENT, written as the agent spells them. A --continue there is the
+    # spelling of Claude Code, and a codex mound fails at each attach on it.
+    # This key holds the INTENTION, and lib/agents/<agent>.sh holds the
+    # spelling. Thus one value in ~/.config/draugr/config works for every
+    # agent whose words Draugr knows.
+    DRAUGR_AGENT_CONTINUE=
 
     # ssh | sbx: how dr-go and dr-shell get a terminal in the mound.
     #
@@ -1530,6 +1628,33 @@ dr_agent_load() {
     dr_debug "agent module: ${file#"$DRAUGR_ROOT"/}"
     # shellcheck disable=SC1090  # the path is known only at runtime
     . "$file" || dr_die "could not load the agent module $file"
+}
+
+# dr_agent_continue_valid: 0 when DRAUGR_AGENT_CONTINUE holds a boolean word.
+#
+# dr_is_true reads every value that it does not know as false, which is right
+# for a key that people write by hand. For this one key that silence is the
+# wrong answer, because the obvious mistake is
+# DRAUGR_AGENT_CONTINUE="--continue": it names the thing that you want, and it
+# then does nothing at all. Thus the false words are listed, and a value that
+# is in neither list is a mistake and not a "no".
+dr_agent_continue_valid() {
+    case "${DRAUGR_AGENT_CONTINUE:-}" in
+        ''|false|False|FALSE|no|n|0|off) return 0 ;;
+    esac
+    dr_is_true "${DRAUGR_AGENT_CONTINUE:-}"
+}
+
+# The same test, as a refusal, for the commands that act. dr-doctor reports it
+# instead, because the command that finds a fault must not die on it.
+dr_agent_continue_check() {
+    if dr_agent_continue_valid; then return 0; fi
+    dr_die "DRAUGR_AGENT_CONTINUE is '$DRAUGR_AGENT_CONTINUE'" \
+        "It is a true/false key, and not the argument itself. Draugr writes the" \
+        "argument of the configured agent: --continue for claude, resume --last" \
+        "for codex. Use DRAUGR_AGENT_CONTINUE=true, and put the own flags of an" \
+        "agent in DRAUGR_AGENT_ARGS." \
+        "The value came from ${DR_ORIGIN[DRAUGR_AGENT_CONTINUE]:-an unknown source}."
 }
 
 # dr_agent_known: the agents that have a Draugr module, with spaces between them.
@@ -2461,7 +2586,7 @@ dr_env_pairs() {
 # Thus a plain `agent; exit` also ends the session on Ctrl-Z. A test showed
 # this, after the code was first written that way.
 dr_attach_rc() {
-    local cmd url k v model_keys='' envpairs native
+    local cmd url k v model_keys='' envpairs native agentenv agent_keys=''
     local native_args=()
     cmd=$(dr_shquote "$@")
 
@@ -2478,12 +2603,25 @@ dr_attach_rc() {
     # correct. When the function returns, the message is already on stderr.
     envpairs=$(dr_env_pairs) || return 1
 
+    # The same rule for what the agent module adds to every session. A failed
+    # module writes no rcfile, so no session starts with half of its setup.
+    agentenv=$(dr_agent_session_env) || return 1
+
     # Single quotes everywhere: this code must not expand these lines. They are
     # a file for a bash that has not started yet, on a different machine.
     # shellcheck disable=SC2016
     printf '%s\n' \
         '# Draugr wrote this file at attach time. The next dr-go overwrites it.' \
         '[ -f ~/.bashrc ] && . ~/.bashrc'
+
+    # What this agent needs in each session, with or without DRAUGR_MODEL.
+    # These come first. They are the general setup of the agent, so the more
+    # specific values below must be able to replace them.
+    while IFS='=' read -r k v; do
+        [ -n "$k" ] || continue
+        agent_keys+=" $k"
+        printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
+    done <<< "$agentenv"
 
     # The own model of the agent, when DRAUGR_MODEL asks for one. This is the
     # only possible place. The ssh proxy of sbx accepts no AcceptEnv, so no
@@ -2527,6 +2665,9 @@ dr_attach_rc() {
         [ -n "$k" ] || continue
         case " $model_keys " in
             *" $k "*) dr_warn "DRAUGR_ENV sets $k, and that replaces the value from DRAUGR_MODEL" ;;
+        esac
+        case " $agent_keys " in
+            *" $k "*) dr_warn "DRAUGR_ENV sets $k, and that replaces the value that Draugr sets for $(dr_agent_mem_label)" ;;
         esac
         printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
     done <<< "$envpairs"
@@ -5281,18 +5422,43 @@ DR_SENT_REFSPEC='+refs/remotes/host/*:refs/draugr/sent/*'
 
 dr_sent_ref() { printf 'refs/draugr/sent/%s' "$DRAUGR_BRANCH"; }
 
+# dr_merged_ref: what the mound has MERGED, as against what it was given.
+#
+# dr-send --merge merges inside the mound. Nothing of that reaches the host, so
+# the host could not tell a delivery the agent took from one still waiting, and
+# dr-status went on asking for a merge that had already happened.
+#
+# Separate state, and not a move of <remote>/<branch>. That ref is the only
+# thing in the repository that reaches the fetched work of the agent, and
+# dr_tracking_ref_follow_head holds the full reason. This ref makes nothing
+# unreachable: it names a commit that HEAD also reaches.
+dr_merged_ref() { printf 'refs/draugr/merged/%s' "$DRAUGR_BRANCH"; }
+
+# dr-rm removes no refs at all, so a merged ref outlives the mound it describes,
+# exactly as the sent ref already does. It cannot reach the screen: a new mound
+# starts at HEAD, dr_tracking_ref_follow_head then puts <remote>/<branch> at
+# HEAD, `behind` is 0, and dr-status prints no unsent row to be wrong in.
+
 # dr_send_state: why the branch of the mound is behind your branch. With only
-# draugr/<branch>, you cannot tell these two cases apart:
+# draugr/<branch>, you cannot tell these three cases apart:
 #
 #   not-sent   the mound never got these commits          -> dr-send
 #   unmerged   dr-send gave them, but the branch of the    -> dr-send --merge
 #              agent did not merge host/<branch> yet
+#   merged     the mound merged them                      -> dr-sync
 #
-# Without this difference, dr-sync always said "send them with dr-send". You
-# sent, it still said send, and a second send did nothing, because the commits
-# were already there. A user went around that loop two times and reported it.
+# Without the first difference, dr-sync always said "send them with dr-send".
+# You sent, it still said send, and a second send did nothing, because the
+# commits were already there. A user went around that loop two times and
+# reported it.
+#
+# Without the second, the same loop came back one step later. dr-send --merge
+# merges inside the mound and writes nothing in the host repository, so neither
+# the count nor the state changed, and the screen went on saying "Use dr-send
+# --merge" after a merge that had worked. The same user reported that loop too.
+# dr-send --merge now records the merge, and this function reads it.
 dr_send_state() {
-    local sent
+    local sent merged
     sent=$(dr_sent_ref)
     if ! git -C "$DR_REPO" rev-parse --verify --quiet "$sent" >/dev/null; then
         printf 'not-sent\n'
@@ -5300,10 +5466,28 @@ dr_send_state() {
     fi
     # Test for an ancestor, not for equality. If you send, then commit one more
     # time locally, you really have something new to send.
-    if git -C "$DR_REPO" merge-base --is-ancestor HEAD "$sent" 2>/dev/null; then
-        printf 'unmerged\n'
-    else
+    if ! git -C "$DR_REPO" merge-base --is-ancestor HEAD "$sent" 2>/dev/null; then
         printf 'not-sent\n'
+        return 0
+    fi
+    # merged is read HERE: after not-sent, and before unmerged. After not-sent,
+    # because a commit made since the send is something new to send whatever the
+    # mound merged earlier. Before unmerged, because unmerged is the answer this
+    # one exists to replace, and an earlier test would win every time.
+    #
+    # Equality, and not an ancestor test. The ref names WHICH delivery the mound
+    # merged. A later dr-send moves the sent ref forward and leaves this one
+    # behind, and that newer delivery is not merged. It degrades the right way in
+    # the other direction too: the fetch refspec of dr-sync is a forced one, so a
+    # dr-up --recreate that threw the clone away moves the sent ref BACK, the two
+    # stop matching, and the answer is unmerged again, which is the truth.
+    merged=$(dr_merged_ref)
+    if git -C "$DR_REPO" rev-parse --verify --quiet "$merged" >/dev/null \
+       && [ "$(git -C "$DR_REPO" rev-parse "$merged")" \
+            = "$(git -C "$DR_REPO" rev-parse "$sent")" ]; then
+        printf 'merged\n'
+    else
+        printf 'unmerged\n'
     fi
 }
 

@@ -474,6 +474,37 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             "trust. Then run dr-trust again, or Draugr ignores the whole file."
     fi
 
+    # DRAUGR_AGENT_CONTINUE holds an intention, and lib/agents/<agent>.sh holds
+    # the words. Thus the useful line is the translation itself, and the answer
+    # "this agent has none", which no other output shows. A false value says
+    # nothing at all: a feature that you did not ask for is not a finding.
+    _cont=()
+    if ! dr_agent_continue_valid; then
+        bad "agent continue" "DRAUGR_AGENT_CONTINUE is '$DRAUGR_AGENT_CONTINUE'" \
+            "It is a true/false key, and not the argument itself. dr-go refuses" \
+            "this value, so no session starts until it is a boolean." \
+            "Use DRAUGR_AGENT_CONTINUE=true, and put the own flags of an agent" \
+            "in DRAUGR_AGENT_ARGS." \
+            "The value came from ${DR_ORIGIN[DRAUGR_AGENT_CONTINUE]:-an unknown source}."
+    elif dr_is_true "$DRAUGR_AGENT_CONTINUE"; then
+        mapfile -t _cont < <(dr_agent_continue_args)
+        if [ ${#_cont[@]} -gt 0 ]; then
+            ok "agent continue" "$DRAUGR_AGENT ${_cont[*]}"
+        elif [ "$DRAUGR_AGENT" != shell ]; then
+            # A key that is on and does nothing, which no other output shows.
+            # The remedy is the own flag of the agent, in the key that passes
+            # arguments through unchanged. `shell` is left out above: it runs no
+            # agent, so every agent argument is inert there, and dr-doctor says
+            # nothing about the other keys either.
+            soft "agent continue" "Draugr has no continue argument for $DRAUGR_AGENT" \
+                "DRAUGR_AGENT_CONTINUE is on, and no argument reaches the agent." \
+                "Draugr knows the words of claude and codex. For another agent," \
+                "write its own flag in the key for that agent:" \
+                "  $(dr_agent_args_key "$DRAUGR_AGENT")=\"<its own resume flag>\"" \
+                "The value came from ${DR_ORIGIN[DRAUGR_AGENT_CONTINUE]:-an unknown source}."
+        fi
+    fi
+
     if [ -n "$DRAUGR_KIT" ]; then
         # Report each entry alone. If two of three entries resolved, and one
         # name has a spelling error, "the kit is missing" is wrong.
@@ -497,6 +528,58 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                 "sbx refuses to compose them, so dr-up cannot create the mound." \
                 "Remove the 'requires: agent:' line, or keep a $_k.$DRAUGR_AGENT/"
         done < <(dr_kit_agent_conflicts)
+    fi
+
+    # Did the last start of this mound fail, and does that failure still stand?
+    # See dr_sbx_last_start_failed for what it reads and what supersedes it.
+    #
+    # ONLY FOR A STOPPED MOUND. A mound that runs has started, and a mound that
+    # does not exist has no start to worry about: a record for one that was
+    # since removed describes nothing that can be fixed.
+    #
+    # A warning, and not a fault. The evidence is what the daemon wrote down,
+    # the mound can be startable again by the time this is read, and no state
+    # here can settle it without attempting a start. dr-doctor does not start a
+    # mound to report on it, for the same reason dr-status does not.
+    #
+    # ANSWER 2 PRINTS NOTHING. Here a 2 is usually "the window of the log holds
+    # no start of this mound", which is the ordinary case for a mound nobody
+    # started today. A line saying so on every run teaches the reader to skip
+    # the section.
+    # The state comes from sbx, and dr_sandbox_state DIES when sandboxd cannot
+    # be reached. dr-doctor is the command you run when that happens, so it must
+    # not be the command that stops there.
+    #
+    # `|| _mstate=` is what keeps it alive. A dr_die inside $( ) exits the
+    # subshell and not this script, so the assignment fails, and that catches
+    # it. The message is dropped because the daemon line above has already
+    # printed the same thing, with the elevation advice in full.
+    #
+    # One guard, not two. A test on $_daemon from the probe earlier in this run
+    # would also skip the call, and a mutation run showed the cost of having
+    # both: either one alone was enough, so removing either changed nothing and
+    # no test could tell whether either worked. This one is kept because it
+    # covers what the other cannot - the daemon can be reachable at that probe
+    # and gone by the time this line runs.
+    _mstate=$(dr_sandbox_state "$DRAUGR_SANDBOX" 2>/dev/null) || _mstate=
+    if [ "$_mstate" = stopped ]; then
+        _start_rc=0
+        _start_why=$(dr_sbx_last_start_failed "$DRAUGR_SANDBOX") || _start_rc=$?
+        case "$_start_rc" in
+            0) ok "mound last start" "no failure recorded for $DRAUGR_SANDBOX" ;;
+            # Cut the quoted line. These error strings run to a few hundred
+            # characters, and the part that identifies the failure is at the
+            # front. dr-up prints the whole thing at the moment of the failure.
+            1) soft "mound last start" "$DRAUGR_SANDBOX failed, and nothing since says otherwise" \
+                   "sandboxd recorded:" \
+                   "  ${_start_why:0:200}" \
+                   "A daemon that came back from a crash can hold the disk of a mound" \
+                   "open. Then every start returns 500, and no state here shows it." \
+                   "Stop the daemon. The next sbx command starts a new, detached one:" \
+                   "  sbx daemon stop" \
+                   "Then:  dr-up" \
+                   'Details: "block device" in docs/TROUBLESHOOTING.md' ;;
+        esac
     fi
 
     # The agent needs credentials. sbx keeps them on the HOST, not in the mound.

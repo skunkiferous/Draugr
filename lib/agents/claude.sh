@@ -569,6 +569,10 @@ dr_agent_model_supported() { return 0; }
 dr_agent_model_args() { return 0; }
 dr_agent_launch_args() { return 0; }
 
+# Claude Code gets nothing extra in its session. Nobody measured its clipboard
+# in a mound, so Draugr does not change it.
+dr_agent_session_env() { return 0; }
+
 # The existing flag-specific continuation handling remains in dr-go.
 # shellcheck disable=SC2034  # dr-go reads the prepared array and explanation.
 dr_agent_session_prepare() {
@@ -603,6 +607,14 @@ dr_agent_model_env() {
 # ---------------------------------------------------------------------------
 
 dr_agent_session_flags() { printf '%s\n' --continue -c; }
+
+# DRAUGR_AGENT_CONTINUE in the words of Claude Code. Only --continue, and not
+# -c. The two mean the same thing to this agent, and the long form is the one
+# that a reader of the attach line can look up.
+#
+# The flag is also in dr_agent_session_flags above. Thus a mound with no
+# transcript drops it again, exactly as it drops one that you typed.
+dr_agent_continue_args() { printf '%s\n' --continue; }
 
 # A word, not an exit code. `sbx exec` can fail for reasons of its own, and
 # such a failure must not become "there is no session". That answer throws a

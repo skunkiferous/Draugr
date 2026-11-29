@@ -8,6 +8,7 @@
 #   dr-merge                 merge draugr/<branch>
 #   dr-merge --pick <sha>    cherry-pick one commit instead
 #   dr-merge --ff-only       refuse a change that needs a merge commit
+#   dr-merge --edit          write the merge commit message in an editor
 set -euo pipefail
 
 DR_PROG=dr-merge
@@ -75,6 +76,21 @@ if [ "$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking")" -eq 0 ]; then
     dr_ok "nothing to merge. $tracking has nothing that your branch does not have."
     exit 0
 fi
+
+# git opens an editor for the merge commit message whenever the merge writes a
+# commit. A fast-forward writes none, so the editor appeared only sometimes, and
+# that is why it looked random. dr-merge is one verb with one job, and the
+# message it would ask you to write is the default message. Thus --no-edit.
+#
+# dr-merge --edit still opens the editor. The passthrough above already carries
+# that flag to git, and this code only stops the default from being added on top
+# of it. --no-edit is matched too, so the flag is never passed two times.
+# --squash writes no commit, so the flag is inert there, and git accepts it.
+_edit=
+for _a in ${git_args[@]+"${git_args[@]}"}; do
+    case "$_a" in --edit|-e|--no-edit) _edit=1 ;; esac
+done
+[ -n "$_edit" ] || git_args+=(--no-edit)
 
 dr_info "merging $tracking into $(dr_repo_branch "$DR_REPO")"
 git -C "$DR_REPO" merge "${git_args[@]+"${git_args[@]}"}" "$tracking" || dr_die \
