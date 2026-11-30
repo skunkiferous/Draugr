@@ -85,6 +85,41 @@ function Get-FullPath([string]$p) {
     try { return [IO.Path]::GetFullPath($p) } catch { return $p }
 }
 
+# Which of these candidate disks is the layer called <name>?
+#
+# A candidate matches when its parent directory IS that name: a store holds
+# <store>\<name>\disk.vhdx, so the name is one directory level and never a
+# path. Test-LayerName above refuses anything else before this is reached.
+#
+# IT RETURNS THE WHOLE LIST, and the caller decides. One match resolves, several
+# is a refusal that names them, and none leaves the caller to print its own
+# message. A function that picked one of two would pick a disk on another drive
+# and write to it, which is the failure this is meant to prevent.
+#
+# The comparison is case-insensitive, like the rest of Windows, and the result is
+# de-duplicated by canonical path: Get-LayerCandidates lists -Root as well as
+# every fixed drive's ForgeLayers, so the same disk arrives twice whenever -Root
+# is one of those.
+function Select-LayerDiskByName([string]$Name, $Candidates) {
+    $seen = @{}
+    $out = @()
+    foreach ($c in @($Candidates)) {
+        if (-not $c) { continue }
+        $leaf = Split-Path $c -Leaf
+        if ($leaf -ne 'disk.vhdx') { continue }
+        $dir = Split-Path (Split-Path $c -Parent) -Leaf
+        if ($dir -ne $Name) { continue }
+        $full = Get-FullPath $c
+        $k = $full.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $out += $full
+    }
+    # @() at the call site too: one element unrolls to a scalar on the way out,
+    # and `.Count` on a string is the length of the string.
+    $out
+}
+
 function Test-ReparsePoint([string]$p) {
     $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
     if (-not $item) { return $false }

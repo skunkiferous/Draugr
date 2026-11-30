@@ -2199,10 +2199,10 @@ dr_repo_create() {
             # The Draugr files for each checkout. Without these lines, the next
             # dr-up writes .draugr/kit.applied, and the tree has changes. The
             # dr-go after that refuses, in a repo that Draugr created as clean.
-            printf '\n%s\n%s\n%s\n%s\n' \
+            printf '\n%s\n' \
                 '# Draugr: these files describe this checkout, not the project.' \
-                '.draugr.local.conf' '.draugr/kit.applied' '.draugr/tmp/' \
                 >> "$dir/.gitignore"
+            dr_checkout_ignores >> "$dir/.gitignore"
 
             # Then the data patterns. rsync copies those files. The README says
             # that both sides must ignore them in git.
@@ -4496,6 +4496,28 @@ dr_create_facts() {
 # same reason: it describes the mound of this checkout, not the project.
 dr_create_stamp() {
     printf '%s/.draugr/create.applied' "$DR_REPO"
+}
+
+# dr_checkout_ignores: the files that belong to THIS CHECKOUT and not to the
+# project, one per line, for .gitignore.
+#
+# ONE list, because there were two and they drifted. bin/dr-init had four
+# entries and the create-add-all path in this file had three, missing
+# .draugr/create.applied, so a repository that Draugr created with that mode
+# got a stamp it then reported as an untracked file. A fifth entry added to one
+# of two lists is how that happens, so there is now one list.
+#
+# The entries are matched one at a time by the callers, with grep -qxF, so a
+# repository from an older Draugr gains the entries that did not exist then at
+# its next dr-init. That also means the strings are compared literally: changing
+# the spelling of an entry adds a second line rather than replacing the first.
+dr_checkout_ignores() {
+    printf '%s\n' \
+        '.draugr.local.conf' \
+        '.draugr/kit.applied' \
+        '.draugr/create.applied' \
+        '.draugr/tmp/' \
+        'appsandbox.log'
 }
 
 # dr_stamps_warn_untracked: say so when git ignores neither stamp.

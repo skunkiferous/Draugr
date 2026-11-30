@@ -56,6 +56,8 @@ port_18888=up
 port_18445=up
 port_18765=up
 port_18000=up
+port_18022=up
+port_18022_far=SSH-2.0-OpenSSH_for_Windows_10.0
 tunnel_task=Running
 EOF
     cp "$base" "$base.keep"
@@ -147,6 +149,124 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing holds the tunnel forwards"* ]]
     [[ "$output" == *"no way out"* ]]
+}
+
+# --- 18022, the port the report used to leave out --------------------------
+#
+# A session could not tell a working channel from a broken one, because the only
+# port that carries dr-sync, dr-send, dr-merge and dr-data was not in the
+# report. These tests are the rendering of that row; probe.ps1 cannot be tested
+# here, as its own header says.
+
+@test "dr-forge status: the tunnel ports row names 18022 and its far end" {
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"18022=up"* ]]
+    [[ "$output" == *"guest sshd answered"* ]]
+}
+
+# THE FAILURE THAT WAS INVISIBLE. The -L stays bound while the far end is gone,
+# so an open port proves only that the supervisor runs. Reported as healthy,
+# this sends you to look at the guest for a channel that is already broken.
+@test "dr-forge status: a bound 18022 with a silent far end says so" {
+    probe_with 'port_18022_far=silent'
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"FAR END SILENT"* ]]
+}
+
+# Silence and a wrong answer are different failures. Silence is a guest whose
+# sshd is gone. An answer is something else bound to that port.
+@test "dr-forge status: something that is not sshd on 18022 is named" {
+    probe_with 'port_18022_far=other: HTTP/1.1 400 Bad Request'
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not sshd"* ]]
+    [[ "$output" == *"400 Bad Request"* ]]
+}
+
+# The probe itself runs only on Windows, so these two are source tests. COMMENTS
+# ARE REMOVED FIRST: the prose of a fix has passed the test of the fix five times
+# in this project (docs/HACKING.md), and the comment above the loop names the
+# port as well.
+@test "probe: the port loop reaches 18022, the data path" {
+    local p="$DR_ROOT/lib/forge/probe.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qE 'foreach \(\$p in .*18022'
+}
+
+# A SILENT FAR END MUST NOT HANG THE REPORT. This is the screen you read when
+# the channel is in doubt, so both halves of the read are bounded: the connect
+# and the receive. It is a fixed small budget and not $TimeoutSec, which is 15.
+@test "probe: the 18022 far-end read is bounded at both ends" {
+    local p="$DR_ROOT/lib/forge/probe.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qF 'AsyncWaitHandle.WaitOne(2000)'
+    printf '%s\n' "$code" | grep -qF 'ReceiveTimeout = 2000'
+}
+
+# THE CONTRACT BETWEEN THE TWO FILES. probe.ps1 emits three answers for that
+# port and bin/dr-forge renders three. A fourth value on either side renders as
+# the wrong one, and no run of this suite touches the real probe.
+@test "probe and status agree on the three answers from 18022" {
+    local p="$DR_ROOT/lib/forge/probe.ps1" f="$DR_ROOT/bin/dr-forge" pc fc
+    pc=$(grep -vE '^[[:space:]]*#' "$p")
+    fc=$(grep -vE '^[[:space:]]*#' "$f")
+    printf '%s\n' "$pc" | grep -qF "Emit 'port_18022_far' 'silent'"
+    printf '%s\n' "$pc" | grep -qF 'other: $banner'
+    printf '%s\n' "$pc" | grep -qF "match '^SSH-'"
+    printf '%s\n' "$fc" | grep -qF 'silent)'
+    printf '%s\n' "$fc" | grep -qF 'other:*)'
+}
+
+# Without --deep there is no test of this direction at all, and the banner is
+# free. A bound 18022 with a silent far end cannot carry a command.
+@test "dr-forge doctor: without --deep, a silent 18022 is still reported" {
+    probe_with 'port_18022_far=silent'
+    run dr-forge doctor
+    [[ "$output" == *"far end is silent, so no command can arrive"* ]]
+}
+
+# --- the logon task: absent is not a fault ---------------------------------
+#
+# REGRESSION, from a session that read "tunnel task absent" as the cause of a
+# failure three steps away. Nothing in Draugr registers that task: probe.ps1
+# only reads it, and dr-forge up starts the supervisor itself. A forge started
+# that way has no task, for ever.
+
+@test "dr-forge status: an absent task with the forwards held reads as normal" {
+    probe_with 'tunnel_task=absent' 'fwd_vm=mock-vm'
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"absent, which is normal"* ]]
+    [[ "$output" == *"serving 'mock-vm'"* ]]
+}
+
+# The real fault, in the same row, said plainly. The task is still absent here,
+# and the task is still not the thing that is wrong.
+@test "dr-forge status: an absent task with no holder names the real fault" {
+    probe_with 'tunnel_task=absent' 'port_18765=down' 'port_18000=down' 'port_18022=down'
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing holds the forwards"* ]]
+    [[ "$output" == *"not the task"* ]]
+}
+
+# A supervisor between reconnects holds no forward. That is a wait, not a break,
+# and the row must not call the absent task the problem either.
+@test "dr-forge status: an absent task with a claiming supervisor reads as normal" {
+    probe_with 'tunnel_task=absent' 'sup_vm=mock-vm' 'sup_pid=4242'
+    run dr-forge status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"absent, which is normal"* ]]
+    [[ "$output" == *"4242"* ]]
+}
+
+@test "dr-forge doctor: an absent task is called optional, with the chain green" {
+    probe_with 'tunnel_task=absent' 'fwd_vm=mock-vm'
+    run dr-forge doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing here needs one"* ]]
 }
 
 @test "dr-forge status: a second supervisor in another session is reported" {

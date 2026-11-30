@@ -569,8 +569,10 @@ only on Windows loopback. WSL cannot reach that across its NAT, and the port cha
 | `dr-forge rm` | Delete the VM, after it shows what goes with it |
 | `dr-forge gateway <dir>` | Make the gateway mound from the template of Draugr. Writes files, and starts nothing |
 | `dr-forge daemon <verb>` | AppSandbox itself: `status`, `stop`, `start`, `restart`. Each `dr-layer` verb that rewrites `vms.cfg` needs it stopped. Only `start` shows a UAC prompt |
-| `dr-layer` | The disk layers of the VM: `list`, `adopt`, `new`, `freeze`, `thaw`, `drop` |
+| `dr-layer` | The disk layers of the VM: `list`, `adopt`, `new`, `freeze`, `thaw`, `drop`, `set` |
 | `dr-layer new <name> --parent <layer>` | A differencing child on a frozen parent |
+| `dr-layer new <name> --parent <layer> --ram 49152` | ... with its own sizing, rather than the parent's |
+| `dr-layer set <name> --ram 49152 --cores 16` | The RAM or cores of a layer that exists. Writes the VM block and the `layer.json` beside the disk |
 | `dr-layer provision <name> --iso <path>` | Build a base: create the VM, install Windows unattended, set up the guest |
 | `dr-layer provision <name> --skip-screen` | ... without one phase. `--help` names them all |
 | `dr-layer provision <name> --netfx <cab>` | ... and .NET 3.5, from a cab on the matching ISO |

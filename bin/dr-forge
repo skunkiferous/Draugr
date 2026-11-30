@@ -921,8 +921,48 @@ if [ "$action" = status ]; then
     [ -n "$(dr_forge_fact vm_gpu)" ] && row 'gpu / network' "gpuMode=$(dr_forge_fact vm_gpu)  networkMode=$(dr_forge_fact vm_network)"
     [ -n "$(dr_forge_fact ssh_port)" ] && row 'ssh' "$(dr_forge_fact ssh_user forge)@127.0.0.1:$(dr_forge_fact ssh_port)  listening=$(dr_forge_fact ssh_listening '?')"
     row 'mound ports' "18888=$(dr_forge_fact port_18888 '?')  18445=$(dr_forge_fact port_18445 '?')"
-    row 'tunnel ports' "18765=$(dr_forge_fact port_18765 '?')  18000=$(dr_forge_fact port_18000 '?')"
-    row 'tunnel task' "$(dr_forge_fact tunnel_task absent)$([ -n "$(dr_forge_fact tunnel_vm)" ] && printf ', pinned to %s' "$(dr_forge_fact tunnel_vm)")"
+
+    # WHO HOLDS THE FORWARDS, read here because the two rows below need it. The
+    # same four facts are used after the rows, where they decide the warnings.
+    fvm=$(dr_forge_fact fwd_vm)
+    tvm=$(dr_forge_fact tunnel_vm)
+    svm=$(dr_forge_fact sup_vm)
+    spid=$(dr_forge_fact sup_pid)
+
+    # 18022 IS THE DATA PATH, and the only one of these tested by EFFECT. A
+    # listener is not a guest sshd, because the -L stays bound while the far end
+    # is gone. probe.ps1 reads the version line that sshd sends first, so this
+    # row tells "bound" from "answers". Before, the row left the port out
+    # altogether, and a bound-but-silent 18022 was invisible.
+    p22=$(dr_forge_fact port_18022 '?')
+    case "$(dr_forge_fact port_18022_far)" in
+        '')       ;;
+        silent)   p22="$p22, FAR END SILENT" ;;
+        other:*)  p22="$p22, and the far end is not sshd: $(dr_forge_fact port_18022_far)" ;;
+        *)        p22="$p22 (guest sshd answered)" ;;
+    esac
+    row 'tunnel ports' "18765=$(dr_forge_fact port_18765 '?')  18000=$(dr_forge_fact port_18000 '?')  18022=$p22"
+
+    # ABSENT IS NOT A FAULT, and this row used to read as one. NOTHING IN DRAUGR
+    # REGISTERS THAT TASK: probe.ps1 only reads it, and every
+    # Register-ScheduledTask in the tree is guest-side. It is optional host
+    # setup, so that a supervisor can start before you log in. A forge started
+    # with dr-forge up has no task, for ever. A session read this row as the
+    # cause of a failure that was three steps away, so the row now joins the
+    # facts that do decide traffic. No new probe: the facts were already here.
+    task=$(dr_forge_fact tunnel_task absent)
+    if [ "$task" = absent ]; then
+        if [ -n "$fvm" ] && [ "$fvm" != unreadable ]; then
+            task="absent, which is normal. A supervisor holds the forwards, serving '$fvm'"
+        elif [ -n "$fvm" ]; then
+            task='absent, which is normal. A supervisor holds the forwards, in a session this code cannot read'
+        elif [ -n "$svm" ]; then
+            task="absent, which is normal. A supervisor (pid $spid) claims '$svm' and holds no forward yet"
+        else
+            task='absent, and nothing holds the forwards. THAT is the fault here, not the task'
+        fi
+    fi
+    row 'tunnel task' "$task$([ -n "$tvm" ] && printf ', pinned to %s' "$tvm")"
     if [ -n "$deep" ]; then
         row 'guest ssh' "$(dr_forge_fact ssh_exec no)"
         row 'guest egress' "$(dr_forge_fact guest_egress no)  (proxy returned $(dr_forge_fact guest_proxy_code none))"
@@ -940,10 +980,6 @@ if [ "$action" = status ]; then
     # Only the pin of the process that HOLDS the forwards decides about traffic.
     # An old registration is a problem for the next logon. The code says that,
     # and does not count it as a break.
-    fvm=$(dr_forge_fact fwd_vm)
-    tvm=$(dr_forge_fact tunnel_vm)
-    svm=$(dr_forge_fact sup_vm)
-    spid=$(dr_forge_fact sup_pid)
     if [ -z "$fvm" ] && [ "$svm" = "$vm" ]; then
         # A WAIT IS NOT A BREAK. Between reconnects, a supervisor holds no port.
         # Before, this reported nothing for it. That looks like a dead forge,
@@ -1094,7 +1130,15 @@ link '9 ssh alias for git/data' \
 # passes for a VM that is off is worse than no link. It is the only effect test
 # in this direction, and it approved the wrong guest.
 if [ -z "$deep" ]; then
-    printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' 'not tested. Use --deep' >&2
+    # THE BANNER IS FREE, and it is the one host-side fact about this direction.
+    # A bound 18022 whose far end never answers cannot carry a command, and
+    # without this the report said nothing at all about it until --deep.
+    if [ "$(dr_forge_fact port_18022_far)" = silent ]; then
+        printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
+            'not tested, but 18022 is bound and its far end is silent, so no command can arrive. Use --deep' >&2
+    else
+        printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' 'not tested. Use --deep' >&2
+    fi
 elif [ "$(dr_forge_fact vm_running)" != yes ]; then
     # Not a failure OF this link, because link 2 already reported that the VM is
     # off. But do not test it, because what answers on 18022 is another VM.
@@ -1143,6 +1187,16 @@ fi
 # supervisor is a problem only for two that want the same forwards. If doctor
 # counts them, they hide the link that is really broken. That is the reason for
 # the order of the output of doctor.
+# AN ABSENT LOGON TASK IS NOT A FAULT, and nothing above said so. Draugr never
+# registers that task: dr-forge up starts the supervisor itself. A session read
+# "tunnel task absent" as the cause of a failure that was three steps away, so
+# doctor says it plainly whenever the supervisor link is green.
+if [ "$(dr_forge_fact tunnel_task absent)" = absent ] && [ "$link7" = yes ]; then
+    dr_info "there is no 'Draugr forge tunnel' logon task, and nothing here needs one."
+    dr_info "  Draugr never registers it. dr-forge up starts the supervisor, and that is what"
+    dr_info "  holds the forwards. The task is optional host setup, for a supervisor that"
+    dr_info "  starts before you log in."
+fi
 if [ -n "$tvm" ] && [ "$tvm" != "$vm" ]; then
     dr_warn "the logon task is registered for '$tvm', not '$vm'."
     # The old text was "at your next logon". People read it as a single event

@@ -137,12 +137,55 @@ if ($daemon -and $Vm -and $st -and $st.running) {
 #                 only on 18888. A gateway generated with no --vault does not publish it
 #                 (lib/forge/common.sh says why it must not).
 #   18765, 18000  the -L of the tunnel supervisor binds them. Down = the supervisor does not run.
+#   18022         the -L of the supervisor binds this one too, and it is THE DATA PATH. dr-sync,
+#                 dr-send, dr-merge and dr-data all reach the guest through it, and it is PINNED
+#                 so that the mound needs one stable rule. It was missing from this loop, and
+#                 therefore from the report, until a session could not tell a working channel
+#                 from a broken one.
 # The -R forwards of the supervisor are INSIDE the guest, and this side cannot
 # see them. Thus the proxy test on the guest side below is the only real test of
 # the tunnel.
-foreach ($p in 18888, 18445, 18765, 18000) {
+$portUp = @{}
+foreach ($p in 18888, 18445, 18765, 18000, 18022) {
     $up = [bool](Get-NetTCPConnection -LocalPort $p -State Listen -EA SilentlyContinue)
+    $portUp[$p] = $up
     Emit "port_$p" $(if ($up) { 'up' } else { 'down' })
+}
+
+# 18022 BY EFFECT, because a listener there is not a guest sshd. The -L stays
+# bound while the far end is gone, so an open port on this side proves only that
+# the supervisor runs. sshd sends its version line FIRST, before a client sends
+# anything, so one read of that line is proof that the guest's own sshd answered.
+# That is the same evidence docs/FORGE.md records for this port.
+#
+# NOTHING IS SENT, AND NOTHING AUTHENTICATES. The socket closes as soon as the
+# line arrives, or as soon as the budget runs out. A probe that logs in is a
+# different thing, and this file is read-only.
+#
+# THE BUDGET IS FIXED AND SMALL, and is not $TimeoutSec. A silent far end must
+# not hang the report that you read when the channel is in doubt. Two seconds to
+# connect on the loopback, and two to read.
+#
+# A line that is not an SSH banner is reported as itself, not as silence. They
+# are different failures: silence is a guest whose sshd is gone, and an answer
+# is something else bound to that port.
+if ($portUp[18022]) {
+    $banner = ''
+    $cli = $null
+    try {
+        $cli = New-Object Net.Sockets.TcpClient
+        $iar = $cli.BeginConnect('127.0.0.1', 18022, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne(2000)) {
+            $cli.EndConnect($iar)
+            $cli.ReceiveTimeout = 2000
+            $rd = New-Object IO.StreamReader($cli.GetStream())
+            $banner = [string]$rd.ReadLine()
+        }
+    } catch { $banner = '' }
+    if ($cli) { $cli.Close() }
+    if ($banner -match '^SSH-') { Emit 'port_18022_far' $banner }
+    elseif ($banner) { Emit 'port_18022_far' "other: $banner" }
+    else { Emit 'port_18022_far' 'silent' }
 }
 
 # The supervisor is pinned to ONE VM at registration, and never reads it again.

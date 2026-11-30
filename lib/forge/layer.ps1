@@ -70,7 +70,7 @@ param(
     # -Mode, not a positional verb, for the same reason as each lib/forge/*.ps1.
     # The caller is bin/dr-layer, and a named parameter cannot change position
     # silently.
-    [ValidateSet('list', 'adopt', 'new', 'freeze', 'thaw', 'drop')]
+    [ValidateSet('list', 'adopt', 'new', 'freeze', 'thaw', 'drop', 'set')]
     [string]$Mode = 'list',
 
     [string]$Name,                          # the layer, e.g. layer-1. Also the VM name.
@@ -96,6 +96,16 @@ param(
     [string]$From,                          # the VM block for RAM/cores/GPU/network
     [int]$DiskGb = 0,                       # 0 = the capacity of the parent
     [int]$SshPort = 0,                      # 0 = one above the highest in vms.cfg
+    # 0 MEANS NOT GIVEN for both of these, and the layer keeps what it
+    # inherited. `new` and `set` take them, and lib/forge/sizing.ps1 holds the
+    # rules, because provision.ps1 applies the same ones.
+    #
+    # They exist because a child INHERITS RamMB and CpuCores from its parent
+    # (see $script:carried in vmscfg.ps1), so the 8192 MB that provision uses
+    # for the build propagated down a whole chain with nothing able to change
+    # it. A working forge wants about 48 GB.
+    [int]$Ram = 0,                          # megabytes, a multiple of 2, 512 or more
+    [int]$Cores = 0,
     [switch]$Unregister,                    # freeze: also remove the VM block
     [switch]$NoRegister,                    # thaw: clear read-only but add no VM block
     [switch]$Force,                         # thaw: proceed even though a child exists
@@ -122,6 +132,9 @@ $ProgressPreference = 'SilentlyContinue'
 # really inside the layer root. `drop` deletes a directory recursively, so
 # both are load-bearing. They are a separate file so that a test can run them.
 . (Join-Path $PSScriptRoot 'layerpath.ps1')
+# The sizing rules, shared with provision.ps1 so that there is one copy of "the
+# API refuses an odd number of megabytes" rather than three.
+. (Join-Path $PSScriptRoot 'sizing.ps1')
 # The parent index and the verdicts of the child guard. A scan is bounded by
 # where it looks, so `thaw` and `drop` could not see a child outside the three
 # places they search (U05 of the security review). Separate file for the same
@@ -262,7 +275,7 @@ if ($Mode -ne 'list' -and -not (Test-Elevated) -and -not $NoElevate) {
     foreach ($p in @('Root', 'Name', 'Parent', 'From')) {
         if ($PSBoundParameters.ContainsKey($p)) { $a += @("-$p", "`"$($PSBoundParameters[$p])`"") }
     }
-    foreach ($p in @('DiskGb', 'SshPort')) {
+    foreach ($p in @('DiskGb', 'SshPort', 'Ram', 'Cores')) {
         if ($PSBoundParameters.ContainsKey($p)) { $a += @("-$p", $PSBoundParameters[$p]) }
     }
     foreach ($p in @('Unregister', 'KeepRegistered', 'KeepVmFolder', 'WhatIfOnly')) {
@@ -334,6 +347,59 @@ if ($Mode -ne 'list' -and -not (Test-Elevated) -and -not $NoElevate) {
 function Resolve-LayerDisk([string]$nameOrPath) {
     if ($nameOrPath -match '\.vhdx$') { return $nameOrPath }
     Join-Path (Join-Path $Root $nameOrPath) 'disk.vhdx'
+}
+
+# THE SAME QUESTION, ASKED OF EVERY STORE THIS CAN SEE.
+#
+# -Root is recorded nowhere. A layer created with --root D:\ForgeLayers was
+# therefore invisible to every later verb unless the flag was repeated, and what
+# it printed was "no disk at C:\ForgeLayers\<name>\disk.vhdx" -- a path the
+# user never named, about a disk that Draugr could already see.
+# Get-LayerCandidates enumerates -Root, every fixed drive's ForgeLayers and each
+# VhdxPath in vms.cfg. The resolver did not use it. Now --root is a
+# disambiguator rather than something to remember.
+#
+# AMBIGUITY IS A REFUSAL, never a choice. Two stores can hold a layer of the
+# same name, and picking one of them would write to a disk on another drive.
+# That is the failure this exists to prevent, not a case to resolve cleverly.
+#
+# `drop` DOES NOT USE THIS, on purpose: it removes a directory, and it builds
+# its own path from -Root. Widening what a bare name can reach is right for
+# reading, for freeze, thaw and set, and wrong for the one verb that deletes.
+#
+# It needs $vmBlocks, so it cannot be called before vms.cfg is read. Every verb
+# runs after that.
+function Resolve-LayerDiskWide([string]$nameOrPath) {
+    $joined = Resolve-LayerDisk $nameOrPath
+    if ($nameOrPath -match '\.vhdx$') { return $joined }
+    if (Test-Path $joined) { return $joined }
+
+    $cand = Get-LayerCandidates
+    $hits = @(Select-LayerDiskByName $nameOrPath $cand.Disks)
+    if (@($hits).Count -eq 1) {
+        Note "'$nameOrPath' is not under $Root, so this uses the one elsewhere:"
+        Note "    $($hits[0])"
+        Note '  Nothing records where a layer lives. Give --root to say which store you mean.'
+        return $hits[0]
+    }
+    if (@($hits).Count -gt 1) {
+        Fail "'$nameOrPath' names a layer in more than one store:"
+        foreach ($h in $hits) { Fail "    $h" }
+        Fail '  Nothing records which one you mean, so this changes neither. Give'
+        Fail '  --root <store>, or the full path to the disk.'
+        exit 20
+    }
+    # NOT FOUND AND CANNOT TELL ARE DIFFERENT ANSWERS. A store that could not be
+    # listed contributes no candidates, and "no layer of that name anywhere"
+    # would then be a claim this code cannot make.
+    Fail "no disk at $joined"
+    if (@($cand.Errors).Count) {
+        Fail '  and whether one exists elsewhere could NOT be established:'
+        foreach ($e in $cand.Errors) { Fail "    $e" }
+    } else {
+        Fail "  and no layer called '$nameOrPath' in any store this can see."
+    }
+    exit 21
 }
 
 # Test-LayerName and Test-UnderRoot are in layerpath.ps1, dot-sourced at the
@@ -820,7 +886,7 @@ if ($Mode -eq 'new') {
     if ($vmBlocks | Where-Object { (Get-Val $_ 'Name') -eq $Name }) {
         Fail "a VM called '$Name' is already in vms.cfg."; exit 20
     }
-    $parentDisk = Resolve-LayerDisk $Parent
+    $parentDisk = Resolve-LayerDiskWide $Parent
     if (-not (Test-Path $parentDisk)) { Fail "no parent disk at $parentDisk"; exit 21 }
     $dir = Join-Path $Root $Name
     $disk = Join-Path $dir 'disk.vhdx'
@@ -926,6 +992,18 @@ if ($Mode -eq 'new') {
     }
     Note "values copied from '$(Get-Val $src 'Name')'"
 
+    # THE OVERRIDE GOES INTO $src, so that it reaches BOTH writers below.
+    # Save-LayerInfo and New-VmBlock are written from this one block, and `thaw`
+    # rebuilds the block from the layer.json that the first of them wrote. A
+    # value that reached only the VM block would be reverted by the next thaw:
+    # a number that is right until an unrelated command runs.
+    $sz = Test-VmSizing -Ram $Ram -Cores $Cores -HostRamMb (Get-HostRamMb) -HostCores $env:NUMBER_OF_PROCESSORS
+    foreach ($n in $sz.Notes) { Note $n }
+    foreach ($w in $sz.Warn) { Warn $w }
+    if ($sz.Refuse) { Fail $sz.Refuse; exit 2 }
+    if ($sz.Ram)   { $src = Set-CfgVal $src 'RamMB' $sz.Ram;    Note "RAM set to $($sz.Ram) MB" }
+    if ($sz.Cores) { $src = Set-CfgVal $src 'CpuCores' $sz.Cores; Note "cores set to $($sz.Cores)" }
+
     $SshPort = Resolve-SshPort $SshPort $vmBlocks
     if ($SshPort -lt 0) { Fail 'that ssh port is already in use. Give --ssh-port.'; exit 20 }
     Note "ssh port $SshPort"
@@ -944,8 +1022,9 @@ if ($Mode -eq 'new') {
 
 # =========================================================================== freeze
 if ($Mode -eq 'freeze') {
-    $disk = Resolve-LayerDisk $Name
-    if (-not (Test-Path $disk)) { Fail "no disk at $disk"; exit 21 }
+    # Resolve-LayerDiskWide refuses by itself when there is nothing to use, so
+    # the Test-Path that used to be here would only repeat its message.
+    $disk = Resolve-LayerDiskWide $Name
     Say "freeze '$Name'"
     $i = Get-Item $disk -Force
     if ($i.IsReadOnly) {
@@ -997,8 +1076,7 @@ if ($Mode -eq 'freeze') {
 # and it is the only purpose of the read-only attribute. -Force exists because
 # it is your disk. Its warning is not decoration.
 if ($Mode -eq 'thaw') {
-    $disk = Get-FullPath (Resolve-LayerDisk $Name)
-    if (-not (Test-Path $disk)) { Fail "no disk at $disk"; exit 21 }
+    $disk = Get-FullPath (Resolve-LayerDiskWide $Name)
     # -Name can be a path. Then the VM name is the name of the layer DIRECTORY,
     # the name that `new` uses. A name from the file gives each VM the name
     # 'disk'.
@@ -1114,7 +1192,20 @@ if ($Mode -eq 'drop') {
     if (-not (Test-LayerName $Name)) { Fail "'$Name' is not a layer name."; exit 2 }
     $dir = Join-Path $Root $Name
     $disk = Join-Path $dir 'disk.vhdx'
-    if (-not (Test-Path $dir)) { Fail "no layer directory at $dir"; exit 21 }
+    if (-not (Test-Path $dir)) {
+        Fail "no layer directory at $dir"
+        # `drop` does not resolve across stores, because it deletes. But it can
+        # say where the layer is, so that the answer is one flag and not a
+        # search. Before, this message named a path the user never typed.
+        $elsewhere = @(Select-LayerDiskByName $Name (Get-LayerCandidates).Disks)
+        if (@($elsewhere).Count) {
+            Fail '  A layer of that name is here, and drop never resolves one for you:'
+            foreach ($e in $elsewhere) { Fail "    $e" }
+            Fail '  Name its store with --root, or give the full path. This verb deletes a'
+            Fail '  directory, so it never guesses which one you mean.'
+        }
+        exit 21
+    }
     if (-not (Test-UnderRoot $dir $Root)) {
         Fail "$dir is not inside the layer root $Root"
         Fail '  A link or a junction on the way does that, and a delete follows it.'
@@ -1174,5 +1265,123 @@ if ($Mode -eq 'drop') {
     # the adopt left draugr-forge-0, not a delete.
     $hk = Clear-ForgeHostKey $Name
     if ($hk) { Note $hk }
+    return
+}
+
+# ============================================================================ set
+# Change the RAM or the core count of a layer that already exists.
+#
+# WHY THE VERB EXISTS. Two routes existed before, and both were bad. An elevated
+# hand edit of vms.cfg loses the backup that Write-Cfg makes and risks the byte
+# format, which that function records as measured: UTF-8 WITH a BOM and CRLF,
+# because "plain UTF-8 or LF endings can work for a time, and then fail". Or the
+# `edit` call of the AppSandbox API on a stopped VM, which is a long way round
+# for a number that lives in a file Draugr writes itself. The freeze, edit
+# layer.json, thaw round trip works and is three steps, and it has an ordering
+# trap: `freeze -Unregister` rewrites layer.json from the block BEFORE removing
+# it, so an edit made first is overwritten.
+#
+# IT WRITES BOTH RECORDS, for the reason in `new` above: the VM block is what
+# AppSandbox reads now, and layer.json is what `thaw` builds the next block
+# from. One without the other is a value that an unrelated command reverts.
+#
+# A FROZEN, UNREGISTERED LAYER HAS ONLY layer.json, and that is a normal state,
+# not an error: that is what a base IS. Then the one record is written, and the
+# value arrives when something thaws or inherits from it.
+#
+# WHAT IT REFUSES. HddGB, for three reasons that are all still true on
+# AppSandbox 0.1.14, where the API's `edit` did learn to accept hddGb:
+#
+#   - it can only ever GROW, so a wrong number cannot be taken back;
+#   - `thaw` reads the capacity from the real disk and not from the record, so
+#     the record is not where that number lives;
+#   - a layer is a DIFFERENCING disk, and its size is bounded by its parent.
+#     Growing one means growing every disk below it, and nothing here has
+#     measured what the API does when asked to grow a differencing child. The
+#     API grows vhdx_path in place and refuses a VM with snapshots or base
+#     branches; a layer chain is neither of those to AppSandbox, so it would
+#     probably try.
+#
+# Growing a layer is therefore a feature of its own, with a measurement in front
+# of it. GpuMode, GpuName and NetworkMode are
+# not here either, and the comment above Save-LayerInfo says why: a layer that
+# differs from its parent in those behaves differently from its base, and that
+# shows three steps away. If it is wanted, it carries its own confirmation
+# rather than riding along with a sizing flag.
+if ($Mode -eq 'set') {
+    if (-not $Name) { Fail '-Name is required: the layer to change.'; exit 2 }
+    if (-not $Ram -and -not $Cores) {
+        Fail 'nothing to set. Give --ram, --cores, or both.'
+        exit 2
+    }
+    $disk = Get-FullPath (Resolve-LayerDiskWide $Name)
+    Say "set '$Name'"
+    Show-Root
+
+    $sz = Test-VmSizing -Ram $Ram -Cores $Cores -HostRamMb (Get-HostRamMb) -HostCores $env:NUMBER_OF_PROCESSORS
+    foreach ($n in $sz.Notes) { Note $n }
+    foreach ($w in $sz.Warn) { Warn $w }
+    if ($sz.Refuse) { Fail $sz.Refuse; exit 2 }
+
+    # The VM block for this disk, if one points at it. -ieq, as `thaw` compares
+    # it: the two spellings of a path differ in case.
+    $owner = @($vmBlocks | Where-Object { (Get-Val $_ 'VhdxPath') -ieq $disk })
+    $info = Read-LayerInfo $disk
+    if (-not $owner -and -not $info) {
+        Fail "nothing records the configuration of this layer: no VM block points at"
+        Fail "  $disk"
+        Fail '  and there is no layer.json beside it. Nothing was changed. A layer that'
+        Fail '  `adopt` or `new` made has one; a disk that arrived another way does not.'
+        exit 20
+    }
+
+    # WHAT IT IS NOW, printed before the change. A number you cannot see is a
+    # number you cannot check afterwards.
+    $was = @()
+    foreach ($k in @('RamMB', 'CpuCores')) {
+        $v = if ($owner) { Get-Val $owner[0] $k } elseif ($info) { $info.$k } else { $null }
+        if ($v) { $was += "$k=$v" }
+    }
+    if ($was.Count) { Note "now: $($was -join '  ')" }
+
+    if ($WhatIfOnly) {
+        if ($sz.Ram) { Note "would set RamMB=$($sz.Ram)" }
+        if ($sz.Cores) { Note "would set CpuCores=$($sz.Cores)" }
+        if ($owner) { Note "in the VM block '$(Get-Val $owner[0] 'Name')' and in layer.json" }
+        else { Note 'in layer.json. No VM block points at this disk' }
+        return
+    }
+
+    # layer.json first. It is the record that survives a freeze, and a failure
+    # here must not leave a VM block that no later thaw can reproduce.
+    if ($info) {
+        $src = ConvertTo-CfgBlock $info "$Name/layer.json"
+        if ($sz.Ram)   { $src = Set-CfgVal $src 'RamMB' $sz.Ram }
+        if ($sz.Cores) { $src = Set-CfgVal $src 'CpuCores' $sz.Cores }
+        # Through the same writer that `new` and `freeze` use, so the file keeps
+        # one shape. The `why` says which command wrote it, as the others do.
+        Save-LayerInfo $disk $src "set by dr-layer set on '$Name'"
+    } else {
+        Warn 'no layer.json beside this disk, so only the VM block changed. A freeze'
+        Warn '  -Unregister will record the new values from that block.'
+    }
+
+    if ($owner) {
+        $new = $owner[0]
+        if ($sz.Ram)   { $new = Set-CfgVal $new 'RamMB' $sz.Ram }
+        if ($sz.Cores) { $new = Set-CfgVal $new 'CpuCores' $sz.Cores }
+        # The block is REPLACED in place, so the order of vms.cfg does not
+        # change. A rewrite that moves blocks around makes every later diff of
+        # this file unreadable.
+        $cfg = @($cfg | ForEach-Object { if ($_ -eq $owner[0]) { $new } else { $_ } })
+        Write-Cfg $cfg
+        Note "the VM block '$(Get-Val $owner[0] 'Name')' now has $(($(if ($sz.Ram) { "RamMB=$($sz.Ram)" }), $(if ($sz.Cores) { "CpuCores=$($sz.Cores)" }) | Where-Object { $_ }) -join '  ')"
+    } else {
+        Note 'no VM block points at this disk, so only layer.json changed. That is the'
+        Note '  normal state of a frozen base: the value arrives when something thaws it'
+        Note '  or inherits from it.'
+    }
+    Write-Host ''
+    Note 'AppSandbox reads vms.cfg at startup. Start it again for this to take effect.'
     return
 }

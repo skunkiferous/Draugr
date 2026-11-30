@@ -1243,7 +1243,9 @@ Hyper-V role, which forbids checkpoints on a VM with a GPU partition. It is stil
 for a human at a desk. It is not an option for a loop.
 
 > ### The cost of this choice, stated plainly
-> AppSandbox is **six months old, and the project of one person**, now at 0.1.8. Its author treats
+> AppSandbox is **the project of one person**, released at 0.1.14, with upstream `main` a further
+> twenty commits past that tag. This host runs 0.1.8, and the section below says what the difference
+> is. Its author treats
 > pull requests as "suggestions and examples of possible solutions", which the author is "unlikely to
 > formally review or merge", and uses them as a reference for their own fix (*read*: the PR template
 > of the repository). Thus the author fixes a bug that we find on their schedule, not ours. Draugr
@@ -1259,6 +1261,90 @@ for a human at a desk. It is not an option for a loop.
 > One fact points the other way. AppSandbox ships **EV-Authenticode-signed binaries, with drivers
 > signed by Microsoft attestation**. That does not make it mature. But it means that the maturity
 > risk is about API changes and bugs, not about whether somebody is active.
+
+### AppSandbox 0.1.14: what it changes for Draugr
+
+*(read from the source of the tag, not measured. This host runs 0.1.8.)* One hundred and eight
+commits separate 0.1.8 from 0.1.14. This is what they mean here, in three groups: what is
+confirmed unchanged, what is worth having, and what must be measured before the forge moves onto
+it. **Nothing in Draugr needs to change to keep working on 0.1.14**, with the two exceptions in the
+third group.
+
+#### Confirmed unchanged, which is the important part
+
+- **The snapshot bug is still there.** `src/backend_win/snapshot.c` is byte-identical from 0.1.8 to
+  0.1.14 *and* to upstream `main`. [#152](https://github.com/jamesstringer90/appsandbox/issues/152)
+  was never fixed, [#199](https://github.com/jamesstringer90/appsandbox/pull/199) was never merged,
+  and the layer mechanism that works around it stays exactly as it is. `lib/forge/vmscfg.ps1` does
+  not get deleted.
+- **A VM is still addressable by name.** 0.1.14 gives every VM an id and adds `/v1/vm-ids/{id}`
+  routes, but its own README says: *"VM subroutes also accept `/vms/{name}` in place of
+  `/vm-ids/{vm_id}`"*. Every `dr-forge` call addresses by name, so none of them break.
+- **The `vms.cfg` block format is the same shape**, same keys, same parser, plus the two new keys
+  below. `Read-Cfg` keeps every block as its raw lines, so an unknown key survives a round trip
+  untouched.
+- **The relay port still moves.** `sshInfo` is the same sub-resource, and nothing in the diff
+  promises a stable port. The pin on `18022` stays the answer.
+
+#### Worth having, and none of it is reachable from WSL
+
+The daemon's API binds the Windows loopback, so all of this is usable only from the Windows side —
+which is where `lib/forge/*.ps1` already lives.
+
+- **A real screenshot and input API, which 0.1.8 does not have at all.**
+  `POST /vms/{name}/screenshot` returns a native-resolution PNG with its metadata, and
+  `/vms/{name}/input` sends batches of mouse and keyboard actions. Input goes through a **control
+  session**: an agent claims control with an identity, vendor, model and purpose, can wait for it,
+  and the claim can be cancelled, which the status reports. The README states that *"screenshot
+  capture, SSH, and desktop input can be used with the viewer open or closed"*. That is the
+  interesting half: `lib/forge/screen.ps1` exists because `open_display` **crashes the daemon** for a
+  GPU-PV VM, measured on 0.1.4 and again on 0.1.8. A capture path that needs no viewer would retire
+  that workaround — on a GPU-PV guest, which is the case that crashed, so it is a measurement and
+  not a reading.
+- **An SSH session API.** `POST /vms/{name}/ssh/sessions` opens a session with an optional command,
+  and the session can be read, written to and closed. Today `dr-forge exec` reaches the guest
+  through the pinned forward, an `ssh_config` alias, the gateway mound and a base64 wrapper across
+  five parsers. For a command issued from the Windows side, this is a shorter road. It is not a
+  replacement for the tunnel: the mound's git and data path needs a route from **Linux**, and this
+  API has none.
+- **A discoverable contract.** `GET /v1/operations` returns every operation with its HTTP method,
+  path and input schema, and `GET /v1/version` now carries a `capabilities` list (`snapshots`,
+  `templates`, `screenshots`, `input`, `sshSessions`, `gpuSelection`, `guestOs`,
+  `templateGuestOs`). That answers the thing that cost real time here: the endpoints were not
+  guessable and the errors did not reveal them. `dr-forge doctor` could report a capability
+  mismatch instead of failing three steps later.
+- **Disk growth on a stopped VM**, and `POST /vms/{name}/sas` for Ctrl+Alt+Del. See `dr-layer set`
+  above for why growth still does not reach a layer.
+
+#### What must be measured before the forge moves onto it
+
+Each of these is a Draugr assumption that a commit in that range touches. None is a reason not to
+upgrade; each is a reason not to assume.
+
+| what | why it is in doubt |
+|---|---|
+| `dr-layer provision --iso` | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document entirely. Phase 0 installs Windows from an ISO |
+| `dr-layer thaw` | *"Preserve Hyper-V VM state files across starts"* rewrites the state-file handling that `thaw` restores |
+| the gateway's network | *"Improve HCS VM startup and HCN switch selection"* and *"Support existing external switches"* touch the switch selection under `NetworkMode` |
+| the clipboard section of `docs/SECURITY.md` | *"Improve clipboard transfers and add per-VM sharing controls"* and *"Harden clipboard validation"* change the thing those paragraphs measured |
+| GPU-PV | *"Keep NVIDIA CUDA compatibility working across driver updates"* and the shim changes sit under the one feature the forge exists for |
+
+**And two findings on Draugr's own side, both from the new `vms.cfg` keys.** 0.1.14 writes `Id=`
+and `DiskResizeSupported=1` into each VM block. `New-VmBlock` writes a **fixed list of fourteen
+keys**, so a block that `new` or `thaw` writes has neither:
+
+- `Id=` absent is handled by AppSandbox — the parser leaves the record empty and loads an identity
+  for it, so one gets assigned. For `new` that is correct and must stay: a new VM must not inherit
+  its parent's identity. For `thaw` it means the same layer comes back with a **new id**, which
+  matters to anything that keys on the id rather than the name. Draugr does not.
+- `DiskResizeSupported=1` is the exact flag that gates disk growth, and a `thaw` would drop it. That
+  is the same shape of bug as the `RamMB` one this release fixed: a value that is right until an
+  unrelated command runs.
+
+The structural answer is for `freeze` to record the whole source block and for `thaw` to write it
+back, instead of both working from a fixed key list. It is deliberately **not** done here: writing
+back a key such as `Id` would restore a stale identity, and the only way to tell which keys may be
+restored is to run it. That is the first item for the measuring session, not a guess to ship.
 
 ### Getting it: the release zip
 
@@ -1384,6 +1470,13 @@ Rules that go with it:
   the mound gets one rule (`localhost:18022`), and nothing must stay in sync. The number fits the
   existing scheme: 18888 proxy, 18445 SMB, 18022 ssh.
 
+  **The moving port is also why no relay port number appears under `share/skills/`.** A session
+  read one out of a copied host log, dialled it from its own mound, and timed out — the number was
+  stale, and no number would have worked, because the only route in is the gateway mound. A port in
+  a file that every mound reads is a port an agent can dial, so `tests/skills.bats` refuses any
+  number in the dynamic range (49152 and above) in those files. The pinned forwards are all below
+  it, and a mound learns them from its kit.
+
 **Measured, hop by hop:**
 
 | Hop | |
@@ -1393,6 +1486,15 @@ Rules that go with it:
 | mound → Windows loopback | **closed.** 18888, 18445 and 19999 all refused from inside the mound, and no kit holds a `localhost:` rule. Raw TCP never works here. It goes through the own proxy of the mound, as in the `socat ... PROXY:gateway.docker.internal` line above |
 | loopback 18022 → `sshd` of the guest | works: a test `-L` returned `SSH-2.0-OpenSSH_for_Windows_10.0` from 127.0.0.1:18022, which only the sshd of the guest can send |
 | the end of the guest | `git 2.56.0`, `rsync` and `bash` are on the ssh PATH from `C:\msys64\usr\bin`. `git -C /c/Users` answered *"not a git repository"*, not *"cannot change to"*. Thus `/c/...` resolves to `C:\...`, and the mound-path convention applies to the VM unchanged |
+
+**That banner test is now part of the report.** It was a measurement made once, by hand, and
+`18022` was missing from `probe.ps1` altogether, so the one port that carries the data path was
+the one port the report could not show. `dr-forge status` now reads that line on every run and
+gives three answers for it: the guest `sshd` answered, the far end was **silent**, or something
+that is not `sshd` answered. The first two differ in exactly the way that matters — the `-L` stays
+bound while the far end is gone, so an open port on this side proves only that the supervisor runs.
+The read sends nothing, authenticates nothing, and is bounded at two seconds for the connect and
+two for the line, because this is the screen you read when the channel is in doubt.
 
 **The password rule came first, then the rule.** Measured: the `sshd` of the guest reported
 `passwordauthentication yes`. Thus it was turned off before the mound got anything, and it now
@@ -2766,8 +2868,8 @@ tidiness. Two things separate them:
   full claim of optionality. But these verbs *create* the thing that the key names. Thus they cannot
   have that gate, or you can never build a first forge.
 
-**Verbs:** `list`, `adopt`, `new`, `freeze`, `thaw`, `drop`, and `provision` to build a layer-0 from
-an ISO. Not `base`. That word belongs to `dr-forge`, and the two mean different things.
+**Verbs:** `list`, `adopt`, `new`, `freeze`, `thaw`, `drop`, `set`, and `provision` to build a
+layer-0 from an ISO. Not `base`. That word belongs to `dr-forge`, and the two mean different things.
 
 **It must never run elevated. That is the most important trap, so it comes first.** Integrity works
 in one direction. An elevated client can use a `sandboxd` that a normal shell started, but not the
@@ -2806,6 +2908,7 @@ and nobody guessed any of it right the first time.
 | `freeze` | read-only on, and with `--unregister`, the VM block off | yes |
 | `thaw` | the undo: read-only off, `vm_state.json` back, the VM block rebuilt from `layer.json` | yes |
 | `drop` | the layer directory and its VM block go | yes |
+| `set` | the RAM or the cores of a layer that exists, in the VM block **and** in `layer.json` | yes |
 
 **Three files, split along what goes if a fix of the upstream bug arrives.**
 
@@ -2814,11 +2917,60 @@ and nobody guessed any of it right the first time.
   that `new` and `thaw` both write. This is the workaround, alone, as the paragraph above requires.
   If [#199](https://github.com/jamesstringer90/appsandbox/pull/199) ever lands, and a VM can become a
   template, this file goes.
-- `lib/forge/layer.ps1`: the six verbs, the disk work, the elevation relaunch, and `layer.json`. The
+- `lib/forge/layer.ps1`: the seven verbs, the disk work, the elevation relaunch, and `layer.json`. The
   sidecar is *not* in the file above, because it is not a workaround for the configuration format.
   It exists because the deregistration of a layer deletes the only record of the RAM, cores, GPU
   mode and network mode that its children must get.
 - `bin/dr-layer`: the bash front end, with the verbs, the flags and the refusals.
+
+**Draugr wrote `RamMB` and had no way to set it.** `new` copies that key from its source, and
+`$script:carried` lists it as a key a child inherits, so the 8192 MB that `provision` uses **for
+the build** propagated down a whole chain. The comment on that default says what the number is
+for: *"for the BUILD. A working forge wants ~48 GB. Edit it later."* Nobody edited it later,
+because there was nothing to edit it with -- `--ram` and `--cores` existed only on `provision`,
+which creates a VM from an ISO. Measured on this host: two layers both carrying `RamMB=8192`.
+
+Both halves of that are fixed. `new` takes `--ram` and `--cores`, and `set` changes them on a layer
+that exists. The three routes that existed before were all bad: an elevated hand edit of `vms.cfg`
+loses the backup that `Write-Cfg` makes and risks the byte format; the API's `edit` needs the
+daemon up, which every other layer verb forbids; and freeze, edit `layer.json`, thaw is three steps
+with an ordering trap, because `freeze -Unregister` rewrites `layer.json` from the block *before*
+removing it, so an edit made first is overwritten.
+
+**`set` writes BOTH records, and that is the whole difficulty.** The VM block is what AppSandbox
+reads now; `layer.json` is what `thaw` builds the next block from. A value written to only one of
+them is reverted by an unrelated later command -- a number that is right until something else runs.
+For the same reason, `new` applies its override to the **source block**, which feeds both writers.
+A frozen, unregistered layer has only `layer.json`, and that is normal rather than an error: that
+is what a base is. `set` refuses `HddGB` -- it can only ever grow, `thaw` reads the capacity from the real disk rather
+than from the record, and a layer is a *differencing* disk whose size is bounded by its parent, so
+growing one means growing every disk below it. AppSandbox 0.1.14 did add `hddGb` to its `edit` call
+(it grows the disk of a stopped VM in place, and refuses one with snapshots or base branches), which
+removes the third of those obstacles and not the other two: nothing has measured what that call does
+to a differencing child. `set` also does not touch `GpuMode`, `GpuName` or
+`NetworkMode`, for the reason in the paragraph below: that kind of difference shows three steps
+away, so it needs its own confirmation rather than a ride on a sizing flag.
+
+**The sizing rules are in `lib/forge/sizing.ps1`, read by all three callers.** Round an odd number
+of megabytes down, because the API refuses one and the refusal arrives as a plain 400 three steps
+later; refuse below 512; warn above half the host's RAM or above its core count. **The host figure
+comes from Windows (`Win32_ComputerSystem`), not from the daemon's `/host` call**, because that call
+needs the daemon **up** while `set` needs it **down**. One source answers for all three. The file is
+not part of `vmscfg.ps1` on purpose: that file is the workaround that gets deleted if
+[#199](https://github.com/jamesstringer90/appsandbox/pull/199) lands, and these rules outlive it.
+
+**A layer outside `-Root` was invisible, and the message named a path you never typed.** `-Root` is
+recorded nowhere, so a layer created with `--root D:\ForgeLayers` could not be found by any later
+verb unless the flag was repeated, and what it printed was `no disk at
+C:\ForgeLayers\<name>\disk.vhdx`. Draugr could already see that disk: `Get-LayerCandidates`
+enumerates `-Root`, every fixed drive's `ForgeLayers`, and each `VhdxPath` in `vms.cfg`. The
+resolver did not use it. Now `freeze`, `thaw`, `set` and the `--parent` of `new` resolve a bare name
+across every store, `--root` is a disambiguator instead of something to remember, **and a name that
+matches in two stores is a refusal that lists them** -- picking one would write to a disk on another
+drive, which is the failure this prevents. A store that could not be listed gives a third answer,
+"cannot tell", for the same reason the child guard has one. **`drop` is the exception and keeps
+requiring `--root` or a full path**: it removes a directory, so it names where the layer is and
+never resolves one for you.
 
 **`layer.json` makes a chain describe itself.** `new` copies `RamMB`, `CpuCores`, `GpuMode`,
 `GpuName` and `NetworkMode` from a VM block. But the full purpose of a frozen layer is that no VM

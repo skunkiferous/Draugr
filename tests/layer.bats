@@ -64,9 +64,25 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # was a refusal until stage two arrived, so it is the one to name here.
 @test "dr-layer: every verb in the help is dispatched, provision included" {
     local v
-    for v in list adopt new freeze thaw drop provision; do
+    for v in list adopt new freeze thaw drop set provision; do
         run dr-layer "$v" x --parent y
         [[ "$output" != *"unknown action"* ]]
+    done
+}
+
+# DERIVED FROM THE HELP, not copied. The test above names its verbs by hand, so
+# it says nothing about a verb that the help promises and the dispatch has never
+# heard of. That reader goes looking for their own typo. This one reads the help
+# itself, so a new verb is covered on the day it is documented.
+@test "dr-layer: every verb the help names is dispatched" {
+    local v verbs
+    verbs=$(sed -n 's/^#   dr-layer \([a-z][a-z-]*\).*/\1/p' "$DR_ROOT/bin/dr-layer" | sort -u)
+    [ -n "$verbs" ]
+    # A guard on the guard: the sed must find the real set, not two lines of it.
+    [ "$(printf '%s\n' "$verbs" | wc -l)" -ge 7 ]
+    for v in $verbs; do
+        run dr-layer "$v" x --parent y
+        [[ "$output" != *"unknown action"* ]] || { echo "not dispatched: $v"; return 1; }
     done
 }
 
@@ -110,6 +126,87 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     run dr-layer new layer-3 --parent layer-2 --disk-gb big
     [ "$status" -eq 1 ]
     [[ "$output" == *"number of gigabytes"* ]]
+}
+
+# --- the sizing of a layer ---------------------------------------------------
+#
+# Draugr wrote RamMB into every VM block and gave no way to set it. A child
+# inherits RamMB and CpuCores from its parent, so the 8192 MB that provision
+# uses for the BUILD propagated down a whole chain, and the comment on that
+# default says "A working forge wants ~48 GB. Edit it later." Nothing could edit
+# it later: --ram and --cores existed only on provision, which creates a VM from
+# an ISO.
+
+@test "dr-layer new: --ram and --cores reach layer.ps1" {
+    run dr-layer new layer-3 --parent layer-2 --ram 49152 --cores 16
+    [ "$status" -eq 0 ]
+    [[ "$(sent)" == *"layer.ps1"* ]]
+    [[ "$(sent)" == *"-Ram 49152"* ]]
+    [[ "$(sent)" == *"-Cores 16"* ]]
+}
+
+@test "dr-layer set: the verb and its numbers reach layer.ps1" {
+    run dr-layer set layer-2 --ram 49152 --cores 16
+    [ "$status" -eq 0 ]
+    [[ "$(sent)" == *"-Mode set"* ]]
+    [[ "$(sent)" == *"-Name layer-2"* ]]
+    [[ "$(sent)" == *"-Ram 49152"* ]]
+    [[ "$(sent)" == *"-Cores 16"* ]]
+}
+
+# A `set` with no number changes nothing, and a command that changes nothing
+# silently reads as one that worked. Refused in bash, before a crossing.
+@test "dr-layer set: with neither number it is refused, and nothing crosses" {
+    run dr-layer set layer-2
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs --ram, --cores, or both"* ]]
+    [ ! -s "$DR_MOCK_LOG" ] || ! grep -q 'layer.ps1' "$DR_MOCK_LOG"
+}
+
+# layer.ps1 declares -Ram for every mode and would accept it on any of them.
+# A flag taken on a verb that ignores it reads as a setting that was applied.
+@test "dr-layer: --ram on a verb that cannot use it is refused" {
+    run dr-layer freeze layer-1 --ram 4096
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--ram is an option of dr-layer provision or new or set"* ]]
+    run dr-layer thaw layer-1 --cores 4
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--cores is an option of"* ]]
+}
+
+# The same reason as --disk-gb: a non-numeric value fails to bind [int] on the
+# PowerShell side and comes back as a message about a type.
+@test "dr-layer: a non-numeric --ram or --cores is refused here" {
+    run dr-layer set layer-2 --ram lots
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--ram takes a number of megabytes"* ]]
+    run dr-layer new layer-3 --parent layer-2 --cores many
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--cores takes a number of cores"* ]]
+}
+
+# THE MODE THAT NEVER EXISTED. The refusal here used to read "--gpu-mode needs
+# 0, 1, or 2", and provision.ps1's comment offered "2 try all". AppSandbox
+# defines ASB_GPU_NONE 0 and ASB_GPU_DEFAULT 1, and its API answers "gpuMode
+# must be 0 (None) or 1 (Default GPU)." on 0.1.8 as on 0.1.14. So a value this
+# command invited came back as a 400 from the daemon, three steps later.
+@test "dr-layer: --gpu-mode takes only the two modes that exist" {
+    run dr-layer provision base --gpu-mode 2 --skip-gateway
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"0 (None) or 1 (Default GPU)"* ]]
+    [[ "$(sent)" != *"provision.ps1"* ]]
+
+    # And the two that do exist still pass.
+    run dr-layer provision base --gpu-mode 0 --skip-gateway
+    [ "$status" -eq 0 ]
+    [[ "$(sent)" == *"-GpuMode 0"* ]]
+}
+
+# Nothing in the tree may offer a third mode again. The message and the comment
+# in provision.ps1 disagreed with the daemon for as long as both existed.
+@test "dr-layer: nothing offers a gpu mode of 2" {
+    ! grep -q 'gpu-mode needs 0, 1, or 2' "$DR_ROOT/bin/dr-layer" || return 1
+    ! grep -q '2 try all' "$DR_ROOT/lib/forge/provision.ps1" || return 1
 }
 
 @test "dr-layer: a non-numeric ssh port is refused" {
@@ -1206,6 +1303,85 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # to prevent. The decisions are executed in forge-ps.bats against a mocked
 # Get-VHD. What these say is that the verbs CALL them, which is worth saying
 # because each verb needs Hyper-V, elevation and a closed AppSandbox to run.
+
+# --- the PowerShell half of `set`, and the wide resolve ----------------------
+#
+# COMMENTS ARE REMOVED FIRST in each of these. The prose of a fix has passed the
+# test of the fix five times in this project, and the comments below these very
+# lines name every string they look for.
+
+# THE BOTH-RECORDS RULE. The VM block is what AppSandbox reads now; layer.json
+# is what `thaw` builds the next block from. A value written to only one of them
+# is reverted by an unrelated later command: the worst shape of bug this area
+# can have.
+#
+# layer.json FIRST, because a failure in the middle must not leave a VM block
+# that no later thaw can reproduce.
+@test "layer.ps1: set writes both records, and layer.json before the block" {
+    local ps="$DR_ROOT/lib/forge/layer.ps1" blk sl wl
+    blk=$(sed -n "/Mode -eq 'set'/,\$p" "$ps" | grep -vE '^[[:space:]]*#')
+    printf '%s\n' "$blk" | grep -qF 'Save-LayerInfo'
+    printf '%s\n' "$blk" | grep -qF 'Write-Cfg'
+    sl=$(printf '%s\n' "$blk" | grep -nF 'Save-LayerInfo' | head -1 | cut -d: -f1)
+    wl=$(printf '%s\n' "$blk" | grep -nF 'Write-Cfg' | head -1 | cut -d: -f1)
+    [ -n "$sl" ] && [ -n "$wl" ]
+    [ "$sl" -lt "$wl" ]
+}
+
+# HddGB IS REFUSED, not accepted and ignored. It can only grow, `thaw` takes the
+# capacity from the real disk rather than from the record, and the API's `edit`
+# does not accept it. Growing a disk is a separate feature.
+@test "layer.ps1: set never writes HddGB" {
+    local ps="$DR_ROOT/lib/forge/layer.ps1" blk
+    blk=$(sed -n "/Mode -eq 'set'/,\$p" "$ps" | grep -vE '^[[:space:]]*#')
+    ! printf '%s\n' "$blk" | grep -q 'HddGB' || return 1
+}
+
+# THE OVERRIDE GOES INTO $src, which is what makes one assignment reach both
+# writers. Save-LayerInfo and New-VmBlock are built from that one block.
+#
+# head -1 is the occurrence in `new`: it comes before `set` in the file, and
+# `set` has its own pair further down.
+@test "layer.ps1: new applies a sizing override to the source, before both writers" {
+    local ps="$DR_ROOT/lib/forge/layer.ps1" code ov si nb
+    code=$(grep -vE '^[[:space:]]*#' "$ps")
+    ov=$(printf '%s\n' "$code" | grep -nF "Set-CfgVal \$src 'RamMB'" | head -1 | cut -d: -f1)
+    si=$(printf '%s\n' "$code" | grep -nF 'Save-LayerInfo $disk $src "inherited from' | head -1 | cut -d: -f1)
+    nb=$(printf '%s\n' "$code" | grep -nF 'New-VmBlock $Name $src' | head -1 | cut -d: -f1)
+    [ -n "$ov" ] && [ -n "$si" ] && [ -n "$nb" ]
+    [ "$ov" -lt "$si" ]
+    [ "$ov" -lt "$nb" ]
+}
+
+# READING RESOLVES ACROSS STORES; DELETING DOES NOT. -Root is recorded nowhere,
+# so a layer made with --root elsewhere was invisible to every later verb. But
+# `drop` removes a directory, so widening what a bare name can reach there is
+# wrong, and it keeps building its own path from -Root.
+@test "layer.ps1: the wide resolve serves the readers, and drop keeps its own path" {
+    local ps="$DR_ROOT/lib/forge/layer.ps1" code dropblk
+    code=$(grep -vE '^[[:space:]]*#' "$ps")
+    printf '%s\n' "$code" | grep -qF '$parentDisk = Resolve-LayerDiskWide $Parent'
+    printf '%s\n' "$code" | grep -qF '$disk = Resolve-LayerDiskWide $Name'
+    # thaw and set both canonicalise it, and nothing else does.
+    [ "$(printf '%s\n' "$code" | grep -cF 'Get-FullPath (Resolve-LayerDiskWide $Name)')" -eq 2 ]
+    printf '%s\n' "$code" | grep -qF '$dir = Join-Path $Root $Name'
+    dropblk=$(printf '%s\n' "$code" | sed -n "/Mode -eq 'drop'/,/Mode -eq 'set'/p")
+    [ -n "$dropblk" ]
+    ! printf '%s\n' "$dropblk" | grep -qF 'Resolve-LayerDiskWide' || return 1
+}
+
+# AMBIGUITY IS A REFUSAL. Two stores can hold a layer of the same name, and
+# picking one would write to a disk on another drive -- the failure the wide
+# resolve exists to prevent. A store that could not be listed is a third answer:
+# "cannot tell", not "not found".
+@test "layer.ps1: a name in two stores is refused, and an unreadable store is not an empty one" {
+    local ps="$DR_ROOT/lib/forge/layer.ps1" fn
+    fn=$(sed -n '/^function Resolve-LayerDiskWide/,/^}/p' "$ps" | grep -vE '^[[:space:]]*#')
+    [ -n "$fn" ]
+    printf '%s\n' "$fn" | grep -qF 'Count -gt 1'
+    printf '%s\n' "$fn" | grep -qF 'exit 20'
+    printf '%s\n' "$fn" | grep -qF 'cand.Errors'
+}
 
 @test "layer.ps1: thaw and drop ask the one guard that knows about the index" {
     local ps="$DR_ROOT/lib/forge/layer.ps1"

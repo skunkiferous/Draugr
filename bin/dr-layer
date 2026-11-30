@@ -15,6 +15,9 @@
 #   dr-layer adopt <name>          the disk of a finished VM becomes a frozen layer
 #   dr-layer new <name> --parent <layer>        a differencing child on a frozen parent
 #   dr-layer new <name> --parent <layer> --disk-gb 768     ... larger. It can never shrink
+#   dr-layer new <name> --parent <layer> --ram 49152 --cores 16   ... its own sizing
+#   dr-layer set <name> --ram 49152             change the RAM of a layer that exists
+#   dr-layer set <name> --cores 16              ... or its cores. Both records are written
 #   dr-layer freeze <name>         read-only on
 #   dr-layer freeze <name> --unregister         ... and remove its VM block
 #   dr-layer thaw <name>           the undo: writable again, and registered again
@@ -77,9 +80,9 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 action=${1:-list}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
-    list|adopt|new|freeze|thaw|drop|provision) shift || : ;;
+    list|adopt|new|freeze|thaw|drop|set|provision) shift || : ;;
     *) dr_die "unknown action: $action" \
-        "One of: list, adopt, new, freeze, thaw, drop" ;;
+        "One of: list, adopt, new, freeze, thaw, drop, set" ;;
 esac
 
 # The name of the layer is positional, because each verb except list takes one,
@@ -120,7 +123,7 @@ while [ $# -gt 0 ]; do
         --iso)         shift; iso=${1:-};         [ -n "$iso" ]         || dr_die "--iso needs the path to a Windows ISO." ;;
         --ram)         shift; ram=${1:-};         [ -n "$ram" ]         || dr_die "--ram needs a number of megabytes." ;;
         --cores)       shift; cores=${1:-};       [ -n "$cores" ]       || dr_die "--cores needs a number." ;;
-        --gpu-mode)    shift; gpu_mode=${1:-};    [ -n "$gpu_mode" ]    || dr_die "--gpu-mode needs 0, 1, or 2." ;;
+        --gpu-mode)    shift; gpu_mode=${1:-};    [ -n "$gpu_mode" ]    || dr_die "--gpu-mode needs 0 or 1." ;;
         --disk-dir)    shift; disk_dir=${1:-};    [ -n "$disk_dir" ]    || dr_die "--disk-dir needs a path." ;;
         # AN EMPTY VALUE HAS A MEANING HERE, different from all other flags: ''
         # means "do not touch the clock of the guest". Thus the code records it
@@ -186,6 +189,22 @@ done
 # correct.
 case "$disk_gb" in ''|*[!0-9]*) [ -z "$disk_gb" ] || dr_die "--disk-gb takes a number of gigabytes: $disk_gb" ;; esac
 case "$ssh_port" in ''|*[!0-9]*) [ -z "$ssh_port" ] || dr_die "--ssh-port takes a port number: $ssh_port" ;; esac
+# The same two lines for the sizing numbers, for the same reason. Without
+# them, --ram lots crosses to Windows and comes back as a message about a
+# type rather than about a flag.
+case "$ram" in ''|*[!0-9]*) [ -z "$ram" ] || dr_die "--ram takes a number of megabytes: $ram" ;; esac
+case "$cores" in ''|*[!0-9]*) [ -z "$cores" ] || dr_die "--cores takes a number of cores: $cores" ;; esac
+# THERE IS NO MODE 2, and this said there was. AppSandbox defines ASB_GPU_NONE 0
+# and ASB_GPU_DEFAULT 1, and its API answers "gpuMode must be 0 (None) or 1
+# (Default GPU)." -- on 0.1.8, which this host runs, as on 0.1.14 (both read
+# from source). So a documented value arrived as a 400 from the daemon, three
+# steps after it was typed. Refused here instead, like every other value in
+# this block.
+case "$gpu_mode" in
+    ''|0|1) ;;
+    *) dr_die "--gpu-mode takes 0 (no GPU) or 1 (paravirtual, what a forge is for): $gpu_mode" \
+        "AppSandbox has no other mode. It answers 'gpuMode must be 0 (None) or 1 (Default GPU).'" ;;
+esac
 
 [ "$action" = list ] || [ -n "$name" ] || dr_die \
     "dr-layer $action needs the name of a layer." \
@@ -202,8 +221,8 @@ flag_belongs() {  # <flag> <verb>...
     dr_die "$flag is an option of dr-layer $(printf '%s' "$*" | sed 's/ / or /g'), not of $action."
 }
 [ -z "$iso" ]             || flag_belongs --iso provision
-[ -z "$ram" ]             || flag_belongs --ram provision
-[ -z "$cores" ]           || flag_belongs --cores provision
+[ -z "$ram" ]             || flag_belongs --ram provision new set
+[ -z "$cores" ]           || flag_belongs --cores provision new set
 [ -z "$gpu_mode" ]        || flag_belongs --gpu-mode provision
 [ -z "$disk_dir" ]        || flag_belongs --disk-dir provision
 [ -z "$timezone_given" ]  || flag_belongs --timezone provision
@@ -227,6 +246,15 @@ flag_belongs() {  # <flag> <verb>...
 [ -z "$from" ]            || flag_belongs --from new
 [ -z "$ssh_port" ]        || flag_belongs --ssh-port new thaw
 [ -z "$dry_run" ]         || flag_belongs --dry-run adopt new freeze thaw drop
+
+# `set` with no number does nothing, and a command that does nothing silently
+# looks like one that worked. The test is here, beside the --parent one, so the
+# answer comes without a crossing to Windows.
+[ "$action" != set ] || [ -n "$ram" ] || [ -n "$cores" ] || dr_die \
+    "dr-layer set needs --ram, --cores, or both." \
+    "  dr-layer set $name --ram 49152" \
+    "It writes the VM block AND the layer.json beside the disk, because thaw" \
+    "rebuilds the block from that file. The daemon must be DOWN."
 
 # `new` is about --parent, and it has no default. The test is here, so that the
 # answer comes without a crossing to Windows, and before the daemon test gives a
@@ -415,6 +443,8 @@ args=(-Mode "$action")
 [ -z "$from" ]            || args+=(-From "$from")
 [ -z "$disk_gb" ]         || args+=(-DiskGb "$disk_gb")
 [ -z "$ssh_port" ]        || args+=(-SshPort "$ssh_port")
+[ -z "$ram" ]             || args+=(-Ram "$ram")
+[ -z "$cores" ]           || args+=(-Cores "$cores")
 [ -z "$unregister" ]      || args+=(-Unregister)
 [ -z "$no_register" ]     || args+=(-NoRegister)
 [ -z "$force" ]           || args+=(-Force)

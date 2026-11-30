@@ -74,7 +74,11 @@ param(
     # written, and a large number costs nothing until use. 512 leaves space for
     # UE5 (100+ GB), a project, a warm DDC, and the layer deltas.
     [int]$DiskGb = 512,
-    [int]$GpuMode = 1,              # 0 none, 1 paravirtual (what a forge is for), 2 try all
+    # 0 none, 1 paravirtual, which is what a forge is for. THERE IS NO OTHER
+    # MODE: AppSandbox defines ASB_GPU_NONE 0 and ASB_GPU_DEFAULT 1, and its API
+    # refuses anything else with "gpuMode must be 0 (None) or 1 (Default GPU)."
+    # This comment offered a mode 2, and bin/dr-layer invited it in a message.
+    [int]$GpuMode = 1,
     # WHERE THE DISK GOES. Empty means the own default of the daemon, usually
     # %ProgramData%\AppSandbox. The folder of the VM is <DiskDir>\<Vm>, and the
     # disk is disk.vhdx in it. Put it on your FASTEST volume, not your largest.
@@ -188,6 +192,11 @@ $ProgressPreference = 'SilentlyContinue'
 # in. It was written here first. The script init.ps1 ran the file directly and was able to run a
 # stale copy, so the line moved to one place. See guestexec.ps1.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
+# How much RAM and how many cores a forge VM may have. These rules were three
+# lines below, here, when this was the only command that could set a size.
+# `dr-layer new` and `dr-layer set` apply the same ones now, and one copy of
+# "the API refuses an odd number of megabytes" is the point of the file.
+. (Join-Path $PSScriptRoot 'sizing.ps1')
 
 $script:done = [ordered]@{}
 function Phase($name, $state) { $script:done[$name] = $state }
@@ -659,8 +668,16 @@ if ($IsoPath) {
             exit 2
         }
         if ($AdminUser.Length -gt 20) { Fail '-AdminUser must have 20 characters or fewer.'; exit 2 }
-        if ($Ram % 2) { $Ram-- }        # ramMb must be a multiple of 2 MB. The API refuses odd values
-        if ($Ram -lt 512)  { Fail '-Ram must be at least 512 MB.'; exit 2 }
+        # THE HOST FIGURE COMES FROM WINDOWS, not from the /host call below.
+        # That call needs the daemon UP, and `dr-layer set` applies these same
+        # rules with the daemon DOWN. One source answers for all three callers.
+        $sz = Test-VmSizing -Ram $Ram -Cores $Cores `
+                            -HostRamMb (Get-HostRamMb) -HostCores $env:NUMBER_OF_PROCESSORS
+        foreach ($n in $sz.Notes) { Note $n }
+        foreach ($w in $sz.Warn) { Warn $w }
+        if ($sz.Refuse) { Fail $sz.Refuse; exit 2 }
+        $Ram = $sz.Ram
+        $Cores = $sz.Cores
         if ($DiskGb -lt 1) { Fail '-DiskGb must be at least 1.'; exit 2 }
 
         # Ask the daemon, and do not assume C:. It reports the free space of the
@@ -748,9 +765,6 @@ if ($IsoPath) {
             Warn "only $free GB free, and the disk is declared at $DiskGb GB."
             Warn '  That is allowed, because the VHDX expands dynamically, and the file holds'
             Warn '  only what is really written. But the host can still become full.'
-        }
-        if ($hostInfo -and ($Ram / 1024) -gt ($hostInfo.hostRamMb / 1024 / 2)) {
-            Warn "-Ram is more than half the RAM of this host. The mound and the host also need RAM."
         }
         Warn 'The disk size is permanent. Nothing can resize this disk, and each layer on'
         Warn '  top of it starts at least this large. You can change RAM, cores, GPU, and'

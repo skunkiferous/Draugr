@@ -27,7 +27,7 @@ command that fixes it, and say what it costs.
 | word | what it is |
 |---|---|
 | mound | this sandbox |
-| forge | an optional Windows virtual machine, for work that needs Windows |
+| forge | an optional Windows virtual machine. You cannot reach it from here |
 | vault | a read-only share that the forge reads |
 | operator | the person on the host. They review and they commit |
 
@@ -62,12 +62,32 @@ every edit you make is immediate and real. Check before you assume.
 | copy a large data file either way | operator | `dr-data` |
 | open a port they can look at | operator | `dr-ports 5173` |
 | apply a changed kit | operator | `dr-kit apply`, or `dr-up --recreate` |
+| run one command inside the forge | operator | `dr-forge exec <command>` |
 | keep your memory and this conversation | operator | `dr-mem export`, later `dr-mem import` |
 | sign in to a service your work needs | operator | no `dr-*` command. `sbx secret set <service> --sandbox <mound>` |
 | see the whole list | operator | `dr` with no arguments |
 
 You own the working tree, your commits, the files in it, and `.draugr/kit/spec.yaml`.
 Everything in the table above belongs to the operator.
+
+## The forge is not yours to reach
+
+If this project has a forge, your mound still cannot connect to it, and **that is
+the design, not a fault to report**. One route exists from Linux into that guest
+and it runs through a separate gateway mound. Yours has no rule for it. Asking
+for one is asking to change the shape of the machine, not to set a value.
+
+- **Never take its port from a log, a configuration file, or an API answer.** It
+  moves, and it has been measured moving within minutes while every one of those
+  sources still named the old number. A port you read is already stale, so
+  dialling it from here times out whatever number you use.
+- **Use the loop that exists.** Commit, and the operator fetches: `dr-sync`,
+  `dr-diff` and `dr-merge` take the VM as their far end and run on the host.
+  Large files go with `dr-data`. For one command in the guest, ask for
+  `dr-forge exec <command>` and they hand you the output.
+- **If you really need a shell in the guest**, say so, and say that it is a change
+  to the topology. Asking for "the connection command" reads as a missing value,
+  and there is no value that works.
 
 ## Credentials are not yours to hold
 
@@ -115,6 +135,9 @@ costs. The last part matters most for anything that destroys state. See the
 
 - **A blocked host answers 403**, with a body about approval, through the proxy of
   the mound. A dead host and a refused host look alike until you read the body.
+- **That holds for HTTP, and only for HTTP.** A raw TCP connection to a port with
+  no rule simply times out: no body, and no way to tell "I have no rule" from
+  "nothing is listening". A timeout is not evidence that nothing is there.
 - `sudo -n` works, with no password. You are `agent`, uid 1000.
 - `localhost` is this mound. The machine of the operator is `host.docker.internal`,
   and only after they add a rule for that port.

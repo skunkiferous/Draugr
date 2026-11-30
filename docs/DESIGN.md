@@ -226,8 +226,9 @@ Named, so that nobody needs to ask whether we forgot them:
 - **`sbx settings` has no documentation.** `sbx --help` does not show it, and Draugr reads
   `feature.shareSkills` through it. If that command changes, `dr-skills list` can no longer report
   whether you can decline the skills mount.
-- **The backend of the forge is six months old, and the project of one person.** AppSandbox is at
-  0.1.8. Its author treats pull requests as "suggestions and examples of possible solutions", which
+- **The backend of the forge is the project of one person.** AppSandbox is released at 0.1.14, and
+  this host runs 0.1.8 ([FORGE.md](FORGE.md#appsandbox-0114-what-it-changes-for-draugr) compares
+  them). Its author treats pull requests as "suggestions and examples of possible solutions", which
   the author is "unlikely to formally review or merge", and uses them as a reference for their own
   fix (*read*: the PR template of the repository). Thus the author fixes a bug that Draugr finds on
   their own schedule, not on that of Draugr. Draugr must keep working on **released** versions,
@@ -242,7 +243,9 @@ Named, so that nobody needs to ask whether we forgot them:
   ([#152](https://github.com/jamesstringer90/appsandbox/issues/152)). The author asked for a
   version that keeps parent disks immutable, and recovers from a failure halfway. That version is
   [#199](https://github.com/jamesstringer90/appsandbox/pull/199), in the form that the author asked
-  for. Nothing says whether or when it lands. Thus "wait for upstream" means "wait forever". That is
+  for. Nothing says whether or when it lands, and `src/backend_win/snapshot.c` is **byte-identical
+  from 0.1.8 to 0.1.14 and to upstream `main`** *(read, across six releases)*, so the bug is not
+  being worked on from the other side either. Thus "wait for upstream" means "wait forever". That is
   why `dr-forge base` takes one baseline and refuses a second, and does not claim to keep a history.
   If #199 lands, that limit can go, and nothing else in the design must move
   ([FORGE.md](FORGE.md#backup-and-rollback) has the call sequence).

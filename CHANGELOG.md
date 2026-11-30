@@ -12,11 +12,122 @@ people reading the source, not for people calling it.
 
 ### Added
 
+- **`dr-layer set <name> --ram N --cores N` changes the sizing of a layer that exists, and `new`
+  takes the same two flags.** Draugr wrote `RamMB` into every VM block and gave no way to set it. A
+  child inherits that key from its parent, so the 8192 MB that `provision` uses *for the build*
+  propagated down a whole chain, and the comment on that default says what the number is for: "for
+  the BUILD. A working forge wants ~48 GB. Edit it later." Nothing could edit it later, because
+  `--ram` and `--cores` existed only on `provision`, which creates a VM from an ISO.
+
+  `set` writes the VM block **and** the `layer.json` beside the disk, because `thaw` rebuilds the
+  block from that file: a value written to one of them is reverted by an unrelated later command.
+  For the same reason, `new` applies its override to the source block, which feeds both writers. A
+  frozen, unregistered layer has only `layer.json`, which is the normal state of a base rather than
+  an error. It refuses `HddGB`, which can only ever grow, which `thaw` reads from the real disk
+  rather than from the record, and which on a differencing layer is bounded by the parent -- so
+  growing one means growing every disk below it. AppSandbox 0.1.14 did add `hddGb` to its `edit`
+  call, which removes one of those three obstacles and not the other two. It leaves `GpuMode`,
+  `GpuName` and `NetworkMode` alone as well: a layer that differs from its parent in
+  those behaves differently from its base, and that needs its own confirmation rather than a ride on
+  a sizing flag. Like every layer verb except `provision`, it needs the daemon down.
+
+  The three routes that existed before were all bad. A hand edit of `vms.cfg` loses the backup that
+  Draugr makes and risks the byte format. The API's `edit` needs the daemon up, which the other
+  layer verbs forbid. And freeze, edit, thaw is three steps with an ordering trap, because
+  `freeze --unregister` rewrites `layer.json` from the block before removing it, so an edit made
+  first is overwritten.
+
+- **A bare layer name now resolves across every layer store, and an ambiguous one is refused.**
+  `--root` is recorded nowhere, so a layer created with `--root D:\ForgeLayers` was invisible to
+  every later verb unless the flag was repeated, and the refusal named
+  `C:\ForgeLayers\<name>\disk.vhdx` — a path you never typed, about a disk Draugr could already
+  see, since it scans the root, every fixed drive's `ForgeLayers` and every disk named in
+  `vms.cfg`. `freeze`, `thaw`, `set` and the `--parent` of `new` use that scan now, so `--root` is a
+  disambiguator rather than something to remember. A name that matches in two stores is a refusal
+  that lists them, because picking one would write to a disk on another drive, and a store that
+  could not be listed answers "cannot tell" rather than "not found". **`drop` is the exception and
+  still requires `--root` or a full path**: it removes a directory, so it says where the layer is
+  and never resolves one for you.
+
+- **`appsandbox.log` is gitignored in a new project.** Draugr does not write that file: a forge
+  project gets it by hand, from the host, so an agent can read the host's log through the source
+  mount. It is large, it churns, and the name can mean nothing else, so it was per-project work in
+  every forge project. Existing projects pick it up at the next `dr-init`, which only ever adds the
+  entries that are missing.
+
 ### Removed
 
 ### Changed
 
+- **`dr-forge status` reports 18022, and tests it by effect.** That is the port the data path runs
+  on — `dr-sync`, `dr-send`, `dr-merge` and `dr-data` all reach the guest through it — and it was
+  the one forward the probe never looked at, so the screen you read when the channel is in doubt
+  could not show the channel. It is checked now, and the check is the version line that `sshd`
+  sends first, because the forward stays bound while the far end is gone: a listener on this side
+  proves only that the supervisor runs. The row tells "the guest sshd answered" from "far end
+  silent" from "something that is not sshd answered". Nothing is sent and nothing authenticates, and
+  the read is bounded at two seconds for the connect and two for the line, so a silent far end
+  cannot hang the report. Without `--deep`, `doctor` now says that a bound-but-silent 18022 cannot
+  carry a command, which it could not say before at all.
+
+- **`tunnel task absent` no longer reads as the fault.** Nothing in Draugr registers that scheduled
+  task: it is optional host setup, so a supervisor can start before you log in, and a forge started
+  with `dr-forge up` has no task for ever. The row now joins the facts that do decide traffic, which
+  the code already had — `absent, which is normal. A supervisor holds the forwards, serving '<vm>'`,
+  or `absent, and nothing holds the forwards. THAT is the fault here, not the task`. `doctor` says
+  the same when the supervisor link is green. A session read that row as the cause of a failure
+  three steps away.
+
+- **The Draugr skill says the forge is out of reach, and why.** It mentioned the forge once, in a
+  glossary row, and then taught that the operator's machine is `host.docker.internal` "after they
+  add a rule for that port". Given a relay port out of a host log, that is a complete and correct
+  chain of reasoning to the wrong answer, and an agent followed it: the port moves, and the only
+  route from Linux is a separate gateway mound. The skill now says that reaching the forge from a
+  mound is the design and not a fault, that the port must never be taken from a log, a config file
+  or an API answer, and what to use instead. It also records the trap that made the agent's own
+  probe unreadable: the 403-with-a-body is an HTTP answer from the proxy, while a raw TCP probe of
+  a port with no rule simply times out, so a timeout is not evidence that nothing is listening.
+  `draugr-handoff` repeats that caveat where it makes the 403 claim. **No relay port number appears
+  under `share/skills/` any more, and a test refuses one**: a number in a file that every mound
+  reads is a number an agent can dial.
+
+- **The forge documentation describes AppSandbox 0.1.14, not 0.1.8.** `docs/FORGE.md` gains
+  "AppSandbox 0.1.14: what it changes for Draugr", read from the source of that tag: what is
+  confirmed unchanged (the snapshot bug, byte-identical from 0.1.8 to 0.1.14 and to upstream
+  `main`, so the layer workaround stays; and VM-by-name addressing, which every `dr-forge` call
+  uses), what is worth having (a screenshot and desktop-input API that 0.1.8 does not have at all,
+  an SSH session API, a discoverable operation catalogue and capability list, disk growth on a
+  stopped VM), and the five Draugr assumptions that a commit in that range puts in doubt. Two of
+  those are on Draugr's own side: 0.1.14 writes `Id=` and `DiskResizeSupported=1` into each VM
+  block, and `New-VmBlock` writes a fixed list of keys, so a `thaw` drops both. Nothing in Draugr
+  has to change to keep working on 0.1.14; what is left of the upgrade is a measuring session,
+  which needs the host on that version and no forge in use.
+
+- **The per-checkout gitignore entries are one list, read by both writers.** `bin/dr-init` had four
+  and the `create-add-all` path in `lib/common.sh` had three: `.draugr/create.applied` was in one
+  and not the other, so a repository created in that mode reported Draugr's own stamp as an
+  untracked file, which with `DRAUGR_REQUIRE_CLEAN=true` blocks `dr-go`. Nothing compared the two
+  lists. A test does now.
+
 ### Fixed
+
+- **A read-only `vms.cfg` no longer stops a layer verb at its last step.** The file carries the
+  read-only attribute on this host even with the daemon down, and the write threw on it — after the
+  disk and the `layer.json` had already been created, with a message about a path. The attribute is
+  cleared for the write and set again afterwards, so the file is left as it was found. This is a
+  file attribute, not a permission: nothing in Draugr reads, sets or relies on a Windows ACL.
+
+- **`dr-layer --gpu-mode` no longer offers a mode that does not exist.** Its refusal said
+  "needs 0, 1, or 2", and `provision.ps1` described mode 2 as "try all". AppSandbox has only two
+  modes and its API answers `gpuMode must be 0 (None) or 1 (Default GPU).` — on 0.1.8, which this
+  host runs, as on 0.1.14, both read from its source. So a value Draugr invited came back as a plain
+  400 from the daemon, three steps after it was typed. The flag now takes 0 or 1, and says so here
+  rather than after the crossing to Windows.
+
+- **`dr-layer --ram` and `--cores` refuse a value that is not a number.** `--disk-gb` and
+  `--ssh-port` have always been checked here. These two were `provision`-only, where a wrong value
+  cost one refusal from the API; they reach `layer.ps1` now, where a non-numeric value fails to bind
+  and comes back as a message about a type rather than about a flag.
 
 ## [0.12.0] — 2026-11-29
 

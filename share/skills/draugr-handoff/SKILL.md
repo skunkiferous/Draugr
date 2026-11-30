@@ -83,6 +83,10 @@ machine of the operator is `host.docker.internal:<port>`, and it answers only
 after they allow `localhost:<port>` for this mound. Measured: without the rule the
 proxy answers 403, with it the real service answers 200.
 
+That 403 is an HTTP answer from the proxy. A raw TCP probe of the same port times
+out instead, with no body to read, so it cannot tell a missing rule from a dead
+service. Do not read a timeout as proof that nothing is listening.
+
 ## What to say when you are done
 
 - what you changed, in one line

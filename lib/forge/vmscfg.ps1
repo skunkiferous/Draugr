@@ -66,7 +66,26 @@ function Write-Cfg($blocks) {
     $backup = "$cfgPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
     if ($WhatIfOnly) { Note "would back up to $backup and rewrite vms.cfg"; return }
     Copy-Item $cfgPath $backup
-    [IO.File]::WriteAllText($cfgPath, $sb.ToString(), (New-Object Text.UTF8Encoding($true)))
+    # THE FILE CAN CARRY THE READ-ONLY ATTRIBUTE, with the daemon down, and
+    # WriteAllText throws on one. Measured on this host. Without this, every
+    # verb that writes a block fails at the LAST step, after it has already
+    # created a disk and a layer.json, and the message is about a path.
+    #
+    # The attribute is cleared and then put back, so the file is left as it was
+    # found. This is an ATTRIBUTE, not a permission: nothing here reads, sets or
+    # relies on a Windows ACL. The same attribute is what freezes a layer disk.
+    $ro = $false
+    $item = Get-Item $cfgPath -Force -ErrorAction SilentlyContinue
+    if ($item -and $item.IsReadOnly) {
+        $ro = $true
+        Set-ItemProperty -Path $cfgPath -Name IsReadOnly -Value $false
+        Note 'vms.cfg was read-only. Clearing that for the write, and setting it again after.'
+    }
+    try {
+        [IO.File]::WriteAllText($cfgPath, $sb.ToString(), (New-Object Text.UTF8Encoding($true)))
+    } finally {
+        if ($ro) { Set-ItemProperty -Path $cfgPath -Name IsReadOnly -Value $true }
+    }
     Note "vms.cfg written. The previous one is kept as $(Split-Path $backup -Leaf)"
 }
 
@@ -78,6 +97,30 @@ function ConvertTo-CfgBlock($info, [string]$label) {
         if ($null -ne $info.$k -and "$($info.$k)" -ne '') { $lines += "$k=$($info.$k)" }
     }
     [pscustomobject]@{ Header = 'VM'; Lines = $lines }
+}
+
+# One value of a block, replaced, as a NEW block. Nothing is edited in place,
+# because Read-Cfg keeps every block as its raw lines and a round trip must not
+# change a key that this code does not know.
+#
+# IT IS APPLIED TO THE SOURCE BLOCK, not to the block that is written. $src
+# feeds both Save-LayerInfo and New-VmBlock, and `thaw` builds the block again
+# from the layer.json that the first of those wrote. A sizing value that reached
+# only the VM block would be reverted by the next thaw, which is the worst shape
+# of bug this area can have: a number that is right until an unrelated command
+# runs.
+#
+# A key that is not in the block is APPENDED. ConvertTo-CfgBlock leaves out a
+# carried key whose value is empty, so a layer.json with no RamMB arrives as a
+# block with no RamMB line, and `set` must still be able to give it one.
+function Set-CfgVal($block, [string]$key, $value) {
+    $lines = @()
+    $done = $false
+    foreach ($l in $block.Lines) {
+        if ($l -match "^$key=") { $lines += "$key=$value"; $done = $true } else { $lines += $l }
+    }
+    if (-not $done) { $lines += "$key=$value" }
+    [pscustomobject]@{ Header = $block.Header; Lines = $lines }
 }
 
 # The VM block that `new` and `thaw` both write. It is in one place, because the

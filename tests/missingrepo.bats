@@ -386,3 +386,65 @@ make_plain_dir() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"DRAUGR_ON_MISSING_REPO"* ]]
 }
+
+# --- ONE list of per-checkout ignores, read by both writers -------------------
+#
+# bin/dr-init wrote four entries, and the create-add-all path in lib/common.sh
+# wrote three. .draugr/create.applied was in the first and not the second, so a
+# repository created in that mode reported Draugr's own stamp as an untracked
+# file, which with DRAUGR_REQUIRE_CLEAN=true blocks dr-go. Nothing compared the
+# two lists, which is why they could drift apart unnoticed.
+#
+# Each test below compares ONE writer against dr_checkout_ignores, rather than
+# the two writers against each other. Two writers that agree can both be wrong;
+# a writer that carries the whole list cannot. Agreement then follows.
+#
+# Each writer gets its own test because make_plain_dir and dr_make_win_repo both
+# set DR_WIN_TMP, and the second call would leak the directory of the first.
+
+# The entries of one .gitignore that are on the shared list, in the order of the
+# list. Whatever the user wrote is not on the list, so it takes no part.
+listed_ignores() {
+    local e
+    while read -r e; do
+        grep -qxF "$e" "$1" && printf '%s\n' "$e"
+    done < <(dr_checkout_ignores)
+    return 0
+}
+
+# THROUGH dr-up, NOT dr-init. This test first drove dr-init and passed with the
+# bug put back: dr-init creates the repository through dr_resolve_repo and then
+# appends whatever entries are missing, so its own writer covered up the gap in
+# the create-add-all one. dr-up creates the repository and appends nothing, so
+# it is the caller that writer has to satisfy on its own.
+@test "add-all: the .gitignore carries every per-checkout entry" {
+    make_plain_dir || skip "no writable Windows drive path"
+    DR_MOCK_STATE=absent DRAUGR_ON_MISSING_REPO=create-add-all run dr-up
+    [ "$status" -eq 0 ]
+
+    run listed_ignores "$DIR/.gitignore"
+    [ "$output" = "$(dr_checkout_ignores)" ]
+}
+
+@test "dr-init: the .gitignore carries every per-checkout entry" {
+    local repo; repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
+    cd "$repo"
+    dr-init >/dev/null 2>&1
+
+    run listed_ignores "$repo/.gitignore"
+    [ "$output" = "$(dr_checkout_ignores)" ]
+}
+
+@test "dr-init: a copied appsandbox.log needs no per-project work" {
+    # Draugr does not write that file. A forge project gets it by hand, from the
+    # host, so that an agent can read the host's log through the source mount.
+    # Before this it was added to .gitignore by hand, in every forge project.
+    local repo; repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
+    cd "$repo"
+    dr-init >/dev/null 2>&1
+    printf 'host log\n' > "$repo/appsandbox.log"
+
+    # git itself is asked, not the rule. A rule is a claim about what git does.
+    run git -C "$repo" check-ignore appsandbox.log
+    [ "$status" -eq 0 ]
+}

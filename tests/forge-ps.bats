@@ -279,6 +279,118 @@ ps_with() {
     [ "$status" -eq 0 ]
 }
 
+# --- layerpath.ps1: which store holds the layer called <name> ----------------
+#
+# -Root is recorded nowhere, so a layer created with --root D:\ForgeLayers was
+# invisible to every later verb unless the flag was repeated. The message named
+# C:\ForgeLayers\<name>\disk.vhdx, a path the user never typed, about a disk
+# Draugr could already see: Get-LayerCandidates lists -Root, every fixed drive's
+# ForgeLayers and each VhdxPath in vms.cfg. This is the half that picks, and the
+# caller supplies the candidates, so a test can too.
+
+@test "Select-LayerDiskByName: a layer in another store is found" {
+    run ps_with layerpath.ps1 \
+        "\$h = @(Select-LayerDiskByName 'lay-2' @('C:/F/lay-1/disk.vhdx','D:/F/lay-2/disk.vhdx'));
+         if (\$h.Count -eq 1 -and \$h[0] -like '*lay-2*') { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# AMBIGUITY IS RETURNED, NOT RESOLVED. A function that picked one of two would
+# pick a disk on another drive and write to it, which is the failure the wide
+# resolve exists to prevent. The caller refuses and lists them.
+@test "Select-LayerDiskByName: the same name in two stores gives two answers" {
+    run ps_with layerpath.ps1 \
+        "\$h = @(Select-LayerDiskByName 'lay-2' @('C:/F/lay-2/disk.vhdx','D:/F/lay-2/disk.vhdx'));
+         if (\$h.Count -eq 2) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# Get-LayerCandidates lists -Root AND every fixed drive's ForgeLayers, so the
+# same disk arrives twice whenever -Root is one of those. Two copies of one path
+# must not read as an ambiguity, or the usual case refuses.
+@test "Select-LayerDiskByName: one disk listed twice is one answer" {
+    run ps_with layerpath.ps1 \
+        "\$h = @(Select-LayerDiskByName 'lay-2' @('C:/F/lay-2/disk.vhdx','C:/F/lay-2/disk.vhdx','C:/F/./lay-2/disk.vhdx'));
+         if (\$h.Count -eq 1) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+@test "Select-LayerDiskByName: a near miss is not a match" {
+    # The name is ONE directory level. A different directory, a longer name, and
+    # a file that is not disk.vhdx are all misses.
+    run ps_with layerpath.ps1 \
+        "\$h = @(Select-LayerDiskByName 'lay-2' @('C:/F/lay-20/disk.vhdx','C:/F/lay-2/other.vhdx','C:/lay-2/F/disk.vhdx'));
+         if (\$h.Count -eq 0) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# --- sizing.ps1: how large a forge VM may be ---------------------------------
+#
+# These rules were three lines inside provision.ps1, the only command that could
+# set a size. `dr-layer new` and `dr-layer set` apply the same ones now. They
+# answer and print nothing, so that a test can assert the answer.
+
+@test "Test-VmSizing: an odd number of megabytes is rounded down, not refused" {
+    # ramMb must be a multiple of 2: the API refuses an odd value, and that
+    # refusal arrives as a plain 400 three steps later.
+    run ps_with sizing.ps1 \
+        "\$r = Test-VmSizing -Ram 49153 -Cores 0;
+         if (\$r.Ram -eq 49152 -and -not \$r.Refuse -and \$r.Notes.Count -eq 1) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+@test "Test-VmSizing: 513 MB passes and 511 does not" {
+    # 513 becomes 512 and passes. 511 becomes 510 and does not. This does NOT
+    # test the order of the rounding and the floor: both orders give these two
+    # answers, and a name that claimed otherwise would be a false guarantee.
+    run ps_with sizing.ps1 "\$r = Test-VmSizing -Ram 513 -Cores 0; if (-not \$r.Refuse) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+    run ps_with sizing.ps1 "\$r = Test-VmSizing -Ram 511 -Cores 0; if (\$r.Refuse) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# 0 IS "NOT GIVEN", and nothing is judged. `new` and `set` forward only the
+# flags that were typed, so a layer keeps what it inherited unless somebody
+# names a number. A refusal or a warning here would fire on every other verb.
+@test "Test-VmSizing: nothing given is nothing judged" {
+    run ps_with sizing.ps1 \
+        "\$r = Test-VmSizing -Ram 0 -Cores 0 -HostRamMb 65536 -HostCores 8;
+         if (-not \$r.Refuse -and \$r.Warn.Count -eq 0 -and \$r.Ram -eq 0) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# A WARNING, NOT A REFUSAL. It is your machine, and a forge that uses most of it
+# is a choice. Nothing else in the stack says it, though.
+@test "Test-VmSizing: more than half the host's RAM warns and is allowed" {
+    run ps_with sizing.ps1 \
+        "\$r = Test-VmSizing -Ram 40960 -Cores 0 -HostRamMb 65536;
+         if (-not \$r.Refuse -and \$r.Warn.Count -eq 1) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# A HOST FIGURE OF 0 MEANS "I COULD NOT READ IT", and a warning computed from it
+# would read as a measurement. Get-HostRamMb answers 0 when the query throws.
+@test "Test-VmSizing: an unknown host size produces no warning at all" {
+    run ps_with sizing.ps1 \
+        "\$r = Test-VmSizing -Ram 999999 -Cores 999 -HostRamMb 0 -HostCores 0;
+         if (\$r.Warn.Count -eq 0 -and -not \$r.Refuse) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+@test "Test-VmSizing: more cores than the host has warns and is allowed" {
+    run ps_with sizing.ps1 \
+        "\$r = Test-VmSizing -Ram 0 -Cores 64 -HostCores 16;
+         if (-not \$r.Refuse -and \$r.Warn.Count -eq 1) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
+# FROM WINDOWS, NOT FROM THE APPSANDBOX API. The API reports hostRamMb and needs
+# the daemon UP, while `dr-layer set` needs it DOWN. This answers either way.
+@test "Get-HostRamMb: answers a real figure on this host, and never throws" {
+    run ps_with sizing.ps1 "\$m = Get-HostRamMb; if (\$m -gt 512) { exit 0 }; exit 9"
+    [ "$status" -eq 0 ]
+}
+
 # --- parents.ps1: the recorded parent references, and the child guard ---------------------
 #
 # U05. `thaw` and `drop` learn about children by SCANNING three places, and a

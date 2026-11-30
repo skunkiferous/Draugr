@@ -251,6 +251,45 @@ make_skill() {
     [ "$bad" -eq 0 ]
 }
 
+# NO DIALABLE RELAY PORT IN A FILE THAT EVERY MOUND READS.
+#
+# A session read a relay port out of a host log, dialled it from its mound, and
+# timed out, because that port moves and the only route in is through the gateway
+# mound. The skill helped it reach that conclusion. The fix is prose, and prose
+# cannot be unit-tested, but THIS can: a number in the dynamic range is a number
+# an agent can dial, and it must not be in these files even as an example of a
+# stale one. AppSandbox picks the relay port from the Windows dynamic range,
+# which starts at 49152.
+#
+# The forge forwards are deliberately below it: 18022, 18445, 18765, 18888 and
+# 18000 are pinned, and a mound is told about them by its kit, not by a log.
+@test "share/skills: no file names a port in the moving relay range" {
+    local f hit bad=0
+    while IFS= read -r f; do
+        # Every 5-digit run in the file, then the range test in bash. A regex
+        # for "49152 to 65535" is unreadable and was wrong twice while this was
+        # being written.
+        while IFS= read -r hit; do
+            [ -n "$hit" ] || continue
+            if [ "$hit" -ge 49152 ] && [ "$hit" -le 65535 ]; then
+                printf '%s names %s, which is in the dynamic range\n' "${f#"$DR_ROOT"/}" "$hit"
+                bad=1
+            fi
+        done < <(grep -oE '[0-9]{5}' "$f" || true)
+    done < <(find "$DR_ROOT/share/skills" -type f)
+    [ "$bad" -eq 0 ]
+}
+
+@test "share/skills: the always-read skill says the forge is out of reach" {
+    local s="$DR_ROOT/share/skills/draugr/SKILL.md"
+    # The three load-bearing facts, each of which the session got wrong.
+    grep -qF 'cannot connect to it' "$s"
+    grep -qF 'Never take its port' "$s"
+    grep -qF 'gateway mound' "$s"
+    # And the trap that made its probe unreadable: a timeout is not an answer.
+    grep -qF 'A timeout is not evidence' "$s"
+}
+
 @test "dr-skills install: names every shipped skill before the question" {
     local d name count=0
     for d in "$DR_ROOT"/share/skills/*/; do count=$((count + 1)); done

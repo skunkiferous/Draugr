@@ -108,16 +108,25 @@ fi
 # You do not commit the four below. Without this step, each shows as an
 # untracked file. With DRAUGR_REQUIRE_CLEAN=true, that is not only untidy. It
 # blocks dr-go.
+#
+# The list is dr_checkout_ignores, in lib/common.sh, because the create-add-all
+# path there writes the same entries and the two lists had already drifted.
+# What is in it, and why:
+#
+#   .draugr.local.conf       configuration for one user, never shared
+#   .draugr/kit.applied      the kit of the mound of this checkout
+#   .draugr/create.applied   its configuration at creation: ports, mounts, memory
+#   .draugr/tmp/             nothing writes this any more, since staging moved
+#                            out of the repository entirely (see dr_stage). The
+#                            entry stays so that a leftover from an older Draugr
+#                            does not block dr-go with DRAUGR_REQUIRE_CLEAN=true.
+#   appsandbox.log           Draugr does not write it. A forge project gets it
+#                            by hand, from the host, so that an agent can read
+#                            it through the source mount. It is large, it churns,
+#                            and the name can mean nothing else. Before this it
+#                            was per-project work in every forge project.
 ignore="$repo/.gitignore"
-ignore_entries=(
-    '.draugr.local.conf'     # configuration for one user, never shared
-    '.draugr/kit.applied'    # the kit of the mound of this checkout
-    '.draugr/create.applied' # its configuration at creation: ports, mounts, memory
-    # Nothing writes this any more: staging moved out of the repository
-    # entirely (see dr_stage). The entry stays so that a leftover from an
-    # older Draugr does not block dr-go with DRAUGR_REQUIRE_CLEAN=true.
-    '.draugr/tmp/'
-)
+mapfile -t ignore_entries < <(dr_checkout_ignores)
 
 # Test one entry at a time, not all together. Thus a repo from an older Draugr
 # gets the entries that did not exist then. In data-only mode, there is nothing
