@@ -20,6 +20,66 @@ people reading the source, not for people calling it.
 
 ## [0.13.0] — 2026-12-01
 
+### Fixed
+
+A security review of the port-key rename found eight things. Each was reproduced before it was
+fixed, and each fix was mutated back out to see the test that catches it fail.
+
+- **`dr-migrate` could record trust for bytes it did not write.** It tested trust, read the file,
+  replaced it, and then re-read the path to hash it — and the records are written after the whole
+  batch, so for the first file of a run that last gap lasted as long as the rest of the migration.
+  Anything that can write the checkout could therefore have had unreviewed shell code accepted
+  into the trust record, and a mound has the repository mounted writable by design. The file is now
+  read once into a snapshot: the trust test asks about the snapshot's bytes, the rewrite reads the
+  snapshot, and the record names the hash of the bytes `dr-migrate` wrote. `dr_trust_add` accepts
+  that hash, and the new `dr_trust_holds` answers for bytes you hold rather than for whatever is at
+  the path now.
+
+- **A retired key in a configuration file Draugr declined to read stopped nothing.** The scan that
+  records a retired key asks whether the variable is set, which a file nobody sourced can never
+  make true, and the two retired names had left `DR_KEYS_BOUNDARY`. So a legacy project file that
+  was refused before the rename was passed over in silence afterwards, and the mound was built from
+  the machine configuration instead. A skipped layer is now scanned as text for retired keys too,
+  and the refusal names the file and says it was not read.
+
+- **`dr-reach <machine> --only` forgot a port it had failed to close.** The record is the only
+  thing that says Draugr opened a port, so dropping one that is still open turned a reported
+  failure into an allow that nothing would ever revisit — and with an empty list, `dr-up` skips the
+  side entirely. Ports that failed to close now stay in the record and are retried, which is what
+  the explicit `--close` path already did.
+
+- **The port record that `dr-hostport` wrote was never read again.** It lives under
+  `$XDG_STATE_HOME`, so it survives reboots, and the rules it describes stay in the sandbox policy.
+  An upgrade therefore lost ownership of rules it had applied, and changing a port left the old one
+  open with nothing claiming it. The WSL side now reads that record when it has none of its own,
+  and removes it once it has written one.
+
+- **Two places printed a command this release renamed.** `dr-reach` advised `dr-hostport --close
+  <port>`, which only refuses, and wrote "dr-hostport writes this file" into the mound's
+  `host.env`, which was untrue. `tests/docs.bats` checked the documents and not the code; it now
+  refuses a retired command name on any code line in `bin/` or `lib/`, leaving comments free so the
+  history stays writable.
+
+- **The forge probe's read of port 18022 had no total bound.** `ReceiveTimeout` bounds one read and
+  the reader looped until a newline, so an endpoint that sent a byte at a time and never ended the
+  line held `dr-forge status` and the far-end check the transfer commands use, and grew the string
+  while it did. There was a test asserting the read was "bounded at both ends", and it passed. The
+  read now has a deadline and a byte cap, a fragment is not reported as a banner, and every field
+  the probe prints is stripped of control characters — the answer comes from whatever holds that
+  port, not necessarily from the guest.
+
+- **`dr-send --merge` could record a commit the mound had fetched and not merged.** The receipt was
+  read from `host/<branch>` inside the mound after the merge, and a second `dr-send` moves that ref.
+  It is now read from the clone's `HEAD`, which after a fast-forward is exactly what was merged and
+  cannot describe more than the mound has.
+
+- **`dr-layer` wrote `layer.json` elevated without checking the name.** It re-launches itself as an
+  administrator for the VHD cmdlets, and `WriteAllText` follows a symbolic link, so a link left at
+  that name would send that write elsewhere. The read is checked too, because that file decides
+  which `GpuMode` and `NetworkMode` a new layer inherits. What remains open is noted in
+  `lib/forge/layerpath.ps1`: which accounts can write a layer store on a real host is not yet
+  established, and that is the question that decides whether anything further is needed.
+
 ### Changed
 
 - **BREAKING: the port keys now name the machine they mean.** `DRAUGR_PORTS` is

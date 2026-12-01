@@ -429,12 +429,33 @@ function Save-LayerInfo([string]$diskPath, $src, [string]$why) {
     $o['why']    = $why
     $f = Get-LayerInfoPath $diskPath
     if ($WhatIfOnly) { Note "would record the inherited configuration in $f"; return }
+    # BEFORE AN ELEVATED WRITE. This process asked for elevation to reach the
+    # VHD cmdlets, and WriteAllText follows a link, so a link at this name sends
+    # an administrator's write wherever it points. Get-MetadataFileProblem in
+    # layerpath.ps1 says what it checks and what it does not.
+    $bad = Get-MetadataFileProblem $f
+    if ($bad) {
+        Fail "$f is a $bad, so this will not write there."
+        Fail '  A link would send this write, which runs elevated, somewhere'
+        Fail '  else. Nothing in Draugr ever creates one at that name.'
+        Fail '  Remove it, or use --root <store> to work in a place you control.'
+        exit 22
+    }
     [IO.File]::WriteAllText($f, ($o | ConvertTo-Json))
     Note "configuration recorded in $(Split-Path $f -Leaf)"
 }
 function Read-LayerInfo([string]$diskPath) {
     $f = Get-LayerInfoPath $diskPath
     if (-not (Test-Path $f)) { return $null }
+    # The same question for the read, because this file decides which GpuMode
+    # and NetworkMode a new layer inherits. $null is the ordinary "no record"
+    # answer and every caller already handles it, so a redirected file leaves
+    # the layer described by its parent rather than by whatever that link found.
+    $bad = Get-MetadataFileProblem $f
+    if ($bad) {
+        Note "ignoring $f: it is a $bad, so it does not describe this layer."
+        return $null
+    }
     try { return (Get-Content $f -Raw | ConvertFrom-Json) } catch { return $null }
 }
 # ------------------------------------------------------ is -Root the place you meant?

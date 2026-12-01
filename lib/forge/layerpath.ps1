@@ -125,3 +125,50 @@ function Test-ReparsePoint([string]$p) {
     if (-not $item) { return $false }
     return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
+
+# Get-MetadataFileProblem <path>: '' when this metadata file may be read or
+# written, and otherwise a noun saying what is at that name instead.
+#
+# WHY IT IS ASKED AT ALL. layer.json sits beside a layer's disk, and layer.ps1
+# re-launches itself ELEVATED to reach the VHD cmdlets, so that write happens as
+# an administrator. [IO.File]::WriteAllText follows a symbolic link like any
+# other path, so a link left at that name sends an administrator's write
+# wherever it points. The read matters for the same reason turned round: this
+# file says which GpuMode and NetworkMode a new layer inherits, so whatever is
+# in it decides what the layer becomes.
+#
+# A LINK IS THE WHOLE QUESTION, and the directories above it are not. The disk
+# is in that same directory, so a junction there is a directory Hyper-V is
+# already using, and refusing it would break a store that works. Test-UnderRoot
+# walks a whole chain for `drop`, where the operation is a recursive delete and
+# the answer has to be stricter. A redirected FILE has no legitimate use:
+# nothing in Draugr ever makes one.
+#
+# A NOUN, NOT A BOOLEAN, and the reason is a mutation run. A junction is BOTH a
+# reparse point and a container, and it is the only kind of reparse point an
+# unelevated test can create -- a file symbolic link needs an administrator, and
+# this machine refused one. With a boolean, deleting the reparse-point check
+# still refused a junction through the container check below it, so the sweep
+# reported the check as covered while no test could reach it. A reason lets the
+# test say WHICH refusal fired, and the message to the reader improves too.
+#
+# WHAT THIS DOES NOT CLOSE, said plainly because the next reader will ask.
+# Between this answer and the write, a process that can write the directory can
+# put a link back. Closing that needs the file opened with
+# FILE_FLAG_OPEN_REPARSE_POINT, which PowerShell cannot ask for without
+# P/Invoke. The review that found this could not establish which accounts can
+# write a layer store on a real host, so that is the question to answer first:
+# if no unprivileged account can write there, the window is not reachable.
+function Get-MetadataFileProblem([string]$p) {
+    if (-not $p) { return 'name that cannot be read' }
+    # Nothing there yet is safe to create, and is the normal case.
+    if (-not (Test-Path -LiteralPath $p)) { return '' }
+    if (Test-ReparsePoint $p) { return 'link' }
+    # A directory at that name is not a metadata file. A write to it fails with
+    # a message that reads as a permission problem, which sends the reader off
+    # to look at ACLs.
+    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return 'name that cannot be read' }
+    if ($item.PSIsContainer) { return 'directory' }
+    return ''
+}

@@ -785,6 +785,49 @@ fake_mound_source() {
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" != "$delivered" ]
 }
 
+@test "dr-send: a second send inside the mound cannot inflate the receipt" {
+    # THE SAME OVER-CLAIM ONE STEP FURTHER IN, which the second security review
+    # found. The test above closed the window on the HOST ref. host/<branch>
+    # lives inside the MOUND, and another dr-send moves it by fetching. A
+    # receipt read from that ref after the merge then names a commit that was
+    # fetched and never merged, which is the thing the first fix was about.
+    #
+    # A post-merge hook stands in for that second send, and makes it
+    # deterministic: git runs the hook after the merge and before dr-send asks
+    # its question, which is exactly the window. Nothing here sleeps or races.
+    # NOT clone=$(fake_mound_clone main): the helper exports DR_MOCK_MOUND, and
+    # a command substitution runs in a subshell, so the export would be lost and
+    # the next helper would write to the real /run. Hence the same two lines the
+    # other tests here use.
+    local clone delivered
+    fake_mound_clone main >/dev/null
+    clone="$DR_MOCK_MOUND${REPO#/mnt}"
+    dr-sync >/dev/null 2>&1
+    host_commit first
+    fake_mound_source
+    delivered=$(git -C "$REPO" rev-parse HEAD)
+
+    mkdir -p "$clone/.git/hooks"
+    cat > "$clone/.git/hooks/post-merge" <<'HOOK'
+#!/usr/bin/env bash
+# Move host/main on to a commit this clone has "fetched" and has NOT merged.
+# commit-tree makes one without touching the index or the working tree.
+sneaky=$(git commit-tree 'HEAD^{tree}' -p HEAD -m sneaky)
+git update-ref refs/remotes/host/main "$sneaky"
+HOOK
+    chmod +x "$clone/.git/hooks/post-merge"
+
+    dr-send --merge >/dev/null 2>&1
+
+    # The hook really ran, or this proves nothing: host/main has moved past
+    # what was merged.
+    [ "$(git -C "$clone" rev-parse refs/remotes/host/main)" != "$delivered" ]
+    # The clone itself is still at the delivered commit.
+    [ "$(git -C "$clone" rev-parse HEAD)" = "$delivered" ]
+    # And the receipt names that, not the ref the hook moved.
+    [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" = "$delivered" ]
+}
+
 @test "dr-send: a mound that cannot answer records no receipt" {
     # The three-answer rule, applied to a receipt. A record Draugr could not
     # verify is worse than no record: dr-status would stop asking for the merge
@@ -796,7 +839,7 @@ fake_mound_source() {
     fake_mound_source
     DR_MOCK_FAIL_AT=rev-parse run dr-send --merge
     [ "$status" -eq 0 ]
-    [[ "$output" == *"could not read host/main inside the mound"* ]]
+    [[ "$output" == *"could not read the merged commit inside the mound"* ]]
     [[ "$output" == *"the merge itself worked"* ]]
     run git -C "$REPO" rev-parse --verify --quiet refs/draugr/merged/main
     [ "$status" -ne 0 ]

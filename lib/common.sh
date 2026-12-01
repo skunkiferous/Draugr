@@ -1623,7 +1623,7 @@ dr_load_config() {
     # names what is therefore not what you asked for.
     DR_UNTRUSTED_KEYS=()
     if [ ${#DR_UNTRUSTED[@]} -gt 0 ]; then
-        local pat found
+        local pat found old
         pat=$(printf '%s|' "${DR_KEYS_BOUNDARY[@]}")
         pat=${pat%|}
         for layer in "${DR_UNTRUSTED[@]}"; do
@@ -1633,6 +1633,35 @@ dr_load_config() {
             done < <(grep -Eo "^[[:space:]]*(export[[:space:]]+)?($pat)=" "$layer" 2>/dev/null \
                      | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/=$//' \
                      | LC_ALL=C sort -u)
+        done
+
+        # A RETIRED key in a skipped layer, read as text for the same reason.
+        #
+        # _dr_retired_scan asks whether the VARIABLE is set, which can only
+        # answer for a file that was sourced. A skipped file is never sourced,
+        # so nothing there has ever set the variable, and that scan is blind to
+        # it by construction.
+        #
+        # Before the rename both of these keys were in DR_KEYS_BOUNDARY, so the
+        # loop above named them and the gate stopped. They are now in neither
+        # list. Without this, a legacy project file that Draugr declined to read
+        # is passed over in silence, and the mound is built from the machine
+        # configuration instead -- which is the one thing DR_KEYS_BOUNDARY
+        # exists to refuse. The sharp case is a project that narrows a
+        # machine-wide allow, DRAUGR_HOST_PORTS="", because what it asked for is
+        # LESS than what it then gets.
+        #
+        # Same anchor as above, so a commented example still sets nothing and
+        # still triggers nothing. First-wins, like _dr_retired_scan: a key the
+        # environment or a sourced file already claimed keeps that origin,
+        # because that is the one the reader has to edit.
+        for layer in "${DR_UNTRUSTED[@]}"; do
+            for old in "${!DR_KEYS_RETIRED[@]}"; do
+                [ -z "${DR_RETIRED_FROM[$old]+set}" ] || continue
+                grep -qE "^[[:space:]]*(export[[:space:]]+)?$old=" "$layer" 2>/dev/null ||
+                    continue
+                DR_RETIRED_FROM[$old]="$layer (which Draugr did not read)"
+            done
         done
     fi
 
@@ -1827,13 +1856,26 @@ _dr_hash() {
 # change to a trusted file changes its hash. The file is then not trusted, with
 # no message, until you accept it again.
 dr_trust_is_trusted() {
-    local file=$1 hash
+    local file=$1
+    dr_trust_holds "$file" "$(_dr_hash "$file")"
+}
+
+# dr_trust_holds <file> <hash>: is THIS content accepted for that path?
+#
+# Separate from dr_trust_is_trusted so that a caller which already holds the
+# bytes can ask about those bytes instead of about whatever is at the path now.
+# A command that reads a file, changes it and then accepts the result has two
+# moments where another writer can get in: between the test and the read, and
+# between the write and the record. Re-reading the path at each step is what
+# makes those moments exploitable; asking about a known hash removes them. See
+# dr-migrate, which is the one command that edits a file it then re-trusts.
+dr_trust_holds() {
+    local file=$1 hash=$2
     [ -f "$DR_TRUST_FILE" ] || return 1
     # Both parts of the record must be canonical. If not, the lookup misses a
     # file that it saw before (see dr_path_canon_case). dr_repo_root changes
     # the usual path. But a file from the command line has the case as typed.
     file=$(dr_path_canon_case "$file")
-    hash=$(_dr_hash "$file")
     grep -qxF "$hash  $file" "$DR_TRUST_FILE" 2>/dev/null
 }
 
@@ -1955,12 +1997,18 @@ dr_text_printable() {
     printf '%s' "${1:-}" | tr '\000-\037\177' '?'
 }
 
+# dr_trust_add <file> [hash]
+#
+# With a hash, record THAT and do not read the path. A caller that just wrote
+# the file knows the bytes it wrote, and re-reading the path would record
+# whatever a concurrent writer put there instead. Without one, read the path, so
+# that the ordinary `dr-trust <file>` is unchanged.
 dr_trust_add() {
-    local file=$1 hash
+    local file=$1 hash=${2:-}
     # Record the canonical path, so that the lookup above finds it. See
     # dr_path_canon_case.
     file=$(dr_path_canon_case "$file")
-    hash=$(_dr_hash "$file")
+    [ -n "$hash" ] || hash=$(_dr_hash "$file")
     mkdir -p "$DR_CONFIG_USER"
     # Remove the old entries for this path, then record the current hash.
     #
@@ -2522,7 +2570,7 @@ dr_model_is_port() {
 # dr_model_url: DRAUGR_MODEL_URL as an address that the mound can open.
 #
 # A port number becomes http://<this machine>:<port>. The code finds the
-# address NOW and does not store it. dr-hostport finds it again at each start
+# address NOW and does not store it. dr-reach finds it again at each start
 # for the same reason. WSL gets a new address at each boot, so a stored address
 # becomes wrong. Any other value is the endpoint of a different service, and
 # the function prints it unchanged. If the function cannot find the address, it
@@ -4451,27 +4499,67 @@ dr_reach_record() {
     printf '%s/reach-%s/%s' "$DR_RUN_DIR" "$1" "$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
+# dr_reach_record_legacy <sandbox>: the record dr-hostport wrote, at the path
+# it used before the rename split the two sides.
+#
+# WHY IT IS STILL READ. $DR_RUN_DIR is under $XDG_STATE_HOME, not under /run, so
+# it survives a reboot and a record written months ago is still there. The old
+# key only ever opened the WSL machine, so there is no `win` equivalent and
+# asking for one is a mistake, not an empty answer.
+#
+# Without this, an upgrade loses ownership of the rules it already applied: the
+# ports stay allowed in the sandbox policy, the new record is empty, and dr-up
+# skips the side entirely, so nothing ever reconciles them. Changing a port
+# would then leave the old one open with nothing claiming it.
+dr_reach_record_legacy() {
+    printf '%s/hostports/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+}
+
 # dr_reach_recorded <side> <sandbox>: print port numbers from the record.
 # Accept only lines that contain a number.
+#
+# Falls back to the pre-rename record for the WSL side, so the first reconcile
+# after an upgrade still knows which ports Draugr opened.
 dr_reach_recorded() {
     local f
     f=$(dr_reach_record "$1" "$2")
+    if [ ! -f "$f" ] && [ "$1" = wsl ]; then
+        f=$(dr_reach_record_legacy "$2")
+    fi
     [ -f "$f" ] || return 0
     grep -xE '[0-9]{1,5}' "$f" || true
+}
+
+# dr_reach_has_record <side> <sandbox>: is there a record with a port in it?
+#
+# Its own function because dr-up asks the question to decide whether it can skip
+# a side, and a `-s` test on dr_reach_record alone cannot see the legacy file.
+# One answer, so the skip and the reconcile cannot disagree about what exists.
+dr_reach_has_record() {
+    [ -n "$(dr_reach_recorded "$1" "$2")" ]
 }
 
 # dr_reach_record_set <side> <sandbox> [port...]: replace the record.
 # If there are no ports, remove the file.
 dr_reach_record_set() {
-    local side=$1 sandbox=$2 f
+    local side=$1 sandbox=$2 f legacy
     shift 2
     f=$(dr_reach_record "$side" "$sandbox")
     mkdir -p "${f%/*}" 2>/dev/null || return 1
     if [ $# -eq 0 ]; then
         rm -f -- "$f"
-        return 0
+    else
+        printf '%s\n' "$@" > "$f"
     fi
-    printf '%s\n' "$@" > "$f"
+    # The carry-forward is complete once this side has written its own record,
+    # so the old file goes. Only then: while it is the only record, it is the
+    # only thing that owns those rules. Removed in both branches, because an
+    # empty list is a decision too -- "Draugr opens nothing here now" -- and
+    # leaving the legacy file would make the next run reconcile all over again.
+    if [ "$side" = wsl ]; then
+        legacy=$(dr_reach_record_legacy "$sandbox")
+        [ "$legacy" = "$f" ] || rm -f -- "$legacy"
+    fi
 }
 
 # dr_reach_open <side> <port>: what is now allowed on <port> for that side, one
@@ -4606,7 +4694,7 @@ $(dr_kit_allow_list "$kit")"
     adhoc=$(dr_policy_adhoc) || return 2
     while IFS= read -r host; do
         [ -n "$host" ] || continue
-        # Draugr restores a rule from dr-hostport by itself. Thus a recreate does
+        # Draugr restores a rule from dr-reach by itself. Thus a recreate does
         # not lose it, and it must not go into the kit.
         if dr_reach_managed "$host"; then continue; fi
         printf '%s

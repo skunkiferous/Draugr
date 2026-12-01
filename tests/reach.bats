@@ -592,6 +592,96 @@ networkingMode=nat
     [[ "$output" != *"no longer asked for"* ]]
 }
 
+# A REPORTED FAILURE THAT NOBODY WILL EVER RETRY is worse than a failure: the
+# port is still allowed, the record no longer claims it, and the next dr-up
+# skips the side because the configured list and the record are both empty. The
+# explicit --close path keeps the record in that case, by calling _forget_port
+# only on success, and the reconcile has to agree with it.
+@test "dr-reach --only: a port it failed to close stays in the record" {
+    dr-reach wsl --only 11434
+    : > "$DR_MOCK_LOG"
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    # The listing must succeed or the removal is never attempted.
+    export DR_MOCK_FAIL_AT="policy rm"
+    run dr-reach wsl --only
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NOT closed"* ]]
+
+    load_helpers
+    run dr_reach_recorded wsl "$SANDBOX"
+    [[ "$output" == *11434* ]]
+}
+
+@test "dr-reach --only: the retry really happens on the next run" {
+    # The consequence of the test above, end to end: the record is what makes a
+    # second attempt possible at all.
+    dr-reach wsl --only 11434
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy rm"
+    run dr-reach wsl --only
+    [ "$status" -ne 0 ]
+
+    unset DR_MOCK_FAIL_AT
+    : > "$DR_MOCK_LOG"
+    run dr-reach wsl --only
+    [ "$status" -eq 0 ]
+    grep -q "policy rm network --sandbox $SANDBOX" "$DR_MOCK_LOG"
+}
+
+# --- the record that dr-hostport wrote --------------------------------------
+
+# $DR_RUN_DIR is under $XDG_STATE_HOME and not under /run, so a record written
+# before the rename is still on disk after any number of reboots. The rules it
+# describes are still in the sandbox policy too. If nothing reads it, Draugr has
+# applied rules it no longer admits to, and the port stays open through every
+# later change.
+@test "dr-reach --only: the record dr-hostport wrote is still owned" {
+    load_helpers
+    local legacy
+    legacy=$(dr_reach_record_legacy "$SANDBOX")
+    mkdir -p "${legacy%/*}"
+    printf '11434\n' > "$legacy"
+    # The new path must be absent, or this tests the ordinary case.
+    [ ! -f "$(dr_reach_record wsl "$SANDBOX")" ]
+
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    # The project asks for nothing now, so everything recorded must close.
+    run dr-reach wsl --only
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no longer asked for"* ]]
+    grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
+
+    # And the carry-forward happens once: the old file is gone afterwards.
+    [ ! -f "$legacy" ]
+}
+
+@test "dr-reach: the legacy record is read for wsl and never for win" {
+    # The retired key only ever opened the WSL machine. Reading its record for
+    # the Windows side would invent an ownership claim that never existed, and
+    # could close a Windows rule somebody else made.
+    load_helpers
+    local legacy
+    legacy=$(dr_reach_record_legacy "$SANDBOX")
+    mkdir -p "${legacy%/*}"
+    printf '18022\n' > "$legacy"
+
+    run dr_reach_recorded win "$SANDBOX"
+    [ -z "$output" ]
+    run dr_reach_recorded wsl "$SANDBOX"
+    [[ "$output" == *18022* ]]
+
+    dr_reach_has_record wsl "$SANDBOX"
+    ! dr_reach_has_record win "$SANDBOX" || return 1
+}
+
+@test "dr-up decides to skip a side with dr_reach_has_record" {
+    # Structural, because the loop in dr-up needs a mound to run. A `-s` test on
+    # dr_reach_record cannot see the legacy file, so the skip and the reconcile
+    # would disagree about whether anything is owned.
+    grep -q 'dr_reach_has_record "$_side" "$DRAUGR_SANDBOX"' "$DR_ROOT/bin/dr-up"
+    ! grep -q '\[ -s "$(dr_reach_record ' "$DR_ROOT/bin/dr-up" || return 1
+}
+
 @test "dr-reach --close: reaches the rule with a name unresolved" {
     # Remove the binding while the project still refers to @db.
     # A close by number must work even though an open needs the binding.

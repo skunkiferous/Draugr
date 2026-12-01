@@ -601,7 +601,12 @@ fi
 #
 # Skip a side with no configured and no recorded port. This avoids querying sbx,
 # and rewriting ~/.draugr/host.env, on every start of a project that reaches
-# nothing. -s treats an empty record the same as an absent one.
+# nothing. An empty record counts as absent.
+#
+# dr_reach_has_record, not a `-s` test on the path: it also sees the record that
+# dr-hostport wrote before the rename, which is the only thing that owns the
+# rules an older Draugr applied. A skip here on a project that has such a record
+# would leave those rules in place with nothing claiming them.
 #
 # ONE LOOP OVER THE TWO SIDES, not two blocks. The sides have their own rule
 # shape and their own record, and a second block is how one of them gets
@@ -612,7 +617,7 @@ for _side in win wsl; do
         wsl) _want=$DRAUGR_WSL_REACH ;;
     esac
     [ -x "$_dr_bin/dr-reach" ] || continue
-    [ -n "$_want" ] || [ -s "$(dr_reach_record "$_side" "$DRAUGR_SANDBOX")" ] || continue
+    [ -n "$_want" ] || dr_reach_has_record "$_side" "$DRAUGR_SANDBOX" || continue
     read -ra _reach <<< "$_want"
     "$_dr_bin/dr-reach" "$_side" --only "${_reach[@]+"${_reach[@]}"}" \
         || dr_warn "could not set the $_side ports. Try again with:  dr-reach $_side --only $_want"

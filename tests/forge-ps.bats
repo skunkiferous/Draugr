@@ -711,3 +711,126 @@ if (-not \$p.EndsWith('forge-parents.json')) { exit 7 }; \
 if ((Read-ParentIndex -Index (Get-ParentIndexPath)).State -ne 'unreadable') { exit 5 }; exit 0"
     [ "$status" -eq 0 ]
 }
+
+# --- banner.ps1: the read that must not be able to hang ---------------------
+#
+# A MemoryStream, so there is no socket, no port and no race. Every bound is
+# tested by giving it data it would otherwise keep reading.
+
+# A stream whose bytes are the ASCII of $1. The backtick-free form matters: no
+# backslash and no double quote survives the trip to powershell.exe.
+bn_stream() {
+    printf '%s' "\$ms = New-Object IO.MemoryStream -ArgumentList (,[Text.Encoding]::ASCII.GetBytes($1));"
+}
+
+@test "Read-BannerLine: a whole line stops at the newline, with no CR left in it" {
+    run ps_with banner.ps1 "$(bn_stream "'SSH-2.0-x' + [char]13 + [char]10 + 'leftover'") \
+\$r = Read-BannerLine \$ms 2000 255; \
+if (\$r.why -ne 'line') { Write-Output \$r.why; exit 9 }; \
+if (\$r.text -ne 'SSH-2.0-x') { Write-Output \$r.text; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+@test "Read-BannerLine: a far end that closes first gives what arrived" {
+    run ps_with banner.ps1 "$(bn_stream "'SSH-2.0-x'") \
+\$r = Read-BannerLine \$ms 2000 255; \
+if (\$r.why -ne 'eof') { Write-Output \$r.why; exit 9 }; \
+if (\$r.text -ne 'SSH-2.0-x') { Write-Output \$r.text; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# THE MEMORY BOUND. Without the cap, an endpoint that never ends the line grows
+# this string for as long as it keeps sending.
+@test "Read-BannerLine: more bytes than a banner can have stops at the cap" {
+    # A deliberately generous deadline, so the CAP is the only thing that can
+    # stop this. With a tight one the two bounds race, and 255 iterations of
+    # interpreted PowerShell lost that race on the machine this was written on:
+    # the test failed reporting 'timeout', which is the other bound working.
+    run ps_with banner.ps1 "$(bn_stream "('x' * 5000)") \
+\$r = Read-BannerLine \$ms 60000 255; \
+if (\$r.why -ne 'toolong') { Write-Output \$r.why; exit 9 }; \
+if (\$r.text.Length -ne 255) { Write-Output \$r.text.Length; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# THE TIME BOUND, and the reason the deadline is checked BEFORE each read: a
+# budget that has already gone reads nothing, however much is waiting. This is
+# what ReceiveTimeout could never do, because it bounds one read and the reader
+# loops until a newline.
+@test "Read-BannerLine: a budget that has run out reads nothing" {
+    run ps_with banner.ps1 "$(bn_stream "('x' * 5000)") \
+\$r = Read-BannerLine \$ms 0 255; \
+if (\$r.why -ne 'timeout') { Write-Output \$r.why; exit 9 }; \
+if (\$r.text -ne '') { Write-Output \$r.text; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# THE TERMINAL. This text comes from whatever answered on the port, and
+# dr-forge status prints it. An escape sequence can move the cursor and
+# overwrite the rows above, so the report would say something nobody wrote.
+@test "Format-ProbeField: a control byte cannot reach the terminal" {
+    run ps_with banner.ps1 "\$s = Format-ProbeField ('a' + [char]27 + '[2J' + [char]9 + 'b'); \
+if (\$s -ne 'a?[2J?b') { Write-Output \$s; exit 9 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+@test "Format-ProbeField: a newline cannot split one field into two" {
+    run ps_with banner.ps1 "\$s = Format-ProbeField ('a' + [char]13 + [char]10 + 'b=c'); \
+if (\$s -ne 'a b=c') { Write-Output \$s; exit 9 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# --- layerpath.ps1: what an elevated write may land on ----------------------
+#
+# layer.ps1 re-launches itself elevated for the VHD cmdlets, and then writes
+# layer.json beside a disk. WriteAllText follows a link, so the name has to be
+# checked first. A real directory on a real Windows drive, because $DR_TMP is on
+# the ext4 of WSL and has no junctions.
+
+# The scratch directory the junction tests use, in the Windows spelling.
+mf_store() {
+    local wroot base
+    wroot=$(dr_win_root) || return 1
+    base="$wroot/draugr-test.${DR_TMP##*/}"
+    mkdir -p "$base/store" "$base/elsewhere" || return 1
+    printf '%s' "$base"
+}
+
+@test "Get-MetadataFileProblem: a plain file, and a name with nothing at it" {
+    local base d
+    base=$(mf_store) || skip "no writable Windows drive path"
+    printf '{}\n' > "$base/store/layer.json"
+    d=$(ps_win_slash "$base")/store
+    run ps_with layerpath.ps1 "if ((Get-MetadataFileProblem '$d/layer.json') -ne '') { exit 9 }; \
+if ((Get-MetadataFileProblem '$d/absent.json') -ne '') { exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# THE ATTACK. A junction is a reparse point that needs no administrator to
+# create, so the branch is reachable from an unelevated test. A file symbolic
+# link needs one -- this machine refused to make one -- and an elevated write
+# does not care which kind it followed.
+#
+# IT MUST ANSWER 'link', not merely refuse. A junction is also a container, so
+# a test that accepted any refusal passed with the reparse-point check deleted.
+@test "Get-MetadataFileProblem: a reparse point at that name answers link" {
+    local base d
+    base=$(mf_store) || skip "no writable Windows drive path"
+    d=$(ps_win_slash "$base")/store
+    run ps_with layerpath.ps1 \
+        "New-Item -ItemType Junction -Path '$d/layer.json' -Target '$(ps_win_slash "$base")/elsewhere' > \$null; \
+\$r = Get-MetadataFileProblem '$d/layer.json'; if (\$r -ne 'link') { Write-Output \$r; exit 9 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# Not an attack, but a write to it fails with a message that reads as a
+# permission problem, and sends the reader looking at ACLs.
+@test "Get-MetadataFileProblem: a directory at that name answers directory" {
+    local base d
+    base=$(mf_store) || skip "no writable Windows drive path"
+    mkdir -p "$base/store/layer.json"
+    d=$(ps_win_slash "$base")/store
+    run ps_with layerpath.ps1 "\$r = Get-MetadataFileProblem '$d/layer.json'; \
+if (\$r -ne 'directory') { Write-Output \$r; exit 9 }; exit 0"
+    [ "$status" -eq 0 ]
+}

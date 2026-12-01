@@ -127,6 +127,43 @@ teardown() { dr_test_teardown; }
     printf 'retired stubs checked: %s\n' "$found"
 }
 
+@test "docs: no code line in bin or lib names a renamed command" {
+    # THE SAME RULE WHERE IT WAS MISSED. The test above reads README, docs/ and
+    # share/. The 0.13.0 rename left two things behind in the code: a printf in
+    # bin/dr-reach advising `dr-hostport --close <port>`, which is a line a
+    # reader pastes and which only refuses; and the header dr-reach writes into
+    # the mound's host.env, claiming "dr-hostport writes this file at each
+    # dr-up", which was simply untrue.
+    #
+    # WHY THE RULE HERE IS STRICTER THAN FOR THE DOCUMENTS. In prose, the old
+    # name is often the subject -- the changelog and the rename notes have to
+    # say it -- so there the test needs an argument to tell a mention from an
+    # instruction. Inside bin/ and lib/ the live name is the only correct one,
+    # and history belongs in a comment. So: no code line may name it at all.
+    # That is one rule instead of two, and it does not depend on finding the
+    # printf, which in the host.env case was three lines further up.
+    #
+    # Exempt: a line whose first non-blank character is `#`, because that is
+    # documentation about the past, and bin/<stub> itself, whose whole job is to
+    # name itself.
+    local f prog hits found=0 bad=0
+    for f in "$DR_ROOT"/bin/dr-*; do
+        prog=${f##*/}
+        grep -qE "^# $prog: renamed\." "$f" || continue
+        found=$((found + 1))
+        hits=$(cd "$DR_ROOT" && grep -rnF "$prog" bin/ lib/ 2>/dev/null \
+               | grep -vE "^bin/$prog:" \
+               | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+        if [ -n "$hits" ]; then
+            printf '%s is retired, and these CODE lines name it:\n%s\n' "$prog" "$hits" >&2
+            printf 'Use the live name. If the old one belongs here, it belongs in a comment.\n' >&2
+            bad=1
+        fi
+    done
+    [ "$bad" -eq 0 ]
+    printf 'retired stubs checked in code: %s\n' "$found"
+}
+
 @test "docs: config.example invents no key the code does not have" {
     # The other direction: a renamed key leaves behind a value that looks
     # correct, but silently does nothing.

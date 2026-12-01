@@ -1328,6 +1328,50 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [ "$sl" -lt "$wl" ]
 }
 
+# THE WRITE RUNS ELEVATED. layer.ps1 re-launches itself for the VHD cmdlets,
+# and [IO.File]::WriteAllText follows a symbolic link like any other path, so a
+# link left at that name sends an administrator's write wherever it points. The
+# security review found this on the `set` path, which is new.
+#
+# LINE NUMBERS, not a comment that says "first": an order a comment claims is
+# not an order. And the READ is checked too, because layer.json is what decides
+# the GpuMode and NetworkMode a new layer inherits, so its content decides what
+# the layer becomes.
+@test "layer.ps1: the metadata file is checked before the elevated write, and on the read" {
+    # COMMENTS OUT FIRST, and the function body only. Both names appear in the
+    # prose above the code, and the first run of this test compared two comment
+    # lines to each other: docs/HACKING.md has the rule, and this is the sixth
+    # time the prose of a fix passed the test of the fix.
+    #
+    # ASKED, AND ACTED ON. The second version of this test counted the calls and
+    # compared line numbers, and a mutation that left the question in place and
+    # turned `if ($bad)` into `if ($false)` passed it. A check whose answer is
+    # thrown away is not a check.
+    local p="$DR_ROOT/lib/forge/layer.ps1" blk ask act write
+    blk=$(sed -n '/^function Save-LayerInfo/,/^}/p' "$p" | grep -vE '^[[:space:]]*#')
+    ask=$(printf '%s\n' "$blk" | grep -nF '$bad = Get-MetadataFileProblem' | head -1 | cut -d: -f1)
+    act=$(printf '%s\n' "$blk" | grep -nF 'if ($bad) {' | head -1 | cut -d: -f1)
+    write=$(printf '%s\n' "$blk" | grep -nF 'WriteAllText' | head -1 | cut -d: -f1)
+    [ -n "$ask" ] && [ -n "$act" ] && [ -n "$write" ]
+    [ "$ask" -lt "$act" ]
+    [ "$act" -lt "$write" ]
+    # The refusal leaves, rather than printing and carrying on into the write.
+    printf '%s\n' "$blk" | grep -qF 'exit 22'
+
+    # The read asks, acts, and answers "no record".
+    blk=$(sed -n '/^function Read-LayerInfo/,/^}/p' "$p" | grep -vE '^[[:space:]]*#')
+    printf '%s\n' "$blk" | grep -qF '$bad = Get-MetadataFileProblem'
+    printf '%s\n' "$blk" | grep -qF 'if ($bad) {'
+    printf '%s\n' "$blk" | grep -qF 'return $null'
+
+    # Save-LayerInfo and Read-LayerInfo, one each, and nowhere else.
+    [ "$(grep -vE '^[[:space:]]*#' "$p" | grep -cF 'Get-MetadataFileProblem')" -eq 2 ]
+
+    # And the answer is about a reparse point, not merely about existence.
+    grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/layerpath.ps1" \
+        | grep -qF 'Test-ReparsePoint $p'
+}
+
 # HddGB IS REFUSED, not accepted and ignored. It can only grow, `thaw` takes the
 # capacity from the real disk rather than from the record, and the API's `edit`
 # does not accept it. Growing a disk is a separate feature.

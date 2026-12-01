@@ -183,13 +183,24 @@ dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" merge --ff-only "host/$branch" \
 # merge that had worked. A user ran that advice, saw the same screen, and
 # reported it.
 #
-# AT THE COMMIT THE MOUND HAS, asked of the mound. Not at the sent ref, and not
-# at HEAD. The sent mark above is written from $branch on the HOST, and the
-# mound fetched before that line ran. So if your branch moved in between, the
-# mark names a commit the mound never received, and a receipt copied from it
-# would say "merged" about work that is not in there.
+# AT THE COMMIT THE MOUND HAS, asked of the mound. Not at the sent ref. That
+# mark is written from $branch on the HOST, and the mound fetched before that
+# line ran. So if your branch moved in between, the mark names a commit the
+# mound never received, and a receipt copied from it would say "merged" about
+# work that is not in there.
 #
-# This also turns that race into the right answer instead of a wrong one.
+# AND NOT host/$branch EITHER, which is what this read was. That ref lives
+# inside the mound, and a second dr-send moves it: one running between the merge
+# above and this read made the receipt name a commit that had been fetched and
+# not merged. The same over-claim as the sent mark, one step further in, and the
+# second security review found it.
+#
+# HEAD of the clone is the answer, because the refusal further up has already
+# established that $branch is what is checked out there, and --ff-only leaves
+# HEAD exactly at what it merged. A value read from HEAD therefore cannot
+# describe more than the mound has, whatever else moves meanwhile.
+#
+# This also turns the race into the right answer instead of a wrong one.
 # dr_send_state compares the merged ref with the sent ref for EQUALITY, so a
 # mound that merged an older commit answers `unmerged`, and dr-status asks for
 # another dr-send. That is true, and it is what you want it to say.
@@ -199,13 +210,13 @@ dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" merge --ff-only "host/$branch" \
 #
 # After the merge, never before it. A merge that failed must record nothing.
 _merged=$(dr_sbx exec "$DRAUGR_SANDBOX" \
-              git -C "$clone" rev-parse "host/$branch" 2>/dev/null) || _merged=
+              git -C "$clone" rev-parse HEAD 2>/dev/null) || _merged=
 _merged=${_merged%%[[:space:]]*}
 if [ -n "$_merged" ]; then
     git -C "$DR_REPO" update-ref "$(dr_merged_ref)" "$_merged" \
         || dr_warn "could not record the merge. dr-status can still ask you to run dr-send --merge."
 else
-    dr_warn "could not read host/$branch inside the mound, so the merge is not recorded."
+    dr_warn "could not read the merged commit inside the mound, so the merge is not recorded."
     dr_info "the merge itself worked. dr-status can still ask you to run dr-send --merge."
 fi
 

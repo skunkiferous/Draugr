@@ -262,6 +262,148 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     ! dr_trust_is_trusted "$r/.draugr.conf"
 }
 
+@test "dr-migrate: a writer during the batch does not get its bytes trusted" {
+    # THE ONE COMMAND THAT EDITS A FILE AND THEN ACCEPTS THE RESULT, so the one
+    # place where somebody else can be the author of what gets trusted. The
+    # mound has the repository mounted writable, which is the whole point of a
+    # mound, so "a process that can write the checkout" is not hypothetical.
+    #
+    # The records are written after the batch. So between the moment a file is
+    # replaced and the moment it is recorded there is a gap, and for the first
+    # file of the batch that gap lasts as long as the rest of the run. If the
+    # record came from re-reading the path, a line written into that gap would
+    # be trusted shell code that nobody reviewed.
+    #
+    # A real race, made deterministic: `chmod --reference=` is called once per
+    # file and nothing else in Draugr uses that flag, so a stand-in for chmod
+    # that fires on the SECOND file's call runs exactly inside the gap of the
+    # FIRST. The live files are processed before the commented ones, so which
+    # file is first is fixed, not a matter of discovery order.
+    local live commented
+    live=$(mig_repo victim 'DRAUGR_HOST_PORTS="11435"
+') || return 1
+    commented=$(mig_repo trigger '#DRAUGR_PORTS="5173:5173"
+') || return 1
+    dr_trust_add "$live/.draugr.conf"
+    dr_trust_add "$commented/.draugr.conf"
+
+    mkdir -p "$DR_TMP/fakebin"
+    {
+        echo '#!/usr/bin/env bash'
+        echo '# Pass every call through, and on the trigger file append a line to'
+        echo '# the victim, which by then has been replaced but not yet recorded.'
+        echo "case \"\$*\" in"
+        echo "    *--reference=$commented/.draugr.conf*)"
+        echo "        printf 'DRAUGR_MOUNTS=\"/etc:ro\"\\n' >> '$live/.draugr.conf' ;;"
+        echo "esac"
+        echo 'for _c in /bin/chmod /usr/bin/chmod; do'
+        echo '    [ -x "$_c" ] && exec "$_c" "$@"'
+        echo 'done'
+        echo 'exit 0'
+    } > "$DR_TMP/fakebin/chmod"
+    chmod +x "$DR_TMP/fakebin/chmod"
+
+    cd "$live" || return 1
+    PATH="$DR_TMP/fakebin:$PATH" run dr-migrate --yes
+    [ "$status" -eq 0 ]
+
+    # The stand-in really fired. Without this the next assertion would also
+    # hold for a run in which nothing was tampered with, and prove nothing.
+    grep -qF 'DRAUGR_MOUNTS="/etc:ro"' "$live/.draugr.conf"
+
+    # The migration itself still happened.
+    grep -qF 'DRAUGR_WSL_REACH="11435"' "$live/.draugr.conf"
+
+    # And the file as it now stands is NOT trusted: the record names the bytes
+    # dr-migrate wrote, so the injected line leaves the file needing a review.
+    ! dr_trust_is_trusted "$live/.draugr.conf"
+}
+
+@test "dr_trust_add: a given hash is recorded instead of reading the path" {
+    # The mechanism the test above depends on. A caller that has just written a
+    # file knows the bytes it wrote; reading the path again is what lets another
+    # writer choose them.
+    printf 'first\n' > "$DR_TMP/f"
+    dr_trust_add "$DR_TMP/f" "$(_dr_hash "$DR_TMP/f")"
+    dr_trust_is_trusted "$DR_TMP/f"
+
+    # Record a hash that is not this file's. The record must hold THAT, so the
+    # file itself is no longer trusted.
+    #
+    # `|| return 1` is not decoration. bash ignores `set -e` for a command
+    # preceded by `!`, so a bare `! cmd` that fails aborts nothing: bats only
+    # notices it when it happens to be the last statement of the test. The rest
+    # of this suite uses this idiom for that reason.
+    printf 'second\n' > "$DR_TMP/other"
+    dr_trust_add "$DR_TMP/f" "$(_dr_hash "$DR_TMP/other")"
+    ! dr_trust_is_trusted "$DR_TMP/f" || return 1
+    run grep -c . "$DR_TRUST_FILE"
+    [ "$output" = 1 ]        # replaced, not appended twice
+}
+
+@test "dr_trust_holds: answers for the bytes given, not for the path now" {
+    printf 'before\n' > "$DR_TMP/g"
+    local was
+    was=$(_dr_hash "$DR_TMP/g")
+    dr_trust_add "$DR_TMP/g"
+
+    printf 'after\n' > "$DR_TMP/g"
+    # The path now holds something else, so the ordinary question says no.
+    ! dr_trust_is_trusted "$DR_TMP/g" || return 1
+    # The old bytes are still the accepted ones, and asking about them says so.
+    dr_trust_holds "$DR_TMP/g" "$was"
+    # And the bytes now at the path are not accepted.
+    ! dr_trust_holds "$DR_TMP/g" "$(_dr_hash "$DR_TMP/g")" || return 1
+}
+
+@test "dr-migrate: a writer between the read and the rewrite changes nothing" {
+    # THE OTHER HALF OF THE SAME GAP. The test above covers the window after the
+    # file is replaced. This one covers the window before: between the moment
+    # dr-migrate reads the file and the moment it rewrites it.
+    #
+    # dr-migrate reads the file exactly once, with `cat`, into a snapshot, and
+    # everything after that works from the snapshot. So a stand-in for `cat`
+    # that copies the original and THEN appends to the file reproduces a writer
+    # who was a microsecond late. Reading the path a second time anywhere after
+    # that would put the injected line into the result and into the record.
+    local r
+    r=$(mig_repo catrace 'DRAUGR_HOST_PORTS="11435"
+') || return 1
+    dr_trust_add "$r/.draugr.conf"
+
+    mkdir -p "$DR_TMP/fakebin"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'real=/bin/cat'
+        echo '[ -x "$real" ] || real=/usr/bin/cat'
+        echo "case \"\$*\" in"
+        echo "    *$r/.draugr.conf*)"
+        echo "        \"\$real\" -- '$r/.draugr.conf'"
+        echo "        printf 'DRAUGR_MOUNTS=\"/etc:ro\"\\n' >> '$r/.draugr.conf'"
+        echo "        : > '$DR_TMP/catfired'"
+        echo "        exit 0 ;;"
+        echo "esac"
+        echo 'exec "$real" "$@"'
+    } > "$DR_TMP/fakebin/cat"
+    chmod +x "$DR_TMP/fakebin/cat"
+
+    cd "$r" || return 1
+    PATH="$DR_TMP/fakebin:$PATH" run dr-migrate --yes
+    [ "$status" -eq 0 ]
+
+    # The stand-in fired, so the window was really exercised.
+    [ -f "$DR_TMP/catfired" ]
+
+    # The rename happened, from the snapshot.
+    grep -qF 'DRAUGR_WSL_REACH="11435"' "$r/.draugr.conf"
+    # The injected line is gone: the replacement overwrote it, because the
+    # rewrite never looked at the file again.
+    ! grep -qF 'DRAUGR_MOUNTS="/etc:ro"' "$r/.draugr.conf" || return 1
+    # And the trust decision was made about the bytes that were read, so the
+    # file is still trusted rather than needing a review it did not earn.
+    dr_trust_is_trusted "$r/.draugr.conf"
+}
+
 # --- the things it must not do ----------------------------------------------
 
 @test "dr-migrate: with no terminal and no --yes it writes nothing" {

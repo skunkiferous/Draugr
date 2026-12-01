@@ -196,13 +196,35 @@ EOF
 }
 
 # A SILENT FAR END MUST NOT HANG THE REPORT. This is the screen you read when
-# the channel is in doubt, so both halves of the read are bounded: the connect
-# and the receive. It is a fixed small budget and not $TimeoutSec, which is 15.
-@test "probe: the 18022 far-end read is bounded at both ends" {
+# the channel is in doubt, so the read is bounded. It is a fixed small budget
+# and not $TimeoutSec, which is 15.
+#
+# THIS TEST USED TO ASSERT TWO BOUNDS AND BE SATISFIED. It checked the connect
+# wait and ReceiveTimeout, and passed, while the read itself had no limit at
+# all: ReceiveTimeout bounds one read, and StreamReader.ReadLine loops until it
+# sees a newline. An endpoint that sent a byte at a time and never ended the
+# line held the probe, and the string grew while it did. Two bounds that each
+# limit a part are not a bound on the whole, and the name of this test said
+# otherwise. Read-BannerLine carries the total deadline and the byte cap, and
+# tests/forge-ps.bats runs it against a stream rather than grepping for it.
+@test "probe: the 18022 far-end read is bounded in total, not just per read" {
     local p="$DR_ROOT/lib/forge/probe.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
     printf '%s\n' "$code" | grep -qF 'AsyncWaitHandle.WaitOne(2000)'
     printf '%s\n' "$code" | grep -qF 'ReceiveTimeout = 2000'
+    # The whole-operation bound: a deadline and a maximum number of bytes.
+    printf '%s\n' "$code" | grep -qF 'Read-BannerLine $cli.GetStream() 2000 255'
+    # And the reader that loops without one is gone.
+    ! printf '%s\n' "$code" | grep -qF 'ReadLine()' || return 1
+
+    # A fragment is not reported as a banner. Without this, a peer that sends
+    # "SSH-" and then nothing reads as a healthy guest sshd.
+    printf '%s\n' "$code" | grep -qF "no complete line within the budget"
+
+    # ONE WRITER SANITISES. The banner is the only field that comes from off
+    # this host, and it leaves through Emit like every other, so Emit is the
+    # place that has to be sure of it.
+    printf '%s\n' "$code" | grep -qF 'Format-ProbeField $v'
 }
 
 # THE CONTRACT BETWEEN THE TWO FILES. probe.ps1 emits three answers for that

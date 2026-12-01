@@ -310,16 +310,35 @@ dr_confirm "Rename the keys in those $total file(s)?" || dr_die 'nothing was wri
 # change is a key name, which is the only change this makes. The precedent is
 # dr-init, which trusts what Draugr itself wrote, because there is nothing new
 # for you to review. A file that was not trusted stays untrusted.
+#
+# ONE READ, AND A HASH OF THE BYTES WRITTEN. This command is the only one that
+# edits a file and then accepts the result, so it is the only one where another
+# writer can be the author of what gets trusted. Reading the path at each step
+# gives that writer two openings: between the trust test and the read, where
+# their line would be copied into the result, and between the replacement and
+# the record, where their whole file would be hashed instead. The second is not
+# a narrow window -- the records are written after the batch, so for the first
+# file it lasts as long as the rest of the run.
+#
+# So the file is read ONCE, into a snapshot. The trust test asks about the
+# snapshot's bytes, the rewrite reads the snapshot, and the record names the
+# hash of the bytes this command wrote. The path is never re-read, and a writer
+# that changes it afterwards gets a file that is simply not trusted, which is
+# the correct outcome and the one the next dr-up reports.
 retrust=()
+retrust_hash=()
 edited=()
 
 for f in ${live[@]+"${live[@]}"} ${commented[@]+"${commented[@]}"}; do
-    was_trusted=0
-    dr_trust_is_trusted "$f" && was_trusted=1
-
     # Beside the file, so the replacement below is a rename and not a copy
     # across filesystems. mktemp, because a predictable name in a directory that
     # others can write is a file somebody else can prepare first.
+    snap=$(mktemp "${f%/*}/.tmp.XXXXXXXX") || dr_die "could not write beside $f"
+    cat -- "$f" > "$snap" || dr_die "could not read $f"
+
+    was_trusted=0
+    dr_trust_holds "$f" "$(_dr_hash "$snap")" && was_trusted=1
+
     tmp=$(mktemp "${f%/*}/.tmp.XXXXXXXX") || dr_die "could not write beside $f"
     # A read loop, not sed: only the key name changes, and the rest of the line
     # -- spacing, quotes, a trailing \r, a comment after the value -- is copied
@@ -332,16 +351,23 @@ for f in ${live[@]+"${live[@]}"} ${commented[@]+"${commented[@]}"}; do
             fi
         done
         printf '%s\n' "$line"
-    done < "$f" > "$tmp"
+    done < "$snap" > "$tmp"
+    rm -f "$snap"
 
-    # Keep the file's own mode, then replace it in one step.
+    # Keep the file's own mode, then replace it in one step. The hash is taken
+    # BEFORE the move, of the file this command wrote.
     chmod "--reference=$f" "$tmp" 2>/dev/null || :
+    newhash=$(_dr_hash "$tmp")
     mv -f "$tmp" "$f"
     edited+=("$f")
-    [ "$was_trusted" -eq 1 ] && retrust+=("$f")
+    [ "$was_trusted" -eq 1 ] && { retrust+=("$f"); retrust_hash+=("$newhash"); }
 done
 
-for f in ${retrust[@]+"${retrust[@]}"}; do dr_trust_add "$f"; done
+# Two arrays and one index, not one array of "path|hash": a path can contain
+# any character except a slash, and a separator inside it would split wrongly.
+for _i in ${retrust[@]+"${!retrust[@]}"}; do
+    dr_trust_add "${retrust[$_i]}" "${retrust_hash[$_i]}"
+done
 
 printf '\n'
 dr_ok "renamed $changes line(s) in ${#edited[@]} file(s)."

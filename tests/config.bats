@@ -713,6 +713,60 @@ retired_fixture() {
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" != *".draugr.conf" ]]
 }
 
+# A SKIPPED LAYER IS THE CASE THE RENAME LOST. Before the rename these keys
+# were in DR_KEYS_BOUNDARY, so an untrusted file that named one was reported and
+# the gate stopped. They are now in neither list, and the scan that records a
+# retired key asks whether the VARIABLE is set -- which a file nobody sourced
+# can never make true. So the file was passed over in silence and the machine
+# configuration decided what the mound may reach.
+@test "retired key: one in a file Draugr did not read is still refused" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
+    # Deliberately NOT trusted: that is the whole case.
+    dr_load_config "$repo"
+
+    [ -n "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]+set}" ]
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"$repo/.draugr.conf"* ]]
+    # And it says the file was not read, so the reader is not sent to edit a
+    # line that Draugr never looked at without being told why.
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"did not read"* ]]
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"names a renamed key"* ]]
+    [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
+}
+
+# The same anchor as the boundary scan, for the same reason: a commented
+# example sets nothing, so it must stop nothing. A guard that fires on every
+# shipped config.example is a guard somebody turns off.
+@test "retired key: a commented one in an unread file stops nothing" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf '#DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
+    dr_load_config "$repo"
+    [ -z "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]+set}" ]
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [[ "$output" != *"renamed"* ]]
+}
+
+# First-wins has to hold across the two scans as well, or the file that is
+# named is the one the reader cannot edit the value in.
+@test "retired key: an unread file does not take the origin from a layer that set it" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=1\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_OLD_TEST=2\n' > "$repo/.draugr.conf"
+    # The project file is not trusted, so it is scanned as text, not sourced.
+    dr_load_config "$repo"
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"/config" ]]
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" != *"did not read"* ]]
+}
+
 # The same exemption as every other configuration problem, through the one
 # function that owns that list. A command you run to see the state has to work
 # in the state you are looking at, and it still has to describe it.

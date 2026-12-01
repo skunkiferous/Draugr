@@ -184,7 +184,7 @@ _write_host_env() {
     # this form cannot hold.
     dr_sbx exec "$DRAUGR_SANDBOX" sh -c \
         "mkdir -p \"\$HOME/.draugr\" && printf '%s\n' \
-         '# dr-hostport writes this file at each dr-up. Do not edit it. It is overwritten.' \
+         '# dr-reach writes this file at each dr-up. Do not edit it. It is overwritten.' \
          '# Nothing sources this for you. Use it in your own script, for example:' \
          '#   . \"\$HOME/.draugr/host.env\"' \
          '#   OLLAMA_URL=\"http://\$DRAUGR_WSL_ADDR:11435\"' \
@@ -408,6 +408,7 @@ done
 if [ -n "$only" ]; then
     _wanted=" ${open[*]+${open[*]}} "
     _stale=0
+    _kept=()
     while IFS= read -r port; do
         [ -n "$port" ] || continue
         case "$_wanted" in *" $port "*) continue ;; esac
@@ -416,12 +417,24 @@ if [ -n "$only" ]; then
             _stale=$((_stale + 1))
         else
             _close_failed=1
+            # A PORT THAT IS STILL OPEN STAYS IN THE RECORD. The record is the
+            # only thing that says Draugr opened this port, and so the only
+            # thing that makes a later run try again. Dropping one that failed
+            # to close turns a reported failure into an allow that nobody owns:
+            # the explicit --close path above keeps it, through _forget_port
+            # being called only on success, and this path has to agree.
+            #
+            # It matters most where the list is now empty. dr-up skips a side
+            # with no configured port and no record, so a record that forgot
+            # the port means nothing ever looks at it again.
+            _kept+=("$port")
         fi
     done < <(dr_reach_recorded "$side" "$DRAUGR_SANDBOX")
 
-    # Replace the record with the requested list. _close_port reports
-    # any port that it failed to close.
-    dr_reach_record_set "$side" "$DRAUGR_SANDBOX" "${open[@]+"${open[@]}"}" || \
+    # Replace the record with the requested list, plus anything that is still
+    # open because closing it failed. _close_port has already reported each.
+    dr_reach_record_set "$side" "$DRAUGR_SANDBOX" \
+        ${open[@]+"${open[@]}"} ${_kept[@]+"${_kept[@]}"} || \
         dr_warn "could not write the host-port record of $DRAUGR_SANDBOX"
 
     # Report rules for unrequested ports. Reuse _all_rules so this
@@ -438,7 +451,9 @@ if [ -n "$only" ]; then
         dr_warn "$side port(s) open to $DRAUGR_SANDBOX that this project does not ask for:$_others"
         printf '  %sDraugr did not open these ports, so it does not close them.\n' "$_DR_DIM" >&2
         printf '  The mound can reach them. To close a port, run\n' >&2
-        printf '    dr-hostport --close <port>%s\n' "$_DR_OFF" >&2
+        # The machine is part of the command now, and this is advice to type.
+        # The old spelling names a stub that only refuses.
+        printf '    dr-reach %s --close <port>%s\n' "$side" "$_DR_OFF" >&2
     fi
     [ "$_close_failed" -eq 0 ] || exit 1
 fi

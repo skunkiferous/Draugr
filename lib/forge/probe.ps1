@@ -45,10 +45,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# AFTER the param block, never inside it: a script with a param block is
+# cmdlet-bound, and $PSScriptRoot is empty while PowerShell evaluates that
+# block. lib/forge/init.ps1 carries the same note for the same reason.
+. (Join-Path $PSScriptRoot 'banner.ps1')
+
 # One writer, so that a value with an "=" cannot look like two fields. All text
 # after the first "=" is the value, and the bash side splits only on the first
 # one.
-function Emit([string]$k, $v) { Write-Output ("{0}={1}" -f $k, ($v -replace '[\r\n]+', ' ')) }
+#
+# Format-ProbeField, not an inline newline strip: most of these values come from
+# this host, but the 18022 banner comes from whatever answered on that port, and
+# one writer is the only place that can be sure of sanitising all of them. See
+# lib/forge/banner.ps1.
+function Emit([string]$k, $v) { Write-Output ("{0}={1}" -f $k, (Format-ProbeField $v)) }
 
 Emit 'vm' $Vm
 
@@ -164,13 +174,27 @@ foreach ($p in 18888, 18445, 18765, 18000, 18022) {
 #
 # THE BUDGET IS FIXED AND SMALL, and is not $TimeoutSec. A silent far end must
 # not hang the report that you read when the channel is in doubt. Two seconds to
-# connect on the loopback, and two to read.
+# connect on the loopback, and two for the WHOLE read.
+#
+# THREE BOUNDS, NOT TWO, and the third is the one that was missing. The connect
+# wait and ReceiveTimeout are both here, and neither limits the operation:
+# ReceiveTimeout bounds one read, and the reader loops until a newline. An
+# endpoint that drips bytes without ever ending the line was therefore
+# unbounded, in time and in memory. Read-BannerLine adds the total deadline and
+# a byte cap, and lib/forge/banner.ps1 says why that endpoint is not
+# necessarily the guest.
 #
 # A line that is not an SSH banner is reported as itself, not as silence. They
 # are different failures: silence is a guest whose sshd is gone, and an answer
 # is something else bound to that port.
+#
+# A FRAGMENT IS NOT AN ANSWER. When the budget or the cap stopped the read, what
+# arrived is not a line, and it is not reported as one even if it begins with
+# "SSH-": a peer can send those four characters and then nothing. It renders
+# through the same `other:` case, so bin/dr-forge still has three answers.
 if ($portUp[18022]) {
     $banner = ''
+    $why = 'silent'
     $cli = $null
     try {
         $cli = New-Object Net.Sockets.TcpClient
@@ -178,12 +202,16 @@ if ($portUp[18022]) {
         if ($iar.AsyncWaitHandle.WaitOne(2000)) {
             $cli.EndConnect($iar)
             $cli.ReceiveTimeout = 2000
-            $rd = New-Object IO.StreamReader($cli.GetStream())
-            $banner = [string]$rd.ReadLine()
+            $r = Read-BannerLine $cli.GetStream() 2000 255
+            $banner = $r.text
+            $why = $r.why
         }
-    } catch { $banner = '' }
+    } catch { $banner = ''; $why = 'error' }
     if ($cli) { $cli.Close() }
-    if ($banner -match '^SSH-') { Emit 'port_18022_far' $banner }
+    if ($why -eq 'timeout' -or $why -eq 'toolong') {
+        Emit 'port_18022_far' "other: no complete line within the budget ($why)"
+    }
+    elseif ($banner -match '^SSH-') { Emit 'port_18022_far' $banner }
     elseif ($banner) { Emit 'port_18022_far' "other: $banner" }
     else { Emit 'port_18022_far' 'silent' }
 }
