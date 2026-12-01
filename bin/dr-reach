@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+# dr-reach: let the mound connect to a service on WINDOWS or on the WSL machine.
+#
+# The opposite of dr-ports. dr-ports publishes a port that the mound listens on,
+# so that a browser on Windows can connect in. This opens a port that one of
+# YOUR machines listens on, so that the agent can connect out.
+#
+#   dr-reach                     what this mound can reach, on both machines
+#   dr-reach win                 ... on Windows only
+#   dr-reach win 18022           let it reach Windows 127.0.0.1:18022
+#   dr-reach wsl 11434           let it reach the WSL machine on 11434
+#   dr-reach wsl --close 11434   close that again
+#   dr-reach wsl --only 11434    open that one and close the ones Draugr opened
+#                                from this project's configuration before
+#
+# THE MACHINE IS A WORD YOU TYPE, never a default. This command used to be
+# called dr-hostport, and "host" meant the WSL machine in it while it meant
+# Windows in dr-ports. Two keys and two words cost an evening, so the name of
+# the machine is now required and cannot be guessed wrong.
+#
+#   win   Windows 127.0.0.1. A mound reaches it through its OWN proxy, as
+#         host.docker.internal, so raw TCP never works there and an HTTP client
+#         finds the proxy by itself. The rule names no address, so it stays
+#         correct across reboots, and a kit may carry it instead.
+#   wsl   the machine Draugr runs in. The service must listen on 0.0.0.0,
+#         because the mound reaches its ADDRESS and not its loopback.
+#
+# You name only the PORT, never the address. That is the purpose. WSL gets a new
+# address at each boot, and you cannot pin it. A rule with a literal IP is
+# correct until the next reboot. Then it fails CLOSED and SILENTLY. The
+# interception layer of the sandbox accepts the connection, and drops it with
+# no error. This command finds the address at each run, and removes its rules
+# for addresses that this machine no longer has.
+#
+# At each start, dr-up passes DRAUGR_WIN_REACH and DRAUGR_WSL_REACH to --only,
+# once per side. This restores access after a reboot and closes recorded ports
+# that the list omits. Changing the binding for @db can change the port asked
+# for, and the reconcile closes the old one.
+set -euo pipefail
+
+DR_PROG=dr-reach
+# readlink -f comes first. install.sh links this file into ~/.local/bin, and
+# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+_dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=../lib/common.sh
+. "$_dr_bin/../lib/common.sh"
+
+# An argument without a dash is a port to open. --close takes a port to close.
+# With --only, treat the arguments as the full list of requested ports.
+close=()
+open=()
+only=
+
+# THE SIDE FIRST, and only as the first word. A flag cannot set it, so there is
+# no form of this command in which the machine is implied. With no side at all,
+# the command lists both and changes nothing.
+side=
+case "${1:-}" in
+    win|wsl) side=$1; shift ;;
+esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --close|-c) shift; [ -n "${1:-}" ] || dr_die "--close needs a port"; close+=("$1") ;;
+        --only)     only=1 ;;
+        -h|--help)  dr_help "$0"; exit 0 ;;
+        -*) dr_die "unknown option: $1" "Try: dr-reach --help" ;;
+        *)  open+=("$1") ;;
+    esac
+    shift
+done
+
+# A port with no machine is the one mistake this command exists to prevent, so
+# it is a refusal and it names both answers rather than picking one.
+if [ -z "$side" ] && { [ ${#open[@]} -gt 0 ] || [ ${#close[@]} -gt 0 ] || [ -n "$only" ]; }; then
+    dr_die "dr-reach needs the machine first: win or wsl" \
+        "  dr-reach win 18022    a port on WINDOWS, at its 127.0.0.1" \
+        "  dr-reach wsl 11434    a port on the WSL machine, which must listen on 0.0.0.0" \
+        "They are different machines, and a rule for one does not reach the other."
+fi
+
+# Bypass the configuration gate when this command opens nothing.
+# A missing binding must not stop the operator from closing a port by
+# number. The listing and an empty --only also need no resolved names.
+if [ ${#open[@]} -eq 0 ]; then
+    DR_CONFIG_REPORT_ONLY=1
+fi
+
+dr_context
+
+dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
+    "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
+
+# Only a port number. Test it early, because the value goes into a jq regex and
+# to sbx. sbx accepts "11434/tcp" as a hostname. It matches nothing, and looks
+# like a rule that was never added.
+_check_port() {
+    case "$1" in
+        ''|*[!0-9]*) dr_die "not a port number: $1" "Usage:  dr-reach wsl 11434" ;;
+    esac
+    if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then
+        dr_die "port out of range: $1" "Usage:  dr-reach wsl 11434"
+    fi
+}
+
+# A hole to a port where nothing listens is not an error, because you can
+# start the service next. A port bound only to LOOPBACK is different. It is the
+# usual error with this command, and you cannot see it from inside the mound.
+# There, 127.0.0.1 is the loopback of the mound, and the failure looks like a
+# policy denial.
+# WSL ONLY. On the win side the service is on WINDOWS, `ss` here would answer
+# about the wrong machine, and binding to 0.0.0.0 is not the fix: the mound
+# reaches Windows 127.0.0.1 through its proxy on purpose.
+_warn_if_loopback_only() {
+    local port=$1 bound
+    [ "$side" = wsl ] || return 0
+    command -v ss >/dev/null 2>&1 || return 0
+    bound=$(ss -ltnH "sport = :$port" 2>/dev/null | awk '{ print $4 }') || return 0
+    [ -n "$bound" ] || return 0
+    case "$bound" in
+        *"0.0.0.0:$port"*|*"[::]:$port"*|*"*:$port"*) return 0 ;;
+    esac
+    dr_warn "port $port listens only on loopback ($bound)"
+    printf '  %sInside the mound, 127.0.0.1 is the MOUND, so this does not%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sconnect, whatever the rule says. Bind the service to 0.0.0.0.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+}
+
+# Each address:port of this mound, from all writers. Only plain IPv4. A rule
+# that names a domain is from somebody else, and is not a host port.
+# _all_rules [side]: each resource of this mound that belongs to that side.
+# Without an argument it uses $side. Only the two shapes this command writes: a
+# rule that names a domain is somebody else's, and is not a reach rule.
+_all_rules() {
+    local which=${1:-$side} re
+    case "$which" in
+        win) re='^localhost:[0-9]+$' ;;
+        wsl) re='^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:[0-9]+$' ;;
+        *)   return 0 ;;
+    esac
+    dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null |
+        jq -r --arg s "sandbox:$DRAUGR_SANDBOX" --arg re "$re" '
+              .. | objects
+              | select(.applies_to? == $s and .decision? == "allow")
+              | select(.resource_type? == "network" and .editable? == true)
+              | .resources[]?
+              | select(test($re))' \
+            2>/dev/null | sort -u
+}
+
+# _write_host_env: tell the mound the address of this host, in a file.
+#
+# The mound cannot find it. `ip` is in the image again on sbx 0.53, and it
+# answers with the network of the mound: `ip -4 route get 1.1.1.1` in there
+# names the gateway of the mound, and host.docker.internal resolves to that same
+# gateway, not to this machine (a test showed this). Thus the process that knows
+# must write it, and that is this one, at each dr-up.
+#
+# A FILE, and nothing more. Draugr does not touch the dotfiles of the agent, so
+# nothing sources this for you. A project that wants the value reads it itself,
+# in its run script or in a kit startup command. Thus the sandbox gets no
+# automatic, hidden change of the environment. You must be able to see what is
+# in the sandbox.
+#
+# The port list comes from the rules in force, not from DRAUGR_WSL_REACH. Thus
+# the file tells what is true, not what was asked for, and a --close needs no
+# special case.
+_write_host_env() {
+    local ip ports
+
+    # Only into a mound that already runs. A start only to write a file makes
+    # `dr-hostport --close` on a stopped sandbox into a boot.
+    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] || return 0
+    ip=$(dr_host_ip) || return 0
+
+    # The WSL side only: this file exists to carry an address the mound cannot
+    # work out, and the win side has no address to carry.
+    ports=$(_all_rules wsl | awk -F: -v ip="$ip" '$1 == ip { print $2 }' | sort -un | tr '\n' ' ')
+    ports=${ports% }
+
+    # Single-quoted lines, so that the $ and " in them go into the file without
+    # change. Nothing here has an apostrophe. That is the one character that
+    # this form cannot hold.
+    dr_sbx exec "$DRAUGR_SANDBOX" sh -c \
+        "mkdir -p \"\$HOME/.draugr\" && printf '%s\n' \
+         '# dr-hostport writes this file at each dr-up. Do not edit it. It is overwritten.' \
+         '# Nothing sources this for you. Use it in your own script, for example:' \
+         '#   . \"\$HOME/.draugr/host.env\"' \
+         '#   OLLAMA_URL=\"http://\$DRAUGR_WSL_ADDR:11435\"' \
+         '# The address is the WSL machine, and it is valid only for this boot.' \
+         '# DRAUGR_HOST_ADDR is the old name of DRAUGR_WSL_ADDR. It is written for' \
+         '# one more release and then stops. Nothing can warn you about a script' \
+         '# that reads it, because a variable in this file is not a Draugr key.' \
+         'DRAUGR_WSL_ADDR=$ip' \
+         'DRAUGR_HOST_ADDR=$ip' \
+         'DRAUGR_WSL_REACH=\"$ports\"' \
+         > \"\$HOME/.draugr/host.env\"" >/dev/null 2>&1 \
+        || dr_warn "could not write the host address into $DRAUGR_SANDBOX"
+}
+
+# No arguments is a query. That is the usual case, and it must change nothing.
+#
+# `--only` with no ports is NOT that query, and the difference matters: it is
+# "this project asks for no host port", which is an instruction to close the
+# ones it asked for before. dr-up sends exactly that when DRAUGR_WSL_REACH is
+# empty, and a query there would leave every old hole open.
+if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
+    ip=$(dr_host_ip) || ip=
+
+    # With no side named, both. The sides are independent rule sets, so a
+    # listing of one says nothing about the other, and "can reach nothing" has
+    # to mean nothing on either machine.
+    _sides=${side:-win wsl}
+    rules=
+    for _s in $_sides; do
+        rules="$rules$(_all_rules "$_s")"$'\n'
+    done
+    rules=$(printf '%s' "$rules" | grep '[^[:space:]]') || rules=
+
+    # Nothing is open. The code names both ways to open one. The configuration
+    # key is the answer for a port that you want again tomorrow, and people do
+    # not easily find it.
+    if [ -z "$rules" ]; then
+        # It names only what it looked at. With a side given, the other side
+        # was never examined, and a claim about it would be invented.
+        if [ -n "$side" ]; then
+            dr_info "$DRAUGR_SANDBOX can connect to no $side port"
+        else
+            dr_info "$DRAUGR_SANDBOX can connect to no port of either machine"
+        fi
+        printf '  %sOpen one with:  dr-reach win <port>   or   dr-reach wsl <port>%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sOr declare it once:  DRAUGR_WIN_REACH="18022"  DRAUGR_WSL_REACH="11434"%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        exit 0
+    fi
+
+    dr_heading "ports $DRAUGR_SANDBOX can reach:"
+    for _s in $_sides; do
+        while IFS= read -r r; do
+            [ -n "$r" ] || continue
+            # EVERY LINE SAYS WHICH MACHINE. A bare address:port was clear when
+            # there was one machine to mean.
+            if [ "$_s" = win ]; then
+                printf '  %-6s %-24s %sWindows 127.0.0.1, through the proxy of the mound%s\n' \
+                    "$_s" "$r" "$_DR_DIM" "$_DR_OFF"
+            # A rule for an address that this machine no longer has is useless.
+            # This list exists mostly to say that. A reboot leaves this state,
+            # and otherwise it looks the same as a working rule.
+            elif [ -n "$ip" ] && [ "${r%:*}" != "$ip" ]; then
+                printf '  %-6s %-24s %sold. The WSL machine is now %s%s\n' \
+                    "$_s" "$r" "$_DR_DIM" "$ip" "$_DR_OFF"
+            else
+                printf '  %-6s %-24s %sthe WSL machine%s\n' \
+                    "$_s" "$r" "$_DR_DIM" "$_DR_OFF"
+            fi
+        done < <(_all_rules "$_s")
+    done
+
+    # In each list, not only the first, because you must remember the direction
+    # of this hole.
+    printf '\n  %sThese are holes from the sandbox to a machine of yours. To refresh%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sthem at each start, set DRAUGR_WIN_REACH or DRAUGR_WSL_REACH in%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %s.draugr.conf. The name says which machine.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    exit 0
+fi
+
+# A close removes each rule that this command wrote for the port, not only the
+# rule for the current address. You want to remove the old ones. If they stay,
+# a "closed" port still works from an address that the machine can get again.
+# "closed" is a SECURITY CLAIM, so it is made only about rules that are gone.
+# Before, the counter was raised next to the warning, whatever sbx answered, and
+# the command ended with "closed host port 8080 ... (1 rule(s))" and exit 0 while
+# the rule was still in force. The caller then believed the agent could no longer
+# reach a host service.
+#
+# The rule list is captured first for the same reason: read through a process
+# substitution, a failed query is an empty loop, which printed "was not open".
+#
+# Both an explicit close and --only use this function.
+# Return 0 if the port is closed or was already closed.
+# Return 1 if at least one rule for the port is still in force.
+_close_port() {
+    local port=$1 rules id n=0 failed=0
+    _check_port "$port"
+    rules=$(dr_reach_rules "$side" "$port") || dr_die \
+        "cannot list the policy rules of $DRAUGR_SANDBOX for port $port" \
+        "Nothing was removed, and the port may still be open." \
+        "Look at it yourself with:  dr-policy"
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        if dr_sbx policy rm network --sandbox "$DRAUGR_SANDBOX" --id "$id" >/dev/null; then
+            n=$((n + 1))
+        else
+            dr_warn "could not remove rule $id. It is still in force."
+            failed=$((failed + 1))
+        fi
+    done <<< "$rules"
+    if [ "$failed" -gt 0 ]; then
+        dr_error "$side $port is NOT closed for $DRAUGR_SANDBOX: $failed rule(s) remain"
+        printf '  %sRemoved %s of %s. Run this again, or remove them by id:  dr-policy%s\n' \
+            "$_DR_DIM" "$n" "$((n + failed))" "$_DR_OFF" >&2
+        return 1
+    fi
+    if [ "$n" -eq 0 ]; then
+        dr_info "$side $port was not open for $DRAUGR_SANDBOX"
+    else
+        dr_ok "closed $side $port for $DRAUGR_SANDBOX ($n rule(s))"
+    fi
+    return 0
+}
+
+# _forget_port <port>: the record no longer claims Draugr opened it.
+#
+# A port that was closed by hand must not stay in the record, or the next
+# reconcile reports a port it would close as one it already did.
+_forget_port() {
+    local port=$1 keep=() p
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        [ "$p" = "$port" ] || keep+=("$p")
+    done < <(dr_reach_recorded "$side" "$DRAUGR_SANDBOX")
+    dr_reach_record_set "$side" "$DRAUGR_SANDBOX" "${keep[@]+"${keep[@]}"}" || \
+        dr_warn "could not update the host-port record of $DRAUGR_SANDBOX"
+}
+
+# A close that worked is a close the record must forget. A close that did not
+# is reported by _close_port, and this command ends with 1 rather than going on
+# to open anything: "closed" is a security claim and so is the exit status.
+_close_failed=0
+for port in "${close[@]+"${close[@]}"}"; do
+    if _close_port "$port"; then
+        _forget_port "$port"
+    else
+        _close_failed=1
+    fi
+done
+[ "$_close_failed" -eq 0 ] || exit 1
+
+for port in "${open[@]+"${open[@]}"}"; do
+    _check_port "$port"
+
+    # For `win` this is the literal localhost:<port> and needs no lookup. For
+    # `wsl` it is the address of the day, and a failure to find it is fatal:
+    # a rule with the wrong address fails closed and silently.
+    want=$(dr_reach_resource "$side" "$port") || dr_die \
+        "could not find the address of the WSL machine" \
+        "dr-reach needs the address a mound uses to connect to it." \
+        "Look at it yourself with:  ip -4 route get 1.1.1.1"
+
+    # Already correct, so do nothing, and say little. This runs at each dr-up.
+    # You stop reading the output of a command that changes the machine at each
+    # start.
+    if [ "$(dr_reach_open "$side" "$port")" = "$want" ]; then
+        dr_info "$side $port already open at $want"
+        _warn_if_loopback_only "$port"
+        continue
+    fi
+
+    # Remove all that this command wrote for this port, before the new rule, not
+    # after it. The removed address can be the address that this machine just
+    # got again. The other order then deletes the new rule.
+    # The same discipline as the close above: an old rule that did not go is a
+    # rule that still lets the agent reach this port from its old address, so it
+    # must not be counted as replaced.
+    _rules=$(dr_reach_rules "$side" "$port") || dr_die \
+        "cannot list the policy rules of $DRAUGR_SANDBOX for port $port" \
+        "Nothing was changed. A new rule now would be added next to the old ones." \
+        "Look at it yourself with:  dr-policy"
+    stale=0
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        if dr_sbx policy rm network --sandbox "$DRAUGR_SANDBOX" --id "$id" >/dev/null; then
+            stale=$((stale + 1))
+        else
+            dr_die "could not remove the old rule $id for port $port" \
+                   "It still allows the old address, and this command refuses to add a" \
+                   "second rule next to it. Remove it by id:  dr-policy"
+        fi
+    done <<< "$_rules"
+
+    dr_sbx policy allow network --sandbox "$DRAUGR_SANDBOX" "$want" >/dev/null \
+        || dr_die "could not let $DRAUGR_SANDBOX reach $side $port" \
+                  "See the rules in force with:  dr-policy"
+
+    # The code reports the count, because a replacement is the important case.
+    # It means that the address changed. This command handles that with few
+    # words, but not silently.
+    if [ "$stale" -gt 0 ]; then
+        dr_ok "$side $port -> $want (replaced $stale old rule(s))"
+    else
+        dr_ok "$side $port -> $want"
+    fi
+    _warn_if_loopback_only "$port"
+done
+
+# --- the reconcile ----------------------------------------------------------
+#
+# Without --only, an open replaces old rules for the supplied ports.
+# It leaves a previously opened port reachable if the binding changes.
+# With --only, compare the new list with the ports Draugr recorded for
+# this project. Leave other ports open and report them. Their rules
+# cannot show whether a person or an older Draugr opened them.
+if [ -n "$only" ]; then
+    _wanted=" ${open[*]+${open[*]}} "
+    _stale=0
+    while IFS= read -r port; do
+        [ -n "$port" ] || continue
+        case "$_wanted" in *" $port "*) continue ;; esac
+        dr_info "$side $port is no longer asked for by this project"
+        if _close_port "$port"; then
+            _stale=$((_stale + 1))
+        else
+            _close_failed=1
+        fi
+    done < <(dr_reach_recorded "$side" "$DRAUGR_SANDBOX")
+
+    # Replace the record with the requested list. _close_port reports
+    # any port that it failed to close.
+    dr_reach_record_set "$side" "$DRAUGR_SANDBOX" "${open[@]+"${open[@]}"}" || \
+        dr_warn "could not write the host-port record of $DRAUGR_SANDBOX"
+
+    # Report rules for unrequested ports. Reuse _all_rules so this
+    # report agrees with the no-argument listing and _write_host_env.
+    _others=
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        port=${line##*:}
+        case "$_wanted" in *" $port "*) continue ;; esac
+        case " $_others " in *" $port "*) continue ;; esac
+        _others="$_others $port"
+    done < <(_all_rules)
+    if [ -n "$_others" ]; then
+        dr_warn "$side port(s) open to $DRAUGR_SANDBOX that this project does not ask for:$_others"
+        printf '  %sDraugr did not open these ports, so it does not close them.\n' "$_DR_DIM" >&2
+        printf '  The mound can reach them. To close a port, run\n' >&2
+        printf '    dr-hostport --close <port>%s\n' "$_DR_OFF" >&2
+    fi
+    [ "$_close_failed" -eq 0 ] || exit 1
+fi
+
+# Both loops end here, so the file is written once, for any number of ports.
+_write_host_env

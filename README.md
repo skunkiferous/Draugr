@@ -318,38 +318,43 @@ of drift detection, not a fault in it.
 **Ports and extra material**
 
 ```bash
-DRAUGR_PORTS="5173:5173 8080:8080"   # published to Windows loopback
-DRAUGR_HOST_PORTS="11434"            # ports on THIS machine the mound may reach
+DRAUGR_WIN_PUBLISH="5173:5173 8080:8080"   # a mound port, reachable from Windows
+DRAUGR_WIN_REACH="18022"                  # ports on WINDOWS the mound may reach
+DRAUGR_WSL_REACH="11434"                  # ports on the WSL machine it may reach
 DRAUGR_MOUNTS="/mnt/c/Docs/api:ro"   # extra read-only workspaces
 ```
 
-A kit can also declare `network.publishedPorts`, but **a kit cannot set the host side**. Its
+A kit can also declare `network.publishedPorts`, but **a kit cannot set the Windows side of the
+pair**. Its
 `PublishedPort` has no field for it. Thus `sbx` gives a random port that changes on each recreate,
 and the service is never twice at the same URL. Measured: `host`, `hostPort`, `published` and
 `publishedPort` are all rejected as *"field not found in type spec.PublishedPort"*.
 
 Thus the split is not "permanent in the kit, temporary here". Use the kit to declare that a port
-exists. Use `DRAUGR_PORTS` for a port at an address that you can bookmark. Use `dr-ports` during a
+exists. Use `DRAUGR_WIN_PUBLISH` for a port at an address that you can bookmark. Use `dr-ports` during a
 session for a port that you do not need to bookmark.
 
-`DRAUGR_HOST_PORTS` is the other direction, and the more serious one. It is a service on *your*
+The two reach keys are the other direction, and the more serious one. They are a service on *your*
 machine that the agent can call, for example a local Ollama on the GPU. It names only port
 numbers, never an address. WSL gets a new address at each boot, so you cannot set it. A rule with
 a literal IP works until the next reboot. Then it fails **closed and silently**. `dr-up` resolves
 it again on each start, and removes the rules for old addresses of this machine. Thus a reboot
-costs you nothing. `dr-hostport` does the same during a session.
+costs you nothing. `dr-reach` does the same during a session, and it takes the name of the machine
+as its first word: `win` for Windows, `wsl` for the machine Draugr runs in.
 
-> The service must listen on `0.0.0.0`. Inside the mound, `127.0.0.1` is the mound. And on the far
-> side of this hole is a process outside the sandbox. The agent can use all that it can reach
-> there. In the `.draugr.conf` of a project, it applies only after you accept the file with
-> `dr-trust`.
+> A service that `DRAUGR_WSL_REACH` names must listen on `0.0.0.0`, because inside the mound
+> `127.0.0.1` is the mound and the WSL rule names an address. `DRAUGR_WIN_REACH` is different: it
+> reaches a service bound to Windows `127.0.0.1`, so there is nothing to change and nothing to bind
+> wider. On the far side of either hole is a process outside the sandbox, and the agent can use all
+> that it can reach there. In the `.draugr.conf` of a project, it applies only after you accept the
+> file with `dr-trust`.
 
-A shared configuration can use a name such as `@db` for a host port. A binding assigns a local value to a name.
-If a project instead specifies `5432`, a mound can reach whatever service uses port 5432 on that host.
+A shared configuration can use a name such as `@db` in place of a port number. A binding assigns a local value to a name.
+If a project instead specifies `5432`, a mound can reach whatever service uses port 5432 on the machine of whoever runs it.
 
 ```bash
 # .draugr.conf uses names that each host defines
-DRAUGR_HOST_PORTS="@db @model"
+DRAUGR_WSL_REACH="@db @model"
 DRAUGR_MOUNTS="@plugins:ro"
 ```
 
@@ -358,7 +363,7 @@ $ dr-name set port db 5432
 $ dr-name set path plugins /mnt/c/Code/agent-plugins
 $ dr-name list
 NAME           TYPE   VALUE                      USED BY
-db             port   5432                       DRAUGR_HOST_PORTS
+db             port   5432                       DRAUGR_WSL_REACH
 plugins        path   /mnt/c/Code/agent-plugins  DRAUGR_MOUNTS
 ```
 
@@ -372,10 +377,10 @@ See [Names for host values](docs/CONFIG.md#names-for-host-values) for the suppor
 ```bash
 DRAUGR_MODEL="qwen3.8:27b"           # run the AGENT on this, not on its vendor's cloud
 DRAUGR_MODEL_URL="11435"             # a port here (resolved per boot), or a full URL elsewhere
-DRAUGR_HOST_PORTS="11435"            # required for a bare port - dr-go refuses without it
+DRAUGR_WSL_REACH="11435"            # required for a bare port - dr-go refuses without it
 ```
 
-Know what this is *not*. `DRAUGR_HOST_PORTS` alone lets **the code that you work on** call a local
+Know what this is *not*. `DRAUGR_WSL_REACH` alone lets **the code that you work on** call a local
 Ollama. `DRAUGR_MODEL` changes what **the agent** is. They share a port, but are not otherwise
 related. You can want both.
 
@@ -672,8 +677,12 @@ and use memory only as memory.
 | `dr-kit` | `validate` and `show` the kits of this project, warn about drift, and `apply` kits added to the end of the list |
 | `dr-kit save`/`list` | keep a library of named kits, shared between repositories |
 | `dr-policy` | Show the network rules in force. `--allow <host>` for a temporary hole |
-| `dr-ports` | Publish a port to a running sandbox |
-| `dr-hostport` | Let the mound reach a port on *this* machine, at its address of today |
+| `dr-ports` | Publish a mound's port so that **Windows** can reach it |
+| `dr-reach win <port>` | Let the mound reach a port on **Windows**, at its `127.0.0.1` |
+| `dr-reach wsl <port>` | Let the mound reach a port on the **WSL** machine, at its address of today |
+| `dr-reach` | What this mound can reach, on both machines |
+| `dr-hostport` | Renamed to `dr-reach`. Says so and exits; goes in 0.14.0 |
+| `dr-migrate` | Rename the retired keys in the configurations you already have; goes in 0.14.0 |
 | `dr-code` | Open VS Code Remote-SSH into the mound, on the clone of the agent |
 | `dr-trust` | Accept a project configuration after you review it |
 | `dr-name` | Assign local values to names such as `@db` |
@@ -868,8 +877,9 @@ draugr/
 │   ├── dr-init  dr-up  dr-go  dr-shell  dr-stop  dr-rm  dr-ls  dr-status
 │   ├── dr-sync  dr-log  dr-diff  dr-merge  dr-send  dr-cp
 │   ├── dr-data  dr-mem  dr-skills  dr-plugin
-│   ├── dr-doctor  dr-config  dr-scan  dr-kit  dr-policy  dr-ports  dr-hostport
+│   ├── dr-doctor  dr-config  dr-scan  dr-kit  dr-policy  dr-ports  dr-reach
 │   │   dr-code  dr-setup  dr-trust  dr-name  dr-dep
+│   ├── dr-hostport  dr-migrate   scaffolding for one rename; both go in 0.14.0
 │   └── dr-forge  dr-layer  the forge, and the only two commands that need it.
 │                           Delete them with lib/forge/ and nothing else notices
 ├── lib/
@@ -926,7 +936,7 @@ script for each verb, each file is small enough to read fully before you trust i
 is about containment, that is the purpose.
 
 **Why a configuration in shell syntax, not TOML or YAML.** No parser dependency, free comments, and
-the configuration can compute values (`DRAUGR_PORTS="$(cat .ports)"`). The cost: to source the
+the configuration can compute values (`DRAUGR_WIN_PUBLISH="$(cat .ports)"`). The cost: to source the
 configuration of a repo runs its code. That is why trust on first use exists.
 
 **Why `sbx`.** On Windows, it is the only option that gives a real kernel boundary without Docker

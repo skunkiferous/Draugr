@@ -1,7 +1,7 @@
 # ollama-proxy: a query-only front door for a local Ollama
 
 Optional, and separate from Draugr itself. Nothing here imports `lib/common.sh`, reads a Draugr
-configuration, or needs a mound. It exists because [`DRAUGR_HOST_PORTS`](../../docs/CONFIG.md) lets
+configuration, or needs a mound. It exists because [`DRAUGR_WSL_REACH`](../../docs/CONFIG.md) lets
 a sandbox reach a service on your machine. Ollama is the first service that people want, and it is
 the one with the fewest protections.
 
@@ -25,7 +25,7 @@ puts nginx in front, with a default-deny allowlist, and separates them.
 ```
 Ollama        127.0.0.1:11434    loopback only. Nothing off the host can reach it
 this proxy    0.0.0.0:11435      the only way in, query-only
-your sandbox  DRAUGR_HOST_PORTS="11435"
+your sandbox  DRAUGR_WSL_REACH="11435"
 ```
 
 This exposes **less** than an Ollama bound to `0.0.0.0`, not more: the management API then has no

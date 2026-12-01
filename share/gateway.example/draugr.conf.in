@@ -22,7 +22,7 @@ DRAUGR_CPUS=2
 # provision` reads that listener. It decides from it whether to install a share
 # credential and REBOOT the guest. A port that lies costs a reboot. docs/FORGE.md,
 # "2b's own five decisions".
-DRAUGR_PORTS="@PORTS@"
+DRAUGR_WIN_PUBLISH="@PORTS@"
 DRAUGR_KIT=".draugr/kit kits/unreal kits/base"   # repo-relative, all kept here
 DRAUGR_MEM_SYNC=off
 # Git tracks nothing here, so there is nothing to commit, review, or push. The

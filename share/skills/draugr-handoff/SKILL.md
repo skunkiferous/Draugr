@@ -73,15 +73,20 @@ of their machine, not on yours:
 - `dr-ports` with no argument lists what is published now.
 - No rebuild is needed for any of that.
 
-Two traps. The host port that `sbx` picks **changes at every rebuild**, so a URL
-in a bookmark goes stale. A port that must stay the same belongs in the
-configuration of the project, which the operator keeps. And a kit cannot name the
-host port at all. Measured: `sbx create` refuses the capability for that.
+Two traps. The Windows port that `sbx` picks **changes at every rebuild**, so a
+URL in a bookmark goes stale. A port that must stay the same belongs in the
+configuration of the project, which the operator keeps, under
+`DRAUGR_WIN_PUBLISH`. And a kit cannot name the Windows side of the pair at all.
+Measured: `sbx create` refuses the capability for that.
 
-The other direction: `localhost` inside the mound is the mound. A service on the
-machine of the operator is `host.docker.internal:<port>`, and it answers only
-after they allow `localhost:<port>` for this mound. Measured: without the rule the
-proxy answers 403, with it the real service answers 200.
+The other direction: `localhost` inside the mound is the mound, and the machine
+of the operator is two machines. A service on **Windows** is
+`host.docker.internal:<port>`, and it answers only after they allow
+`localhost:<port>` for this mound, which `DRAUGR_WIN_REACH` does. A service on
+the **WSL** machine is at an address that changes at each boot, and
+`DRAUGR_WSL_REACH` opens that one; it also needs the service bound to `0.0.0.0`,
+because the rule names an address. Measured: without the rule the proxy answers
+403, with it the real service answers 200.
 
 That 403 is an HTTP answer from the proxy. A raw TCP probe of the same port times
 out instead, with no body to read, so it cannot tell a missing rule from a dead

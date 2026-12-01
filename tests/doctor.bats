@@ -233,7 +233,7 @@ networkingMode=mirrored
 
 @test "dr-doctor: mirrored with a host port open is a warning" {
     # Now something of yours is meant to listen, and the LAN can reach it.
-    export DRAUGR_HOST_PORTS=11435
+    export DRAUGR_WSL_REACH=11435
     wsl_profile '[wsl2]
 networkingMode=mirrored
 '
@@ -259,7 +259,7 @@ networkingMode=consomme
     # The same level rule as the mirrored line. On a WSL host cmd.exe is there,
     # so this answer means consomme or a key in the wrong section, and both are
     # worth your attention while something of yours is listening.
-    export DRAUGR_HOST_PORTS=11435
+    export DRAUGR_WSL_REACH=11435
     wsl_profile '[wsl2]
 networkingMode=consomme
 '
@@ -289,7 +289,7 @@ networkingMode=nat
 
 @test "dr-doctor: a portproxy rule is named, whatever the networking mode says" {
     # The second way the same claim breaks, and it is independent of the mode.
-    export DRAUGR_HOST_PORTS=11435 DR_MOCK_PORTPROXY=rules
+    export DRAUGR_WSL_REACH=11435 DR_MOCK_PORTPROXY=rules
     wsl_profile '[wsl2]
 networkingMode=nat
 '

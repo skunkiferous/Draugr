@@ -631,13 +631,13 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         # during a search for problems, not at the start of work.
         if dr_model_is_port "${DRAUGR_MODEL_URL:-}"; then
             _mfound=
-            for _p in ${DRAUGR_HOST_PORTS:-}; do
+            for _p in ${DRAUGR_WSL_REACH:-}; do
                 [ "$_p" = "$DRAUGR_MODEL_URL" ] && _mfound=1
             done
             if [ -z "$_mfound" ]; then
-                bad "DRAUGR_MODEL_URL" "port $DRAUGR_MODEL_URL is not in DRAUGR_HOST_PORTS" \
+                bad "DRAUGR_MODEL_URL" "port $DRAUGR_MODEL_URL is not in DRAUGR_WSL_REACH" \
                     "The mound cannot connect to it, and dr-go refuses to start." \
-                    "Add it:  DRAUGR_HOST_PORTS=\"$DRAUGR_MODEL_URL\""
+                    "Add it:  DRAUGR_WSL_REACH=\"$DRAUGR_MODEL_URL\""
                 _mok=
             fi
         fi
@@ -757,7 +757,7 @@ printf '\n%sWSL networking%s\n' "$_DR_BOLD" "$_DR_OFF"
 # THE LEVEL DEPENDS ON WHETHER THIS PROJECT OPENS THAT DIRECTION. On a machine
 # with mirrored networking, no host port and no local model, Draugr exposes
 # nothing, and a warning there is the false color that teaches people to
-# ignore the real one. With DRAUGR_HOST_PORTS or DRAUGR_MODEL set, the same
+# ignore the real one. With DRAUGR_WSL_REACH or DRAUGR_MODEL set, the same
 # fact is a warning, because then something of yours is meant to listen.
 # Outside a repository both are unset, so the line is a note about the machine.
 #
@@ -766,7 +766,7 @@ printf '\n%sWSL networking%s\n' "$_DR_BOLD" "$_DR_OFF"
 # key that says the agent is pointed at a model you host, and it is the same
 # one the model block above gates on.
 _wslnet=note
-if [ -n "${DRAUGR_HOST_PORTS:-}" ] || [ -n "${DRAUGR_MODEL:-}" ]; then
+if [ -n "${DRAUGR_WSL_REACH:-}" ] || [ -n "${DRAUGR_MODEL:-}" ]; then
     _wslnet=soft
 fi
 

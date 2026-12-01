@@ -269,12 +269,12 @@ arc_export() {
     arc_fixture; local repo=$ARC_REPO
     printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
     ( cd "$repo" && DRAUGR_MEM_STORE="$ARC_MEM" DRAUGR_KIT_STORE="$ARC_KIT" \
-        DRAUGR_HOST_PORTS='@db' dr-archive export --output "$DR_TMP/a.tar.gz" )
+        DRAUGR_WSL_REACH='@db' dr-archive export --output "$DR_TMP/a.tar.gz" )
     run bash -c "tar -xzOf '$DR_TMP/a.tar.gz' MANIFEST | grep '^name='"
     [ "$status" -eq 0 ]
     # name=<name> <type> <value> <key>: the half of the name layer a reader of
     # the archive needs, which is "@db was port 5432 there".
-    [[ "$output" == *"db port 5432 DRAUGR_HOST_PORTS"* ]]
+    [[ "$output" == *"db port 5432 DRAUGR_WSL_REACH"* ]]
 }
 
 @test "dr-archive export: the MANIFEST records the leaf name and never a path" {
@@ -557,7 +557,7 @@ arc_import() {
 
 @test "dr-archive import: does not check the names while the config is untrusted" {
     arc_fixture; local repo=$ARC_REPO
-    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_WSL_REACH="@db"\n' > "$repo/.draugr.conf"
     printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
     git -C "$repo" add -A
     git -C "$repo" commit -qm conf

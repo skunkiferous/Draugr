@@ -2,8 +2,8 @@
 # The route from WSL to a forge VM. Only `dr-setup --forge` writes it. A machine
 # with no forge never sees this block. Nothing in WSL can connect directly to the
 # VM. AppSandbox binds the WINDOWS loopback, and in WSL2, 127.0.0.1 belongs to
-# WSL. Thus the route is WSL -> the gateway mound -> the pinned port of the host
-# -> the sshd of the guest, and this block holds that route. With it, dr-sync,
+# WSL. Thus the route is WSL -> the gateway mound -> the pinned WINDOWS port
+# 18022 -> the sshd of the guest, and this block holds that route. With it, dr-sync,
 # dr-send, dr-merge, and dr-data need no special transport for the forge. They
 # address the VM by name, and ssh does the rest.
 #
@@ -16,7 +16,8 @@
 # doctor` tells the two apart. See docs/FORGE.md, "The pinned port has a price".
 #
 # socat, NOT ProxyJump. ProxyJump makes the jump host open a direct TCP
-# connection. Raw TCP from the mound to host.docker.internal does not work. It
+# connection. Raw TCP from the mound to host.docker.internal -- which is the
+# WINDOWS machine, not WSL and not the mound -- does not work. It
 # must be a CONNECT through the own proxy of the mound, and socat does that.
 Host *.forge
     HostName host.docker.internal

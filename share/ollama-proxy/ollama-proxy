@@ -11,12 +11,12 @@
 # local files. This puts nginx in front, with a default-deny allowlist. Thus an
 # application gets inference, and nothing else.
 #
-# It goes with DRAUGR_HOST_PORTS of Draugr, but needs nothing from Draugr, and
+# It goes with DRAUGR_WSL_REACH of Draugr, but needs nothing from Draugr, and
 # you can use it alone. The layout is:
 #
 #   Ollama          127.0.0.1:11434   loopback only, no access from outside
 #   this proxy      0.0.0.0:11435     the only way in, query-only
-#   the sandbox     DRAUGR_HOST_PORTS="11435"
+#   the sandbox     DRAUGR_WSL_REACH="11435"
 #
 # That exposes LESS than an Ollama bound to 0.0.0.0: the management API then has
 # no listener that anything off this machine can reach.

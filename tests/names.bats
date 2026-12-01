@@ -135,18 +135,18 @@ names_repo() {
 
 @test "names: a bare item resolves, and a literal beside it is untouched" {
     bind 'port  db  5432'
-    DRAUGR_HOST_PORTS="@db 9000"
+    DRAUGR_WSL_REACH="@db 9000"
     dr_name_resolve_all
-    [ "$DRAUGR_HOST_PORTS" = "5432 9000" ]
+    [ "$DRAUGR_WSL_REACH" = "5432 9000" ]
 }
 
 @test "names: only the host field of a port pair resolves" {
-    # DRAUGR_PORTS items are HOST:SANDBOX. The sandbox side is the container's
+    # DRAUGR_WIN_PUBLISH items are HOST:SANDBOX. The sandbox side is the container's
     # own port and has nothing to do with this host.
     bind 'port  web  8080'
-    DRAUGR_PORTS="@web:5173"
+    DRAUGR_WIN_PUBLISH="@web:5173"
     dr_name_resolve_all
-    [ "$DRAUGR_PORTS" = "8080:5173" ]
+    [ "$DRAUGR_WIN_PUBLISH" = "8080:5173" ]
 }
 
 @test "names: a mount keeps its :ro suffix across resolution" {
@@ -188,10 +188,10 @@ names_repo() {
     # the whole file before this test existed.
     bind 'port  db  5432'
     repo=$(dr_make_repo)
-    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_WSL_REACH="@db"\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
     dr_load_config "$repo"
-    [ "$DRAUGR_HOST_PORTS" = 5432 ]
+    [ "$DRAUGR_WSL_REACH" = 5432 ]
 }
 
 @test "names: an OCI digest in DRAUGR_KIT is not a reference" {
@@ -203,27 +203,27 @@ names_repo() {
 
 @test "names: a reference given in the environment resolves too" {
     # Resolution runs AFTER the environment goes back on top, so
-    # DRAUGR_HOST_PORTS=@db dr-up works like a value in a file.
+    # DRAUGR_WSL_REACH=@db dr-up works like a value in a file.
     bind 'port  db  5432'
     repo=$(dr_make_repo)
     # export, not a VAR=x prefix: bash restores a prefix assignment when the
     # function returns, which would test the shell and not the loader.
-    export DRAUGR_HOST_PORTS=@db
+    export DRAUGR_WSL_REACH=@db
     dr_load_config "$repo"
-    [ "$DRAUGR_HOST_PORTS" = 5432 ]
-    [ "${DR_ORIGIN[DRAUGR_HOST_PORTS]}" = environment ]
+    [ "$DRAUGR_WSL_REACH" = 5432 ]
+    [ "${DR_ORIGIN[DRAUGR_WSL_REACH]}" = environment ]
 }
 
 # --- what an unresolved reference does, and does not, become -------------------
 
 @test "names: an unbound name stays as written and is recorded, never guessed" {
     bind 'port  db  5432'
-    DRAUGR_HOST_PORTS="@db @nope"
+    DRAUGR_WSL_REACH="@db @nope"
     dr_name_resolve_all
     # The reference survives. Dropping the item would leave a shorter list that
     # looks deliberate; substituting anything would be the guess.
-    [ "$DRAUGR_HOST_PORTS" = "5432 @nope" ]
-    [[ "$(dr_name_problems)" == *"DRAUGR_HOST_PORTS @nope unbound"* ]]
+    [ "$DRAUGR_WSL_REACH" = "5432 @nope" ]
+    [[ "$(dr_name_problems)" == *"DRAUGR_WSL_REACH @nope unbound"* ]]
 }
 
 @test "names: a port used where a path belongs is a different answer" {
@@ -249,29 +249,29 @@ names_repo() {
 
 @test "names: a resolved reference is not reported as a problem" {
     bind 'port  db  5432'
-    DRAUGR_HOST_PORTS="@db"
+    DRAUGR_WSL_REACH="@db"
     dr_name_resolve_all
     [ -z "$(dr_name_problems)" ]
-    [[ "${DR_NAME_USED[0]}" == "DRAUGR_HOST_PORTS @db bound" ]]
+    [[ "${DR_NAME_USED[0]}" == "DRAUGR_WSL_REACH @db bound" ]]
 }
 
 # --- the gate -----------------------------------------------------------------
 
 @test "names: a command that acts refuses while a name is unbound" {
-    names_repo 'DRAUGR_HOST_PORTS="@db"
+    names_repo 'DRAUGR_WSL_REACH="@db"
 ' || skip "no writable Windows drive path"
 
     run dr-scan
     [ "$status" -ne 0 ]
     [[ "$output" == *"could not resolve"* ]]
-    [[ "$output" == *"DRAUGR_HOST_PORTS"* ]]
+    [[ "$output" == *"DRAUGR_WSL_REACH"* ]]
     [[ "$output" == *"@db"* ]]
     [[ "$output" == *"no binding on this host"* ]]
     [[ "$output" == *"dr-name set"* ]]
 }
 
 @test "names: a command that only reports carries on, and still says it" {
-    names_repo 'DRAUGR_HOST_PORTS="@db"
+    names_repo 'DRAUGR_WSL_REACH="@db"
 ' || skip "no writable Windows drive path"
 
     run dr-status
@@ -310,7 +310,7 @@ names_repo() {
 @test "names: dr-name itself is never blocked by an unbound name" {
     # A gate in front of its own cure locks you out. dr-name calls
     # dr_load_config directly and never dr_context, as dr-config does.
-    names_repo 'DRAUGR_HOST_PORTS="@db"
+    names_repo 'DRAUGR_WSL_REACH="@db"
 ' || skip "no writable Windows drive path"
 
     run dr-name list
@@ -403,7 +403,7 @@ names_repo() {
 @test "dr-name: check answers 0, 1 and 2" {
     # The three answers of dr-sync --check-only, for the same reason: dr-doctor
     # and an archive import both ask this question.
-    names_repo 'DRAUGR_HOST_PORTS="@db"
+    names_repo 'DRAUGR_WSL_REACH="@db"
 ' || skip "no writable Windows drive path"
 
     run dr-name check
@@ -422,14 +422,14 @@ names_repo() {
 }
 
 @test "dr-name: list names the keys that used each binding" {
-    names_repo 'DRAUGR_HOST_PORTS="@db"
+    names_repo 'DRAUGR_WSL_REACH="@db"
 DRAUGR_MOUNTS="@plugins:ro"
 ' || skip "no writable Windows drive path"
     bind 'port  db  5432' "path  plugins  $DR_TMP"
 
     run dr-name list
     [ "$status" -eq 0 ]
-    [[ "$output" == *"DRAUGR_HOST_PORTS"* ]]
+    [[ "$output" == *"DRAUGR_WSL_REACH"* ]]
     [[ "$output" == *"DRAUGR_MOUNTS"* ]]
     [[ "$output" == *"5432"* ]]
 }
@@ -517,7 +517,7 @@ DRAUGR_MOUNTS="@plugins:ro"
 @test "dr-name check: a configuration layer that was not read answers 2" {
     local repo
     repo=$(dr_make_repo nm) || return 1
-    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_WSL_REACH="@db"\n' > "$repo/.draugr.conf"
 
     # The untrusted file declares a name. The command must report an
     # incomplete result because it cannot read that reference.
@@ -531,7 +531,7 @@ DRAUGR_MOUNTS="@plugins:ro"
     local repo
     repo=$(dr_make_repo nm) || return 1
     # A known problem takes precedence over an incomplete result.
-    printf 'DRAUGR_HOST_PORTS="@missing"\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_WSL_REACH="@missing"\n' > "$DRAUGR_CONFIG_HOME/config"
     printf 'DRAUGR_MOUNTS="@other:ro"\n' > "$repo/.draugr.conf"
     run bash -c "cd '$repo' && dr-name check"
     [ "$status" -eq 1 ]
@@ -540,7 +540,7 @@ DRAUGR_MOUNTS="@plugins:ro"
 @test "dr-name check: with every layer read and every name bound it is still 0" {
     local repo
     repo=$(dr_make_repo nm) || return 1
-    printf 'DRAUGR_HOST_PORTS="@db"\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_WSL_REACH="@db"\n' > "$DRAUGR_CONFIG_HOME/config"
     dr-name set port db 5432
     run bash -c "cd '$repo' && dr-name check"
     [ "$status" -eq 0 ]

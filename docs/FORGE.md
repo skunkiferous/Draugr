@@ -915,8 +915,8 @@ is a different count, because the gateway is not a project that you keep.
 | **a game project** | one for each game | where that game lives | the mound of the agent, `DRAUGR_FORGE`, and where the git loop arrives |
 | **a gateway** | one at a time, generated | never | made from the template and that allowlist |
 
-**Only one gateway can run, and that is a limit, not a preference.** `DRAUGR_PORTS` publishes the
-fixed host ports `18888` and `18445`. `18022` is
+**Only one gateway can run, and that is a limit, not a preference.** `DRAUGR_WIN_PUBLISH` publishes
+the fixed **Windows** ports `18888` and `18445`. `18022` is
 [pinned](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up). The
 supervisor holds one mutex, `Global\Draugr.forge.tunnel`. Thus with any number of gateway
 directories, only one can be up, and thus only one forge VM is reachable at a time. A gateway for
@@ -1439,7 +1439,11 @@ over Hyper-V sockets. That is why `networkMode=0` and working SSH can exist toge
 
 **The measured path, with no `netsh`, no WSL address and no administrator rights on the host:**
 
-- On the mound of the agent: `sbx policy allow network --sandbox <agent-mound> localhost:<SshPort>`.
+- On the mound of the agent: a `localhost:<SshPort>` rule. Put
+  [`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach)`="18022"` in the `.draugr.conf` of that project
+  and `dr-up` writes it at each start. `dr-reach win 18022` writes it in a mound that is already
+  running, and `sbx policy allow network --sandbox <agent-mound> localhost:18022` is the same rule
+  by hand.
 - From inside it:
   `ssh -o ProxyCommand='socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' -p <SshPort> <user>@host.docker.internal`
 
@@ -1447,11 +1451,14 @@ The full SSH handshake got through, and the test stopped at authentication on pu
 `localhost:<port>` rule, `host.docker.internal` reaches a service bound to **Windows** `127.0.0.1`
 through the proxy of the mound. Raw direct TCP does not.
 
-The first draft planned `netsh interface portproxy` into WSL, then `DRAUGR_HOST_PORTS`, "with no
-changes at all". Both halves were wrong. The path above needs neither, and `dr-hostport` opens the
-address of WSL, not Windows loopback. That result also does not agree with what `dr-hostport`,
-`CONFIG.md` and `SECURITY.md` tell each user now: that a service must listen on `0.0.0.0`. That is
-why it is a correction for all of Draugr, and on the critical path of this feature.
+**The key came after the measurement, and this is what it corrected.** The first draft planned
+`netsh interface portproxy` into WSL, then the key that is now `DRAUGR_WSL_REACH`, "with no changes
+at all". Both halves were wrong: the path above needs no `netsh`, and that key opens the address of
+the **WSL** machine, never Windows loopback, so it could not reach this port at all. For one release
+there was no key that could, which is why the step above used to be a hand-run `sbx policy allow`.
+`DRAUGR_WIN_REACH` is the correction: it is the one key whose rule is `localhost:<port>`, and the
+"the service must listen on `0.0.0.0`" advice in `CONFIG.md` and `SECURITY.md` now belongs to
+`DRAUGR_WSL_REACH` alone, because only that side names an address.
 
 Rules that go with it:
 
@@ -1483,7 +1490,7 @@ Rules that go with it:
 |---|---|
 | WSL → mound | works. `*.sbx` is an ssh_config `ProxyCommand "sbx.exe ssh proxy %n"`, so the mound has **no IP**, and nobody can connect to a listener in it |
 | mound carries a connection | works: `ssh -W localhost:12345` through the mound returned the answer of the far end. `socat` is also present |
-| mound → Windows loopback | **closed.** 18888, 18445 and 19999 all refused from inside the mound, and no kit holds a `localhost:` rule. Raw TCP never works here. It goes through the own proxy of the mound, as in the `socat ... PROXY:gateway.docker.internal` line above |
+| mound → Windows loopback | **closed until a rule says otherwise.** 18888, 18445 and 19999 all refused from inside the mound, with no kit holding a `localhost:` rule and no `DRAUGR_WIN_REACH` set. Raw TCP never works here. It goes through the own proxy of the mound, as in the `socat ... PROXY:gateway.docker.internal` line above |
 | loopback 18022 → `sshd` of the guest | works: a test `-L` returned `SSH-2.0-OpenSSH_for_Windows_10.0` from 127.0.0.1:18022, which only the sshd of the guest can send |
 | the end of the guest | `git 2.56.0`, `rsync` and `bash` are on the ssh PATH from `C:\msys64\usr\bin`. `git -C /c/Users` answered *"not a git repository"*, not *"cannot change to"*. Thus `/c/...` resolves to `C:\...`, and the mound-path convention applies to the VM unchanged |
 
@@ -1529,8 +1536,9 @@ Host <vm name>
     ProxyCommand ssh -o BatchMode=yes <mound>.sbx socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128
 ```
 
-The alias has the name of the VM, because `dr_sandbox_url` puts that in the URL. `socat` does the
-CONNECT through the own proxy of the mound. Raw TCP to `host.docker.internal` does not work, and
+The mound needs the rule as well as the block: `DRAUGR_WIN_REACH="18022"`, which is a port on
+**Windows**, not in WSL and not in the mound. The alias has the name of the VM, because
+`dr_sandbox_url` puts that in the URL. `socat` does the CONNECT through the own proxy of the mound. Raw TCP to `host.docker.internal` does not work, and
 `ProxyJump` tries exactly that. A **separate key**, made in WSL. ssh refuses a key read from
 `/mnt/c`, where Windows files look world-readable. A second credential can also be revoked without
 a change to the admin key on the Windows side.
@@ -2433,8 +2441,8 @@ starts before AppSandbox waits for it, and does not connect to a port that nobod
 already means "this repo needs the mound of that one to run", and the own header of `bin/dr-dep`
 calls the forge gateway *the case it was written for*. `up` does not need to find **which** required
 repository is the gateway, because `dr-dep up` starts all of them. Thus the only question left is
-whether the gateway is *this* repository. Its own `DRAUGR_PORTS` answers that. The gateway is the
-mound that publishes `127.0.0.1:18888`. That is a declared fact, readable while all is down, which
+whether the gateway is *this* repository. Its own `DRAUGR_WIN_PUBLISH` answers that. The gateway is
+the mound that publishes Windows `127.0.0.1:18888`. That is a declared fact, readable while all is down, which
 is when it must be read. Through `dr-dep`, it also gets the full protocol, not a copy: trust before
 anything is sourced, the claim written before anything starts, a clean environment so that the own
 configuration of each dependency decides what it is, the cycle guard, and the warden that stops the
@@ -2829,8 +2837,8 @@ overwrites it. `-y` overwrites. The generator does not touch files that the temp
 That covers `.git/`, `.draugr/tmp/`, the `.applied` stamps, `.draugr.local.conf` and the password
 files beside a gateway.
 
-**A generated gateway is not a second gateway that you can run.** `DRAUGR_PORTS` publishes the fixed
-`18888` and `18445`. `18022` is pinned, and the tunnel supervisor holds one mutex. Thus
+**A generated gateway is not a second gateway that you can run.** `DRAUGR_WIN_PUBLISH` publishes the
+fixed Windows `18888` and `18445`. `18022` is pinned, and the tunnel supervisor holds one mutex. Thus
 [only one gateway can run](#which-directories-exist-and-which-of-them-you-keep), generated or made
 by hand. To make another costs nothing, and we recommend it, while the first one stays in use. A
 start of it beside the first is the one thing that does not work. On Windows, it fails *silently*,
@@ -3310,8 +3318,9 @@ through `powershell.exe`.
   to*, never one that it lives in.
 - **The bearer token of the daemon in the mound.** That gives the agent the power to create and
   delete VMs on your machine. The control/data split is the full reason why this is safe to build.
-- **`netsh portproxy` into WSL, then `DRAUGR_HOST_PORTS`.** Needs administrator rights on the host
-  and a second hop. The `localhost:` rule reaches Windows loopback directly.
+- **`netsh portproxy` into WSL, then the key that is now `DRAUGR_WSL_REACH`.** Needs administrator
+  rights on Windows and a second hop. The `localhost:` rule that `DRAUGR_WIN_REACH` writes reaches
+  Windows loopback directly.
 - **A guest firewall in place of no adapter.** The agent is a guest administrator, so it can turn
   off any guest firewall (*measured* in NAT mode).
 - **A separate project, not a Draugr feature.** The channel is the own proxy of the mound. The code

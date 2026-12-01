@@ -64,7 +64,7 @@ this code base:
 |---|---|
 | `${VAR:-default}` | `$VAR`, or `default` if it is unset **or empty** |
 | `${VAR:+value}` | `value` if `$VAR` is not empty, otherwise nothing |
-| `${VAR+set}` | `set` if `$VAR` exists, **also when empty**. The difference is important in `dr_load_config`, where `DRAUGR_PORTS=` means "no ports" on purpose, not silence |
+| `${VAR+set}` | `set` if `$VAR` exists, **also when empty**. The difference is important in `dr_load_config`, where `DRAUGR_WIN_PUBLISH=` means "no ports" on purpose, not silence |
 | `${path##*/}` | delete the longest prefix that matches `*/` → `basename` |
 | `${path%/*}` | delete the shortest suffix that matches `/*` → `dirname` |
 | `${p:5:1}` | substring: one character from offset 5 |
@@ -261,7 +261,7 @@ run grep -q nope "$f"; [ "$status" -ne 0 ]   # also fine - but it overwrites $ou
 
 `tests/lint-inverted.sh` enforces it, and accepts each `! cmd || return …` or `! cmd || fail …`.
 Search the full file only when you mean the full file. A positive assertion beside the negative one
-(`grep -q 'DRAUGR_PORTS="…"'`) is what really fixed the behavior in the case above.
+(`grep -q 'DRAUGR_WIN_PUBLISH="…"'`) is what really fixed the behavior in the case above.
 
 ---
 
@@ -345,7 +345,7 @@ All of it is in `dr_load_config`, and the code has four labeled steps. Two of th
 **Draugr keeps environment variables aside, and applies them again.** They must win over the
 configuration files. But the files are *sourced into this same shell*, so a source of one
 overwrites them. Step 1 copies the values from the environment into `_DR_ENV_*`. Step 4 puts them
-back. The test is `${!k+set}`, not `${!k:+set}`, because `DRAUGR_PORTS=` in the environment means
+back. The test is `${!k+set}`, not `${!k:+set}`, because `DRAUGR_WIN_PUBLISH=` in the environment means
 "no ports" on purpose, and must not read as absent.
 
 **The origin of a value is a diff, not bookkeeping.** Before the source of each layer,

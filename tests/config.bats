@@ -206,9 +206,9 @@ teardown() { dr_test_teardown; }
 }
 
 @test "a config can compute values, which is why it is shell" {
-    printf 'DRAUGR_PORTS="$(echo 5173:5173)"\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_WIN_PUBLISH="$(echo 5173:5173)"\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
-    [ "$DRAUGR_PORTS" = 5173:5173 ]
+    [ "$DRAUGR_WIN_PUBLISH" = 5173:5173 ]
 }
 
 @test "dr_is_true accepts the usual spellings" {
@@ -481,23 +481,23 @@ DRAUGR_KIT_STORE=/mnt/c/kits
 }
 
 @test "untrusted config: the export form of an assignment is found too" {
-    h6_repo 'export DRAUGR_PORTS=9999
+    h6_repo 'export DRAUGR_WIN_PUBLISH=9999
    DRAUGR_MOUNTS=/mnt/c/x
 ' || skip "no writable Windows drive path"
     dr_load_common
     dr_load_config "$REPO"
-    [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_PORTS "* ]]
+    [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_WIN_PUBLISH "* ]]
     [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_MOUNTS "* ]]
 }
 
 @test "untrusted config: both repo layers are read for keys" {
     h6_repo 'DRAUGR_MOUNTS=/mnt/c/x
 ' || skip "no writable Windows drive path"
-    printf 'DRAUGR_PORTS=9999\n' > "$REPO/.draugr.local.conf"
+    printf 'DRAUGR_WIN_PUBLISH=9999\n' > "$REPO/.draugr.local.conf"
     dr_load_common
     dr_load_config "$REPO"
     [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_MOUNTS "* ]]
-    [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_PORTS "* ]]
+    [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_WIN_PUBLISH "* ]]
 }
 
 @test "trusted config: nothing is reported and nothing is refused" {
@@ -625,4 +625,144 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [[ "$output" == *"the trust file is not private"* ]]
     # And it says what that costs, which is the whole reason the file exists.
     [[ "$output" == *"not a decision only you can make"* ]]
+}
+
+# --- a key that was renamed is not read, and Draugr says so ------------------
+#
+# WHY THIS MECHANISM EXISTS. Nothing in Draugr reports an unknown DRAUGR_* key.
+# Measured in the 0.12.0 cycle: with the installed copy one version behind,
+# DRAUGR_AGENT_CONTINUE=true was accepted, did nothing, and exited 0 -- no row
+# in dr-config, no warning. So renaming a key would silently drop the setting
+# from every project on every machine, and a mound would come up with no
+# published port and nothing to say why.
+#
+# DR_KEYS_RETIRED IS EMPTY IN THIS RELEASE, on purpose: the mechanism lands and
+# is proven before any key is retired. These tests therefore drive it with a
+# fixture entry. What is under test is the mechanism, not a particular key.
+
+retired_fixture() {
+    DR_KEYS_RETIRED=(
+        [DRAUGR_OLD_TEST]="DRAUGR_AGENT|it did the old thing, so DRAUGR_AGENT is the same thing."
+    )
+}
+
+@test "retired key: a config that names one is refused, with the file and the new key" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+    dr_load_config "$repo"
+    [ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" = "$repo/.draugr.conf" ]
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"were renamed"* ]]
+    [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
+    # The headline, so that deleting it is a failure and not just a blank line.
+    [[ "$output" == *"names a renamed key"* ]]
+    [[ "$output" == *".draugr.conf"* ]]
+    # The name to use, and the sentence that says which one and why.
+    [[ "$output" == *"use DRAUGR_AGENT"* ]]
+    [[ "$output" == *"same thing"* ]]
+}
+
+# SET-NESS, NOT EMPTINESS. `DRAUGR_OLD_TEST=` in a file is still a reader who
+# believes that line does something, and the refusal is about that belief.
+@test "retired key: an empty value is refused too" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+    dr_load_config "$repo"
+    [ -n "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]+set}" ]
+}
+
+# A value that was exported must not be blamed on a file. After a file is
+# sourced the two look identical, which is why the scan runs before sourcing.
+@test "retired key: one from the environment is not blamed on a file" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    # THERE MUST BE LAYERS TO SOURCE. Sourcing a file does not unset a variable
+    # the environment already set, so a scan that asks only "is it set now"
+    # re-attributes it to every layer in turn. With no file present there is
+    # nothing to do that, and this test passed while the code was wrong.
+    printf 'DRAUGR_AGENT=codex\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+
+    DRAUGR_OLD_TEST=5173
+    dr_load_config "$repo"
+    [ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" = "the environment" ]
+    # And the layers really were read, or the test proves nothing again.
+    [ "$DRAUGR_AGENT" = gemini ]
+}
+
+# FIRST WINS, unlike DR_ORIGIN for a live key. Any place that really sets the
+# key is a correct answer, and first-wins is what keeps an exported value from
+# being blamed on a file. The broader layer is named first, and the next run
+# names the next one.
+@test "retired key: the layer named is the first one that set it" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=1\n' > "$DRAUGR_CONFIG_HOME/config"
+    printf 'DRAUGR_OLD_TEST=2\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+    dr_load_config "$repo"
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"/config" ]]
+    [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" != *".draugr.conf" ]]
+}
+
+# The same exemption as every other configuration problem, through the one
+# function that owns that list. A command you run to see the state has to work
+# in the state you are looking at, and it still has to describe it.
+@test "retired key: a command that only reports carries on, and still says it" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+    dr_load_config "$repo"
+
+    DR_PROG=dr-status
+    run dr_config_require_resolved
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
+    [[ "$output" == *"carries on"* ]]
+}
+
+# The other half: a guard that fires on an ordinary project protects nothing,
+# because nobody keeps it.
+@test "retired key: an ordinary config is not touched by any of this" {
+    local repo; repo=$(dr_make_repo)
+    retired_fixture
+    printf 'DRAUGR_AGENT=codex\n' > "$repo/.draugr.conf"
+    dr_trust_add "$repo/.draugr.conf"
+    dr_load_config "$repo"
+    [ "${#DR_RETIRED_FROM[@]}" -eq 0 ]
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"renamed"* ]]
+}
+
+# A STRUCTURAL GUARD ON THE MAP ITSELF, which passes while it is empty and
+# starts earning its keep the moment a key is retired. A replacement that is
+# not a real key sends the reader to a name that does nothing either, and a
+# name that is both live and retired means the refusal fires on a working key.
+@test "retired key: every replacement names a live key, and no key is both" {
+    local old new bad=0
+    for old in "${!DR_KEYS_RETIRED[@]}"; do
+        new=${DR_KEYS_RETIRED[$old]%%|*}
+        case " ${DR_KEYS[*]} " in
+            *" $new "*) ;;
+            *) printf '%s points at %s, which is not in DR_KEYS\n' "$old" "$new"; bad=1 ;;
+        esac
+        case " ${DR_KEYS[*]} " in
+            *" $old "*) printf '%s is retired and still live\n' "$old"; bad=1 ;;
+        esac
+        # The sentence is optional, the key is not.
+        [ -n "$new" ] || { printf '%s names no replacement\n' "$old"; bad=1; }
+    done
+    [ "$bad" -eq 0 ]
 }

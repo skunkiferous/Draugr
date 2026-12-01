@@ -124,12 +124,12 @@ trusted() { cat "$DR_TMP/config/trusted" 2>/dev/null; }
 @test "gateway: no vault means no SMB port published" {
     run dr-forge gateway "$GW"
     [ "$status" -eq 0 ]
-    grep -q 'DRAUGR_PORTS="127.0.0.1:18888:8888"' "$GW/.draugr.conf"
+    grep -q 'DRAUGR_WIN_PUBLISH="127.0.0.1:18888:8888"' "$GW/.draugr.conf"
     # The PORTS LINE, not the whole file. The own comment of the configuration
     # tells when 18445 is published, and why. Thus a grep of the full file
     # matches the prose, and fails on a correct gateway. This assertion found
     # that, at its first chance.
-    ! grep '^DRAUGR_PORTS=' "$GW/.draugr.conf" | grep -q 18445 || return 1
+    ! grep '^DRAUGR_WIN_PUBLISH=' "$GW/.draugr.conf" | grep -q 18445 || return 1
     # 18888 is always there. It is the declared fact that identifies the
     # gateway, and dr-forge must answer that question while all is down.
     grep -q '127.0.0.1:18888:8888' "$GW/.draugr.conf"
@@ -138,7 +138,7 @@ trusted() { cat "$DR_TMP/config/trusted" 2>/dev/null; }
 @test "gateway: a vault means both ports published" {
     run dr-forge gateway "$GW" --vault "$VAULT" --scratch "$SCRATCH"
     [ "$status" -eq 0 ]
-    grep -q 'DRAUGR_PORTS="127.0.0.1:18888:8888 127.0.0.1:18445:445"' "$GW/.draugr.conf"
+    grep -q 'DRAUGR_WIN_PUBLISH="127.0.0.1:18888:8888 127.0.0.1:18445:445"' "$GW/.draugr.conf"
 }
 
 # A scratch with no vault also gets no port, on purpose. The full share block of
@@ -151,7 +151,7 @@ trusted() { cat "$DR_TMP/config/trusted" 2>/dev/null; }
     # tells when 18445 is published, and why. Thus a grep of the full file
     # matches the prose, and fails on a correct gateway. This assertion found
     # that, at its first chance.
-    ! grep '^DRAUGR_PORTS=' "$GW/.draugr.conf" | grep -q 18445 || return 1
+    ! grep '^DRAUGR_WIN_PUBLISH=' "$GW/.draugr.conf" | grep -q 18445 || return 1
     grep -q '^vault_path=$' "$GW/.draugr/hooks/post-up"
     # The scratch IS still mounted into the mound. Only the SMB route is absent.
     grep -q 'DRAUGR_MOUNTS="/mnt/d/ForgeScratch"' "$GW/.draugr.conf"

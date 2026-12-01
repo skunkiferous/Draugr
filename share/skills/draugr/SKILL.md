@@ -70,24 +70,39 @@ every edit you make is immediate and real. Check before you assume.
 You own the working tree, your commits, the files in it, and `.draugr/kit/spec.yaml`.
 Everything in the table above belongs to the operator.
 
-## The forge is not yours to reach
+## The forge is yours to work in, not to administer
 
-If this project has a forge, your mound still cannot connect to it, and **that is
-the design, not a fault to report**. One route exists from Linux into that guest
-and it runs through a separate gateway mound. Yours has no rule for it. Asking
-for one is asking to change the shape of the machine, not to set a value.
+If this project has a forge, it is a Windows VM that exists **for you**, for the
+same reason this mound does: a place to do Windows work where a mistake costs a
+rebuild and not the machine of the operator. Working in it is the point of it.
 
-- **Never take its port from a log, a configuration file, or an API answer.** It
-  moves, and it has been measured moving within minutes while every one of those
-  sources still named the old number. A port you read is already stale, so
-  dialling it from here times out whatever number you use.
-- **Use the loop that exists.** Commit, and the operator fetches: `dr-sync`,
-  `dr-diff` and `dr-merge` take the VM as their far end and run on the host.
-  Large files go with `dr-data`. For one command in the guest, ask for
+**One door, and it is ssh.** The route runs from your mound, through a separate
+gateway mound, to a port pinned at `18022` on the **Windows** machine, and from
+there to the `sshd` of the guest. `host.docker.internal` is that Windows machine.
+Raw TCP to it does not work from here, so the hop is a CONNECT through the own
+proxy of this mound, which `socat` does. Two things have to be set for that, and
+both are values, not changes to the shape of the machine:
+`DRAUGR_WIN_REACH="18022"` in the configuration of the project, and the ssh block
+that `dr-setup --forge` writes. If either is missing, ask for it **by name**.
+
+- **Never take its port from a log, a configuration file, or an API answer.** The
+  relay port that AppSandbox picks moves, and it has been measured moving within
+  minutes while every one of those sources still named the old number. `18022` is
+  pinned on this side and is the only number to use. A port you read somewhere is
+  already stale, so dialling it times out whatever number you use.
+- **The control plane is not yours.** You get the ssh channel and nothing more:
+  no AppSandbox API and no bearer token, so you cannot create, delete, snapshot
+  or reconfigure a VM, and you must not ask for a way to. That split is what
+  makes it safe to give you the guest at all. VM work goes to the operator, who
+  has `dr-forge`.
+- **The git loop already reaches the guest.** `dr-sync`, `dr-diff` and `dr-merge`
+  take the VM as their far end and run on the host; large files go with
+  `dr-data`. For one command in the guest without a shell, ask for
   `dr-forge exec <command>` and they hand you the output.
-- **If you really need a shell in the guest**, say so, and say that it is a change
-  to the topology. Asking for "the connection command" reads as a missing value,
-  and there is no value that works.
+- **Every ssh alias of a forge VM goes to the same pinned port**, so the name you
+  type does not pick the guest: the VM that answers is the one the tunnel
+  supervisor serves. If an answer surprises you, say so rather than assuming you
+  reached the VM you named.
 
 ## Credentials are not yours to hold
 
@@ -139,8 +154,10 @@ costs. The last part matters most for anything that destroys state. See the
   no rule simply times out: no body, and no way to tell "I have no rule" from
   "nothing is listening". A timeout is not evidence that nothing is there.
 - `sudo -n` works, with no password. You are `agent`, uid 1000.
-- `localhost` is this mound. The machine of the operator is `host.docker.internal`,
-  and only after they add a rule for that port.
+- `localhost` is this mound. There are two machines outside it: **Windows**, which
+  is `host.docker.internal` from here, and the **WSL** machine Draugr itself runs
+  in, which has an address that changes at each boot. Either answers only after
+  the operator opens that port, with `DRAUGR_WIN_REACH` or `DRAUGR_WSL_REACH`.
 - `git push` cannot work. Measured: a push to `origin` is rejected with "unable to
   create temporary object directory", because that remote is the read-only mount,
   and nothing reaches the host. Commit, and let them fetch.

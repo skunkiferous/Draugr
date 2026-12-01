@@ -138,11 +138,11 @@ if [ -n "$DRAUGR_KIT" ]; then
     fi
 fi
 
-# read -ra splits on whitespace into an array. With quotes, "$DRAUGR_PORTS" is
+# read -ra splits on whitespace into an array. With quotes, "$DRAUGR_WIN_PUBLISH" is
 # one argument. Without quotes at the call, it works, but only because word
 # splitting is correct by chance. This form says it explicitly.
-if [ -n "$DRAUGR_PORTS" ]; then
-    read -ra _ports <<< "$DRAUGR_PORTS"
+if [ -n "$DRAUGR_WIN_PUBLISH" ]; then
+    read -ra _ports <<< "$DRAUGR_WIN_PUBLISH"
     for _p in "${_ports[@]}"; do create_args+=(-p "$_p"); done
 fi
 
@@ -380,7 +380,7 @@ report_drift() {
     case "$changed" in
         # Only ports have an answer during a session. Thus name it, and do not
         # send somebody to rebuild a mound for a port that they can publish.
-        *DRAUGR_PORTS*) printf '  %s  dr-ports          (ports only, no rebuild)%s\n' \
+        *DRAUGR_WIN_PUBLISH*) printf '  %s  dr-ports          (ports only, no rebuild)%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2 ;;
     esac
 }
@@ -591,23 +591,31 @@ if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ]; then
         || dr_warn "auto memory import failed. Try again with:  dr-mem import"
 fi
 
-# Host ports last, because their address is true only for this boot. The code
-# resolves it again at each up, and does not store it. Only that makes
-# DRAUGR_HOST_PORTS work after a reboot. See dr_host_ip. A failure warns, and
+# The reach rules last, because the WSL address is true only for this boot. The
+# code resolves it again at each up, and does not store it. Only that makes
+# DRAUGR_WSL_REACH work after a reboot. See dr_host_ip. A failure warns, and
 # does not stop. The mound already runs, and a session without the hole is still
 # a session.
 # Pass the full list to --only so that it can close previously recorded
 # ports. An empty list closes all recorded ports for this project.
 #
-# Skip the call if there is no configured or recorded port. This avoids
-# querying sbx and rewriting ~/.draugr/host.env on every start for
-# projects that do not use host ports. Use -s to treat an empty record
-# the same as an absent one.
-if [ -x "$_dr_bin/dr-hostport" ] &&
-   { [ -n "$DRAUGR_HOST_PORTS" ] || [ -s "$(dr_hostport_record "$DRAUGR_SANDBOX")" ]; }; then
-    read -ra _hostports <<< "$DRAUGR_HOST_PORTS"
-    "$_dr_bin/dr-hostport" --only "${_hostports[@]+"${_hostports[@]}"}" \
-        || dr_warn "could not set the host ports. Try again with:  dr-hostport --only $DRAUGR_HOST_PORTS"
-fi
+# Skip a side with no configured and no recorded port. This avoids querying sbx,
+# and rewriting ~/.draugr/host.env, on every start of a project that reaches
+# nothing. -s treats an empty record the same as an absent one.
+#
+# ONE LOOP OVER THE TWO SIDES, not two blocks. The sides have their own rule
+# shape and their own record, and a second block is how one of them gets
+# forgotten when something changes.
+for _side in win wsl; do
+    case "$_side" in
+        win) _want=$DRAUGR_WIN_REACH ;;
+        wsl) _want=$DRAUGR_WSL_REACH ;;
+    esac
+    [ -x "$_dr_bin/dr-reach" ] || continue
+    [ -n "$_want" ] || [ -s "$(dr_reach_record "$_side" "$DRAUGR_SANDBOX")" ] || continue
+    read -ra _reach <<< "$_want"
+    "$_dr_bin/dr-reach" "$_side" --only "${_reach[@]+"${_reach[@]}"}" \
+        || dr_warn "could not set the $_side ports. Try again with:  dr-reach $_side --only $_want"
+done
 
 dr_hook post-up "$DR_REPO"

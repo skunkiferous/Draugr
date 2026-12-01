@@ -10,6 +10,103 @@ people reading the source, not for people calling it.
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: the port keys now name the machine they mean.** `DRAUGR_PORTS` is
+  `DRAUGR_WIN_PUBLISH`, `DRAUGR_HOST_PORTS` is `DRAUGR_WSL_REACH`, and the new
+  `DRAUGR_WIN_REACH` does the thing neither of them could: let a mound reach a service on
+  **Windows** `127.0.0.1`. `dr-hostport` is `dr-reach`, and the machine is its first word —
+  `dr-reach win 18022` or `dr-reach wsl 11434`.
+
+  Draugr runs in WSL, on Windows, and drives sandboxes that are neither, so "host" named a
+  different machine in every sentence. `DRAUGR_PORTS` published to the **Windows** loopback.
+  `DRAUGR_HOST_PORTS` opened the **WSL** machine's address, and required the service to listen on
+  `0.0.0.0`. Both called it the host, and a service on Windows `127.0.0.1` — a forge VM's ssh
+  forward, say — was reachable through neither. That ambiguity cost an evening of a reader's time
+  and more of mine, which is the whole reason for the rename.
+
+  **Nothing is lost silently.** Nothing in Draugr reported an unknown `DRAUGR_*` key, so a rename
+  would have dropped the setting from every project on every machine with no message. A retired key
+  is now a refusal that names the file it came from and the key to use; because `DRAUGR_HOST_PORTS`
+  **split**, its message names both new keys and says which one keeps the old behaviour. A reporting
+  command still reports instead of refusing, through the one exemption list that every other
+  configuration refusal uses. `dr-hostport` stays for one release as a stub that says the same
+  thing, rather than becoming "command not found". Both go in 0.14.0.
+
+  **No mound has to be rebuilt.** The reach rules are applied at every start, so the next `dr-up`
+  writes them again from the new keys, and the published ports were fixed when `sbx` created the
+  mound and are unaffected. An old `.draugr/create.applied` records the former key name, and drift
+  skips a key that is not in the stamp, so no false warning follows.
+
+  The two sides are genuinely different machines and are kept apart: a `win` rule names
+  `localhost:<port>` and is stable across reboots, a `wsl` rule names the address of the day and is
+  rewritten each start, each side keeps its own record so one reconcile cannot close the other's
+  ports, and "bind it to `0.0.0.0`" is advice only on the WSL side. `DRAUGR_MODEL_URL` is satisfied
+  by a port in **either** reach key, because the shipped `share/ollama-proxy` runs in WSL and
+  nothing stops a model server on Windows.
+
+  `~/.draugr/host.env`, which your own scripts source inside the mound, gains `DRAUGR_WSL_ADDR` and
+  keeps `DRAUGR_HOST_ADDR` for one release. Nothing can warn about a script that reads the old name,
+  because a variable in that file is not a Draugr key.
+
+- **`dr-migrate` renames the retired keys in the configuration files you already have.** The
+  refusal above tells one reader about one file, which is right for a stranger with one project and
+  useless on a machine that already has twenty. `--scan` lists what it found, `--dry-run` shows the
+  exact line change, and the plain command applies it after printing all of them. It goes in 0.14.0
+  with the stubs.
+
+  **Finding the projects is the hard half, and the trust record turns out to be the answer.** Draugr
+  keeps no registry of projects, but `$DR_CONFIG_USER/trusted` holds the canonical path of every
+  configuration file you have ever accepted, which is the closest thing to one that exists. It also
+  reads the machine configuration, the repository you are standing in, any directory you name, and
+  the `repo:` line inside each memory store's export marker — the store's own directory name cannot
+  be used, because `/`, `\` and `:` all become `-` in it and a real hyphen is spelled the same way.
+  The report says plainly that this is what Draugr can see and not what exists.
+
+  **It renames a key, not a line.** Values, comments, spacing and line endings survive, and the
+  preview shows the line it removes rather than the block it inserts. Three kinds of mention get
+  three different answers: an assignment is renamed, including a commented-out one, because nothing
+  refuses for those and nothing reports them either, so a copied template keeps teaching a key that
+  is read by nothing; a key read as a *value*, as in `DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"`, leaves
+  the whole file untouched, because renaming one half of that line changes what it means and which
+  half was meant is not for a command to decide; and an English mention in a comment is listed and
+  left alone, because nearly every real configuration has one from the shipped template, and a
+  sentence that records the old name on purpose would be made false by rewriting it.
+
+  Editing a `.draugr.conf` drops its trust, so a migration with no answer for that would leave every
+  project refusing at the next `dr-up`. Trust is re-added **only** for a file that was trusted
+  before, and the only change made is a key name, so there is nothing new to review — the same
+  reason `dr-init` trusts what Draugr itself wrote. A file that was not trusted stays untrusted. It
+  does not commit: a `.draugr.conf` is shared, and on the host Draugr leaves that to you.
+
+- **Every networking sentence in the documentation now says which machine it means**, and three
+  tests keep it that way. A key whose name claims a machine must name that machine in its own
+  `CONFIG.md` section, with the key names stripped out of the section first — `DRAUGR_WSL_REACH`
+  contains "WSL", so a search over the raw text would pass for a section that explains nothing. No
+  document may show a retired key in a line you could paste, or a renamed command with arguments
+  after it; prose about the rename is fine, a copyable dead line is not. `CHANGELOG.md` is the one
+  file exempt, because rewriting old entries to use today's names would make it a record of nothing.
+
+  The sweep corrected real errors rather than only names. `SECURITY.md` and `README.md` both printed
+  "the service must listen on `0.0.0.0`" under a heading that now covers both reach keys, and it is
+  **false for the Windows one**: a `localhost:` rule reaches a service bound to Windows `127.0.0.1`,
+  so on that side binding to loopback is not a defence and the `share/ollama-proxy` pattern gives
+  none — it works because the WSL side demands `0.0.0.0`. `FORGE.md` had the measured route into a
+  forge guest and could not say which key opens it, because until now none did, so it told the
+  reader to run `sbx policy allow` by hand; `DRAUGR_WIN_REACH="18022"` is that key. `CONFIG.md` had
+  two `dr-hostport --only` lines left over, the `host.env` example taught the variable name that
+  goes away next release, and one paragraph appeared twice in the same section. Both shipped
+  examples said a bare `DRAUGR_MODEL_URL` port must be in `DRAUGR_WSL_REACH`, while the check
+  accepts either reach key. And `DRAUGR_WIN_PUBLISH` has always taken an `ADDRESS:WINDOWS:MOUND`
+  triple — the generated forge gateway uses one — which was never written down.
+
+- **`docs/CONFIG.md` names the four machines once, and every networking sentence says which it
+  means.** Windows, the WSL machine, the mound, and the forge, with the three facts that are easiest
+  to get backwards: `host.docker.internal` inside a mound is **Windows**, not WSL;
+  `gateway.docker.internal` is the mound's **own proxy** and has nothing to do with the forge
+  gateway mound; and a published port is on the Windows loopback, so `curl` from WSL does not reach
+  it.
+
 ### Added
 
 - **`dr-layer set <name> --ram N --cores N` changes the sizing of a layer that exists, and `new`

@@ -378,7 +378,7 @@ make_kit_deny_only() {
 #
 # DR_MOCK_FAIL_AT matches the full command line, so only `policy ls` fails. A
 # whole-subcommand DR_MOCK_FAIL=policy also breaks dr_policy_denied and the
-# rules of dr-hostport, and then the refusal can come from anywhere.
+# rules of dr-reach, and then the refusal can come from anywhere.
 
 @test "dr_policy_adhoc: a query that failed is not an empty list" {
     DR_MOCK_FAIL_AT="policy ls" run dr_policy_adhoc
@@ -435,39 +435,39 @@ make_kit_deny_only() {
     [ "$status" -eq 0 ]
 }
 
-# --- rules DRAUGR_HOST_PORTS owns --------------------------------------------
+# --- rules DRAUGR_WSL_REACH owns --------------------------------------------
 #
 # dr-up writes these on each start, from an address that is valid only for this
 # boot. When Draugr read them as ad-hoc hosts, dr-up --recreate refused and gave
 # the advice `dr-kit adopt`. That commits 172.19.192.26:11435 to the repository.
-# DRAUGR_HOST_PORTS exists to avoid exactly that.
+# DRAUGR_WSL_REACH exists to avoid exactly that.
 
-@test "dr_policy_unadopted: a rule dr-hostport wrote is not unadopted" {
+@test "dr_policy_unadopted: a rule dr-reach wrote is not unadopted" {
     export DR_MOCK_ADHOC="172.19.192.26:11435"
-    DRAUGR_HOST_PORTS=11435
+    DRAUGR_WSL_REACH=11435
     run dr_policy_unadopted
     [ -z "$output" ]
 }
 
 @test "dr_policy_unadopted: an address on an undeclared port is still reported" {
     export DR_MOCK_ADHOC="172.19.192.26:5432"
-    DRAUGR_HOST_PORTS=11435
+    DRAUGR_WSL_REACH=11435
     run dr_policy_unadopted
     [ "$output" = "172.19.192.26:5432" ]
 }
 
 @test "dr_policy_unadopted: a hostname on a declared port is somebody else's" {
-    # Only dr-hostport writes bare addresses. A domain on the same port came
+    # Only dr-reach wsl writes bare addresses. A domain on the same port came
     # from dr-policy --allow, and still goes in the kit.
     export DR_MOCK_ADHOC="ollama.example.com:11435"
-    DRAUGR_HOST_PORTS=11435
+    DRAUGR_WSL_REACH=11435
     run dr_policy_unadopted
     [ "$output" = "ollama.example.com:11435" ]
 }
 
 @test "dr_policy_unadopted: with no host ports declared, nothing is exempt" {
     export DR_MOCK_ADHOC="172.19.192.26:11435"
-    DRAUGR_HOST_PORTS=
+    DRAUGR_WSL_REACH=
     run dr_policy_unadopted
     [ "$output" = "172.19.192.26:11435" ]
 }

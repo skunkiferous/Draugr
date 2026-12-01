@@ -280,14 +280,24 @@ make_skill() {
     [ "$bad" -eq 0 ]
 }
 
-@test "share/skills: the always-read skill says the forge is out of reach" {
+# The forge is FOR agents, in the same way a mound is. An earlier version of this
+# test asserted the opposite ('cannot connect to it'), which is how prose that
+# inverted the purpose of the feature got as far as a release branch. The channel
+# is theirs; the control plane is not. Both halves are asserted, because a file
+# that says only one of them is the failure in one direction or the other.
+@test "share/skills: the always-read skill gives the forge channel and withholds its control plane" {
     local s="$DR_ROOT/share/skills/draugr/SKILL.md"
-    # The three load-bearing facts, each of which the session got wrong.
-    grep -qF 'cannot connect to it' "$s"
+    grep -qF 'yours to work in' "$s"          # the purpose
+    grep -qF 'One door, and it is ssh' "$s"   # the route exists
+    grep -qF 'ask for it **by name**' "$s"    # asking is a value, not a redesign
+    grep -qF 'control plane is not yours' "$s"
+    grep -qF 'cannot create, delete, snapshot' "$s"
+    # The three facts a real session got wrong, all still true.
     grep -qF 'Never take its port' "$s"
     grep -qF 'gateway mound' "$s"
-    # And the trap that made its probe unreadable: a timeout is not an answer.
     grep -qF 'A timeout is not evidence' "$s"
+    # The purpose, stated. Not "the operator works in it".
+    ! grep -qF 'not yours to reach' "$s"
 }
 
 @test "dr-skills install: names every shipped skill before the question" {

@@ -66,7 +66,7 @@ own script earlier on `PATH`.
 ### Shell-syntax config rather than TOML or YAML
 
 No parser dependency, free comments, and a configuration can compute values
-(`DRAUGR_PORTS="$(cat .ports)"`). The cost: to source the configuration of a repo runs its code.
+(`DRAUGR_WIN_PUBLISH="$(cat .ports)"`). The cost: to source the configuration of a repo runs its code.
 That is why trust on first use exists. Your shell makes the same deal with `direnv`, for the same
 reason.
 

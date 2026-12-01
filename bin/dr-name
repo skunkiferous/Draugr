@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dr-name: assign local values to names in shared configuration.
 #
-# For example, DRAUGR_HOST_PORTS="@db" asks each host to supply its own
+# For example, DRAUGR_WSL_REACH="@db" asks each host to supply its own
 # database port. Draugr reads ~/.config/draugr/names as data.
 #
 #   dr-name                      list the bindings and the keys that use them

@@ -606,19 +606,33 @@ Use `--allow` only for a short time, then move the host into the kit. To narrow 
 
 ---
 
-## Opening a host port to the mound
+## Opening a port of your own machine to the mound
 
-[`DRAUGR_HOST_PORTS`](CONFIG.md#draugr_host_ports) and `dr-hostport` let a mound reach a service on
-your own machine. It is the most serious hole that Draugr opens for you. Know why. All else here is
-about what the agent can do *inside* a box. This is a door in the wall of the box, and on the other
-side is a process that runs as you, outside it.
+[`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach), [`DRAUGR_WSL_REACH`](CONFIG.md#draugr_wsl_reach)
+and `dr-reach` let a mound reach a service on your own machine. It is the most serious hole that
+Draugr opens for you. Know why. All else here is about what the agent can do *inside* a box. This is
+a door in the wall of the box, and on the other side is a process that runs as you, outside it.
 
-Two results follow.
+**"Your own machine" is two machines, and each key opens one of them.** Draugr runs in WSL, on
+Windows. `DRAUGR_WSL_REACH` opens a port at the address of the WSL machine. `DRAUGR_WIN_REACH`
+opens a port on the Windows loopback, `127.0.0.1` as Windows means it. The retired
+`DRAUGR_HOST_PORTS` named only the first one and called it the host, which is why the keys are now
+named after their machine. See [Which machine do you mean?](CONFIG.md#which-machine-do-you-mean).
 
-**The service must be bound to `0.0.0.0`, not `127.0.0.1`.** Inside the mound, `127.0.0.1` is the
-*mound*. Know this mistake in advance, because it fails in the same way as a policy denial. The
-interception layer of the sandbox accepts the connection and drops it, with no error to read. If
-`dr-hostport` can see it, it warns.
+Three results follow, and the first two differ by machine.
+
+**On the WSL side, the service must be bound to `0.0.0.0`, not `127.0.0.1`.** Inside the mound,
+`127.0.0.1` is the *mound*. Know this mistake in advance, because it fails in the same way as a
+policy denial. The interception layer of the sandbox accepts the connection and drops it, with no
+error to read. If `dr-reach wsl` can see it, it warns.
+
+**On the Windows side there is no such lever, which makes it the wider door.** The rule that
+`DRAUGR_WIN_REACH` writes names `localhost:<port>`, and that reaches a service bound to Windows
+`127.0.0.1` through the proxy of the mound (*measured*). So on that side "it only listens on
+loopback" is not a defence, and the proxy pattern below does not give you one: it works because the
+WSL side demands `0.0.0.0`, and a Windows service is reachable on its own loopback port as soon as
+you name that port. The only lever you have there is which number you write. Name the port of
+something you have read the API of, and nothing else.
 
 **Most local services have no authentication**, because they were written for a threat model where
 only you can reach them. That assumption becomes false when you open the port. A local Ollama is the
@@ -630,15 +644,15 @@ The answer is not to keep the port shut, but to open a narrower one. Put a rever
 with a default-deny allowlist. Bind the *service* to loopback, and open only the port of the proxy:
 
 ```
-Ollama        127.0.0.1:11434    loopback only - nothing off-host can reach it
+Ollama        127.0.0.1:11434    loopback only - not even the mound can reach it
 proxy         0.0.0.0:11435      the only way in, query-only
-the mound     DRAUGR_HOST_PORTS="11435"
+the mound     DRAUGR_WSL_REACH="11435"
 ```
 
 That is strictly **less** exposed than the service itself on `0.0.0.0`, because the management API
-then has no listener that anything outside the host can reach.
+then has no listener that anything outside the WSL machine can reach.
 
-**But "outside the host" depends on a setting that does not belong to Draugr.** Inside WSL, `0.0.0.0` means
+**But "outside the WSL machine" depends on a setting that does not belong to Draugr.** Inside WSL, `0.0.0.0` means
 every interface *of the distro*, and on the default NAT networking those sit behind the host: the
 audience is this machine and its other WSL distros, not the LAN. Two host settings change that, and
 both belong to whoever owns the machine:
@@ -673,22 +687,22 @@ It cannot stop the use of prompt content as a channel: the application can send 
 read. Path filtering gives you the difference between a *query* and *administration*. That is a
 large difference, but not the same as safety.
 
-### Host ports in shared configuration
+### Reach ports in shared configuration
 
 <a name="a-port-number-in-a-shared-file-is-a-guess-about-your-machine"></a>
 
-A shared `.draugr.conf` with `DRAUGR_HOST_PORTS="5432"` opens access to the service that uses port 5432 on the current host.
-Use `DRAUGR_HOST_PORTS="@db"` to let each host name its own port.
+A shared `.draugr.conf` with `DRAUGR_WSL_REACH="5432"` opens access to whatever service uses port 5432 on the WSL machine of whoever runs it.
+Use `DRAUGR_WSL_REACH="@db"` to let each machine name its own port.
 If a binding is missing, `dr-up` stops and prints the command to add it.
 A port opened through a binding gives the mound the same access as a port opened directly.
 [Names for host values](CONFIG.md#names-for-host-values)
 
-`dr-up` passes the whole list to `dr-hostport --only`. Draugr records the ports that it opens from that project's configuration under `$DR_RUN_DIR`.
+`dr-up` passes each list to `dr-reach <machine> --only`, once for `win` and once for `wsl`. Draugr records the ports that it opens from that project's configuration under `$DR_RUN_DIR`, with a separate record for each machine, so a reconcile of one side cannot close the other side's ports.
 If a binding changes from 5432 to 5433, the next successful run opens 5433 and closes 5432.
-An empty list closes all recorded ports for that project.
+An empty list closes all recorded ports of that machine for that project.
 
 Draugr reports other rules and leaves them open. The rules themselves cannot tell Draugr who created them.
-If a name no longer resolves, use `dr-hostport --close 5432` to close the port by number.
+If a name no longer resolves, use `dr-reach wsl --close 5432` to close the port by number.
 The configuration gate lets commands that only report or remove access run.
 
 ### The bindings table
@@ -796,7 +810,7 @@ it.
 
 ### The trade runs both ways
 
-To reach a model on your own machine, you open a host port. The section above calls that the most
+To reach a model on your own machine, you open a port of that machine to the mound. The section above calls that the most
 serious hole that Draugr opens for you. Thus this gives a narrower egress surface, but a new ingress
 surface. That is usually a good trade, but only if the port that you open is narrow.
 ### Why the default port is 11435
@@ -807,9 +821,9 @@ query-only proxy in [`share/ollama-proxy/`](../share/ollama-proxy/). Thus the se
 without reading anything is the safe one:
 
 ```
-Ollama        127.0.0.1:11434    loopback only - nothing off-host can reach it
+Ollama        127.0.0.1:11434    loopback only - not even the mound can reach it
 proxy         0.0.0.0:11435      the only way in, query-only
-the mound     DRAUGR_HOST_PORTS="11435"
+the mound     DRAUGR_WSL_REACH="11435"
 ```
 
 Measured against that proxy on nginx 1.24.0 and Ollama 0.32.14, with the shipped allowlist
@@ -906,7 +920,7 @@ protection off, and the forge is already the weaker of the two boundaries in thi
 
 ### One alias, every VM
 
-The ssh alias of each forge VM resolves to the same pinned host port. Thus **the name that you type
+The ssh alias of each forge VM resolves to the same pinned Windows loopback port, `18022`. Thus **the name that you type
 does not identify the far end**. The VM that answers is the VM that the tunnel supervisor serves. An
 ssh block for one VM that stays after the deletion of its VM thus reaches a *different* guest, and
 does not fail. That is how a `push` arrives in the wrong machine. `dr-setup --forge` writes one

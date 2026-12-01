@@ -271,9 +271,15 @@ by default.
 Ports must be published, and Draugr publishes them to Windows loopback:
 
 ```bash
-dr-ports 5173          # on a running mound
-DRAUGR_PORTS="5173:5173"   # or in config, for every session
+dr-ports 5173                    # on a running mound
+DRAUGR_WIN_PUBLISH="5173:5173"   # or in config, for every session
 ```
+
+That is the mound offering a port to Windows. The opposite direction is a different key: to let the
+agent reach a server that is already running on **Windows**, use
+[`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach), and for one on the **WSL** machine,
+[`DRAUGR_WSL_REACH`](CONFIG.md#draugr_wsl_reach). Publishing a port does not make the reverse trip
+work, and neither reach key publishes anything.
 
 This is also the reason why `dr-sync` uses `ssh://`, and not the `git://` daemon. The daemon binds
 only the Windows loopback, which WSL2 cannot reach across its NAT, and its port changes on each start.

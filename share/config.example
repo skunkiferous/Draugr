@@ -1,7 +1,7 @@
 # ~/.config/draugr/config: the user-home configuration of Draugr.
 #
 # Plain shell. KEY=value, and comments with #. Each dr-* command sources it. Thus
-# you can compute values:  DRAUGR_PORTS="$(cat ~/.ports)"
+# you can compute values:  DRAUGR_WIN_PUBLISH="$(cat ~/.ports)"
 #
 # Precedence, lowest to highest:
 #   built-in defaults -> THIS FILE -> <repo>/.draugr.conf -> <repo>/.draugr.local.conf
@@ -139,15 +139,29 @@
 # commands that need it. See "Names for host values" in docs/CONFIG.md.
 
 # Published to Windows loopback. Applied at creation. In a session, use dr-ports.
-# A name fills the host side of the pair, as in  DRAUGR_PORTS="@web:5173"
-#DRAUGR_PORTS="5173:5173 8080:8080"
+# A name fills the Windows side of the pair, as in  DRAUGR_WIN_PUBLISH="@web:5173"
+# WINDOWS:MOUND pairs. The published port is on the WINDOWS loopback, so a
+# browser there reaches it and curl inside WSL does not. sbx fixes these when it
+# CREATES the mound, so a change wants dr-up --recreate, or dr-ports for one
+# session.
+#DRAUGR_WIN_PUBLISH="5173:5173 8080:8080"
 
-# The other direction: ports on THIS machine that the mound can reach, as bare
-# port numbers. Applied again at each dr-up, because their address changes at
-# each boot, and nothing can pin it. See dr-hostport. A port number opens
-# access to whatever uses that port on this host. In shared configuration,
-# name the service instead, as in DRAUGR_HOST_PORTS="@model".
-#DRAUGR_HOST_PORTS="11434"
+# The other direction, and it has TWO keys because there are two machines. The
+# names say which: WIN is Windows, WSL is the Linux machine Draugr runs in. A
+# port number opens access to whatever uses that port there, so in shared
+# configuration name the service instead, as in DRAUGR_WSL_REACH="@model".
+
+# Ports on WINDOWS that the mound may connect to, at Windows 127.0.0.1. The
+# mound reaches those through its own proxy, as host.docker.internal: an HTTP
+# client finds the proxy by itself, and a raw-TCP client such as ssh needs
+# socat. This is the route to a forge VM, whose ssh forward is pinned on 18022.
+#DRAUGR_WIN_REACH="18022"
+
+# Ports on the WSL machine that the mound may connect to, as bare port numbers.
+# Applied again at each dr-up, because that address changes at every boot and
+# nothing can pin it. The service must listen on 0.0.0.0: inside the mound,
+# 127.0.0.1 is the mound. See dr-reach.
+#DRAUGR_WSL_REACH="11434"
 
 # Extra workspaces. Append :ro for read-only. You almost always want that. A
 # read-only mount is safer than a copy of the data. A name fills the path and
@@ -157,7 +171,7 @@
 # --- The own model of the agent ---------------------------------------------
 
 # Run the AGENT on a model that you host, not on the cloud of its vendor. Empty is
-# the default, and changes nothing. This is NOT the same as DRAUGR_HOST_PORTS
+# the default, and changes nothing. This is NOT the same as DRAUGR_WSL_REACH
 # above. That lets your code call a local service. This changes what the agent
 # is. Before you trust it to keep code in, read docs/SECURITY.md. The mound can
 # still reach the same network as before.
@@ -171,8 +185,9 @@
 # EOF
 # ollama create qwen3.8-27b-128k -f /tmp/Modelfile
 
-# Where that model is served: a bare port on THIS machine, or a full URL. A bare
-# port must also be in DRAUGR_HOST_PORTS. If not, dr-go refuses to start. The
+# Where that model is served: a bare port on one of your own machines, or a full
+# URL. A bare port must also be in DRAUGR_WSL_REACH or in DRAUGR_WIN_REACH,
+# whichever machine serves it. If not, dr-go refuses to start. The
 # default is the query-only proxy in share/ollama-proxy, not 11434 of Ollama.
 # That port serves DELETE /api/delete through the same door as inference.
 #DRAUGR_MODEL_URL="11435"

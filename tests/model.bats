@@ -17,7 +17,7 @@ setup() {
     DRAUGR_MODEL=
     DRAUGR_MODEL_URL=11435
     DRAUGR_MODEL_FAST=
-    DRAUGR_HOST_PORTS=
+    DRAUGR_WSL_REACH=
 }
 
 teardown() { dr_test_teardown; }
@@ -80,53 +80,65 @@ teardown() { dr_test_teardown; }
     [ -z "$output" ]
 }
 
-@test "dr_model_check: a bare port in DRAUGR_HOST_PORTS is allowed" {
+@test "dr_model_check: a bare port in DRAUGR_WSL_REACH is allowed" {
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_MODEL_URL=11435
-    DRAUGR_HOST_PORTS="11435"
+    DRAUGR_WSL_REACH="11435"
     run dr_model_check
     [ "$status" -eq 0 ]
 }
 
-@test "dr_model_check: a bare port NOT in DRAUGR_HOST_PORTS is refused" {
+@test "dr_model_check: a bare port NOT in DRAUGR_WSL_REACH is refused" {
     # The combination cannot work. Without the rule, the interception layer
     # accepts the connection and drops it. The agent then hangs at its first
     # prompt, with nothing to read. Thus Draugr says so before it builds the
     # mound.
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_MODEL_URL=11435
-    DRAUGR_HOST_PORTS=
+    DRAUGR_WSL_REACH=
     run dr_model_check
     [ "$status" -ne 0 ]
-    [[ "$output" == *"not in DRAUGR_HOST_PORTS"* ]]
+    [[ "$output" == *"no reach key names"* ]]
+}
+
+# EITHER REACH KEY SATISFIES IT. The shipped share/ollama-proxy runs in WSL, and
+# nothing stops a model server on Windows instead. A check that demanded the WSL
+# key would refuse a working setup.
+@test "dr_model_check: a port the mound may reach on WINDOWS is enough" {
+    DRAUGR_MODEL=qwen3:8b
+    DRAUGR_MODEL_URL=11435
+    DRAUGR_WSL_REACH=
+    DRAUGR_WIN_REACH=11435
+    run dr_model_check
+    [ "$status" -eq 0 ]
 }
 
 @test "dr_model_check: the refusal names the line that fixes it" {
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_MODEL_URL=11435
-    DRAUGR_HOST_PORTS=
+    DRAUGR_WSL_REACH=
     run dr_model_check
-    [[ "$output" == *'DRAUGR_HOST_PORTS="11435"'* ]]
+    [[ "$output" == *'DRAUGR_WSL_REACH="11435"'* ]]
 }
 
 @test "dr_model_check: another port being open is not this port being open" {
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_MODEL_URL=11435
-    DRAUGR_HOST_PORTS="11434 8080"
+    DRAUGR_WSL_REACH="11434 8080"
     run dr_model_check
     [ "$status" -ne 0 ]
     # The test reads the message, not only the status. A refusal for the right
     # reason and a crashed function both exit non-zero.
-    [[ "$output" == *"not in DRAUGR_HOST_PORTS"* ]]
+    [[ "$output" == *"no reach key names"* ]]
 }
 
-@test "dr_model_check: a URL needs no DRAUGR_HOST_PORTS at all" {
+@test "dr_model_check: a URL needs no DRAUGR_WSL_REACH at all" {
     # The normal network policy controls the endpoint of another party. The
     # host-port rule has no effect on it. A demand for one is a refusal that
     # nobody can satisfy.
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_MODEL_URL="https://llm.corp.example"
-    DRAUGR_HOST_PORTS=
+    DRAUGR_WSL_REACH=
     run dr_model_check
     [ "$status" -eq 0 ]
 }
@@ -346,7 +358,7 @@ fake_curl() {
     cd "$REPO" || return 1
     export DR_MOCK_NAME="draugr-$(basename "$REPO")" DR_MOCK_STATE=running
     dr_fake_sbx_root
-    export DRAUGR_MODEL="qwen3.8:27b" DRAUGR_MODEL_URL=1 DRAUGR_HOST_PORTS=1
+    export DRAUGR_MODEL="qwen3.8:27b" DRAUGR_MODEL_URL=1 DRAUGR_WSL_REACH=1
 
     run dr-go
     [ "$status" -ne 0 ]

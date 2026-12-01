@@ -368,7 +368,7 @@ stale_tracking_ref() {
 }
 
 @test "dr-up: each port becomes its own -p" {
-    DRAUGR_PORTS="5173:5173 8080:8080" DR_MOCK_STATE=absent run dr-up
+    DRAUGR_WIN_PUBLISH="5173:5173 8080:8080" DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls create)" == *"-p 5173:5173"* ]]
     [[ "$(calls create)" == *"-p 8080:8080"* ]]
@@ -464,8 +464,8 @@ stale_tracking_ref() {
 
 @test "dr-up: ports are named as the one thing that needs no rebuild" {
     DR_MOCK_STATE=absent run dr-up
-    DRAUGR_PORTS="8080:8080" DR_MOCK_STATE=running run dr-up
-    [[ "$output" == *"DRAUGR_PORTS"* ]]
+    DRAUGR_WIN_PUBLISH="8080:8080" DR_MOCK_STATE=running run dr-up
+    [[ "$output" == *"DRAUGR_WIN_PUBLISH"* ]]
     [[ "$output" == *"dr-ports"* ]]
 }
 

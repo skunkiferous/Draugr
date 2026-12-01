@@ -851,7 +851,8 @@ dr_agent_args_key() {
 # unknown DRAUGR_* key, Draugr reports it and does not ignore it.
 DR_KEYS=(
     DRAUGR_AGENT DRAUGR_AGENT_ARGS DRAUGR_AGENT_CONTINUE DRAUGR_ATTACH DRAUGR_SANDBOX DRAUGR_MEMORY DRAUGR_CPUS DRAUGR_CLONE
-    DRAUGR_TEMPLATE DRAUGR_KIT DRAUGR_KIT_STORE DRAUGR_PORTS DRAUGR_HOST_PORTS DRAUGR_MOUNTS
+    DRAUGR_TEMPLATE DRAUGR_KIT DRAUGR_KIT_STORE DRAUGR_MOUNTS
+    DRAUGR_WIN_PUBLISH DRAUGR_WIN_REACH DRAUGR_WSL_REACH
     DRAUGR_MODEL DRAUGR_MODEL_URL DRAUGR_MODEL_FAST
     DRAUGR_ENV
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_PULL DRAUGR_DATA_DELETE DRAUGR_DATA_CHMOD
@@ -906,6 +907,36 @@ declare -ga DR_UNTRUSTED=()
 # "<key> <file>", because a key can be named in both repo layers.
 declare -ga DR_UNTRUSTED_KEYS=()
 
+# DR_KEYS_RETIRED: a key that USED to work, and the key that replaces it.
+#
+# WHY THIS EXISTS. Nothing in Draugr reports an unknown DRAUGR_* key. A test in
+# the 0.12.0 cycle showed it: with the installed copy one version behind,
+# DRAUGR_AGENT_CONTINUE=true was accepted, did nothing, and exited 0 -- no row
+# in dr-config, no warning. The comment above DR_KEYS claims otherwise and is
+# wrong. So a renamed key would quietly stop being read, a mound would come up
+# with no published port or no reachable port, and nothing would say why.
+#
+# THE FORMAT is "<new key>|<one sentence>". The part before the pipe is the key
+# to use, and the sentence says anything the reader needs beyond the name. A
+# key that SPLIT into two names its behaviour-preserving replacement first, and
+# the sentence names the other one, because the reader has to choose.
+#
+#     [DRAUGR_OLD_NAME]="DRAUGR_NEW_NAME|it did X, so DRAUGR_NEW_NAME is the same thing."
+#
+# IT IS EMPTY, and that is deliberate. The mechanism lands and is tested before
+# any key is retired, so that no working tree exists in which a key was renamed
+# and this refusal was not there to catch it. dr_config_require_resolved reads
+# it; tests/config.bats drives it with a fixture entry.
+declare -gA DR_KEYS_RETIRED=(
+    [DRAUGR_PORTS]="DRAUGR_WIN_PUBLISH|it published a port of the mound where Windows could reach it, which is what DRAUGR_WIN_PUBLISH does."
+    [DRAUGR_HOST_PORTS]="DRAUGR_WSL_REACH|it opened the WSL machine's address, so DRAUGR_WSL_REACH is the same behaviour. For a port on WINDOWS, which it could never reach, use DRAUGR_WIN_REACH."
+)
+
+# Each retired key that something set, and where it came from. "<key> <origin>",
+# the same shape as DR_UNTRUSTED_KEYS, because a key can be set in more than one
+# layer and the LAST one wins, exactly as DR_ORIGIN works for a live key.
+declare -gA DR_RETIRED_FROM=()
+
 # DR_KEYS_BOUNDARY: the keys that decide what the mound may reach, what leaves
 # your host, and what Draugr refuses.
 #
@@ -934,7 +965,8 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_KIT DRAUGR_KIT_STORE          # the kit carries the network rules
     DRAUGR_CLONE                         # a clone, or your tree bind-mounted
     DRAUGR_MOUNTS                        # which of your directories it sees
-    DRAUGR_PORTS DRAUGR_HOST_PORTS       # what crosses the boundary
+    DRAUGR_WIN_PUBLISH                   # what the mound offers to Windows
+    DRAUGR_WIN_REACH DRAUGR_WSL_REACH    # what the mound may connect to, and where
     DRAUGR_ENV                           # which variables go in
     DRAUGR_MODEL_URL                     # the inference endpoint it reaches
     DRAUGR_EXCLUSIVE DRAUGR_REQUIRES     # the shared-resource guarantee
@@ -1013,11 +1045,28 @@ _dr_defaults() {
     DRAUGR_KIT=.draugr/kit
     DRAUGR_KIT_STORE="$DR_CONFIG_USER/kits"
 
-    DRAUGR_PORTS=
-    # Ports on THIS machine that the mound can connect to, with spaces between
-    # them. Only port numbers. Each dr-up finds the address of the port again,
-    # and Draugr never stores it, because the address changes after a reboot.
-    DRAUGR_HOST_PORTS=
+    # WHICH MACHINE EACH OF THESE THREE MEANS, because "host" meant all of them
+    # and cost a whole evening. Draugr runs in WSL, on Windows, and drives
+    # sandboxes that are neither.
+    #
+    # Ports the MOUND listens on, published so that WINDOWS can reach them.
+    # "8080:80" is Windows 8080 to mound 80. They are on the Windows loopback,
+    # so a browser there reaches them and curl inside WSL does not. sbx fixes
+    # these when it CREATES the mound, so a change needs dr-up --recreate, or
+    # dr-ports during a session.
+    DRAUGR_WIN_PUBLISH=
+
+    # Ports on WINDOWS that the mound may connect to, at Windows 127.0.0.1.
+    # A mound reaches those only through its own proxy, as host.docker.internal,
+    # so raw TCP never works and an HTTP client finds the proxy by itself. This
+    # is the route to the forge, whose ssh forward is pinned on 18022.
+    DRAUGR_WIN_REACH=
+
+    # Ports on the WSL machine that the mound may connect to. Only port
+    # numbers: each dr-up finds the address again, and Draugr never stores it,
+    # because WSL gets a new one at every boot. The service must listen on
+    # 0.0.0.0, because this address is not its loopback.
+    DRAUGR_WSL_REACH=
     DRAUGR_MOUNTS=
 
     # The OWN model of the agent, for when it must not be the cloud of its
@@ -1196,6 +1245,35 @@ _dr_snapshot_into() {
     done
 }
 
+# _dr_retired_scan <origin>: record each retired key that is set NOW as coming
+# from <origin>.
+#
+# ${!old+set} is set-ness, not emptiness, on purpose. DRAUGR_WSL_REACH= in a
+# file is still a reader who believes that line does something, and the refusal
+# is about that belief rather than about the value. It is the same distinction
+# STEP 1 of dr_load_config draws for the environment.
+#
+# FIRST WINS, and that is not the rule DR_ORIGIN uses for a live key.
+#
+# This asks "is it set now", which after the environment sets it is true
+# following every layer. With last-wins, a key exported in the shell was
+# reported as coming from whichever file was sourced last -- a file that does
+# not mention it. Measured by running it, after the unit tests missed it.
+#
+# So the environment is scanned before any file and keeps its attribution, and a
+# layer claims a key only when nothing has claimed it yet. Every origin then
+# names somewhere that really does set the key, which is all the message needs.
+# A key set in two layers names the broader one first, and the next run names
+# the next.
+_dr_retired_scan() {
+    local origin=$1 old
+    for old in "${!DR_KEYS_RETIRED[@]}"; do
+        [ -n "${!old+set}" ] || continue
+        [ -z "${DR_RETIRED_FROM[$old]+set}" ] || continue
+        DR_RETIRED_FROM[$old]=$origin
+    done
+}
+
 # Compare the current state with the saved "before" state. Each key that
 # changed gets the layer that the code sourced last as its source. Thus a
 # configuration file that sets three keys is the source of exactly those
@@ -1213,7 +1291,7 @@ _dr_attribute() {
 # ---------------------------------------------------------------------------
 # Named host values
 #
-# The project can set DRAUGR_HOST_PORTS="@db @model". Each host assigns
+# The project can set DRAUGR_WSL_REACH="@db @model". Each host assigns
 # a value to each name, for example port db 5432 in ~/.config/draugr/names.
 #
 # Draugr resolves @ references after Bash runs .draugr.conf.
@@ -1238,16 +1316,17 @@ declare -ga DR_NAME_USED=()
 
 # These keys accept names. Each entry gives the required type and field.
 #
-#   whole   the whole item is the field        DRAUGR_HOST_PORTS="@db"
-#   head    the field ends at the first ":"    DRAUGR_PORTS="@web:5173"
+#   whole   the whole item is the field        DRAUGR_WSL_REACH="@db"
+#   head    the field ends at the first ":"    DRAUGR_WIN_PUBLISH="@web:5173"
 #   mount   the item without a :ro/:rw suffix  DRAUGR_MOUNTS="@plugins:ro"
 #   single  the value is one field in the key
 #
 # DRAUGR_KIT uses @ in OCI digests. Draugr passes the DRAUGR_ENV
 # entries to the agent as written.
 declare -gra DR_NAME_KEYS=(
-    DRAUGR_HOST_PORTS:port:whole
-    DRAUGR_PORTS:port:head
+    DRAUGR_WIN_REACH:port:whole
+    DRAUGR_WSL_REACH:port:whole
+    DRAUGR_WIN_PUBLISH:port:head
     DRAUGR_MODEL_URL:port:single
     DRAUGR_MOUNTS:path:mount
     DRAUGR_REQUIRES:path:whole
@@ -1473,9 +1552,15 @@ dr_load_config() {
     # value. Thus save the values of the environment now, and put them back at
     # the end.
     #
+    # A retired key that came from the ENVIRONMENT, recorded before any file is
+    # sourced. After sourcing, a value a file set looks exactly like an exported
+    # one, and the reader would be sent to the wrong place.
+    DR_RETIRED_FROM=()
+    _dr_retired_scan "the environment"
+
     # ${!k+set} is "set" only when the variable that $k NAMES exists, even if
     # it is empty. ${!k:+set} is different: it treats an empty value as
-    # missing. DRAUGR_PORTS= in the environment means "no ports" on purpose.
+    # missing. DRAUGR_WIN_PUBLISH= in the environment means "no ports" on purpose.
     local k envk had_env=()
     for k in "${DR_KEYS[@]}"; do
         if [ -n "${!k+set}" ]; then
@@ -1521,6 +1606,7 @@ dr_load_config() {
         # shellcheck disable=SC1090  # the path is known only at runtime
         . "$layer" || dr_die "$layer failed to load" "Check it with: bash -n $layer"
         _dr_attribute _DR_PREV_ "$layer"
+        _dr_retired_scan "$layer"
     done
 
     # STEP 3b: which boundary keys did a skipped layer NAME?
@@ -1617,7 +1703,7 @@ dr_load_config() {
     fi
 
     # STEP 6: resolve references in the final values.
-    # Run after the environment overrides so that DRAUGR_HOST_PORTS=@db
+    # Run after the environment overrides so that DRAUGR_WSL_REACH=@db
     # dr-up works. Leave any refusal to dr_config_require_resolved so
     # that dr-config can still report problems.
     dr_name_resolve_all
@@ -1943,6 +2029,26 @@ dr_context() {
 dr_config_require_resolved() {
     local entry key file shown=() hints=() headline=
     local problems bad
+
+    # --- a key that was renamed, and is therefore not read -------------------
+    #
+    # It goes first. The blocks below are about values in force; this one says a
+    # line of your configuration does nothing, which is the thing to fix before
+    # reading any other complaint.
+    if [ ${#DR_RETIRED_FROM[@]} -gt 0 ]; then
+        dr_error "${#DR_RETIRED_FROM[@]} setting(s) in this configuration were renamed, and are not read:"
+        for key in "${!DR_RETIRED_FROM[@]}"; do
+            printf '    %-22s from %s\n' "$key" "${DR_RETIRED_FROM[$key]}" >&2
+            entry=${DR_KEYS_RETIRED[$key]}
+            printf '      %suse %s%s\n' "$_DR_DIM" "${entry%%|*}" "$_DR_OFF" >&2
+            [ "$entry" = "${entry%%|*}" ] ||
+                printf '      %s%s%s\n' "$_DR_DIM" "${entry#*|}" "$_DR_OFF" >&2
+        done
+        printf '  %sA renamed key is not read, and nothing else in Draugr reports one.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        hints+=("Edit the file(s) above, or see them all:  dr-config")
+        headline="refusing to act on a configuration that names a renamed key"
+    fi
 
     # --- a layer that Draugr did not read -----------------------------------
     #
@@ -2520,19 +2626,24 @@ dr_model_check() {
     fi
 
     # A URL is the address of a different service. The usual network policy
-    # controls it. DRAUGR_HOST_PORTS does not apply to it, but dr-policy does.
+    # controls it. Neither reach key applies to it, but dr-policy does.
     dr_model_is_port "${DRAUGR_MODEL_URL:-}" || return 0
 
-    for p in ${DRAUGR_HOST_PORTS:-}; do
+    # EITHER REACH KEY SATISFIES IT. The shipped share/ollama-proxy runs in WSL,
+    # and nothing stops a model server on Windows instead. Asking which machine
+    # it is on would be a third place to get that wrong; a port the mound may
+    # reach is a port the mound may reach.
+    for p in ${DRAUGR_WSL_REACH:-} ${DRAUGR_WIN_REACH:-}; do
         [ "$p" = "$DRAUGR_MODEL_URL" ] && return 0
     done
 
-    # Name the one line that fixes it, not only the key. The two keys are not
+    # Name the one line that fixes it, not only the key. The keys are not
     # duplicates. An address alone is not consent to open your machine, and
     # Draugr does not treat it as consent.
-    dr_die "DRAUGR_MODEL_URL is port $DRAUGR_MODEL_URL, which is not in DRAUGR_HOST_PORTS" \
+    dr_die "DRAUGR_MODEL_URL is port $DRAUGR_MODEL_URL, which no reach key names" \
         "The mound cannot connect to it, and the agent will fail at its first prompt." \
-        "Add it:  DRAUGR_HOST_PORTS=\"$DRAUGR_MODEL_URL\""
+        "On the WSL machine:  DRAUGR_WSL_REACH=\"$DRAUGR_MODEL_URL\"" \
+        "On Windows:          DRAUGR_WIN_REACH=\"$DRAUGR_MODEL_URL\""
 }
 
 # dr_env_pairs: DRAUGR_ENV as one correct NAME=value on each line.
@@ -4086,7 +4197,7 @@ dr_policy_adhoc() {
 # Host ports: from a mound, connect to a service that runs on THIS machine
 # ---------------------------------------------------------------------------
 #
-# This is the opposite of DRAUGR_PORTS. DRAUGR_PORTS publishes a port where the
+# This is the opposite of DRAUGR_WIN_PUBLISH. DRAUGR_WIN_PUBLISH publishes a port where the
 # mound listens, so that the host can connect in. This opens a port where the
 # HOST listens, so that the mound can connect out. Both are holes, and this
 # direction is the more dangerous one. On the other side is a process on your
@@ -4278,7 +4389,25 @@ dr_wsl_portproxy() {
     return 1
 }
 
-# dr_hostport_rules <port>: the ids of the rules that dr-hostport wrote for <port>.
+# dr_reach_resource <side> <port>: what the policy rule has to name.
+#
+# THIS IS THE WHOLE DIFFERENCE BETWEEN THE TWO SIDES, and everything else about
+# them is the same. `win` is Windows 127.0.0.1, which a mound reaches through its
+# own proxy as host.docker.internal, and the rule for it names no address, so it
+# stays correct across reboots. `wsl` is the address of the machine Draugr runs
+# in, which changes at every boot, so the rule has to be written again each time
+# and must never be committed anywhere.
+dr_reach_resource() {
+    local side=$1 port=$2 ip
+    case "$side" in
+        win) printf 'localhost:%s' "$port" ;;
+        wsl) ip=$(dr_host_ip) || return 1
+             printf '%s:%s' "$ip" "$port" ;;
+        *)   return 1 ;;
+    esac
+}
+
+# dr_reach_rules <side> <port>: the ids of the rules that dr-reach wrote for it.
 #
 # The selection is narrow on purpose, because the code gives these ids to
 # `policy rm`. A rule came from here only if all of these are true. It is
@@ -4287,11 +4416,17 @@ dr_wsl_portproxy() {
 # touch a rule that a person wrote for several hosts, or a rule that names a
 # domain, even if <port> is in it.
 #
-# Without this cleanup, each reboot adds one dead rule. Each dead rule names
-# an address that does not exist now.
-dr_hostport_rules() {
-    local port=$1 re
-    re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port")
+# Without this cleanup, each reboot adds one dead rule on the wsl side. Each
+# dead rule names an address that does not exist now. The win side has no such
+# problem, and the narrow match is still worth having there: it keeps this code
+# away from a `localhost:` rule that a kit declared, which it must not remove.
+dr_reach_rules() {
+    local side=$1 port=$2 re
+    case "$side" in
+        win) re=$(printf '^localhost:%s$' "$port") ;;
+        wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
+        *)   return 1 ;;
+    esac
     dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null |
         jq -r --arg s "sandbox:$DRAUGR_SANDBOX" --arg re "$re" '
               .. | objects
@@ -4302,32 +4437,35 @@ dr_hostport_rules() {
               | .id? // empty' 2>/dev/null
 }
 
-# dr_hostport_record <sandbox>: find the list of ports that Draugr
-# opened for this mound from project configuration.
+# dr_reach_record <side> <sandbox>: the file listing the ports that Draugr
+# opened for this mound, on this side, from project configuration.
 #
 # A rule alone cannot show whether Draugr or a person requested it.
 # Keep the list in $DR_RUN_DIR because it only applies to this host and
 # mound. If the record is absent, --only reports unrequested ports and
 # leaves them open.
-dr_hostport_record() {
-    printf '%s/hostports/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+# ONE FILE PER SIDE, so that `dr-reach wsl --only` can never close a port that
+# the win list asked for. The two sides are independent lists of independent
+# rules, and a single record would make each reconcile a danger to the other.
+dr_reach_record() {
+    printf '%s/reach-%s/%s' "$DR_RUN_DIR" "$1" "$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
-# dr_hostport_recorded <sandbox>: print port numbers from the record.
+# dr_reach_recorded <side> <sandbox>: print port numbers from the record.
 # Accept only lines that contain a number.
-dr_hostport_recorded() {
+dr_reach_recorded() {
     local f
-    f=$(dr_hostport_record "$1")
+    f=$(dr_reach_record "$1" "$2")
     [ -f "$f" ] || return 0
     grep -xE '[0-9]{1,5}' "$f" || true
 }
 
-# dr_hostport_record_set <sandbox> [port...]: replace the record.
+# dr_reach_record_set <side> <sandbox> [port...]: replace the record.
 # If there are no ports, remove the file.
-dr_hostport_record_set() {
-    local sandbox=$1 f
-    shift
-    f=$(dr_hostport_record "$sandbox")
+dr_reach_record_set() {
+    local side=$1 sandbox=$2 f
+    shift 2
+    f=$(dr_reach_record "$side" "$sandbox")
     mkdir -p "${f%/*}" 2>/dev/null || return 1
     if [ $# -eq 0 ]; then
         rm -f -- "$f"
@@ -4336,11 +4474,17 @@ dr_hostport_record_set() {
     printf '%s\n' "$@" > "$f"
 }
 
-# dr_hostport_open <port>: the addresses that are now allowed on <port>, one on
-# each line.
-dr_hostport_open() {
-    local port=$1 re
-    re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port")
+# dr_reach_open <side> <port>: what is now allowed on <port> for that side, one
+# on each line. For `wsl` those are addresses, and for `win` it is the single
+# literal `localhost:<port>`, which is why the caller compares it to the
+# resource dr_reach_resource builds rather than to an address.
+dr_reach_open() {
+    local side=$1 port=$2 re
+    case "$side" in
+        win) re=$(printf '^localhost:%s$' "$port") ;;
+        wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
+        *)   return 1 ;;
+    esac
     dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null |
         jq -r --arg s "sandbox:$DRAUGR_SANDBOX" --arg re "$re" '
               .. | objects
@@ -4387,7 +4531,7 @@ dr_kit_allow_list() {
     ' "$1/spec.yaml" 2>/dev/null | sort -u
 }
 
-# dr_hostport_managed <resource>: true when DRAUGR_HOST_PORTS owns this rule.
+# dr_reach_managed <resource>: true when a reach key owns this rule.
 #
 # Nobody must keep such a rule, and that changes the answer to two questions.
 # A recreate removes it, but dr-up writes it again some seconds later, with the
@@ -4396,20 +4540,29 @@ dr_kit_allow_list() {
 # COMMITTED, and the address is correct only until the next reboot. This
 # feature exists so that nobody writes that address down.
 #
-# The test is narrow on purpose. Only an IPv4 address on a port that this
-# project declared can come from dr-hostport. A host name on the same port
-# belongs to a different owner, and the code still reports it.
-dr_hostport_managed() {
+# The test is narrow on purpose, and it is narrow in two ways now. An IPv4
+# address on a port that DRAUGR_WSL_REACH declared comes from here. So does
+# `localhost:<port>` for a port that DRAUGR_WIN_REACH declared. A host name on
+# either port belongs to a different owner, and the code still reports it.
+#
+# A `localhost:` rule that a KIT declared is a different thing again: the kit is
+# committed, the rule names no address, and it survives a rebuild. That rule is
+# not editable, so it never reaches this test.
+dr_reach_managed() {
     local res=$1 port p
-    [ -n "${DRAUGR_HOST_PORTS:-}" ] || return 1
-    case "$res" in
-        [0-9]*.[0-9]*.[0-9]*.[0-9]*:[0-9]*) ;;
-        *) return 1 ;;
-    esac
     port=${res##*:}
-    for p in $DRAUGR_HOST_PORTS; do
-        if [ "$p" = "$port" ]; then return 0; fi
-    done
+    case "$res" in
+        localhost:[0-9]*)
+            for p in ${DRAUGR_WIN_REACH:-}; do
+                [ "$p" = "$port" ] && return 0
+            done
+            ;;
+        [0-9]*.[0-9]*.[0-9]*.[0-9]*:[0-9]*)
+            for p in ${DRAUGR_WSL_REACH:-}; do
+                [ "$p" = "$port" ] && return 0
+            done
+            ;;
+    esac
     return 1
 }
 
@@ -4455,7 +4608,7 @@ $(dr_kit_allow_list "$kit")"
         [ -n "$host" ] || continue
         # Draugr restores a rule from dr-hostport by itself. Thus a recreate does
         # not lose it, and it must not go into the kit.
-        if dr_hostport_managed "$host"; then continue; fi
+        if dr_reach_managed "$host"; then continue; fi
         printf '%s
 ' "$have" | grep -qxF "$host" || printf '%s
 ' "$host"
@@ -4486,7 +4639,7 @@ $(dr_kit_allow_list "$kit")"
 dr_create_facts() {
     local k
     for k in DRAUGR_AGENT DRAUGR_CLONE DRAUGR_TEMPLATE DRAUGR_MEMORY DRAUGR_CPUS \
-             DRAUGR_PORTS DRAUGR_MOUNTS
+             DRAUGR_WIN_PUBLISH DRAUGR_MOUNTS
     do
         printf '%s=%s\n' "$k" "${!k}"
     done

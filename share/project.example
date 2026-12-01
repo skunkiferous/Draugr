@@ -23,11 +23,11 @@
 #DRAUGR_KIT=.draugr/kit
 
 # Ports for the dev server of this project.
-#DRAUGR_PORTS="5173:5173"
+#DRAUGR_WIN_PUBLISH="5173:5173"
 
 # A service on your own machine that the agent can call, for example a local
 # Ollama. Bare port numbers. Draugr finds the address at each dr-up.
-#DRAUGR_HOST_PORTS="11434"
+#DRAUGR_WSL_REACH="11434"
 
 # Run the AGENT itself on a model that you host, not on the cloud of its vendor.
 # Commit this only if the PROJECT requires it. Code that must stay in the
@@ -36,7 +36,8 @@
 # first prompt. A preference, not a requirement, goes in .draugr.local.conf.
 #DRAUGR_MODEL="qwen3.8:27b"
 
-# Where that model is served. A bare port must ALSO be in DRAUGR_HOST_PORTS
+# Where that model is served. A bare port must ALSO be in DRAUGR_WSL_REACH, or
+# in DRAUGR_WIN_REACH if Windows serves it
 # above. If not, dr-go refuses to start. This is 11435, not the 11434 of the
 # example above. 11435 is the query-only proxy in share/ollama-proxy. 11434
 # serves DELETE /api/delete, and also inference.

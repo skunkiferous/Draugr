@@ -617,23 +617,23 @@ EOF
 # The gateway mound is a DECLARED fact. It can be read while all is down, and it
 # must be read then. The host side of the pair counts. A mound that serves 18888
 # internally does not publish it.
-@test "dr_forge_publishes_proxy: judged on the host side of DRAUGR_PORTS" {
+@test "dr_forge_publishes_proxy: judged on the host side of DRAUGR_WIN_PUBLISH" {
     dr_load_common
     # shellcheck source=../lib/forge/common.sh
     . "$DR_ROOT/lib/forge/common.sh"
 
-    DRAUGR_PORTS="127.0.0.1:18888:8888 127.0.0.1:18445:445"
+    DRAUGR_WIN_PUBLISH="127.0.0.1:18888:8888 127.0.0.1:18445:445"
     dr_forge_publishes_proxy
-    DRAUGR_PORTS="18888:8888"
+    DRAUGR_WIN_PUBLISH="18888:8888"
     dr_forge_publishes_proxy
 
-    DRAUGR_PORTS="127.0.0.1:18445:445"
+    DRAUGR_WIN_PUBLISH="127.0.0.1:18445:445"
     ! dr_forge_publishes_proxy || return 1
-    DRAUGR_PORTS=""
+    DRAUGR_WIN_PUBLISH=""
     ! dr_forge_publishes_proxy || return 1
     # The MOUND side, not the host side. This publishes 19999, and must not
     # match.
-    DRAUGR_PORTS="127.0.0.1:19999:18888"
+    DRAUGR_WIN_PUBLISH="127.0.0.1:19999:18888"
     ! dr_forge_publishes_proxy
 }
 

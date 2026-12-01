@@ -755,7 +755,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # publisher binds a published port. Thus an 18445 that is always there answers
 # on a gateway with no share, and the phase believes it.
 @test "stage 2b: the gateway publishes 18445 only when it serves a vault" {
-    grep -q 'DRAUGR_PORTS="@PORTS@"' "$DR_ROOT/share/gateway.example/draugr.conf.in"
+    grep -q 'DRAUGR_WIN_PUBLISH="@PORTS@"' "$DR_ROOT/share/gateway.example/draugr.conf.in"
     # 18445 must not be a literal in the template now. That is the bug.
     ! grep -q '18445:445' "$DR_ROOT/share/gateway.example/draugr.conf.in" || return 1
     grep -q "ports=\"\$ports 127.0.0.1:18445:445\"" "$DR_ROOT/lib/forge/common.sh"

@@ -45,6 +45,88 @@ teardown() { dr_test_teardown; }
     fi
 }
 
+# --- the machine a key names, and the names that are gone ---------------------
+#
+# These three exist because of one evening lost to a key called
+# DRAUGR_HOST_PORTS. Draugr runs in WSL, on Windows, and drives sandboxes that
+# are neither, so "the host" named a different machine in every sentence.
+
+@test "docs: a key that names a machine says which machine, in its own section" {
+    local c="$DR_ROOT/docs/CONFIG.md" key want body checked=0
+    for key in "${DR_KEYS[@]}"; do
+        case "$key" in
+            DRAUGR_WIN_*) want=Windows ;;
+            DRAUGR_WSL_*) want=WSL ;;
+            *) continue ;;
+        esac
+        checked=$((checked + 1))
+
+        # That key's section: its heading, down to the next one.
+        body=$(awk -v h="### \`$key\`" '
+            $0 == h { inside = 1; next }
+            inside && /^### / { exit }
+            inside { print }
+        ' "$c")
+        if [ -z "$body" ]; then
+            printf '%s has no "### `%s`" section in docs/CONFIG.md\n' "$key" "$key" >&2
+            return 1
+        fi
+
+        # The KEY NAMES come out first. DRAUGR_WSL_REACH contains "WSL", so a
+        # search over the raw section passes for a section that explains
+        # nothing, which is the vacuous version of this test.
+        if ! printf '%s\n' "$body" | sed 's/DRAUGR_[A-Z_]*//g' | grep -qF "$want"; then
+            printf '%s: its section never says %s outside the key name.\n' "$key" "$want" >&2
+            printf '  A key named after a machine has to name that machine where it is documented.\n' >&2
+            return 1
+        fi
+    done
+    [ "$checked" -ge 3 ]      # worthless if it matched no key
+}
+
+@test "docs: no document shows a retired key in a line you could paste" {
+    # Naming an old key as history is fine. An ASSIGNMENT is a line a reader
+    # copies, and a retired key is read by nothing, so the setting vanishes with
+    # no message. CHANGELOG.md is the one exception: it records what each
+    # version did, and today's names would make it a record of nothing.
+    local key hits bad=0
+    [ ${#DR_KEYS_RETIRED[@]} -gt 0 ]        # worthless with an empty map
+    for key in "${!DR_KEYS_RETIRED[@]}"; do
+        hits=$(cd "$DR_ROOT" && grep -rnE "\\b$key=" README.md docs/ share/ 2>/dev/null || true)
+        if [ -n "$hits" ]; then
+            printf '%s is retired, and these would be pasted:\n%s\n' "$key" "$hits" >&2
+            printf '  use %s\n' "${DR_KEYS_RETIRED[$key]%%|*}" >&2
+            bad=1
+        fi
+    done
+    [ "$bad" -eq 0 ]
+}
+
+@test "docs: no document shows a renamed command with arguments" {
+    # A renamed command keeps a stub for one release, and the stub says so on
+    # its first comment line, which is also the help it prints. That line is how
+    # this test finds them, so a later rename is covered without an edit here.
+    # `dr-hostport` alone, in prose about the rename or in a list of files, is
+    # fine. `dr-hostport --close 5432` is a command a reader will run, and it
+    # only refuses. An argument is what distinguishes the two, and every
+    # argument this command ever took began with a dash or a digit.
+    local f prog hits found=0 bad=0
+    for f in "$DR_ROOT"/bin/dr-*; do
+        prog=${f##*/}
+        grep -qE "^# $prog: renamed\." "$f" || continue
+        found=$((found + 1))
+        hits=$(cd "$DR_ROOT" && grep -rnE "$prog[[:space:]]+[-0-9]" README.md docs/ share/ 2>/dev/null || true)
+        if [ -n "$hits" ]; then
+            printf '%s is a retired stub, and these lines pass it arguments:\n%s\n' "$prog" "$hits" >&2
+            bad=1
+        fi
+    done
+    # No stub is the normal state between renames, and is not a failure. One
+    # that exists must not be documented as if it worked.
+    [ "$bad" -eq 0 ]
+    printf 'retired stubs checked: %s\n' "$found"
+}
+
 @test "docs: config.example invents no key the code does not have" {
     # The other direction: a renamed key leaves behind a value that looks
     # correct, but silently does nothing.

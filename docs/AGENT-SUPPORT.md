@@ -233,7 +233,7 @@ has an answer.
 | `--kit` is accepted more than one time | holds |
 | `sbx cp -L` follows links anywhere in the tree | **changed.** The copy stops at the first link, drops the rest, and exits 0. `-L` changes nothing. See [plugins](CLAUDE_PLUGINS.md) |
 | `kit add` refuses a kit that declares startup commands | **changed.** It accepts such a kit now, so such a project can take a kit change in place |
-| can a kit fix the host port? (never measured) | **answered: no.** `kit validate` accepts `host-port@1` and `create` refuses it as an unsupported capability |
+| can a kit fix the Windows side of a published port? (never measured) | **answered: no.** `kit validate` accepts `host-port@1` and `create` refuses it as an unsupported capability |
 
 Two facts that no claim predicted came out of the same session. `sbx kit validate` is **not** a
 complete check. It accepted a capability that `sbx create` then refused. This is the third member

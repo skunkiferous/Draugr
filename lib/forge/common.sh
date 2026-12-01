@@ -468,7 +468,7 @@ _DR_FORGE_PROXY_PORT=18888
 # above?
 #
 # That port makes a mound a gateway, and a repository declares it in
-# DRAUGR_PORTS. A DECLARED FACT, tested without a start. That is important,
+# DRAUGR_WIN_PUBLISH. A DECLARED FACT, tested without a start. That is important,
 # because the code asks this exactly while the mound is down.
 #
 # BEFORE, IT LOOKED FOR A SCRIPT INSIDE THE GATEWAY DIRECTORY. That was wrong
@@ -480,10 +480,10 @@ _DR_FORGE_PROXY_PORT=18888
 dr_forge_publishes_proxy() {
     local entry
     local -a list
-    # Unquoted word splitting, on purpose. DRAUGR_PORTS is a list with spaces
+    # Unquoted word splitting, on purpose. DRAUGR_WIN_PUBLISH is a list with spaces
     # between entries, and each entry is "[addr:]hostport:moundport". Thus the
     # host port is the field before the last.
-    read -ra list <<< "${DRAUGR_PORTS:-}"
+    read -ra list <<< "${DRAUGR_WIN_PUBLISH:-}"
     for entry in "${list[@]+"${list[@]}"}"; do
         case "$entry" in
             "$_DR_FORGE_PROXY_PORT":*|*:"$_DR_FORGE_PROXY_PORT":*) return 0 ;;
