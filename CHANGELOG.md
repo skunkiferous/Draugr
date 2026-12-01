@@ -12,6 +12,16 @@ people reading the source, not for people calling it.
 
 ### Changed
 
+### Added
+
+### Removed
+
+### Fixed
+
+## [0.13.0] — 2026-12-01
+
+### Changed
+
 - **BREAKING: the port keys now name the machine they mean.** `DRAUGR_PORTS` is
   `DRAUGR_WIN_PUBLISH`, `DRAUGR_HOST_PORTS` is `DRAUGR_WSL_REACH`, and the new
   `DRAUGR_WIN_REACH` does the thing neither of them could: let a mound reach a service on
@@ -151,8 +161,6 @@ people reading the source, not for people calling it.
   mount. It is large, it churns, and the name can mean nothing else, so it was per-project work in
   every forge project. Existing projects pick it up at the next `dr-init`, which only ever adds the
   entries that are missing.
-
-### Removed
 
 ### Changed
 
@@ -2672,7 +2680,8 @@ Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
   name instead.
 - One repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.13.0
 [0.12.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.12.0
 [0.11.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.11.0
 [0.10.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.10.0
