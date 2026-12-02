@@ -890,8 +890,11 @@ can recover both from inside the guest, in cleartext or almost so
 authorizes login as `forge`, a Windows Administrator, by writing the public key to
 `%ProgramData%\ssh\administrators_authorized_keys`. Windows OpenSSH uses that file for Administrators.
 The WSL forge key grants the same access. This is the premise of the forge, where a mistake costs
-a rebuild. The mound generates and keeps its own private key. The operator can revoke that key for
-new connections with `dr-forge key rm <mound-name>`.
+a rebuild. Draugr asks the mound to generate a key and transfers only the public key. An operator
+who enrolls a running mound trusts the public key it supplies. Draugr cannot verify who else has
+the private key. `dr-forge key rm <mound-name>` blocks new logins using the removed authorization.
+An existing SSH session keeps its access. A compromised guest Administrator can create other
+credentials or persistence, so recover by rebuilding the guest from a trusted source.
 
 **The network protection does apply.** The VM has no adapter, no route and no DNS of its own. All
 traffic leaves through the `sbx` policy of the gateway mound, and an administrator in the guest

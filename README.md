@@ -567,7 +567,7 @@ only on Windows loopback. WSL cannot reach that across its NAT, and the port cha
 | `dr-forge exec <command>` | Run it in the guest, and return the exit code of the **guest** |
 | `dr-forge key add` | Authorize this project's running mound and configure its Forge SSH alias |
 | `dr-forge key list` | List the guest's authorized SSH keys by comment |
-| `dr-forge key rm <name>` | Revoke every guest SSH key entry with this comment. The WSL key requires `--force` |
+| `dr-forge key rm <name>` | Revoke this mound's managed guest SSH key. Revoking the WSL key requires `--force` and its local public key |
 | `dr-forge push <local> <guest path>` | Copy one path in: the file-level tool, not the data loop |
 | `dr-forge pull <guest path> <local>` | Copy one path out |
 | `dr-forge init` | Make a registered VM usable: its name, keys-only `sshd`, the tunnel key, the desktop camera. Idempotent |

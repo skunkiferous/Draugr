@@ -83,19 +83,19 @@ forge_keys_ps() {
     forge_keys_ps ''
     cat > "$FORGE_KEYS" <<'EOF'
 # retained note
-ssh-ed25519 YWJj draugr-testrepo
-ssh-ed25519 ZGVm draugr-testrepo
+ssh-ed25519 YWJj draugr-mound:draugr-testrepo
+ssh-ed25519 ZGVm draugr-mound:draugr-testrepo
 ssh-ed25519 Z2hp draugr-forge-wsl
 restrict,command="cmd.exe /c echo tunnel-only" ssh-ed25519 amts draugr-tunnel
 EOF
-    local add="& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 bW5v draugr-testrepo' -ReplaceComment 'draugr-testrepo'"
+    local add="& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' -ReplaceComment 'draugr-mound:draugr-testrepo'"
     run forge_keys_ps "\$f = Join-Path \$env:ProgramData 'ssh/administrators_authorized_keys'; \
         \$acl = (Get-Acl \$f).Sddl; $add; if ((Get-Acl \$f).Sddl -ne \$acl) { exit 9 }"
     [ "$status" -eq 0 ]
     [[ "$output" == *'replaced 2 authorized key entries'* ]]
     [[ "$output" == *'DRAUGR_CHANGED=1'* ]]
-    [ "$(grep -c ' draugr-testrepo' "$FORGE_KEYS")" -eq 1 ]
-    grep -F 'ssh-ed25519 bW5v draugr-testrepo' "$FORGE_KEYS"
+    [ "$(grep -c ' draugr-mound:draugr-testrepo' "$FORGE_KEYS")" -eq 1 ]
+    grep -F 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' "$FORGE_KEYS"
     grep -F 'ssh-ed25519 Z2hp draugr-forge-wsl' "$FORGE_KEYS"
     grep -F 'command="cmd.exe /c echo tunnel-only" ssh-ed25519 amts draugr-tunnel' "$FORGE_KEYS"
     grep -Fx '# retained note' <(tr -d '\r' < "$FORGE_KEYS")
@@ -123,18 +123,19 @@ EOF
 @test "revoke-key: matches the whole comment, removes all matches, and reports zero distinctly" {
     forge_keys_ps ''
     cat > "$FORGE_KEYS" <<'EOF'
-ssh-ed25519 YWJj draugr-testrepo
-restrict,command="cmd.exe /c echo test" ssh-ed25519 ZGVm draugr-testrepo
-ssh-ed25519 Z2hp other draugr-testrepo
-ssh-ed25519 amts draugr-testrepo-old
-ssh-ed25519 bW5v DRAUGR-testrepo
+ssh-ed25519 YWJj draugr-mound:appsandbox
+restrict,command="cmd.exe /c echo test" ssh-ed25519 ZGVm draugr-mound:appsandbox
+ssh-ed25519 Z2hp appsandbox
+ssh-ed25519 amts draugr-mound:appsandbox-old
+ssh-ed25519 bW5v draugr-mound:APPsandbox
 EOF
-    local revoke="& '$PS_FORGE/guest/revoke-key.ps1' -Comment 'draugr-testrepo'"
+    local revoke="& '$PS_FORGE/guest/revoke-key.ps1' -Comment 'appsandbox'"
     run forge_keys_ps "$revoke"
     [ "$status" -eq 0 ]
     [[ "$output" == *'Removed 2 authorized key entries'* ]]
-    diff -u <(printf '%s\n' 'ssh-ed25519 Z2hp other draugr-testrepo' \
-        'ssh-ed25519 amts draugr-testrepo-old' 'ssh-ed25519 bW5v DRAUGR-testrepo') \
+    [[ "$output" == *"An unmanaged entry with comment 'appsandbox' remains."* ]]
+    diff -u <(printf '%s\n' 'ssh-ed25519 Z2hp appsandbox' \
+        'ssh-ed25519 amts draugr-mound:appsandbox-old' 'ssh-ed25519 bW5v draugr-mound:APPsandbox') \
         <(tr -d '\r' < "$FORGE_KEYS")
 
     run forge_keys_ps "$revoke"
@@ -142,8 +143,111 @@ EOF
     [[ "$output" == *'Removed 0 entries'* ]]
 }
 
+@test "revoke-key: the WSL public key selects its identity regardless of its comment" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 YWJj wsl-file\n' > "${FORGE_KEYS%/*}/wsl.pub"
+    cat > "$FORGE_KEYS" <<'EOF'
+ssh-ed25519 YWJj custom WSL label
+ssh-ed25519 YWJj old label
+ssh-ed25519 ZGVm draugr-forge-wsl
+ssh-ed25519 Z2hp appsandbox
+EOF
+    local revoke="& '$PS_FORGE/guest/revoke-key.ps1' -WslPubKeyFile '$(ps_win_slash "${FORGE_KEYS%/*}/wsl.pub")'"
+    run forge_keys_ps "$revoke"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Removed 2 authorized key entries matching the WSL public key'* ]]
+    diff -u <(printf '%s\n' 'ssh-ed25519 ZGVm draugr-forge-wsl' 'ssh-ed25519 Z2hp appsandbox') \
+        <(tr -d '\r' < "$FORGE_KEYS")
+
+    printf 'ssh-ed25519 Z2hp mislabeled\n' > "${FORGE_KEYS%/*}/wsl.pub"
+    run forge_keys_ps "$revoke"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'also identifies a Forge infrastructure credential'* ]]
+    grep -F 'ssh-ed25519 Z2hp appsandbox' "$FORGE_KEYS"
+}
+
+@test "guest key-rm-wsl: refuses the host admin key even with a custom comment" {
+    forge_keys_ps ''
+    local key_dir="${FORGE_KEYS%/*}" win_dir
+    win_dir=$(ps_win_slash "$key_dir")
+    printf 'ssh-ed25519 YWJj custom admin comment\n' > "$key_dir/admin.pub"
+    printf 'ssh-ed25519 YWJj wsl-file\n' > "$key_dir/wsl.pub"
+    run forge_keys_ps "& '$PS_FORGE/guest.ps1' -Mode key-rm-wsl -Vm mock-vm -Local '$win_dir/wsl.pub' -AdminKey '$win_dir/admin'; exit \$LASTEXITCODE"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'also a Forge infrastructure credential'* ]]
+}
+
+@test "guest key wrappers: a rejected public key returns a failing process status" {
+    forge_keys_ps ''
+    printf 'invalid\n' > "${FORGE_KEYS%/*}/invalid.pub"
+    local pub
+    pub=$(ps_win_slash "${FORGE_KEYS%/*}/invalid.pub")
+    run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest/install-tunnel-key.ps1' -PubKeyFile '$pub'; exit \$LASTEXITCODE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'does not look like a public key'* ]]
+
+    run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest/revoke-key.ps1' -WslPubKeyFile '$pub'; exit \$LASTEXITCODE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'does not look like a public key'* ]]
+    [ ! -e "$FORGE_KEYS" ]
+}
+
+@test "install-tunnel-key: waits for revocation and preserves the resulting key file" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 YWJj draugr-mound:draugr-testrepo\nssh-ed25519 ZGVm appsandbox\n' > "$FORGE_KEYS"
+    local snippet
+    snippet=$(cat <<'EOF'
+$ready = Join-Path $env:ProgramData 'ready'
+$go = Join-Path $env:ProgramData 'go'
+$job = Start-Job -ArgumentList $guest, $env:ProgramData, $ready, $go -ScriptBlock {
+    param($guest, $root, $ready, $go)
+    $ErrorActionPreference = 'Stop'
+    $env:ProgramData = $root
+    function icacls.exe { $global:LASTEXITCODE = 0 }
+    Set-Content -LiteralPath $ready 'ready'
+    while (-not (Test-Path -LiteralPath $go)) { Start-Sleep -Milliseconds 50 }
+    & (Join-Path $guest 'install-tunnel-key.ps1') -PubKey 'ssh-ed25519 Z2hp tunnel'
+}
+$mutex = New-Object Threading.Mutex($false, 'Global\DraugrForgeAuthorizedKeys')
+$locked = $false
+try {
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $ready)) {
+        if ((Get-Date) -gt $deadline) { throw 'the tunnel installer job never started' }
+        Start-Sleep -Milliseconds 50
+    }
+    $locked = $mutex.WaitOne(15000)
+    if (-not $locked) { throw 'could not lock the fixture' }
+    Set-Content -LiteralPath $go 'start'
+    if (Wait-Job $job -Timeout 3) { throw 'the tunnel installer completed while the lock was held' }
+    & (Join-Path $guest 'revoke-key.ps1') -Comment 'draugr-testrepo'
+    $mutex.ReleaseMutex()
+    $locked = $false
+    if (-not (Wait-Job $job -Timeout 20)) { throw 'the tunnel installer did not finish after revocation' }
+    Receive-Job $job
+} finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+    Remove-Job $job -Force
+}
+EOF
+)
+    run forge_keys_ps "\$guest = '$PS_FORGE/guest'; $snippet"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Removed 1 authorized key entries'* ]]
+    [[ "$output" == *'DRAUGR_CHANGED=1'* ]]
+    grep -F 'ssh-ed25519 ZGVm appsandbox' "$FORGE_KEYS"
+    grep -E 'restrict,port-forwarding,.* ssh-ed25519 Z2hp draugr-tunnel' "$FORGE_KEYS"
+    ! grep -F 'draugr-mound:draugr-testrepo' "$FORGE_KEYS" || return 1
+
+    run forge_keys_ps "function icacls.exe { \$global:LASTEXITCODE = 0 }; & '$PS_FORGE/guest/install-tunnel-key.ps1' -PubKey 'ssh-ed25519 Z2hp tunnel'"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'DRAUGR_CHANGED=0'* ]]
+}
+
 @test "dr-forge key rm: protecting the WSL key requires an explicit override" {
     local name
+    mkdir -p "$HOME/.ssh"
     for name in draugr_forge_wsl draugr-forge-wsl; do
         run env WSL_DISTRO_NAME=Test DRAUGR_FORGE=mock-vm dr-forge key rm "$name"
         [ "$status" -ne 0 ]
@@ -152,8 +256,14 @@ EOF
         ! grep -F -- "-KeyComment $name" "$DR_MOCK_LOG" || return 1
 
         run env WSL_DISTRO_NAME=Test DRAUGR_FORGE=mock-vm dr-forge key rm "$name" --force
+        [ "$status" -ne 0 ]
+        [[ "$output" == *'Its identity is required for revocation'* ]]
+        printf 'ssh-ed25519 YWJj example\n' > "$HOME/.ssh/draugr_forge_ed25519.pub"
+
+        run env WSL_DISTRO_NAME=Test DRAUGR_FORGE=mock-vm dr-forge key rm "$name" --force
         [ "$status" -eq 0 ]
-        grep -F -- "-Mode key-rm -Vm mock-vm -KeyComment $name" "$DR_MOCK_LOG"
+        grep -E -- '-Mode key-rm-wsl -Vm mock-vm -Local .*draugr_forge_ed25519.pub' "$DR_MOCK_LOG"
+        rm "$HOME/.ssh/draugr_forge_ed25519.pub"
     done
 }
 

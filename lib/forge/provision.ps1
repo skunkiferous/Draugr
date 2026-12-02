@@ -1150,7 +1150,8 @@ if ($SkipTunnelKey) { Phase 'tunnel key' 'skipped' } elseif ($VerifyOnly) {
     else { Fail 'no draugr-tunnel line in the guest'; Phase 'tunnel key' 'missing' }
 } else {
     Say 'the restricted tunnel key'
-    Copy-ToGuest @((Join-Path $PSScriptRoot 'guest\install-tunnel-key.ps1'), "$TunnelKey.pub")
+    Copy-ToGuest @((Join-Path $PSScriptRoot 'guest\install-tunnel-key.ps1'),
+                   (Join-Path $PSScriptRoot 'guest\authorize-key.ps1'), "$TunnelKey.pub")
     $rc = Invoke-GuestScript 'install-tunnel-key.ps1' @("-PubKeyFile $($script:gdir.Win)\$(Split-Path "$TunnelKey.pub" -Leaf)")
     Phase 'tunnel key' $(if ($rc -eq 0) { 'ok' } else { "FAILED ($rc)" })
     # The key goes at once, and does not wait for the cleanup of the whole

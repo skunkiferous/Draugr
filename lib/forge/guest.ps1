@@ -47,15 +47,15 @@ param(
 # param block makes the script cmdlet-bound. Then $PSScriptRoot is EMPTY while
 # PowerShell evaluates the defaults above. That cost an evening in
 # forge-engine-layer.ps1. The code below validates the values.
-if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-rm') {
+if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-rm', 'key-rm-wsl') {
     Write-Error "guest.ps1: unknown mode '$Mode'"; exit 2
 }
 if (-not $Vm) { Write-Error 'guest.ps1: -Vm is required'; exit 2 }
 if ($Mode -in 'key-add', 'key-rm' -and $KeyComment -cnotmatch '\A[A-Za-z0-9_.+][A-Za-z0-9_.+\-]*\z') {
     Write-Error 'guest.ps1: a valid -KeyComment is required'; exit 2
 }
-if ($Mode -eq 'key-add' -and (-not $Local -or -not (Test-Path -LiteralPath $Local -PathType Leaf))) {
-    Write-Error 'guest.ps1: key-add needs a local public key file'; exit 2
+if ($Mode -in 'key-add', 'key-rm-wsl' -and (-not $Local -or -not (Test-Path -LiteralPath $Local -PathType Leaf))) {
+    Write-Error "guest.ps1: $Mode needs a local public key file"; exit 2
 }
 
 # 'Continue', NOT 'Stop'. Under 'Stop', the stderr of a native command that
@@ -69,6 +69,25 @@ function Fail([int]$code, [string]$msg, [string]$fix) {
     Write-Error "dr-forge: $msg"
     if ($fix) { [Console]::Error.WriteLine("  $fix") }
     exit $code
+}
+
+if ($Mode -eq 'key-rm-wsl') {
+    function Get-PublicKeyBody([string]$Path) {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+        $key = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        if ($key -and $key.Trim() -cmatch '\A(?:ssh|ecdsa|sk)-\S+[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+[^\r\n]*)?\z') {
+            $Matches[1]
+        }
+    }
+    $wslBody = Get-PublicKeyBody $Local
+    if (-not $wslBody) { Fail 2 'the WSL public key file does not contain one public key.' '' }
+    $infrastructureFiles = @("$AdminKey.pub", "$env:USERPROFILE\.ssh\draugr_tunnel_ed25519.pub",
+                             (Join-Path $env:ProgramData 'AppSandbox\ssh\id_appsandbox.pub'))
+    foreach ($path in $infrastructureFiles) {
+        if ($wslBody -ceq (Get-PublicKeyBody $path)) {
+            Fail 2 'the supplied WSL public key is also a Forge infrastructure credential.' ''
+        }
+    }
 }
 
 # --- the daemon ---------------------------------------------------------------------------
@@ -178,12 +197,17 @@ if ($Mode -like 'key-*') {
         switch ($Mode) {
             'key-add' {
                 Copy-ToGuest $Local 'mound.pub'
-                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment $KeyComment"
+                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment"
             }
             'key-list' { Invoke-GuestScript 'authorize-key.ps1' '-List' }
             'key-rm' {
                 Copy-ToGuest (Join-Path $guestScripts 'authorize-key.ps1') 'authorize-key.ps1'
                 Invoke-GuestScript 'revoke-key.ps1' "-Comment $KeyComment"
+            }
+            'key-rm-wsl' {
+                Copy-ToGuest $Local 'wsl.pub'
+                Copy-ToGuest (Join-Path $guestScripts 'authorize-key.ps1') 'authorize-key.ps1'
+                Invoke-GuestScript 'revoke-key.ps1' "-WslPubKeyFile $($runDir.Win)\wsl.pub"
             }
         }
         $code = $LASTEXITCODE

@@ -17,7 +17,9 @@ people reading the source, not for people calling it.
 - **SSH access from a mound to its forge.** `dr-forge key add` authorizes a key generated in the
   running mound and configures its `*.forge` SSH alias. After a mound recreate, running it again
   replaces the old authorization. `dr-forge key list` shows guest key comments, and `dr-forge key rm`
-  revokes them by comment. Revoking the WSL key requires `--force`.
+  revokes managed mound keys. Revoking the WSL key requires `--force` and its local public key.
+  Enrollment validates the mound's SSH config before granting access. The tunnel installer shares
+  the authorization lock, so it cannot restore entries from before a revocation.
 
 ### Removed
 

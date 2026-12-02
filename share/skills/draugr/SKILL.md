@@ -80,8 +80,8 @@ rebuild and not the machine of the operator. Working in it is the point of it.
 the connection to `host.docker.internal:18022` on Windows and on to `sshd` in the
 guest. The project needs `DRAUGR_WIN_REACH="18022"`, and the operator runs
 `dr-forge key add` from the project directory once the mound and forge are up.
-That command generates the key in this mound, authorizes its public half in the
-guest, and writes the mound's SSH block. Ask the operator to set the reach rule
+That command asks this mound to generate a key, installs its SSH block, and
+authorizes the public key in the guest. Ask the operator to set the reach rule
 or run `dr-forge key add` if either step is missing.
 
 - **Never take its port from a log, a configuration file, or an API answer.** The

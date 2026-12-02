@@ -400,12 +400,28 @@ dr_forge_key() {
         -Mode "key-$verb" -Vm "$vm" "${args[@]}" | tr -d '\r'
 }
 
+# Mint a key inside the mound, write the ssh block that the mound needs, and
+# authorize the public half in the guest. The private half never leaves.
+#
+# WHAT THE MOUND MUST HAVE. The two scripts below use `flock` on a file
+# descriptor, GNU `mv -T`, `mktemp`, `awk`, `ssh-keygen` and `ssh -G`. On sbx
+# 0.53 each one is in the base image, of the codex agent and of the claude
+# agent alike, and `mv --version` reports GNU coreutils 9.7. A live mound ran
+# `exec 9>FILE` with `flock 9`, and ran `mv -fT`, instead of being asked for a
+# `--help`. The measurement is here because these are the only uses of `flock`
+# and of `mv -T` in this repository. No other code here proves them.
+#
+# `/bin/sh` IN A MOUND IS dash, and `/bin/sh` in WSL is dash too. Thus the mock
+# of tests/forge.bats runs these scripts under the interpreter the mound uses,
+# and a bashism fails in the test as well. dash also answers `command -v a b c`
+# for `a` alone. That is how a probe reported `ssh` missing from a mound that
+# had it, and a multi-name probe here would under-report in the same way.
 dr_forge_mound_key_add() (
-    local vm=$1 mound=$2 public_line public_file snippet
+    local vm=$1 mound=$2 public_line public_file public_body snippet
     dr_simple_name "$mound" || dr_die "invalid mound name: '$mound'"
-    # These comments identify credentials already managed by the forge.
+    # Keep the WSL command aliases unambiguous.
     case "$mound" in
-        draugr-forge-wsl|draugr_forge_wsl|draugr-tunnel|draugr_admin_ed25519)
+        draugr-forge-wsl|draugr_forge_wsl)
             dr_die "'$mound' is reserved for an existing forge key." ;;
     esac
     [ "$(dr_sandbox_state "$mound")" = running ] || dr_die \
@@ -441,12 +457,12 @@ dr_forge_mound_key_add() (
         [ "$public_line" != "ssh-ed25519 ${BASH_REMATCH[1]} $mound" ]; then
         dr_die "the mound did not return a single Ed25519 public key for '$mound'."
     fi
+    public_body=${BASH_REMATCH[1]}
 
     public_file=$(mktemp) || exit 1
     # shellcheck disable=SC2064  # the file belongs to this subshell
     trap "rm -f -- $(printf '%q' "$public_file")" EXIT
-    printf '%s\n' "$public_line" > "$public_file" || exit 1
-    dr_forge_key "$vm" add "$mound" "$public_file" || exit "$?"
+    printf 'ssh-ed25519 %s draugr-mound:%s\n' "$public_body" "$mound" > "$public_file" || exit 1
 
     # All expansions in the script and its awk program happen in the mound.
     # shellcheck disable=SC2016
@@ -466,11 +482,14 @@ dr_forge_mound_key_add() (
                 !skip { print }
             '\'' "$config" >> "$tmp"
         fi
-        mv -f -- "$tmp" "$config"
-    ' sh "$snippet" || dr_die "could not write SSH config in '$mound'. Run dr-forge key add again."
+        ssh -G -F "$tmp" "$2" </dev/null >/dev/null
+        mv -fT -- "$tmp" "$config"
+    ' sh "$snippet" "$(dr_forge_alias_host "$vm")" || dr_die \
+        "could not install SSH config in '$mound'. No authorization was attempted by this run."
 
+    dr_forge_key "$vm" add "$mound" "$public_file" || exit "$?"
     dr_ok "In '$mound', connect with: ssh $(dr_forge_alias_host "$vm")"
-    dr_info 'The private key stayed in the mound.'
+    dr_info 'Draugr transferred only the public key.'
 )
 
 # The code must find powershell.exe. If it cannot, the reason is almost always

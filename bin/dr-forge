@@ -32,7 +32,7 @@
 #   dr-forge pull <guest path> <local>   copy one path out
 #   dr-forge key add          authorize the running project's mound and set up its SSH alias
 #   dr-forge key list         list the guest's authorized SSH key comments
-#   dr-forge key rm <name> [--force]     revoke a key by comment
+#   dr-forge key rm <name> [--force]     revoke a mound key or explicitly revoke the WSL key
 #
 # THE CODE AND THE DATA ARE IN THE VM, not in a mound. The gateway mound
 # controls what the VM can reach, and holds no clone. Thus the git loop and the
@@ -156,7 +156,9 @@ if [ "$action" = key ]; then
             case "$key_name" in
                 draugr_forge_wsl|draugr-forge-wsl)
                     [ -n "$force" ] || dr_die "revoking '$key_name' would break dr-sync, dr-send, dr-merge and dr-data for the forge." \
-                        "To revoke the WSL key anyway: dr-forge key rm $key_name --force" ;;
+                        "To revoke the WSL key anyway: dr-forge key rm $key_name --force"
+                    key_verb=rm-wsl ;;
+                *) [ -z "$force" ] || dr_die '--force is only for revoking the WSL key.' ;;
             esac ;;
         *) dr_die 'usage: dr-forge key add | list | rm <name> [--force]' ;;
     esac
@@ -228,6 +230,10 @@ if [ "$action" = key ]; then
     if [ "$key_verb" = add ]; then
         [ -n "$repo" ] || dr_die 'run dr-forge key add in the project directory.'
         dr_forge_mound_key_add "$vm" "$DRAUGR_SANDBOX"
+    elif [ "$key_verb" = rm-wsl ]; then
+        wslpub="$HOME/.ssh/draugr_forge_ed25519.pub"
+        [ -f "$wslpub" ] || dr_die "the WSL public key is missing at $wslpub. Its identity is required for revocation."
+        dr_forge_key "$vm" "$key_verb" '' "$wslpub"
     else
         dr_forge_key "$vm" "$key_verb" "$key_name"
     fi

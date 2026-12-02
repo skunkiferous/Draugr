@@ -51,20 +51,11 @@ $ErrorActionPreference = 'Stop'
 if ($PubKeyFile) { $PubKey = (Get-Content $PubKeyFile -Raw) }
 if (-not $PubKey) { throw 'give either -PubKey or -PubKeyFile' }
 
-$file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
-if (-not (Test-Path $file)) { throw "not found: $file (is sshd installed in this guest?)" }
-
-# Only the key body. Comments and options differ. The body is the identity.
-$body = ($PubKey.Trim() -split '\s+')[0..1] -join ' '
-
-$existing = Get-Content $file
-
 # One permitlisten for each allowed listener, and one permitopen for each
 # allowed destination. sshd accepts both options more than once.
 $listenOpts = ($Listen | ForEach-Object { "permitlisten=`"$_`"" }) -join ','
 $openOpts = ($Open | ForEach-Object { "permitopen=`"$_`"" }) -join ","
 $opts = "restrict,port-forwarding,$listenOpts,$openOpts,command=`"cmd.exe /c echo tunnel-only`""
-$line = "$opts $body draugr-tunnel"
 
 # The caller must know WHETHER THE LINE CHANGED, not whether the key was there.
 # sshd reads the options of a key, permitopen too, at AUTHENTICATION, and keeps
@@ -82,28 +73,8 @@ $line = "$opts $body draugr-tunnel"
 # A restart of the sshd of the guest does not clear it either. Windows OpenSSH
 # serves each connection from its own sshd.exe, and Restart-Service does not
 # touch those children.
-if (@($existing) -contains $line) {
-    Write-Host 'the key is present with exactly these options. Nothing to do.'
-    # Applied again anyway. If others can write the file, sshd silently ignores
-    # all of it. That is cheap to prevent here, and hard to diagnose later.
-    icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-    Write-Host 'DRAUGR_CHANGED=0'
-    exit 0
-}
-
-if ($existing | Where-Object { $_ -like "*$body*" }) {
-    Write-Host 'present with different options. Replacing its line.'
-    $existing = $existing | Where-Object { $_ -notlike "*$body*" }
-}
-$new = @($existing) + $line
-
-Copy-Item $file "$file.draugr-backup" -Force
-Set-Content -Path $file -Encoding ascii -Value $new
-
-# If others than SYSTEM and the Administrators group can touch the file, sshd
-# ignores it.
-icacls $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-
-Write-Host "installed. $file now holds:"
-Get-Content $file | ForEach-Object { ($_ -split '\s+')[-1] }
-Write-Host 'DRAUGR_CHANGED=1'
+# Use the authorization script for the whole read/update so an older copy of
+# the file cannot restore a revoked key. Keep both scripts in one directory.
+$global:LASTEXITCODE = 0
+& "$PSScriptRoot\authorize-key.ps1" -PubKey $PubKey -TunnelOptions $opts
+exit $LASTEXITCODE

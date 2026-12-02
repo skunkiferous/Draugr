@@ -248,9 +248,11 @@ function Install-GuestKeys([int]$Port, [string]$User, [string]$Via) {
         }
         $src  = Join-Path $PSScriptRoot "guest\$($j.Script)"
         $leaf = Split-Path $j.Pub -Leaf
+        $files = @($src, $j.Pub)
+        if ($j.What -eq 'tunnel') { $files += Join-Path $PSScriptRoot 'guest\authorize-key.ps1' }
         & scp.exe -q -i $asbKey -P $Port -o IdentitiesOnly=yes -o BatchMode=yes `
             -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
-            $src $j.Pub "$User@127.0.0.1:$($gdir.Scp)/"
+            @files "$User@127.0.0.1:$($gdir.Scp)/"
         if ($LASTEXITCODE -ne 0) {
             Say "  could not copy the $($j.What) key installer into the guest (scp $LASTEXITCODE)"
             $ok = $false

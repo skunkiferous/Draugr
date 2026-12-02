@@ -30,7 +30,9 @@ param(
     [string]$PubKeyFile = '',
     [string]$ReplaceComment = '',
     [switch]$List,
-    [string]$RemoveComment = ''
+    [string]$RemoveComment = '',
+    [string]$RemovePubKeyFile = '',
+    [string]$TunnelOptions = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,8 +43,11 @@ $keyFields = '(?<type>(?:ssh|ecdsa|sk)-\S+)\s+(?<body>[A-Za-z0-9+/]+={0,2})(?:\s
 $publicKeyPattern = [regex]("\A$keyFields\z")
 $options = '(?:(?:[^\s"]|"(?:\\.|[^"\\])*")+\s+)?'
 $entryPattern = [regex]("\A(?!#)$options$keyFields\z")
+$infrastructureComments = 'appsandbox', 'draugr_admin_ed25519', 'draugr-tunnel', 'draugr_tunnel_ed25519'
+$removing = $RemoveComment -or $RemovePubKeyFile
 
 if (-not $List -and -not $RemoveComment) {
+    if ($RemovePubKeyFile) { $PubKeyFile = $RemovePubKeyFile }
     if ($PubKeyFile) { $PubKey = Get-Content -LiteralPath $PubKeyFile -Raw -Encoding UTF8 }
     if (-not $PubKey) { throw 'authorize-key.ps1: -PubKey or -PubKeyFile is required' }
     $PubKey = $PubKey.Trim()
@@ -55,6 +60,7 @@ if (-not $List -and -not $RemoveComment) {
     if ($ReplaceComment -and $incoming.Groups['comment'].Value -cne $ReplaceComment) {
         throw 'the public key comment must match -ReplaceComment'
     }
+    if ($TunnelOptions) { $PubKey = "$TunnelOptions $($incoming.Groups['type'].Value) $body draugr-tunnel" }
 }
 
 $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
@@ -70,10 +76,18 @@ function Show-KeyComments([string[]]$Lines) {
         switch -CaseSensitive ($comment) {
             '' { Write-Output '  (no comment)' }
             { $_ -cin 'draugr_forge_wsl', 'draugr-forge-wsl' } { Write-Output "  $comment (WSL key)" }
-            default { Write-Output "  $comment" }
+            { $_ -cmatch '^draugr-mound:[A-Za-z0-9_.+][A-Za-z0-9_.+\-]*$' } {
+                Write-Output "  $comment"
+            }
+            default { Write-Output "  $comment (unmanaged)" }
         }
     }
     if ($count -eq 0) { Write-Output '  (none)' }
+}
+
+function Set-KeyFileAcl([string]$Path) {
+    & icacls.exe $Path /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'could not set the ACL for administrators_authorized_keys' }
 }
 
 function Set-KeyLines([string[]]$Lines, [bool]$Exists) {
@@ -81,15 +95,16 @@ function Set-KeyLines([string[]]$Lines, [bool]$Exists) {
     try {
         [IO.File]::WriteAllLines($temp, $Lines)
         if ($Exists) {
-            if (-not (Test-Path -LiteralPath "$file.draugr-bak")) {
+            if ($TunnelOptions) {
+                Copy-Item -LiteralPath $file -Destination "$file.draugr-backup" -Force
+            } elseif (-not (Test-Path -LiteralPath "$file.draugr-bak")) {
                 Copy-Item -LiteralPath $file -Destination "$file.draugr-bak"
                 Write-Host 'backed up to administrators_authorized_keys.draugr-bak'
             }
             # Windows keeps the destination ACL when replacing the file.
             [IO.File]::Replace($temp, $file, [NullString]::Value)
         } else {
-            & icacls.exe $temp /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'could not set the ACL for administrators_authorized_keys' }
+            Set-KeyFileAcl $temp
             [IO.File]::Move($temp, $file)
             Write-Host 'created administrators_authorized_keys with an ACL that sshd accepts'
         }
@@ -107,6 +122,10 @@ try {
     if (-not $locked) { throw 'timed out waiting to update the guest SSH keys' }
 
     $exists = Test-Path -LiteralPath $file
+    if ($TunnelOptions) {
+        if (-not $exists) { throw "not found: $file (is sshd installed in this guest?)" }
+        Set-KeyFileAcl $file
+    }
     $lines = @()
     if ($exists) { $lines = @(Get-Content -LiteralPath $file -Encoding UTF8) }
     if ($List) { Show-KeyComments $lines; return }
@@ -114,26 +133,35 @@ try {
     $kept = [Collections.Generic.List[string]]::new()
     $matched = [Collections.Generic.List[string]]::new()
     $matchComment = if ($RemoveComment) { $RemoveComment } else { $ReplaceComment }
+    $plainMoundComment = if ($RemoveComment -cmatch '^draugr-mound:(.+)$') { $Matches[1] }
+    $foundUnmanaged = $false
     $sameBody = $false
     foreach ($line in $lines) {
         $entry = $entryPattern.Match($line.Trim())
-        if ($entry.Success -and $matchComment -and $entry.Groups['comment'].Value -ceq $matchComment) {
+        $comment = $entry.Groups['comment'].Value
+        if ($plainMoundComment -and $comment -ceq $plainMoundComment) { $foundUnmanaged = $true }
+        $bodyMatches = $entry.Success -and $body -and $entry.Groups['body'].Value -ceq $body
+        if ($RemovePubKeyFile -and $bodyMatches -and $comment -in $infrastructureComments) {
+            throw 'the supplied WSL public key also identifies a Forge infrastructure credential'
+        }
+        if (($entry.Success -and $matchComment -and $comment -ceq $matchComment) -or
+            ($bodyMatches -and ($RemovePubKeyFile -or $TunnelOptions))) {
             $matched.Add($line)
             continue
         }
-        if ($entry.Success -and -not $RemoveComment -and $entry.Groups['body'].Value -ceq $body) {
-            $sameBody = $true
-        }
+        if ($bodyMatches) { $sameBody = $true }
         $kept.Add($line)
     }
 
-    if ($RemoveComment) {
+    if ($removing) {
+        $target = if ($RemovePubKeyFile) { 'the WSL public key' } else { "comment '$RemoveComment'" }
         if ($matched.Count -eq 0) {
-            Write-Host "No authorized key with comment '$RemoveComment'. Removed 0 entries."
+            Write-Host "No authorized key matching $target. Removed 0 entries."
         } else {
             Set-KeyLines $kept.ToArray() $exists
-            Write-Host "Removed $($matched.Count) authorized key entries with comment '$RemoveComment'."
+            Write-Host "Removed $($matched.Count) authorized key entries matching $target."
         }
+        if ($foundUnmanaged) { Write-Host "An unmanaged entry with comment '$plainMoundComment' remains." }
     } elseif ($ReplaceComment -and $sameBody) {
         throw 'the public key is already authorized under another comment'
     } elseif ($sameBody -or ($matched.Count -eq 1 -and $matched[0] -ceq $PubKey)) {
@@ -142,12 +170,13 @@ try {
     } else {
         $kept.Add($PubKey)
         Set-KeyLines $kept.ToArray() $exists
-        if ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$ReplaceComment'" }
+        if ($TunnelOptions) { Write-Host 'installed the tunnel key with its permitted forwards' }
+        elseif ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$ReplaceComment'" }
         else { Write-Host "authorized $($incoming.Groups['type'].Value) $($incoming.Groups['comment'].Value)" }
         Write-Host 'DRAUGR_CHANGED=1'
         $lines = $kept.ToArray()
     }
-    if (-not $RemoveComment) { Show-KeyComments $lines }
+    if (-not $removing) { Show-KeyComments $lines }
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

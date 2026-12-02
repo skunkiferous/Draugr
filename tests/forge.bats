@@ -121,7 +121,7 @@ EOF
 }
 
 @test "dr-forge key add: the guest authorizes by replacing the mound comment" {
-    grep -F -- '-ReplaceComment $KeyComment' "$DR_ROOT/lib/forge/guest.ps1"
+    grep -F -- '-ReplaceComment draugr-mound:$KeyComment' "$DR_ROOT/lib/forge/guest.ps1"
 }
 
 forge_key_mound() {
@@ -138,6 +138,7 @@ forge_key_mound() {
     run dr-forge key add
     [ "$status" -eq 0 ]
     [[ "$output" == *'ssh mock-vm.forge'* ]]
+    [[ "$output" == *'Draugr transferred only the public key.'* ]]
     [[ "$output" != *'OPENSSH PRIVATE KEY'* ]]
     [ -s "$HOME/.ssh/draugr_forge" ]
     [ -s "$HOME/.ssh/draugr_forge.pub" ]
@@ -151,6 +152,16 @@ forge_key_mound() {
     cmp "$HOME/.ssh/config" "$DR_TMP/ssh-config"
     grep -Fx '    HostName example.test' "$HOME/.ssh/config"
     grep -Fx '    IdentitiesOnly yes' "$HOME/.ssh/config"
+}
+
+@test "dr-forge key add: a failed client config install never authorizes the public key" {
+    forge_key_mound
+    rm "$HOME/.ssh/config"
+    mkdir "$HOME/.ssh/config"
+    run dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'could not install SSH config'* ]]
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG"
 }
 
 @test "dr-forge key add: never sends malformed key output to the guest or terminal" {

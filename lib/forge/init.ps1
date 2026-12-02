@@ -341,10 +341,15 @@ if (-not (Test-Path "$TunnelKey.pub")) {
     # this one: a data file is not run, it is read as an argument. Hence both
     # halves: the run directory, which is empty until this run fills it, and
     # this check.
-    $crc = Copy-ToGuest "$TunnelKey.pub" 'draugr_tunnel.pub'
+    $copySource = Join-Path $guestDir 'authorize-key.ps1'
+    $crc = Copy-ToGuest $copySource 'authorize-key.ps1'
+    if ($crc -eq 0) {
+        $copySource = "$TunnelKey.pub"
+        $crc = Copy-ToGuest $copySource 'draugr_tunnel.pub'
+    }
     if ($crc -ne 0) {
-        Warn "the copy of $TunnelKey.pub into the guest failed ($crc)"
-        Warn 'no key was authorized, because the file at the destination can be an older one'
+        Warn "the copy of $copySource into the guest failed ($crc)"
+        Warn 'the tunnel key installer was skipped'
         Phase 'tunnel key' "FAILED (the copy, $crc)"
         Add-FailedPhase 'tunnel key'
     } else {
