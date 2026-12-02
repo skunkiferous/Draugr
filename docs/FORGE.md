@@ -2364,6 +2364,9 @@ stays unchanged. Draugr calls a daemon that owns its own storage, exactly as it 
 | `dr-forge down` | `shutdown`, then `stop` after a timeout: exactly those two daemon calls |
 | `dr-forge rm` | delete the VM. Refuses when its disk is in a folder that you keep |
 | `dr-forge exec <cmd>` | run in the guest, streamed |
+| `dr-forge key add` | authorize the current project's mound and configure its SSH alias |
+| `dr-forge key list` | list the guest's authorized SSH keys by comment |
+| `dr-forge key rm <name>` | revoke guest SSH keys by comment |
 | the normal git and data commands | the git loop and the file loop, host ↔ forge. `dr-forge` adds no verbs of its own for these: the clone is in the VM |
 | `dr-forge base` | stop, take the baseline **once**, while the snapshot bug exists |
 | `dr-forge rollback` | discard the working branch, branch again from the baseline. Stops the VM, and leaves it **running**, because a boot creates a branch. Refuses without confirmation |
@@ -2775,6 +2778,26 @@ cannot silently move the route. And the far end is now **`<vm>.forge`**, which
 `dr_sandbox_ssh_host` builds for `dr-sync`, `dr-data` and `dr-code` alike. That suffix is spelled in
 both `lib/common.sh` and `lib/forge/common.sh`, because no core script can source the forge library.
 A test asserts that the two agree.
+### SSH from a mound to its forge
+
+Set `DRAUGR_WIN_REACH="18022"` in the mound's project configuration and set `DRAUGR_FORGE`
+to the same VM in the project and the gateway. With the project mound, Forge VM, and forward
+running, the operator runs `dr-forge key add` in the project directory. The mound generates its own
+Ed25519 key at `~/.ssh/draugr_forge`. The private key stays in the mound. Draugr authorizes the public
+key in the guest under the mound's name and installs a `Host *.forge` block in the mound. The block
+uses the mound's own proxy to reach `host.docker.internal:18022`.
+
+From inside the mound, run `ssh <vm>.forge` for a shell or `ssh <vm>.forge whoami` for a single
+command. The alias uses the pinned port, so the VM served by the tunnel supervisor answers.
+`dr-forge doctor` reports the VM serving that port and can flag a running mound with no key.
+
+`dr-forge key list` shows authorized key comments and labels the WSL key. `dr-forge key rm <name>`
+removes all entries with that comment. For a mound, use its full name, for example
+`dr-forge key rm draugr-researcher`. Revocation applies to new connections. Running `dr-forge key add`
+again after a recreate replaces the previous key for that mound. The operator authorizes each mound
+explicitly. Revoking the WSL key requires `--force` and cuts off `dr-sync`, `dr-send`, `dr-merge`, and
+`dr-data` access to the forge.
+
 ### The gateway, generated: `dr-forge gateway` *(designed and built)*
 
 The [topology](#which-directories-exist-and-which-of-them-you-keep) decided that Draugr makes the

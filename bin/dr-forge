@@ -30,6 +30,9 @@
 #   dr-forge exec <command>    run it in the guest. Returns the exit code of the GUEST
 #   dr-forge push <local> <guest path>   copy one path in
 #   dr-forge pull <guest path> <local>   copy one path out
+#   dr-forge key add          authorize the running project's mound and set up its SSH alias
+#   dr-forge key list         list the guest's authorized SSH key comments
+#   dr-forge key rm <name> [--force]     revoke a key by comment
 #
 # THE CODE AND THE DATA ARE IN THE VM, not in a mound. The gateway mound
 # controls what the VM can reach, and holds no clone. Thus the git loop and the
@@ -106,8 +109,8 @@ case "$action" in
     # gateway has a directory and two paths, so it parses its own arguments
     # below. The flag loop refuses an argument that does not belong.
     gateway) shift || : ;;
-    daemon)  shift || : ;;
-    *) dr_die "unknown action: $action" "One of: status, doctor, init, up, down, screen, base, rollback, rm, exec, push, pull, gateway, daemon" ;;
+    daemon|key) shift || : ;;
+    *) dr_die "unknown action: $action" "One of: status, doctor, init, up, down, screen, base, rollback, rm, exec, push, pull, gateway, daemon, key" ;;
 esac
 
 # THE DAEMON VERB IS HERE, above all other code, on purpose. Its main use is
@@ -134,6 +137,30 @@ if [ "$action" = daemon ]; then
     # failure. The code still returns it, so a script can use it and does not
     # have to parse words.
     exit "$rc"
+fi
+
+# Parse and guard key revocations before connecting to Windows.
+if [ "$action" = key ]; then
+    key_verb=${1:-}
+    key_name=
+    case "$key_verb" in
+        -h|--help) dr_help "$0"; exit 0 ;;
+        add|list) shift ;;
+        rm)
+            key_name=${2:-}
+            dr_simple_name "$key_name" || dr_die 'usage: dr-forge key rm <name> [--force]'
+            shift 2
+            # Existing WSL keys use both spellings of the comment.
+            force=
+            if [ "${1:-}" = --force ]; then force=1; shift; fi
+            case "$key_name" in
+                draugr_forge_wsl|draugr-forge-wsl)
+                    [ -n "$force" ] || dr_die "revoking '$key_name' would break dr-sync, dr-send, dr-merge and dr-data for the forge." \
+                        "To revoke the WSL key anyway: dr-forge key rm $key_name --force" ;;
+            esac ;;
+        *) dr_die 'usage: dr-forge key add | list | rm <name> [--force]' ;;
+    esac
+    [ $# -eq 0 ] || dr_die "unexpected argument: $1"
 fi
 
 # --deep is the only flag of the two actions, and both accept it. Thus it is
@@ -195,6 +222,17 @@ dr_forge_require_windows
 # See dr_forge_require_vm for the reason for two steps.
 dr_forge_require_vm
 vm=$DRAUGR_FORGE
+
+# Key management uses the selected VM's admin relay.
+if [ "$action" = key ]; then
+    if [ "$key_verb" = add ]; then
+        [ -n "$repo" ] || dr_die 'run dr-forge key add in the project directory.'
+        dr_forge_mound_key_add "$vm" "$DRAUGR_SANDBOX"
+    else
+        dr_forge_key "$vm" "$key_verb" "$key_name"
+    fi
+    exit "$?"
+fi
 
 # --- exec, push, pull ---------------------------------------------------------------------
 # NO PROBE FIRST, on purpose. guest.ps1 finds the daemon, the VM, and the ssh
@@ -1159,6 +1197,16 @@ else
     link '10 WSL reaches the VM' 'a command ran over the alias' \
         "$(dr_forge_alias_works "$vm" && echo yes || echo no)" \
         "$link10_fix"
+fi
+
+# This check runs in the mound's shell and leaves a stopped mound alone.
+# shellcheck disable=SC2016
+if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]] ]] &&
+    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] &&
+    ! dr_sbx exec "$DRAUGR_SANDBOX" -- sh -c '
+        test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"
+    ' >/dev/null 2>&1; then
+    dr_warn "the running mound '$DRAUGR_SANDBOX' has no forge key. Run dr-forge key add in this project."
 fi
 
 # A COMMAND, not a block to copy. Before, this printed the whole Host block

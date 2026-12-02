@@ -27,7 +27,7 @@ command that fixes it, and say what it costs.
 | word | what it is |
 |---|---|
 | mound | this sandbox |
-| forge | an optional Windows virtual machine. You cannot reach it from here |
+| forge | an optional Windows virtual machine you can reach over SSH once the operator authorizes this mound |
 | vault | a read-only share that the forge reads |
 | operator | the person on the host. They review and they commit |
 
@@ -52,7 +52,7 @@ every edit you make is immediate and real. Check before you assume.
 
 ## Who can do what
 
-| what you want | who does it | the command they run on the host |
+| what you want | who does it | the command they run |
 |---|---|---|
 | reach a host that the network refuses | operator | `dr-policy --denied`, then `dr-policy --allow <host>` |
 | keep that host for every future session | both | you write the kit, they run `dr-kit adopt` |
@@ -62,13 +62,13 @@ every edit you make is immediate and real. Check before you assume.
 | copy a large data file either way | operator | `dr-data` |
 | open a port they can look at | operator | `dr-ports 5173` |
 | apply a changed kit | operator | `dr-kit apply`, or `dr-up --recreate` |
-| run one command inside the forge | operator | `dr-forge exec <command>` |
+| run one command inside the forge | you, from this mound | `ssh <vm>.forge <command>` |
 | keep your memory and this conversation | operator | `dr-mem export`, later `dr-mem import` |
 | sign in to a service your work needs | operator | no `dr-*` command. `sbx secret set <service> --sandbox <mound>` |
 | see the whole list | operator | `dr` with no arguments |
 
 You own the working tree, your commits, the files in it, and `.draugr/kit/spec.yaml`.
-Everything in the table above belongs to the operator.
+The operator runs the host-side commands in the table above.
 
 ## The forge is yours to work in, not to administer
 
@@ -76,14 +76,13 @@ If this project has a forge, it is a Windows VM that exists **for you**, for the
 same reason this mound does: a place to do Windows work where a mistake costs a
 rebuild and not the machine of the operator. Working in it is the point of it.
 
-**One door, and it is ssh.** The route runs from your mound, through a separate
-gateway mound, to a port pinned at `18022` on the **Windows** machine, and from
-there to the `sshd` of the guest. `host.docker.internal` is that Windows machine.
-Raw TCP to it does not work from here, so the hop is a CONNECT through the own
-proxy of this mound, which `socat` does. Two things have to be set for that, and
-both are values, not changes to the shape of the machine:
-`DRAUGR_WIN_REACH="18022"` in the configuration of the project, and the ssh block
-that `dr-setup --forge` writes. If either is missing, ask for it **by name**.
+**Connect with `ssh <vm>.forge` from this mound.** The mound's own proxy carries
+the connection to `host.docker.internal:18022` on Windows and on to `sshd` in the
+guest. The project needs `DRAUGR_WIN_REACH="18022"`, and the operator runs
+`dr-forge key add` from the project directory once the mound and forge are up.
+That command generates the key in this mound, authorizes its public half in the
+guest, and writes the mound's SSH block. Ask the operator to set the reach rule
+or run `dr-forge key add` if either step is missing.
 
 - **Never take its port from a log, a configuration file, or an API answer.** The
   relay port that AppSandbox picks moves, and it has been measured moving within
@@ -97,8 +96,7 @@ that `dr-setup --forge` writes. If either is missing, ask for it **by name**.
   has `dr-forge`.
 - **The git loop already reaches the guest.** `dr-sync`, `dr-diff` and `dr-merge`
   take the VM as their far end and run on the host; large files go with
-  `dr-data`. For one command in the guest without a shell, ask for
-  `dr-forge exec <command>` and they hand you the output.
+  `dr-data`. Run `ssh <vm>.forge <command>` for one command in the guest.
 - **Every ssh alias of a forge VM goes to the same pinned port**, so the name you
   type does not pick the guest: the VM that answers is the one the tunnel
   supervisor serves. If an answer surprises you, say so rather than assuming you

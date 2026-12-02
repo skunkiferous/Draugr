@@ -1,0 +1,11 @@
+# >>> draugr mound forge (managed) >>>
+Host *.forge
+    HostName host.docker.internal
+    Port 18022
+    User forge
+    IdentityFile ~/.ssh/draugr_forge
+    IdentitiesOnly yes
+    UserKnownHostsFile ~/.ssh/draugr_forge_known_hosts
+    StrictHostKeyChecking accept-new
+    ProxyCommand socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128
+# <<< draugr mound forge (managed) <<<

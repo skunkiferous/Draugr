@@ -69,6 +69,94 @@ ps_with() {
     return "$status"
 }
 
+# --- guest login keys --------------------------------------------------------------------
+
+forge_keys_ps() {
+    local root
+    root=$(dr_win_root)/draugr-test.${DR_TMP##*/}/keys
+    mkdir -p "$root/ssh" || return 1
+    FORGE_KEYS="$root/ssh/administrators_authorized_keys"
+    ps_with guestexec.ps1 "\$ErrorActionPreference = 'Stop'; \$env:ProgramData = '$(ps_win_slash "$root")'; $1"
+}
+
+@test "authorize-key: recreating a mound replaces its entries and retains the other keys and ACL" {
+    forge_keys_ps ''
+    cat > "$FORGE_KEYS" <<'EOF'
+# retained note
+ssh-ed25519 YWJj draugr-testrepo
+ssh-ed25519 ZGVm draugr-testrepo
+ssh-ed25519 Z2hp draugr-forge-wsl
+restrict,command="cmd.exe /c echo tunnel-only" ssh-ed25519 amts draugr-tunnel
+EOF
+    local add="& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 bW5v draugr-testrepo' -ReplaceComment 'draugr-testrepo'"
+    run forge_keys_ps "\$f = Join-Path \$env:ProgramData 'ssh/administrators_authorized_keys'; \
+        \$acl = (Get-Acl \$f).Sddl; $add; if ((Get-Acl \$f).Sddl -ne \$acl) { exit 9 }"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'replaced 2 authorized key entries'* ]]
+    [[ "$output" == *'DRAUGR_CHANGED=1'* ]]
+    [ "$(grep -c ' draugr-testrepo' "$FORGE_KEYS")" -eq 1 ]
+    grep -F 'ssh-ed25519 bW5v draugr-testrepo' "$FORGE_KEYS"
+    grep -F 'ssh-ed25519 Z2hp draugr-forge-wsl' "$FORGE_KEYS"
+    grep -F 'command="cmd.exe /c echo tunnel-only" ssh-ed25519 amts draugr-tunnel' "$FORGE_KEYS"
+    grep -Fx '# retained note' <(tr -d '\r' < "$FORGE_KEYS")
+
+    run forge_keys_ps "$add"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'DRAUGR_CHANGED=0'* ]]
+}
+
+@test "authorize-key: a legacy add deduplicates by body and list labels the WSL key" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 YWJj draugr_forge_wsl\nssh-ed25519 ZGVm Draugr mound\n' > "$FORGE_KEYS"
+    run forge_keys_ps "& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 YWJj other comment'"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'DRAUGR_CHANGED=0'* ]]
+    [ "$(wc -l < "$FORGE_KEYS")" -eq 2 ]
+
+    run forge_keys_ps "& '$PS_FORGE/guest/authorize-key.ps1' -List"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'draugr_forge_wsl (WSL key)'* ]]
+    [[ "$output" == *'Draugr mound'* ]]
+    [[ "$output" != *'YWJj'* ]]
+}
+
+@test "revoke-key: matches the whole comment, removes all matches, and reports zero distinctly" {
+    forge_keys_ps ''
+    cat > "$FORGE_KEYS" <<'EOF'
+ssh-ed25519 YWJj draugr-testrepo
+restrict,command="cmd.exe /c echo test" ssh-ed25519 ZGVm draugr-testrepo
+ssh-ed25519 Z2hp other draugr-testrepo
+ssh-ed25519 amts draugr-testrepo-old
+ssh-ed25519 bW5v DRAUGR-testrepo
+EOF
+    local revoke="& '$PS_FORGE/guest/revoke-key.ps1' -Comment 'draugr-testrepo'"
+    run forge_keys_ps "$revoke"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Removed 2 authorized key entries'* ]]
+    diff -u <(printf '%s\n' 'ssh-ed25519 Z2hp other draugr-testrepo' \
+        'ssh-ed25519 amts draugr-testrepo-old' 'ssh-ed25519 bW5v DRAUGR-testrepo') \
+        <(tr -d '\r' < "$FORGE_KEYS")
+
+    run forge_keys_ps "$revoke"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Removed 0 entries'* ]]
+}
+
+@test "dr-forge key rm: protecting the WSL key requires an explicit override" {
+    local name
+    for name in draugr_forge_wsl draugr-forge-wsl; do
+        run env WSL_DISTRO_NAME=Test DRAUGR_FORGE=mock-vm dr-forge key rm "$name"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *'would break dr-sync, dr-send, dr-merge and dr-data'* ]]
+        [[ "$output" == *"$name --force"* ]]
+        ! grep -F -- "-KeyComment $name" "$DR_MOCK_LOG" || return 1
+
+        run env WSL_DISTRO_NAME=Test DRAUGR_FORGE=mock-vm dr-forge key rm "$name" --force
+        [ "$status" -eq 0 ]
+        grep -F -- "-Mode key-rm -Vm mock-vm -KeyComment $name" "$DR_MOCK_LOG"
+    done
+}
+
 # --- sshauth.ps1: keys only means publickey -----------------------------------------------
 
 @test "Test-KeysOnlyList: publickey alone is keys-only" {

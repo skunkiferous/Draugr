@@ -18,52 +18,137 @@
 #
 # THE ACL OF THE FILE IS NECESSARY. If others than Administrators and SYSTEM can
 # write administrators_authorized_keys, sshd ignores it, and says so only in its
-# own log. An append keeps the existing ACL. A new file gets the ACL explicitly.
+# own log. Replacing a file preserves its ACL. A new file gets the ACL explicitly.
 #
 #   powershell -ExecutionPolicy Bypass -File .\authorize-key.ps1 -PubKeyFile C:\Windows\Temp\k.pub
 #
 # Through ssh, use -PubKeyFile. The remote command goes through the default
 # shell of the guest first, and a key pasted as an argument breaks at its
 # spaces.
-param([string]$PubKey = '', [string]$PubKeyFile = '')
+param(
+    [string]$PubKey = '',
+    [string]$PubKeyFile = '',
+    [string]$ReplaceComment = '',
+    [switch]$List,
+    [string]$RemoveComment = ''
+)
 
 $ErrorActionPreference = 'Stop'
 
-if ($PubKeyFile) { $PubKey = (Get-Content $PubKeyFile -Raw) }
-if (-not $PubKey) { Write-Error 'authorize-key.ps1: -PubKey or -PubKeyFile is required'; exit 2 }
+# Authorized keys may begin with options whose quoted values contain spaces.
+# A comment is the entire text after the key body, and its case matters.
+$keyFields = '(?<type>(?:ssh|ecdsa|sk)-\S+)\s+(?<body>[A-Za-z0-9+/]+={0,2})(?:\s+(?<comment>.*))?'
+$publicKeyPattern = [regex]("\A$keyFields\z")
+$options = '(?:(?:[^\s"]|"(?:\\.|[^"\\])*")+\s+)?'
+$entryPattern = [regex]("\A(?!#)$options$keyFields\z")
 
-$PubKey = $PubKey.Trim()
-$parts = $PubKey -split '\s+'
-if ($parts.Count -lt 2 -or $parts[0] -notmatch '^(ssh|ecdsa)-') {
-    Write-Error "that does not look like a public key: $($PubKey.Substring(0, [Math]::Min(40, $PubKey.Length)))"
-    exit 1
+if (-not $List -and -not $RemoveComment) {
+    if ($PubKeyFile) { $PubKey = Get-Content -LiteralPath $PubKeyFile -Raw -Encoding UTF8 }
+    if (-not $PubKey) { throw 'authorize-key.ps1: -PubKey or -PubKeyFile is required' }
+    $PubKey = $PubKey.Trim()
+    $incoming = $publicKeyPattern.Match($PubKey)
+    if (-not $incoming.Success -or $PubKey -match '[\r\n]') {
+        [Console]::Error.WriteLine('input does not look like a public key on one line')
+        exit 1
+    }
+    $body = $incoming.Groups['body'].Value
+    if ($ReplaceComment -and $incoming.Groups['comment'].Value -cne $ReplaceComment) {
+        throw 'the public key comment must match -ReplaceComment'
+    }
 }
-$body = $parts[1]
 
 $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
 
-if (-not (Test-Path $file)) {
-    New-Item -ItemType File -Path $file -Force | Out-Null
-    # Only Administrators and SYSTEM, with inheritance off. Otherwise sshd
-    # refuses to read it.
-    & icacls.exe $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-    Write-Host 'created administrators_authorized_keys with an ACL that sshd accepts'
-} elseif (-not (Test-Path "$file.draugr-bak")) {
-    Copy-Item $file "$file.draugr-bak" -Force
-    Write-Host 'backed up to administrators_authorized_keys.draugr-bak'
+function Show-KeyComments([string[]]$Lines) {
+    Write-Host '--- authorized entries, by comment ---'
+    $count = 0
+    foreach ($line in $Lines) {
+        $entry = $entryPattern.Match($line.Trim())
+        if (-not $entry.Success) { continue }
+        $count++
+        $comment = $entry.Groups['comment'].Value
+        switch -CaseSensitive ($comment) {
+            '' { Write-Output '  (no comment)' }
+            { $_ -cin 'draugr_forge_wsl', 'draugr-forge-wsl' } { Write-Output "  $comment (WSL key)" }
+            default { Write-Output "  $comment" }
+        }
+    }
+    if ($count -eq 0) { Write-Output '  (none)' }
 }
 
-if ((Get-Content $file) -match [regex]::Escape($body)) {
-    Write-Host 'already authorized. Nothing to do.'
-    Write-Host 'DRAUGR_CHANGED=0'
-} else {
-    Add-Content $file $PubKey
-    Write-Host "authorized $($parts[0]) $($parts[-1])"
-    Write-Host 'DRAUGR_CHANGED=1'
+function Set-KeyLines([string[]]$Lines, [bool]$Exists) {
+    $temp = "$file.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllLines($temp, $Lines)
+        if ($Exists) {
+            if (-not (Test-Path -LiteralPath "$file.draugr-bak")) {
+                Copy-Item -LiteralPath $file -Destination "$file.draugr-bak"
+                Write-Host 'backed up to administrators_authorized_keys.draugr-bak'
+            }
+            # Windows keeps the destination ACL when replacing the file.
+            [IO.File]::Replace($temp, $file, [NullString]::Value)
+        } else {
+            & icacls.exe $temp /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'could not set the ACL for administrators_authorized_keys' }
+            [IO.File]::Move($temp, $file)
+            Write-Host 'created administrators_authorized_keys with an ACL that sshd accepts'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
 }
 
-Write-Host '--- entries now, by their comment ---'
-Get-Content $file | Where-Object { $_.Trim() } | ForEach-Object {
-    $f = $_ -split '\s+'
-    "  $($f[-1])"
+# SSH sessions can run these commands concurrently. Serialize each read and
+# update, and replace the completed file in one operation for sshd readers.
+$mutex = New-Object Threading.Mutex($false, 'Global\DraugrForgeAuthorizedKeys')
+$locked = $false
+try {
+    try { $locked = $mutex.WaitOne(15000) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw 'timed out waiting to update the guest SSH keys' }
+
+    $exists = Test-Path -LiteralPath $file
+    $lines = @()
+    if ($exists) { $lines = @(Get-Content -LiteralPath $file -Encoding UTF8) }
+    if ($List) { Show-KeyComments $lines; return }
+
+    $kept = [Collections.Generic.List[string]]::new()
+    $matched = [Collections.Generic.List[string]]::new()
+    $matchComment = if ($RemoveComment) { $RemoveComment } else { $ReplaceComment }
+    $sameBody = $false
+    foreach ($line in $lines) {
+        $entry = $entryPattern.Match($line.Trim())
+        if ($entry.Success -and $matchComment -and $entry.Groups['comment'].Value -ceq $matchComment) {
+            $matched.Add($line)
+            continue
+        }
+        if ($entry.Success -and -not $RemoveComment -and $entry.Groups['body'].Value -ceq $body) {
+            $sameBody = $true
+        }
+        $kept.Add($line)
+    }
+
+    if ($RemoveComment) {
+        if ($matched.Count -eq 0) {
+            Write-Host "No authorized key with comment '$RemoveComment'. Removed 0 entries."
+        } else {
+            Set-KeyLines $kept.ToArray() $exists
+            Write-Host "Removed $($matched.Count) authorized key entries with comment '$RemoveComment'."
+        }
+    } elseif ($ReplaceComment -and $sameBody) {
+        throw 'the public key is already authorized under another comment'
+    } elseif ($sameBody -or ($matched.Count -eq 1 -and $matched[0] -ceq $PubKey)) {
+        Write-Host 'already authorized. Nothing to do.'
+        Write-Host 'DRAUGR_CHANGED=0'
+    } else {
+        $kept.Add($PubKey)
+        Set-KeyLines $kept.ToArray() $exists
+        if ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$ReplaceComment'" }
+        else { Write-Host "authorized $($incoming.Groups['type'].Value) $($incoming.Groups['comment'].Value)" }
+        Write-Host 'DRAUGR_CHANGED=1'
+        $lines = $kept.ToArray()
+    }
+    if (-not $RemoveComment) { Show-KeyComments $lines }
+} finally {
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }

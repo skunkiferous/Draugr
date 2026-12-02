@@ -384,6 +384,95 @@ dr_forge_copy() {
         -Mode "$mode" -Vm "$vm" -Local "$lwin" -Remote "$remote"
 }
 
+# Manage keys through the VM's own relay. The pinned port serves the mound's
+# SSH session, while key management addresses the selected VM directly.
+dr_forge_key() {
+    local vm=$1 verb=$2 name=$3 public_file=${4:-} ps
+    local args=()
+    ps=$(dr_forge_win_path "$_dr_forge_lib/guest.ps1") || return 1
+    if [ -n "$name" ]; then args+=(-KeyComment "$name"); fi
+    if [ -n "$public_file" ]; then
+        local win_file
+        win_file=$(dr_forge_win_path "$public_file") || return 1
+        args+=(-Local "$win_file")
+    fi
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps" \
+        -Mode "key-$verb" -Vm "$vm" "${args[@]}" | tr -d '\r'
+}
+
+dr_forge_mound_key_add() (
+    local vm=$1 mound=$2 public_line public_file snippet
+    dr_simple_name "$mound" || dr_die "invalid mound name: '$mound'"
+    # These comments identify credentials already managed by the forge.
+    case "$mound" in
+        draugr-forge-wsl|draugr_forge_wsl|draugr-tunnel|draugr_admin_ed25519)
+            dr_die "'$mound' is reserved for an existing forge key." ;;
+    esac
+    [ "$(dr_sandbox_state "$mound")" = running ] || dr_die \
+        "the mound '$mound' is not running. Run dr-up in this project first."
+    dr_forge_far_end_running "$vm" || exit 1
+    snippet=$(cat "$DRAUGR_SHARE/ssh-config-forge-mound.snippet") || exit 1
+
+    # This script runs in the mound. Serialize generation and return only
+    # the public file over the sandbox exec channel.
+    # shellcheck disable=SC2016
+    public_line=$(dr_sbx exec "$mound" -- sh -ec '
+        umask 077
+        mkdir -p "$HOME/.ssh"
+        chmod 700 "$HOME/.ssh"
+        key="$HOME/.ssh/draugr_forge"
+        exec 9>"$key.lock"
+        flock 9
+        if [ ! -e "$key" ] && [ ! -L "$key" ]; then
+            ssh-keygen -q -t ed25519 -N "" -C "$1" -f "$key" </dev/null
+        fi
+        # An existing private key without its public file needs repair.
+        if [ ! -f "$key.pub" ] || [ -L "$key.pub" ]; then
+            echo "The mound forge public key is missing or is a symlink." >&2
+            exit 1
+        fi
+        cat "$key.pub"
+    ' sh "$mound" | tr -d '\r') || dr_die "could not read the public key from '$mound'."
+
+    # Treat output from the mound as untrusted. Accept exactly one Ed25519
+    # public key, and never echo an invalid response.
+    local public_pattern='^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}) '
+    if ! [[ "$public_line" =~ $public_pattern ]] ||
+        [ "$public_line" != "ssh-ed25519 ${BASH_REMATCH[1]} $mound" ]; then
+        dr_die "the mound did not return a single Ed25519 public key for '$mound'."
+    fi
+
+    public_file=$(mktemp) || exit 1
+    # shellcheck disable=SC2064  # the file belongs to this subshell
+    trap "rm -f -- $(printf '%q' "$public_file")" EXIT
+    printf '%s\n' "$public_line" > "$public_file" || exit 1
+    dr_forge_key "$vm" add "$mound" "$public_file" || exit "$?"
+
+    # All expansions in the script and its awk program happen in the mound.
+    # shellcheck disable=SC2016
+    dr_sbx exec "$mound" -- sh -ec '
+        umask 077
+        config="$HOME/.ssh/config"
+        tmp=$(mktemp "$config.draugr.XXXXXX")
+        trap '\''rm -f -- "$tmp"'\'' EXIT
+        # Host * restores the scope of any original global directives. Put
+        # the managed block first because SSH uses the first value it reads.
+        printf "%s\nHost *\n" "$1" > "$tmp"
+        if [ -f "$config" ]; then
+            awk '\''
+                /^# >>> draugr mound forge \(managed\) >>>$/ { skip = 1 }
+                /^# <<< draugr mound forge \(managed\) <<<$/ { skip = 0; reset = 1; next }
+                reset { reset = 0; if ($0 == "Host *") next }
+                !skip { print }
+            '\'' "$config" >> "$tmp"
+        fi
+        mv -f -- "$tmp" "$config"
+    ' sh "$snippet" || dr_die "could not write SSH config in '$mound'. Run dr-forge key add again."
+
+    dr_ok "In '$mound', connect with: ssh $(dr_forge_alias_host "$vm")"
+    dr_info 'The private key stayed in the mound.'
+)
+
 # The code must find powershell.exe. If it cannot, the reason is almost always
 # that this is not a WSL shell. Thus say that, not "command not found".
 dr_forge_require_windows() {

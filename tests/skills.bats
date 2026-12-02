@@ -288,13 +288,14 @@ make_skill() {
 @test "share/skills: the always-read skill gives the forge channel and withholds its control plane" {
     local s="$DR_ROOT/share/skills/draugr/SKILL.md"
     grep -qF 'yours to work in' "$s"          # the purpose
-    grep -qF 'One door, and it is ssh' "$s"   # the route exists
-    grep -qF 'ask for it **by name**' "$s"    # asking is a value, not a redesign
+    grep -qF 'Connect with `ssh <vm>.forge` from this mound.' "$s"
+    grep -qF '`dr-forge key add` from the project directory' "$s"
+    grep -qF 'DRAUGR_WIN_REACH="18022"' "$s"
     grep -qF 'control plane is not yours' "$s"
     grep -qF 'cannot create, delete, snapshot' "$s"
     # The three facts a real session got wrong, all still true.
     grep -qF 'Never take its port' "$s"
-    grep -qF 'gateway mound' "$s"
+    grep -qF "The mound's own proxy carries" "$s"
     grep -qF 'A timeout is not evidence' "$s"
     # The purpose, stated. Not "the operator works in it".
     ! grep -qF 'not yours to reach' "$s"

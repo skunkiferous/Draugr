@@ -14,6 +14,11 @@ people reading the source, not for people calling it.
 
 ### Added
 
+- **SSH access from a mound to its forge.** `dr-forge key add` authorizes a key generated in the
+  running mound and configures its `*.forge` SSH alias. After a mound recreate, running it again
+  replaces the old authorization. `dr-forge key list` shows guest key comments, and `dr-forge key rm`
+  revokes them by comment. Revoking the WSL key requires `--force`.
+
 ### Removed
 
 ### Fixed

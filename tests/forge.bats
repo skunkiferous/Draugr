@@ -93,6 +93,105 @@ EOF
     [[ "$output" == *dr-trust* ]]
 }
 
+# --- mound keys ------------------------------------------------------------
+
+@test "dr-forge: the mound SSH block uses the mound's identity and proxy" {
+    local block="$DR_ROOT/share/ssh-config-forge-mound.snippet"
+    grep -Fx 'Host *.forge' "$block"
+    grep -Fx '    HostName host.docker.internal' "$block"
+    grep -Fx '    Port 18022' "$block"
+    grep -Fx '    User forge' "$block"
+    grep -Fx '    IdentityFile ~/.ssh/draugr_forge' "$block"
+    grep -Fx '    IdentitiesOnly yes' "$block"
+    grep -Fx '    UserKnownHostsFile ~/.ssh/draugr_forge_known_hosts' "$block"
+    grep -Fx '    StrictHostKeyChecking accept-new' "$block"
+    grep -Fx '    ProxyCommand socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' "$block"
+}
+
+@test "dr-forge key: routes list and revoke to the selected guest" {
+    run dr-forge key list
+    [ "$status" -eq 0 ]
+    grep -F -- '-Mode key-list -Vm mock-vm' "$DR_MOCK_LOG"
+    run dr-forge key rm draugr-testrepo
+    [ "$status" -eq 0 ]
+    grep -F -- '-Mode key-rm -Vm mock-vm -KeyComment draugr-testrepo' "$DR_MOCK_LOG"
+    run dr-forge key typo
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'dr-forge key add | list | rm'* ]]
+}
+
+@test "dr-forge key add: the guest authorizes by replacing the mound comment" {
+    grep -F -- '-ReplaceComment $KeyComment' "$DR_ROOT/lib/forge/guest.ps1"
+}
+
+forge_key_mound() {
+    local repo
+    repo=$(dr_make_repo testrepo)
+    cd "$repo" || return 1
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    mkdir -p "$HOME/.ssh"
+    printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
+}
+
+@test "dr-forge key add: keeps the private key in the mound and is safe to repeat" {
+    forge_key_mound
+    run dr-forge key add
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'ssh mock-vm.forge'* ]]
+    [[ "$output" != *'OPENSSH PRIVATE KEY'* ]]
+    [ -s "$HOME/.ssh/draugr_forge" ]
+    [ -s "$HOME/.ssh/draugr_forge.pub" ]
+    grep -E -- '-Mode key-add -Vm mock-vm -KeyComment draugr-testrepo -Local .*tmp' "$DR_MOCK_LOG"
+    cp "$HOME/.ssh/draugr_forge.pub" "$DR_TMP/key.pub"
+    cp "$HOME/.ssh/config" "$DR_TMP/ssh-config"
+
+    run dr-forge key add
+    [ "$status" -eq 0 ]
+    cmp "$HOME/.ssh/draugr_forge.pub" "$DR_TMP/key.pub"
+    cmp "$HOME/.ssh/config" "$DR_TMP/ssh-config"
+    grep -Fx '    HostName example.test' "$HOME/.ssh/config"
+    grep -Fx '    IdentitiesOnly yes' "$HOME/.ssh/config"
+}
+
+@test "dr-forge key add: never sends malformed key output to the guest or terminal" {
+    forge_key_mound
+    printf 'placeholder private key\n' > "$HOME/.ssh/draugr_forge"
+    printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' > "$HOME/.ssh/draugr_forge.pub"
+    run dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'did not return a single Ed25519 public key'* ]]
+    [[ "$output" != *'OPENSSH PRIVATE KEY'* ]]
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG"
+}
+
+@test "dr-forge key add: refuses a stopped mound or VM and a forward for another VM" {
+    forge_key_mound
+    run env DR_MOCK_STATE=stopped dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Run dr-up in this project first'* ]]
+
+    probe_with vm_running=no
+    run dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'dr-forge up'* ]]
+
+    probe_with fwd_vm=other-vm
+    run dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"18022 serves 'other-vm'"* ]]
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
+    [ ! -e "$HOME/.ssh/draugr_forge" ]
+}
+
+@test "dr-forge doctor: points a running project mound without a key to key add" {
+    forge_key_mound
+    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
+    [[ "$output" == *'has no forge key. Run dr-forge key add'* ]]
+
+    run env DR_MOCK_STATE=stopped DRAUGR_WIN_REACH=18022 dr-forge doctor
+    [[ "$output" != *'has no forge key'* ]]
+}
+
 # --- status and doctor ------------------------------------------------------
 
 @test "dr-forge status: reports the chain the probe described" {

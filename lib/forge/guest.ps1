@@ -1,4 +1,4 @@
-# guest.ps1: run a command inside the forge, or move a file into or out of it.
+# guest.ps1: run commands, transfer files, or manage login keys inside the forge.
 #
 # ==> bin/dr-forge RUNS IT, ON THE WINDOWS SIDE. You do not type it. <==
 #
@@ -39,15 +39,24 @@ param(
     [string]$Local = '',
     [string]$Remote = '',
     [string]$AdminKey = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
-    [int]$TimeoutSec = 15
+    [int]$TimeoutSec = 15,
+    [string]$KeyComment = ''
 )
 
 # NOT [Parameter(Mandatory)], and not for style. A [Parameter()] attribute in a
 # param block makes the script cmdlet-bound. Then $PSScriptRoot is EMPTY while
 # PowerShell evaluates the defaults above. That cost an evening in
 # forge-engine-layer.ps1. The code below validates the values.
-if ($Mode -notin 'exec', 'push', 'pull') { Write-Error "guest.ps1: -Mode must be exec, push, or pull (got '$Mode')"; exit 2 }
+if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-rm') {
+    Write-Error "guest.ps1: unknown mode '$Mode'"; exit 2
+}
 if (-not $Vm) { Write-Error 'guest.ps1: -Vm is required'; exit 2 }
+if ($Mode -in 'key-add', 'key-rm' -and $KeyComment -cnotmatch '\A[A-Za-z0-9_.+][A-Za-z0-9_.+\-]*\z') {
+    Write-Error 'guest.ps1: a valid -KeyComment is required'; exit 2
+}
+if ($Mode -eq 'key-add' -and (-not $Local -or -not (Test-Path -LiteralPath $Local -PathType Leaf))) {
+    Write-Error 'guest.ps1: key-add needs a local public key file'; exit 2
+}
 
 # 'Continue', NOT 'Stop'. Under 'Stop', the stderr of a native command that
 # arrives through the error stream becomes a TERMINATING error. Thus one
@@ -145,6 +154,43 @@ if ($Mode -eq 'exec') {
     & ssh.exe -n @common -p $port "$user@127.0.0.1" `
         "powershell -NoProfile -OutputFormat Text -EncodedCommand $Encoded"
     exit $LASTEXITCODE
+}
+
+if ($Mode -like 'key-*') {
+    . "$PSScriptRoot\guestexec.ps1"
+    $runDir = New-GuestRunDir
+    $guestScripts = Join-Path $PSScriptRoot 'guest'
+    $sshTarget = "$user@127.0.0.1"
+
+    function Copy-ToGuest([string]$Source, [string]$Name) {
+        & scp.exe @common -P $port -- $Source "${sshTarget}:$($runDir.Scp)/$Name"
+        if ($LASTEXITCODE -ne 0) { Fail $LASTEXITCODE "could not copy '$Name' into '$Vm'." '' }
+    }
+
+    function Invoke-GuestScript([string]$Name, [string]$ScriptArgs) {
+        Copy-ToGuest (Join-Path $guestScripts $Name) $Name
+        & ssh.exe -n @common -p $port $sshTarget (Get-GuestRunCommand "$($runDir.Win)\$Name" $ScriptArgs)
+    }
+
+    & ssh.exe -n @common -p $port $sshTarget (Get-GuestMkdirCommand $runDir.Win)
+    if ($LASTEXITCODE -ne 0) { Fail $LASTEXITCODE "could not create a temporary directory in '$Vm'." '' }
+    try {
+        switch ($Mode) {
+            'key-add' {
+                Copy-ToGuest $Local 'mound.pub'
+                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment $KeyComment"
+            }
+            'key-list' { Invoke-GuestScript 'authorize-key.ps1' '-List' }
+            'key-rm' {
+                Copy-ToGuest (Join-Path $guestScripts 'authorize-key.ps1') 'authorize-key.ps1'
+                Invoke-GuestScript 'revoke-key.ps1' "-Comment $KeyComment"
+            }
+        }
+        $code = $LASTEXITCODE
+    } finally {
+        & ssh.exe -n @common -p $port $sshTarget (Get-GuestRmdirCommand $runDir.Win)
+    }
+    exit $code
 }
 
 # --- push and pull ------------------------------------------------------------------------

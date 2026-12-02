@@ -886,6 +886,13 @@ secrets from it, and neither of the two passwords of the forge is a boundary aga
 can recover both from inside the guest, in cleartext or almost so
 ([FORGE.md](FORGE.md#the-two-passwords-and-why-they-are-not-one) has the measurements).
 
+**Authorizing a mound key grants Administrator access inside the guest.** `dr-forge key add`
+authorizes login as `forge`, a Windows Administrator, by writing the public key to
+`%ProgramData%\ssh\administrators_authorized_keys`. Windows OpenSSH uses that file for Administrators.
+The WSL forge key grants the same access. This is the premise of the forge, where a mistake costs
+a rebuild. The mound generates and keeps its own private key. The operator can revoke that key for
+new connections with `dr-forge key rm <mound-name>`.
+
 **The network protection does apply.** The VM has no adapter, no route and no DNS of its own. All
 traffic leaves through the `sbx` policy of the gateway mound, and an administrator in the guest
 cannot get out in another way (*measured*). And the bearer token of the daemon, which can create,
