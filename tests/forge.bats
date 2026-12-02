@@ -130,6 +130,23 @@ EOF
     [[ "$output" == *"need a fix"* ]]
 }
 
+# THE REFUSAL THAT DOES NOT ANSWER ITS OWN QUESTION. vm.ps1 told a reader to
+# "End it first" and gave no way to do it, named the ssh child instead of the
+# supervisor, and said "holds 127.0.0.1:<port>" about a supervisor that held
+# nothing. A user hit all three in one line. The sentence moved to forward.ps1,
+# where tests/forge-ps.bats calls it instead of grepping for it; this test is
+# only the wiring, and that is all a grep can honestly check.
+@test "vm.ps1: the wrong-VM refusal is built in forward.ps1, not written inline" {
+    local p="$DR_ROOT/lib/forge/vm.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qF "Join-Path \$PSScriptRoot 'forward.ps1'"
+    printf '%s\n' "$code" | grep -qF 'Fail 12 (Get-ForwardOwnerRefusal $own $Vm $ForwardPort)'
+    # The three defects, each of which was a literal in this file.
+    ! printf '%s\n' "$code" | grep -qF 'End it first' || return 1
+    ! printf '%s\n' "$code" | grep -qF 'Its ssh child' || return 1
+    ! printf '%s\n' "$code" | grep -qF "holds 127.0.0.1:\$ForwardPort" || return 1
+}
+
 # REGRESSION. A supervisor that the logon task started runs in session 0, where
 # its command line reads back empty. Thus the pin is unknown, not wrong. A fail
 # of link 7 for that reported a working forge as broken, while links 8, 9, and

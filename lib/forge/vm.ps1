@@ -302,6 +302,11 @@ function Install-GuestKeys([int]$Port, [string]$User, [string]$Via) {
 # uses. Dot-sourced here, with the other one: a function is resolved when it is
 # called, and the mode blocks below are what call it.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
+# The wording for a forward that another VM's supervisor owns. Its own file so
+# that a test can call it: this one is a script, so a grep was the only reach
+# into it, and a grep passed while the message named the wrong pid and claimed
+# a port that nothing was listening on. See forward.ps1.
+. (Join-Path $PSScriptRoot 'forward.ps1')
 
 # A BOUND PORT IS NOT A WORKING FORWARD. That difference cost a full diagnosis.
 # The listener was up, and the right supervisor owned it. But the guest refused
@@ -563,12 +568,15 @@ switch ($Mode) {
     $own = Get-ForwardOwner
     if ($own -and $own.Vm -and ($own.Vm -ne $Vm)) {
         # -Vm is fixed in a supervisor at the start, and never read again. Thus
-        # this one can never serve the wanted VM. Its end is the only way, and
-        # the message gives a pid, not a command. This script cannot know what
-        # started it (a logon task, or a run by hand).
-        Fail 12 ("a supervisor for '$($own.Vm)', not " +
-                 "'$Vm', holds 127.0.0.1:$ForwardPort. It can never serve this one. End it first. Its ssh child " +
-                 "is pid $($own.ChildPid), and it keeps -Vm $($own.Vm) for its full life.")
+        # this one can never serve the wanted VM, and its end is the only way.
+        #
+        # The sentence is built in forward.ps1, which says what this message
+        # used to get wrong: it named the ssh child rather than the supervisor,
+        # it said "holds" about a supervisor that held nothing, and it said
+        # "End it first" without saying how. This script still cannot know what
+        # STARTED the supervisor, which was the reason given for leaving the
+        # command out; that only means it cannot name what would start another.
+        Fail 12 (Get-ForwardOwnerRefusal $own $Vm $ForwardPort)
     }
     if ($own -and $own.Bound) {
         # Ours, or unreadable, and it does not carry. The end of the ssh child

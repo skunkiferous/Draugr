@@ -18,6 +18,27 @@ people reading the source, not for people calling it.
 
 ### Fixed
 
+- **A refusal that told you to end a process, and not how.** Starting a forge while another VM's
+  tunnel supervisor owns the forward said "End it first" and stopped there. A user asked, fairly,
+  how they were meant to do that. The message now ends with the command —
+  `End it:  taskkill.exe /PID <pid> /F` — and `taskkill.exe` is chosen because it carries no quotes
+  and no backslashes, so the line survives being copied out of a WSL shell.
+
+  Two further things were wrong in the same sentence, and both were measured on a real host rather
+  than reasoned about. It named the ssh **child**, when ending that achieves nothing here: the
+  supervisor reconnects within ten seconds and binds the port again for the same wrong VM. And in
+  the case that prompted this the child pid was `0`, because there was no child at all. It also said
+  it "holds 127.0.0.1:18022" while nothing was listening on that port — a supervisor between
+  reconnects holds no port, which is the state `Get-SupervisorClaim` exists to see, so the message
+  now says whether the port is held or merely claimed.
+
+  The sentence moved to `lib/forge/forward.ps1` so that it can be tested by calling it. `vm.ps1` is
+  a script that starts and stops VMs, so a grep was the only reach a test had into it, and a grep
+  passes on all three of these.
+
+  **Nothing in Draugr ends a supervisor.** There is no verb for it and `dr-forge down` does not
+  touch one, which is why the command belongs in the message: that is where the reader is standing.
+
 ## [0.13.0] — 2026-12-01
 
 ### Fixed

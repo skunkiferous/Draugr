@@ -834,3 +834,64 @@ if ((Get-MetadataFileProblem '$d/absent.json') -ne '') { exit 8 }; exit 0"
 if (\$r -ne 'directory') { Write-Output \$r; exit 9 }; exit 0"
     [ "$status" -eq 0 ]
 }
+
+# --- forward.ps1: the words for somebody else's forward ---------------------
+#
+# A user read this message and asked how they were meant to "End it". Two more
+# things were wrong with the same sentence, and a grep over vm.ps1 -- the only
+# reach a test had into it before -- passed on all three.
+
+# An owner hashtable of the shape Get-ForwardOwner returns.
+fw_owner() {
+    printf '%s' "\$o = @{ Vm = 'layer-3-unreal'; SupervisorPid = $1; ChildPid = $2; Bound = \$$3 };"
+}
+
+# THE STATE THAT WAS DESCRIBED FALSELY. A supervisor between reconnects holds no
+# port: measured on this host, nothing was listening on 18022 while the message
+# said it was held. Get-SupervisorClaim exists to see exactly this state, so the
+# message had no excuse for flattening it.
+@test "Get-ForwardOwnerRefusal: a supervisor that holds no port does not claim to" {
+    run ps_with forward.ps1 "$(fw_owner 30456 0 false) \
+\$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
+if (\$m -match 'holds 127') { Write-Output \$m; exit 9 }; \
+if (\$m -notmatch 'claims the forwards') { Write-Output \$m; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+@test "Get-ForwardOwnerRefusal: one that does hold the port says so, with the port" {
+    run ps_with forward.ps1 "$(fw_owner 30456 7788 true) \
+\$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
+if (\$m -notmatch 'holds 127.0.0.1:18022') { Write-Output \$m; exit 9 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# THE PID TO END. Ending the ssh child is the recovery path one branch below
+# this one in vm.ps1, and here it achieves nothing: the supervisor reconnects
+# within ten seconds and binds the port again for the same wrong VM.
+@test "Get-ForwardOwnerRefusal: it names the supervisor pid, and not the ssh child" {
+    run ps_with forward.ps1 "$(fw_owner 30456 7788 true) \
+\$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
+if (\$m -notmatch 'taskkill.exe /PID 30456 /F') { Write-Output \$m; exit 9 }; \
+if (\$m -match '7788') { Write-Output \$m; exit 8 }; \
+if (\$m -match 'ssh child') { Write-Output \$m; exit 7 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# A command that kills nothing is worse than no command: the reader runs it,
+# sees it succeed at nothing, and is no further on.
+@test "Get-ForwardOwnerRefusal: an unreadable pid gives the claim file, not /PID 0" {
+    run ps_with forward.ps1 "$(fw_owner 0 0 false) \
+\$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
+if (\$m -match 'PID 0') { Write-Output \$m; exit 9 }; \
+if (\$m -notmatch 'forge-tunnel.claim') { Write-Output \$m; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
+
+# The complaint that started this: the sentence must say how.
+@test "Get-ForwardOwnerRefusal: it does not say End it first without saying how" {
+    run ps_with forward.ps1 "$(fw_owner 30456 0 false) \
+\$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
+if (\$m -match 'End it first') { Write-Output \$m; exit 9 }; \
+if (\$m -notmatch 'End it:') { Write-Output \$m; exit 8 }; exit 0"
+    [ "$status" -eq 0 ]
+}
