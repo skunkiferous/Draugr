@@ -14,14 +14,20 @@ people reading the source, not for people calling it.
 
 ### Added
 
+### Removed
+
+### Fixed
+
+## [0.14.0] — 2026-12-02
+
+### Added
+
 - **SSH access from a mound to its forge.** `dr-forge key add` authorizes a key generated in the
   running mound and configures its `*.forge` SSH alias. After a mound recreate, running it again
   replaces the old authorization. `dr-forge key list` shows guest key comments, and `dr-forge key rm`
   revokes managed mound keys. Revoking the WSL key requires `--force` and its local public key.
   Enrollment validates the mound's SSH config before granting access. The tunnel installer shares
   the authorization lock, so it cannot restore entries from before a revocation.
-
-### Removed
 
 ### Fixed
 
@@ -2768,7 +2774,8 @@ Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
   name instead.
 - One repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.0
 [0.13.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.13.0
 [0.12.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.12.0
 [0.11.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.11.0
