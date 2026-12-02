@@ -105,6 +105,76 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [ "$(calls create | wc -l)" -eq 1 ]
 }
 
+@test "dr-up: recreate passes only read-only Forge gateway mounts after its hook" {
+    mkdir -p .draugr/hooks
+    cat > .draugr.conf <<'EOF'
+DRAUGR_FORGE=mock-vm
+DRAUGR_WIN_PUBLISH='127.0.0.1:18888:8888 127.0.0.1:18445:445'
+DRAUGR_MOUNTS='/mnt/d/VaultHolder:ro /mnt/d/ForgeScratch /mnt/c/UE4/Source/TabuLua:ro /mnt/c/Writable:rw'
+EOF
+    cat > .draugr/hooks/post-up <<'EOF'
+#!/usr/bin/env bash
+printf 'post-up ran\n' >> "$DR_MOCK_LOG"
+EOF
+    chmod +x .draugr/hooks/post-up
+    dr-trust --yes .draugr.conf
+    dr-trust --yes .draugr/hooks/post-up
+    dr_mound_answers
+
+    DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -eq 0 ]
+    local hook_line share_call
+    hook_line=$(grep -nFx 'post-up ran' "$DR_MOCK_LOG")
+    share_call=$(grep -nF 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
+    [ "${hook_line%%:*}" -lt "${share_call%%:*}" ]
+    [[ "$share_call" == *' /d/VaultHolder /c/UE4/Source/TabuLua' ]]
+    [[ "$share_call" != *ForgeScratch* && "$share_call" != *Writable* ]]
+
+    # A mount list from another layer is not exported, and dr-up says so rather
+    # than quietly dropping the shares a previous run wrote.
+    : > "$DR_MOCK_LOG"
+    DRAUGR_MOUNTS=/mnt/c/Private:ro DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'exports none of them to the Forge'* ]]
+    [[ "$output" == *environment* ]]
+    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
+    [[ "$share_call" != *'/c/Private'* && "$share_call" != *TabuLua* ]]
+}
+
+# THE GATEWAY IS THE ONE dr_forge_publishes_proxy NAMES. The first version of
+# this feature matched the literal "127.0.0.1:18888:8888", so a gateway that
+# declares the host port without an address got no shares and no message, while
+# dr-forge and dr-layer both still called it the gateway.
+@test "dr-up: exports gateway mounts for every DRAUGR_WIN_PUBLISH form of the proxy port" {
+    mkdir -p .draugr/hooks
+    cat > .draugr.conf <<'EOF'
+DRAUGR_FORGE=mock-vm
+DRAUGR_WIN_PUBLISH='18888:8888'
+DRAUGR_MOUNTS='/mnt/d/VaultHolder:ro'
+EOF
+    printf '#!/usr/bin/env bash\n:\n' > .draugr/hooks/post-up
+    chmod +x .draugr/hooks/post-up
+    dr-trust --yes .draugr.conf
+    dr-trust --yes .draugr/hooks/post-up
+    dr_mound_answers
+
+    DR_MOCK_STATE=running run dr-up --yes
+    [ "$status" -eq 0 ]
+    # The mound paths are the last arguments of the call, as above.
+    local share_call
+    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
+    [[ "$share_call" == *' /d/VaultHolder' ]]
+
+    # The mound side of the same number is not the gateway, as the proxy test
+    # in tests/forge.bats also asserts. Nothing is applied for it.
+    : > "$DR_MOCK_LOG"
+    printf "DRAUGR_WIN_PUBLISH='127.0.0.1:19999:18888'\n" >> .draugr.conf
+    dr-trust --yes .draugr.conf
+    DR_MOCK_STATE=running run dr-up --yes
+    [ "$status" -eq 0 ]
+    ! grep -F -- 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG"
+}
+
 # --- dr-up: rsync inside the mound -------------------------------------------
 #
 # dr-data runs ONE rsync across the ssh, and the base image of sbx carries none,

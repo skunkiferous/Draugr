@@ -35,6 +35,7 @@ DRAUGR_ON_MISSING_REPO=create-data-only
 # VM. They are the vault holder, read-only, and one scratch directory that the VM can
 # write. A mound reads each byte of its mounts, so these are exact names, never a
 # whole drive.
+# On an SMB-enabled gateway, extra :ro entries also become read-only Forge shares.
 DRAUGR_MOUNTS="@MOUNTS@"
 DRAUGR_ENV=
 # NOTHING TRAVELS. A gateway holds a proxy and an allowlist, and the mound already mounts

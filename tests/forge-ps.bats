@@ -134,6 +134,10 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$output" == *'Removed 2 authorized key entries'* ]]
     [[ "$output" == *"An unmanaged entry with comment 'appsandbox' remains."* ]]
+    # A revocation shows what is left, so no second command is needed to learn
+    # whether it worked.
+    [[ "$output" == *'authorized entries, by comment'* ]]
+    [[ "$output" == *'draugr-mound:appsandbox-old'* ]]
     diff -u <(printf '%s\n' 'ssh-ed25519 Z2hp appsandbox' \
         'ssh-ed25519 amts draugr-mound:appsandbox-old' 'ssh-ed25519 bW5v draugr-mound:APPsandbox') \
         <(tr -d '\r' < "$FORGE_KEYS")
@@ -190,6 +194,62 @@ EOF
     [ "$status" -eq 1 ]
     [[ "$output" == *'does not look like a public key'* ]]
     [ ! -e "$FORGE_KEYS" ]
+}
+
+# ONE AUTHORIZED ENTRY PER KEY. With two, a revocation removes one, leaves the
+# other, and reports success. So a mound offering a key that is already in the
+# file under a different comment is refused, and the refusal names both the
+# entry it found and the command that clears it.
+@test "authorize-key: refuses a second comment for one key and names the way out" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 YWJj draugr-mound:draugr-other\n' > "$FORGE_KEYS"
+    local add="& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 YWJj draugr-mound:draugr-testrepo'"
+    run forge_keys_ps "$add -ReplaceComment 'draugr-mound:draugr-testrepo'"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"'draugr-mound:draugr-other'"* ]]
+    [[ "$output" == *'dr-forge key rm draugr-other'* ]]
+    # Nothing was written, so the one entry still stands alone.
+    [ "$(grep -c 'ssh-ed25519 YWJj' "$FORGE_KEYS")" -eq 1 ]
+
+    # An entry Draugr did not write needs a different cure, and must not be
+    # named as a dr-forge revocation that would not match it.
+    printf 'ssh-ed25519 YWJj hand written\n' > "$FORGE_KEYS"
+    run forge_keys_ps "$add -ReplaceComment 'draugr-mound:draugr-testrepo'"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"'hand written'"* ]]
+    [[ "$output" == *'as an Administrator'* ]]
+    [[ "$output" != *'dr-forge key rm'* ]]
+}
+
+# The comment reaches the guest inside a cmd.exe command line, unquoted. Thus
+# the character set is the boundary, and it must refuse before any copy.
+@test "guest.ps1: refuses a key comment that cmd.exe would not keep in one argument" {
+    forge_keys_ps ''
+    local c
+    # -File, as bin/dr-forge calls it. Through the call operator instead, the
+    # 'Stop' preference of this fixture turns the Write-Error into a
+    # terminating error, and the script never reaches its own `exit 2`.
+    # NO DOUBLE QUOTE IN THIS LIST, and its absence is a measurement. A `"` does
+    # not survive PowerShell's quoting of a native argument, so guest.ps1
+    # receives a different string and accepts it. The character therefore cannot
+    # be delivered through the one path that calls it, and dr_simple_name
+    # refuses it on the host side before that. Testing it here would assert
+    # about the test's own plumbing, not about the guard.
+    for c in 'a b' 'a&b' 'a|b' 'a>b' '-Foo' 'a;b'; do
+        run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest.ps1' -Mode key-rm -Vm mock-vm -KeyComment '$c'; exit \$LASTEXITCODE"
+        [ "$status" -eq 2 ] || { echo "accepted comment: [$c]"; return 1; }
+        [[ "$output" == *'valid -KeyComment is required'* ]] || return 1
+    done
+    # An OMITTED -KeyComment, not an empty one. `-KeyComment ''` loses its
+    # argument on the way to -File, so PowerShell's own binder refuses it first
+    # and the guard is never reached. The default value is the real shape.
+    run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest.ps1' -Mode key-rm -Vm mock-vm; exit \$LASTEXITCODE"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'valid -KeyComment is required'* ]]
+
+    # The accept side is not tested here on purpose: a valid comment sends
+    # guest.ps1 on to the daemon lookup, and this suite must not reach the real
+    # AppSandbox. tests/forge.bats covers it through the mock instead.
 }
 
 @test "install-tunnel-key: waits for revocation and preserves the resulting key file" {

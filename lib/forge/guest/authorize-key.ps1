@@ -136,6 +136,7 @@ try {
     $plainMoundComment = if ($RemoveComment -cmatch '^draugr-mound:(.+)$') { $Matches[1] }
     $foundUnmanaged = $false
     $sameBody = $false
+    $sameBodyComment = ''
     foreach ($line in $lines) {
         $entry = $entryPattern.Match($line.Trim())
         $comment = $entry.Groups['comment'].Value
@@ -149,7 +150,9 @@ try {
             $matched.Add($line)
             continue
         }
-        if ($bodyMatches) { $sameBody = $true }
+        # Keep the comment of the colliding entry. A refusal that cannot name
+        # the entry it found leaves the operator to guess which one it means.
+        if ($bodyMatches) { $sameBody = $true; $sameBodyComment = $comment }
         $kept.Add($line)
     }
 
@@ -160,10 +163,22 @@ try {
         } else {
             Set-KeyLines $kept.ToArray() $exists
             Write-Host "Removed $($matched.Count) authorized key entries matching $target."
+            $lines = $kept.ToArray()
         }
         if ($foundUnmanaged) { Write-Host "An unmanaged entry with comment '$plainMoundComment' remains." }
     } elseif ($ReplaceComment -and $sameBody) {
-        throw 'the public key is already authorized under another comment'
+        # NAME THE ENTRY, AND THE WAY OUT. Adding a second comment for one key
+        # is refused because a revocation would then remove one entry and leave
+        # the other, and report success. Which command clears the old entry
+        # depends on whether Draugr wrote it.
+        $cure = if ($sameBodyComment -cmatch '^draugr-mound:(.+)$') {
+                    "Revoke that one first:  dr-forge key rm $($Matches[1])"
+                } else {
+                    'Draugr did not write that entry. Remove it in the guest as an Administrator, ' +
+                    'after checking it against the public key of its owner.'
+                }
+        throw ("this public key is already authorized under the comment " +
+               "'$sameBodyComment', not '$ReplaceComment'. $cure")
     } elseif ($sameBody -or ($matched.Count -eq 1 -and $matched[0] -ceq $PubKey)) {
         Write-Host 'already authorized. Nothing to do.'
         Write-Host 'DRAUGR_CHANGED=0'
@@ -176,7 +191,9 @@ try {
         Write-Host 'DRAUGR_CHANGED=1'
         $lines = $kept.ToArray()
     }
-    if (-not $removing) { Show-KeyComments $lines }
+    # After a removal too. A revocation whose output does not show what is left
+    # makes the operator run a second command to learn whether it worked.
+    Show-KeyComments $lines
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

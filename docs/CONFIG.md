@@ -118,7 +118,7 @@ keys. A configuration that still names either is refused, and the refusal says w
 A shared `.draugr.conf` can refer to a host value by name. Each host stores its own binding, which assigns a value to that name.
 For example, `@db` can refer to port 5432 on one host and port 5433 on another.
 A literal port opens access to whatever service listens on that number on the current host.
-See [host ports](#draugr_host_ports).
+See [`DRAUGR_WSL_REACH`](#draugr_wsl_reach) and [`DRAUGR_WIN_REACH`](#draugr_win_reach).
 
 ```bash
 # <repo>/.draugr.conf uses names that each host defines
@@ -680,6 +680,9 @@ DRAUGR_MOUNTS="/mnt/c/Code/TabuLua:ro"
 
 `../TabuLua` resolves from inside the clone, with no rewrite. Measured: the agent reads it,
 `echo >>` and `touch` both fail with `:ro`, and the clone stays writable.
+
+In an SMB-enabled Forge gateway, additional `:ro` directories are also exposed to the Forge over
+authenticated SMB. See [additional read-only gateway mounts](FORGE.md#additional-read-only-gateway-mounts).
 
 **The mount is your live working tree, not a clone.** The mound sees uncommitted edits on the host
 at once: no commit, no push, no `dr-sync`. That is the difference from a dependency in a kit, which

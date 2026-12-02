@@ -33,6 +33,153 @@ teardown() { dr_test_teardown; }
 
 trusted() { cat "$DR_TMP/config/trusted" 2>/dev/null; }
 
+# Exercise the script that runs inside the mound with a scratch Samba file.
+# findmnt and smbcontrol stand in for the kernel and the live daemon.
+gateway_smb_fixture() {
+    export SMB_FIXTURE="$DR_TMP/smb"
+    mkdir -p "$SMB_FIXTURE/bin" "$SMB_FIXTURE/VaultHolder" "$SMB_FIXTURE/TabuLua" "$SMB_FIXTURE/UnrealEngine-Angelscript"
+    export PATH="$SMB_FIXTURE/bin:$PATH"
+    cat > "$SMB_FIXTURE/smb.conf" <<EOF
+[vault]
+   path = $SMB_FIXTURE/VaultHolder
+[scratch]
+   path = $SMB_FIXTURE/writable
+   read only = no
+[manual]
+   path = $SMB_FIXTURE/manual
+EOF
+    cat > "$SMB_FIXTURE/bin/testparm" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *'--section-name=vault --parameter-name=path'* ]]; then
+    printf '%s/VaultHolder\n' "$SMB_FIXTURE"
+else
+    cat "${@: -1}"
+fi
+EOF
+    cat > "$SMB_FIXTURE/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "-rn -o OPTIONS --mountpoint ${@: -1}" ] || exit 2
+printf '%s\n' "${SMB_MOUNT_OPTIONS:-ro,nosuid,nodev}"
+EOF
+    cat > "$SMB_FIXTURE/bin/smbcontrol" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${SMB_RELOAD_FAILS:-}" ] || exit 1
+printf '%s\n' "$*" >> "$SMB_FIXTURE/reloads"
+EOF
+    # The script asks the question the gateway hook asks. A real pgrep in the
+    # test would find no smbd, and every reload assertion would pass vacuously.
+    cat > "$SMB_FIXTURE/bin/pgrep" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${SMB_NO_DAEMON:-}" ] || exit 1
+printf '%s\n' 4242
+EOF
+    chmod +x "$SMB_FIXTURE/bin/"*
+}
+
+@test "gateway SMB shares: export read-only mounts and remove obsolete managed shares" {
+    gateway_smb_fixture
+    local script="$DR_ROOT/lib/forge/gateway-shares.sh" conf="$SMB_FIXTURE/smb.conf"
+    run bash "$script" "$conf" "$SMB_FIXTURE/VaultHolder" "$SMB_FIXTURE/UnrealEngine-Angelscript" "$SMB_FIXTURE/TabuLua"
+    [ "$status" -eq 0 ]
+    grep -Fx '[mount-unrealengine-angelscript]' "$conf"
+    grep -Fx '[mount-tabulua]' "$conf"
+    grep -Fx '[manual]' "$conf"
+    grep -Fx '[vault]' "$conf"
+    grep -Fx '[scratch]' "$conf"
+    [ "$(grep -c '^   read only = yes$' "$conf")" -eq 2 ]
+    [ "$(grep -c '^   follow symlinks = no$' "$conf")" -eq 2 ]
+    [ "$(grep -c '^   valid users = agent$' "$conf")" -eq 2 ]
+    ! grep -Fx '[mount-vaultholder]' "$conf" || return 1
+    grep -Fx 'smbd reload-config' "$SMB_FIXTURE/reloads"
+
+    cp "$conf" "$SMB_FIXTURE/original"
+    run bash "$script" "$conf" "$SMB_FIXTURE/TabuLua" "$SMB_FIXTURE/UnrealEngine-Angelscript"
+    [ "$status" -eq 0 ]
+    cmp "$conf" "$SMB_FIXTURE/original"
+
+    run bash "$script" "$conf" "$SMB_FIXTURE/VaultHolder"
+    [ "$status" -eq 0 ]
+    grep -Fx '[manual]' "$conf"
+    ! grep -F '[mount-' "$conf"
+}
+
+@test "gateway SMB shares: refuses a writable kernel mount before updating Samba" {
+    gateway_smb_fixture
+    cp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    run env SMB_MOUNT_OPTIONS=rw,nosuid bash "$DR_ROOT/lib/forge/gateway-shares.sh" \
+        "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/TabuLua"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'is not mounted read-only'* ]]
+    cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    [ ! -e "$SMB_FIXTURE/reloads" ]
+}
+
+@test "gateway SMB shares: refuses to override an operator's share name" {
+    gateway_smb_fixture
+    printf '\n[Mount-TabuLua]\n   path = /d/other\n' >> "$SMB_FIXTURE/smb.conf"
+    cp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/TabuLua"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"'mount-tabulua'"*'is already in use'* ]]
+    cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    [ ! -e "$SMB_FIXTURE/reloads" ]
+}
+
+# A path goes into smb.conf verbatim, so a path that smb.conf cannot hold
+# verbatim is refused rather than written. "%U" is a Samba substitution, and ";"
+# and "#" start a comment, so each would change the meaning of the share.
+@test "gateway SMB shares: refuses a path that smb.conf cannot carry literally" {
+    gateway_smb_fixture
+    cp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    local bad
+    for bad in '%U' 'a;b' 'a#b'; do
+        mkdir -p "$SMB_FIXTURE/$bad"
+        run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/$bad"
+        [ "$status" -ne 0 ] || { echo "accepted path: [$bad]"; return 1; }
+        [[ "$output" == *'cannot export path literally'* ]] || return 1
+    done
+    cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    [ ! -e "$SMB_FIXTURE/reloads" ]
+}
+
+# The host resolves each path, so a path that is not already canonical did not
+# come from there. A symlink would also let the export point somewhere else.
+@test "gateway SMB shares: refuses a path that is not the canonical mount point" {
+    gateway_smb_fixture
+    cp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    ln -s TabuLua "$SMB_FIXTURE/link-to-tabulua"
+    run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/link-to-tabulua"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'is missing or is not a canonical mount path'* ]]
+
+    run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/absent"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'is missing or is not a canonical mount path'* ]]
+    cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
+    [ ! -e "$SMB_FIXTURE/reloads" ]
+}
+
+# The two ends of the reload, which need different words. A stopped smbd reads
+# the file when the hook starts it, so the write stands and the script
+# succeeds. A running smbd that refuses the reload still serves the old list,
+# which is the failure the whole feature exists to end, so that one is loud.
+@test "gateway SMB shares: a stopped smbd keeps the write, a refused reload does not pass" {
+    gateway_smb_fixture
+    local conf="$SMB_FIXTURE/smb.conf"
+    run env SMB_NO_DAEMON=1 bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$conf" "$SMB_FIXTURE/TabuLua"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'smbd does not run'* ]]
+    grep -Fx '[mount-tabulua]' "$conf"
+    [ ! -e "$SMB_FIXTURE/reloads" ]
+
+    gateway_smb_fixture
+    conf="$SMB_FIXTURE/smb.conf"
+    run env SMB_RELOAD_FAILS=1 bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$conf" "$SMB_FIXTURE/TabuLua"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'refused to reload'* ]]
+    [[ "$output" != *'applies when it starts'* ]]
+}
+
 # --- generating -----------------------------------------------------------------------------
 
 @test "gateway: writes the six files into a new directory" {

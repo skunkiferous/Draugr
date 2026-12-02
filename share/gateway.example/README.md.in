@@ -59,7 +59,7 @@ list of `.draugr/kit`. First delete its line there. Never deny `**`.
 
 ## The vault, and the scratch directory
 
-`DRAUGR_MOUNTS` brings two directories into this mound. The guest gets them over SMB on
+`DRAUGR_MOUNTS` brings host directories into this mound. The guest gets them over SMB on
 `127.0.0.1:18445`:
 
 - the **vault holder**, mounted `:ro`, so the kernel refuses a write, whatever the configuration of
@@ -67,6 +67,11 @@ list of `.draugr/kit`. First delete its line there. Never deny `**`.
   Fab cache.
 - one **scratch** directory that the guest can write. It is the only writable path across the
   boundary.
+
+Add extra `:ro` entries to `DRAUGR_MOUNTS` and run `dr-up --recreate` from this gateway to apply
+the new bind mounts. Draugr exports them as read-only SMB shares with names such as `mount-tabulua`.
+In the Forge, run `%ProgramData%\draugr-vault\mount-vault.ps1` and `net view \\127.0.0.1` in the same
+Windows logon session that will use the shares. Use `\\127.0.0.1\<share>` from that session.
 
 The share needs a password. Draugr does not write it, and does not read it. Put a random string in
 `~/.ssh/draugr_vault_smb.pass` on the host. That file is often the only record of a password that

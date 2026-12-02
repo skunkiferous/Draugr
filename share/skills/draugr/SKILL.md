@@ -84,6 +84,21 @@ That command asks this mound to generate a key, installs its SSH block, and
 authorizes the public key in the guest. Ask the operator to set the reach rule
 or run `dr-forge key add` if either step is missing.
 
+**Open gateway mounts from the Forge's Windows PowerShell session.** First
+connect to the vault with the guest's installed Samba credential, then list
+the available shares. Use this in the same SSH logon as the work that reads
+the shares. A new SSH connection needs its own SMB login.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramData\draugr-vault\mount-vault.ps1"
+net.exe view '\\127.0.0.1'
+```
+
+Use the listed names as UNC paths, such as `\\127.0.0.1\mount-tabulua`.
+The operator declares these read-only mounts in the gateway's `DRAUGR_MOUNTS`.
+`Access is denied` on a fresh SSH connection can mean you still need the SMB
+login above. Keep the credential in the guest and use the mapper to read it.
+
 - **Never take its port from a log, a configuration file, or an API answer.** The
   relay port that AppSandbox picks moves, and it has been measured moving within
   minutes while every one of those sources still named the old number. `18022` is

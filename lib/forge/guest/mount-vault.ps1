@@ -25,7 +25,8 @@
 # process and no wait. Thus a call at the start of a session is cheaper than to
 # keep something alive.
 #
-# RUN IT ON THE DESKTOP, not through ssh. The two guards below tell why.
+# Run this in the Windows logon that needs the shares. Use the desktop for
+# Explorer, or the current SSH logon for commands run by the agent.
 #
 #   powershell -ExecutionPolicy Bypass -File .\mount-vault.ps1              map V: (vault) and S: (scratch)
 #   powershell -ExecutionPolicy Bypass -File .\mount-vault.ps1 -Unmap       drop them
@@ -74,9 +75,8 @@ if (-not (Test-Path $PassFile)) {
 #    `V: -> \\127.0.0.1\vault` and `vault entries: 1516` through ssh, and `dir V:` on the
 #    desktop answered "A drive with the name 'V' does not exist".
 if ((Get-Process -Id $PID).SessionId -eq 0) {
-    Write-Warning ('this is session 0, an ssh or service session, not the desktop. The ' +
-        'drives are mapped only for THIS logon, and the interactive desktop does not ' +
-        'see them, for each way to reach it. Run this ON the desktop (through VNC).')
+    Write-Host ('Use the SMB shares from this SSH or service logon. ' +
+        'For Explorer, run the mapper in the interactive desktop logon.')
 }
 # 2. Within one logon, it is for each ELEVATION TOKEN. Without
 # EnableLinkedConnections, a

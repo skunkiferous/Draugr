@@ -896,6 +896,28 @@ the private key. `dr-forge key rm <mound-name>` blocks new logins using the remo
 An existing SSH session keeps its access. A compromised guest Administrator can create other
 credentials or persistence, so recover by rebuilding the guest from a trusted source.
 
+**A `:ro` mount of an SMB gateway is published, not only read.** On a gateway whose `post-up` hook
+serves the vault, `dr-up` turns every `:ro` entry of `DRAUGR_MOUNTS` into a read-only SMB share
+named `mount-<slug>`. So on that one repository `DRAUGR_MOUNTS` no longer means only "the
+directories this mound reads". It also means "the directories the SMB boundary offers". Read the
+list with that second meaning before adding to it.
+
+Who can take the offer is wider than the forge. The gateway publishes SMB on Windows
+`127.0.0.1:18445`, and Windows loopback is reachable by every process on the host, and by any other
+mound that holds a `localhost:18445` reach rule (*measured*: a rule of that shape reaches a service
+bound to the Windows `127.0.0.1`, [CONFIG.md](CONFIG.md#draugr_win_reach)). Each of them needs the
+Samba password of `agent`, which lives in `~/.ssh/draugr_vault_smb.pass` on the host and in the
+guest, so this is a wider surface and not an open one. It is still wider than the one VM you
+authorized.
+
+Two guarantees hold against a mistake in that list. **The kernel decides, not the configuration.**
+`lib/forge/gateway-shares.sh` asks `findmnt` whether the mount at that exact path really carries
+`ro`, and refuses to export it otherwise, so a `:ro` that did not take is reported rather than
+served. And the share sets `follow symlinks = no`, so a link inside an exported directory cannot
+reach out of it. Only the list that the gateway's own `.draugr.conf` or `.draugr.local.conf`
+declares is exported: a mount from the machine configuration or from the environment stays inside
+the mound, and `dr-up` says so rather than exporting it.
+
 **The network protection does apply.** The VM has no adapter, no route and no DNS of its own. All
 traffic leaves through the `sbx` policy of the gateway mound, and an administrator in the guest
 cannot get out in another way (*measured*). And the bearer token of the daemon, which can create,

@@ -349,7 +349,7 @@ if (-not (Test-Path "$TunnelKey.pub")) {
     }
     if ($crc -ne 0) {
         Warn "the copy of $copySource into the guest failed ($crc)"
-        Warn 'the tunnel key installer was skipped'
+        Warn 'no key was authorized, because a file at the destination can be an older one'
         Phase 'tunnel key' "FAILED (the copy, $crc)"
         Add-FailedPhase 'tunnel key'
     } else {

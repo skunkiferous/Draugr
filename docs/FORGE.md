@@ -590,6 +590,34 @@ That trades the same boundary in the other direction, **and** leaves elevated in
 `V:`. It moves the choice, and does not avoid it.
 
 Thus: mount it on the desktop, at either elevation, once.
+
+#### Additional read-only gateway mounts
+
+On a gateway with SMB vault service configured, append `:ro` entries to the gateway's
+`DRAUGR_MOUNTS` in `.draugr.conf` or `.draugr.local.conf` and run `dr-up --recreate` there. Draugr
+verifies each additional directory is actually mounted read-only and publishes it through the same
+SMB tunnel. The check asks the kernel, through `findmnt`, and not the configuration, so a `:ro` that
+did not take is reported rather than served. Mount lists supplied through the machine config or
+environment stay private to the mound, and `dr-up` says so rather than exporting them. Each later
+`dr-up` reconciles the list again, so removing an entry removes its share. If `smbd` is not running
+at that moment, the new list is written and applies when the hook next starts it.
+
+What this publishes, and to whom, is in
+[SECURITY.md](SECURITY.md#the-forge-if-you-turn-it-on).
+The share name uses `mount-` and a lowercase slug of the directory name. For example,
+`/mnt/c/UE4/Source/TabuLua:ro` becomes `\\127.0.0.1\mount-tabulua` in the Forge.
+The `mount-` prefix is reserved for automatic exports. Resolve any reported share-name conflict
+in the gateway configuration before applying it again.
+
+In the Forge's Windows PowerShell session, authenticate with the installed mapper and list the
+shares with `net.exe view '\\127.0.0.1'`. Use their UNC paths in that same SSH logon. A fresh
+SSH connection needs its own SMB login.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramData\draugr-vault\mount-vault.ps1"
+net.exe view '\\127.0.0.1'
+```
+
 #### Download once, install many times: `--layout`
 
 A layer that you build again must not download Visual Studio again each time. The guest must also
@@ -2778,6 +2806,7 @@ cannot silently move the route. And the far end is now **`<vm>.forge`**, which
 `dr_sandbox_ssh_host` builds for `dr-sync`, `dr-data` and `dr-code` alike. That suffix is spelled in
 both `lib/common.sh` and `lib/forge/common.sh`, because no core script can source the forge library.
 A test asserts that the two agree.
+
 ### SSH from a mound to its forge
 
 Set `DRAUGR_WIN_REACH="18022"` in the mound's project configuration and set `DRAUGR_FORGE`

@@ -12,7 +12,27 @@ people reading the source, not for people calling it.
 
 ### Changed
 
+- **Two refusals of `dr-forge key` now name the way out.** A mound offering a key that the guest
+  already authorizes under a different comment is still refused — two entries for one key would
+  make a revocation look like a success — but the refusal now names that comment and the command
+  that clears it, which differs depending on whether Draugr wrote the entry. And a revocation
+  prints the entries that remain, so it takes no second command to see whether it worked.
+
 ### Added
+
+- **Read-only gateway mounts in the Forge.** Extra `:ro` entries in the `DRAUGR_MOUNTS` of a
+  gateway with an SMB vault become read-only SMB shares, applied by `dr-up` at each run. Adding a
+  directory needs `dr-up --recreate`, because a bind mount is fixed when the mound is created.
+  The export is verified against the kernel, not against the configuration: a path whose mount
+  does not really carry `ro` is reported rather than served. Only the list that the gateway's own
+  `.draugr.conf` or `.draugr.local.conf` declares is exported, and `dr-up` says so when the list
+  came from elsewhere instead of dropping the shares without a word. The bundled Draugr skill
+  shows how to authenticate and find the shares from a Forge SSH session.
+
+  **`DRAUGR_MOUNTS` on such a gateway therefore has a second meaning**: the directories the SMB
+  boundary offers, to every Windows process and to any mound with a reach rule for that port, each
+  of which still needs the Samba password. `docs/SECURITY.md` has what that widens and the two
+  guarantees that hold against a mistake in the list.
 
 ### Removed
 

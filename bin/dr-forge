@@ -1206,12 +1206,16 @@ else
 fi
 
 # This check runs in the mound's shell and leaves a stopped mound alone.
+#
+# dr_mound_sh, not a bare dr_sbx exec. lib/common.sh says what it is for: "for
+# probes and lists. There, a failure is an answer and not a fault". That is
+# exactly this question, and it already discards the message of sbx.
 # shellcheck disable=SC2016
 if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]] ]] &&
     [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] &&
-    ! dr_sbx exec "$DRAUGR_SANDBOX" -- sh -c '
+    ! dr_mound_sh '
         test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"
-    ' >/dev/null 2>&1; then
+    ' >/dev/null; then
     dr_warn "the running mound '$DRAUGR_SANDBOX' has no forge key. Run dr-forge key add in this project."
 fi
 
