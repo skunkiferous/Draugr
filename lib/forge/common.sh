@@ -600,6 +600,47 @@ dr_forge_publishes_proxy() {
     return 1
 }
 
+# Only a trusted gateway project file can approve an export. The effective
+# mount list can still take away the read-only mount that an export needs.
+dr_forge_gateway_exports() {
+    local repo=$1
+    local -a exports
+    [ -n "$DRAUGR_FORGE_EXPORTS" ] || return 0
+    case "${DR_ORIGIN[DRAUGR_FORGE_EXPORTS]}" in
+        "$repo/.draugr.conf"|"$repo/.draugr.local.conf")
+            read -ra exports <<< "$DRAUGR_FORGE_EXPORTS"
+            printf '%s\n' "${exports[@]}"
+            ;;
+        *) dr_warn "ignoring DRAUGR_FORGE_EXPORTS from ${DR_ORIGIN[DRAUGR_FORGE_EXPORTS]}. Approve exports in this gateway's .draugr.conf or .draugr.local.conf." ;;
+    esac
+}
+
+dr_forge_gateway_ro_mounts() {
+    local mount
+    local -a mount_list
+    read -ra mount_list <<< "$DRAUGR_MOUNTS"
+    for mount in "${mount_list[@]}"; do
+        case "$mount" in *:ro) printf '%s\n' "${mount%:ro}" ;; esac
+    done
+}
+
+# Pass the script as opaque bytes through Windows argv. Run the read-only
+# probe as the mound user, and the changes as root.
+dr_forge_gateway_smb() {
+    local encoded
+    encoded=$(base64 -w0 -- "$DRAUGR_ROOT/lib/forge/gateway-shares.sh") || return 1
+    if [ "${1:-}" = --status ]; then
+        # shellcheck disable=SC2016
+        dr_mound_sh 'script=$(printf "%s" "$1" | base64 -d) && exec bash -c "$script" bash "$2" --status' \
+            "$encoded" /etc/samba/smb.conf
+    else
+        # shellcheck disable=SC2016
+        dr_sbx exec -u root "$DRAUGR_SANDBOX" -- bash -c \
+            'set -o pipefail; printf "%s" "$1" | base64 -d | bash -s -- /etc/samba/smb.conf "${@:2}"' \
+            bash "$encoded" "$@"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # The generated gateway. See docs/FORGE.md, "The gateway, generated: dr-forge
 # gateway".

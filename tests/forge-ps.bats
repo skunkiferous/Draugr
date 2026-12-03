@@ -221,6 +221,21 @@ EOF
     [[ "$output" != *'dr-forge key rm'* ]]
 }
 
+@test "authorize-key: invalid mound comments are sanitized and never suggested as commands" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 YWJj draugr-mound:other\033 name\177\n' > "$FORGE_KEYS"
+    local script="$PS_FORGE/guest/authorize-key.ps1"
+    run forge_keys_ps "& '$script' -PubKey 'ssh-ed25519 YWJj draugr-mound:draugr-testrepo' -ReplaceComment 'draugr-mound:draugr-testrepo'"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"'draugr-mound:other? name?'"* && "$output" == *'as an Administrator'* ]]
+    [[ "$output" != *'dr-forge key rm'* && "$output" != *$'\033'* && "$output" != *$'\177'* ]]
+
+    run forge_keys_ps "& '$script' -List"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'draugr-mound:other? name? (unmanaged)'* ]]
+    [[ "$output" != *$'\033'* && "$output" != *$'\177'* ]]
+}
+
 # The comment reaches the guest inside a cmd.exe command line, unquoted. Thus
 # the character set is the boundary, and it must refuse before any copy.
 @test "guest.ps1: refuses a key comment that cmd.exe would not keep in one argument" {

@@ -896,11 +896,15 @@ the private key. `dr-forge key rm <mound-name>` blocks new logins using the remo
 An existing SSH session keeps its access. A compromised guest Administrator can create other
 credentials or persistence, so recover by rebuilding the guest from a trusted source.
 
-**A `:ro` mount of an SMB gateway is published, not only read.** On a gateway whose `post-up` hook
-serves the vault, `dr-up` turns every `:ro` entry of `DRAUGR_MOUNTS` into a read-only SMB share
-named `mount-<slug>`. So on that one repository `DRAUGR_MOUNTS` no longer means only "the
-directories this mound reads". It also means "the directories the SMB boundary offers". Read the
-list with that second meaning before adding to it.
+An Administrator can edit the authorized-key comments in the guest. Draugr replaces control
+characters when displaying those comments and suggests a host revocation command only for
+comments that match the managed mound-name format.
+
+**Additional gateway SMB shares require explicit approval.** On a gateway whose `post-up`
+hook serves the vault, `dr-up` publishes read-only mounts listed in
+[`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports) as shares named `mount-<slug>`.
+The list defaults to empty and only the gateway's trusted `.draugr.conf` or
+`.draugr.local.conf` can set it.
 
 Who can take the offer is wider than the forge. The gateway publishes SMB on Windows
 `127.0.0.1:18445`, and Windows loopback is reachable by every process on the host, and by any other
@@ -910,13 +914,17 @@ Samba password of `agent`, which lives in `~/.ssh/draugr_vault_smb.pass` on the 
 guest, so this is a wider surface and not an open one. It is still wider than the one VM you
 authorized.
 
-Two guarantees hold against a mistake in that list. **The kernel decides, not the configuration.**
-`lib/forge/gateway-shares.sh` asks `findmnt` whether the mount at that exact path really carries
-`ro`, and refuses to export it otherwise, so a `:ro` that did not take is reported rather than
-served. And the share sets `follow symlinks = no`, so a link inside an exported directory cannot
-reach out of it. Only the list that the gateway's own `.draugr.conf` or `.draugr.local.conf`
-declares is exported: a mount from the machine configuration or from the environment stays inside
-the mound, and `dr-up` says so rather than exporting it.
+`lib/forge/gateway-shares.sh` uses `findmnt` to check that the exact mount point carries
+`ro`. Generated shares set `guest ok = no` and require the `agent` credential. They set
+`follow symlinks = no` to keep links inside the share from reaching outside it.
+
+The current gateway template stops Samba when its vault path is unset or its password file is missing.
+Previously generated gateways retain their own hooks. Removing the host password file alone
+can leave those gateways serving SMB with the credential stored in Samba's database. Run
+`dr-forge doctor` in the gateway project to detect this condition, and update its
+`post-up` hook or stop Samba before relying on password-file removal to disable sharing.
+Apply export removals before removing the gateway role or its hook, or stop Samba when
+retiring the gateway.
 
 **The network protection does apply.** The VM has no adapter, no route and no DNS of its own. All
 traffic leaves through the `sbx` policy of the gateway mound, and an administrator in the guest

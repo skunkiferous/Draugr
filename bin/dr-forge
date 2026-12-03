@@ -1219,6 +1219,55 @@ if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]]
     dr_warn "the running mound '$DRAUGR_SANDBOX' has no forge key. Run dr-forge key add in this project."
 fi
 
+# Report what the running gateway has configured for the read-only mounts.
+if [ -n "$repo" ] && dr_forge_publishes_proxy &&
+    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
+    if smb_shares=$(dr_forge_gateway_smb --status); then
+        declare -A smb_by_path=() smb_approved=()
+        vault_configured=
+        while IFS=$'\t' read -r share path; do
+            [ -n "$share" ] || continue
+            [ -n "$path" ] || continue
+            smb_by_path["${path%/}"]=$share
+            if [ "$share" = vault ]; then vault_configured=1; fi
+        done <<< "$smb_shares"
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            smb_approved["${path%/}"]=1
+        done < <(dr_forge_gateway_exports "$repo")
+
+        # A vault mount has its own share. Other mounts need export approval.
+        while IFS= read -r path; do
+            mound_path=$(dr_path_mound "${path%/}") || continue
+            share=${smb_by_path[$mound_path]:-}
+            if [ "$share" = vault ]; then
+                dr_info "gateway SMB mount '$path' is configured as '$share'."
+            elif [ -n "$share" ] && [ -z "${smb_approved[${path%/}]:-}" ]; then
+                dr_warn "gateway SMB mount '$path' is configured as '$share' without an approved export. Run this version of dr-up in the gateway to remove it."
+            elif [ -n "$share" ]; then
+                dr_info "gateway SMB mount '$path' is configured as '$share'."
+            elif [ -n "${smb_approved[${path%/}]:-}" ]; then
+                dr_warn "gateway SMB mount '$path' has no managed share on the running gateway. Check Samba and run this version of dr-up in the gateway."
+            else
+                dr_info "gateway SMB mount '$path' has no approved export. Set DRAUGR_FORGE_EXPORTS in this gateway to share it."
+            fi
+        done < <(dr_forge_gateway_ro_mounts)
+
+        # An older hook can leave Samba using its stored password.
+        if [ -n "$vault_configured" ]; then
+            if win_profile=$(_dr_win_home); then
+                if [ ! -f "$win_profile/.ssh/draugr_vault_smb.pass" ]; then
+                    dr_warn "gateway Samba runs with a vault share but no password file. Restore '$win_profile/.ssh/draugr_vault_smb.pass' or stop Samba and update the gateway's post-up hook."
+                fi
+            else
+                dr_warn 'could not locate the Windows profile to check the gateway vault password file.'
+            fi
+        fi
+    else
+        dr_warn "could not read the running gateway's Samba configuration. Check smb.conf in '$DRAUGR_SANDBOX'."
+    fi
+fi
+
 # A COMMAND, not a block to copy. Before, this printed the whole Host block
 # with the name of this VM. That was the best answer while a script in another
 # project wrote the alias for each VM. But a reader who used it got an alias

@@ -83,9 +83,36 @@ pwsh "sbx.exe exec $name bash -c 'echo $b64 | base64 -d | bash'" >/dev/null \
 #    reads that file. It is the one record of a password that the guest also
 #    keeps.
 smb_pass_file=$(wslpath -u "$(pwsh '$env:USERPROFILE')")/.ssh/draugr_vault_smb.pass
+stop_smb() {
+    local cleanup encoded
+    cleanup=$(cat <<'SH'
+set -e
+if pgrep -x smbd >/dev/null; then
+    smbcontrol smbd shutdown
+    for _ in $(seq 1 10); do
+        pgrep -x smbd >/dev/null || break
+        sleep 1
+    done
+    if pgrep -x smbd >/dev/null; then exit 1; fi
+fi
+config=/etc/samba/smb.conf
+if [ -f "$config" ]; then
+    # This hook owns smb.conf. Clear its vault and scratch along with the
+    # managed exports, so reconciliation sees that SMB is disabled.
+    printf '%s\n' '[global]' '   map to guest = never' > "$config"
+fi
+SH
+)
+    encoded=$(printf '%s' "$cleanup" | base64 -w0)
+    pwsh "sbx.exe exec -u root $name bash -c 'echo $encoded | base64 -d | bash'" >/dev/null \
+        || { echo "post-up: could not stop Samba and clear managed shares in $name" >&2; exit 1; }
+}
+
 if [ -z "$vault_path" ]; then
+    stop_smb
     echo "post-up: no vault directory configured, so no vault share"
 elif [ ! -f "$smb_pass_file" ]; then
+    stop_smb
     echo "post-up: no vault password, so no vault share. To serve one:" >&2
     echo "  put a random string in '$smb_pass_file', then give the user of the mound access to it" >&2
 else

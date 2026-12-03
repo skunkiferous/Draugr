@@ -69,7 +69,9 @@ list of `.draugr/kit`. First delete its line there. Never deny `**`.
   boundary.
 
 Add extra `:ro` entries to `DRAUGR_MOUNTS` and run `dr-up --recreate` from this gateway to apply
-the new bind mounts. Draugr exports them as read-only SMB shares with names such as `mount-tabulua`.
+the new bind mounts. Set `DRAUGR_FORGE_EXPORTS` to the space-separated paths you approve for SMB,
+without the `:ro` suffix. The list starts empty. Approved shares have names such as
+`mount-tabulua`. Run `dr-forge doctor` here to check the Samba configuration.
 In the Forge, run `%ProgramData%\draugr-vault\mount-vault.ps1` and `net view \\127.0.0.1` in the same
 Windows logon session that will use the shares. Use `\\127.0.0.1\<share>` from that session.
 

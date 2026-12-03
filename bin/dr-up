@@ -623,48 +623,31 @@ for _side in win wsl; do
         || dr_warn "could not set the $_side ports. Try again with:  dr-reach $_side --only $_want"
 done
 
-dr_hook post-up "$DR_REPO"
-
-# An SMB-enabled Forge gateway already starts Samba in its trusted post-up
-# hook. Apply the read-only exports afterward so older hooks work too.
-#
-# ASK dr_forge_publishes_proxy WHETHER THIS IS THE GATEWAY. dr-forge and
-# dr-layer already ask it, and tests/forge.bats pins its answer: a bare
-# "18888:8888" is a gateway too, because the host port is the field before the
-# last and the address is optional. A literal "127.0.0.1:18888:8888" here would
-# skip such a gateway and print nothing, which is the silent failure this
-# feature exists to end.
-#
-# AND THE SMB PORT NEEDS NO TEST OF ITS OWN. gateway-shares.sh exits 0 when
-# smb.conf has no [vault] share, so a proxy-only gateway costs one exec and
-# changes nothing. A second literal port would only be a second way to miss.
-_gateway_shares="$DRAUGR_ROOT/lib/forge/gateway-shares.sh"
+# The hook provisions Samba and may replace smb.conf. Record the managed
+# shares before it runs so the reconciliation can revoke their connections.
 if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
-   [ -f "$_gateway_shares" ] && dr_forge_available && dr_forge_publishes_proxy; then
-    _forge_ro_mounts=()
-    # A machine-wide mount or an environment override can be private to the
-    # mound. Export the effective mount list only when the gateway declared it.
-    case "${DR_ORIGIN[DRAUGR_MOUNTS]}" in
-        "$DR_REPO/.draugr.conf"|"$DR_REPO/.draugr.local.conf")
-            read -ra _mounts <<< "$DRAUGR_MOUNTS"
-            for _m in "${_mounts[@]}"; do
-                case "$_m" in *:ro) _forge_ro_mounts+=("$(dr_path_mound "${_m%:ro}")") ;; esac
-            done ;;
-        # A :ro mount from another layer is not exported, and saying nothing
-        # about it is the failure this feature exists to end. Name the layer.
-        *) case " $DRAUGR_MOUNTS " in
-               *":ro "*) dr_warn \
-                   "the mounts of this gateway come from ${DR_ORIGIN[DRAUGR_MOUNTS]}, so Draugr exports none of them to the Forge." \
-                   "Declare each :ro directory in $DR_REPO/.draugr.conf or .draugr.local.conf to export it." ;;
-           esac ;;
-    esac
-    # base64, because sbx.exe is a WINDOWS binary. The script has quotes and an
-    # awk program, and Windows argv rules rewrite those on the way through.
-    # Opaque bytes cross unchanged. The wrapper below has no backslash.
-    _share_script=$(base64 -w0 -- "$_gateway_shares")
-    # shellcheck disable=SC2016  # the mound's Bash reads this script and its arguments
-    dr_sbx exec -u root "$DRAUGR_SANDBOX" -- bash -c \
-        'set -o pipefail; printf "%s" "$1" | base64 -d | bash -s -- /etc/samba/smb.conf "${@:2}"' \
-        bash "$_share_script" ${_forge_ro_mounts[@]+"${_forge_ro_mounts[@]}"} ||
-        dr_die 'could not apply the Forge gateway SMB shares.'
+   [ -f "$DRAUGR_ROOT/lib/forge/gateway-shares.sh" ] && dr_forge_available && dr_forge_publishes_proxy; then
+    (
+        # Serialize the snapshot, hook and reconciliation for this gateway.
+        flock 9 || dr_die 'could not lock the Forge gateway for SMB reconciliation.'
+        dr_forge_gateway_smb --remember || dr_die 'could not read the previous Forge gateway SMB shares.'
+        dr_hook post-up "$DR_REPO"
+
+        declare -A _ro_mounts=()
+        while IFS= read -r _path; do _ro_mounts["${_path%/}"]=1; done < <(dr_forge_gateway_ro_mounts)
+
+        # Intersect the project's export approvals with the effective mounts.
+        _exports=()
+        while IFS= read -r _path; do
+            [ -n "$_path" ] || continue
+            if [ -n "${_ro_mounts[${_path%/}]:-}" ] && _mound_path=$(dr_path_mound "$_path"); then
+                _exports+=("$_mound_path")
+            else
+                dr_warn "cannot export '$_path'. Add it as a Windows-drive :ro entry in DRAUGR_MOUNTS and run dr-up --recreate."
+            fi
+        done < <(dr_forge_gateway_exports "$DR_REPO")
+        dr_forge_gateway_smb "${_exports[@]}" || dr_die 'could not apply the Forge gateway SMB shares.'
+    ) 9< "$DR_REPO/.draugr"
+else
+    dr_hook post-up "$DR_REPO"
 fi

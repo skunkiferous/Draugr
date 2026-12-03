@@ -681,8 +681,8 @@ DRAUGR_MOUNTS="/mnt/c/Code/TabuLua:ro"
 `../TabuLua` resolves from inside the clone, with no rewrite. Measured: the agent reads it,
 `echo >>` and `touch` both fail with `:ro`, and the clone stays writable.
 
-In an SMB-enabled Forge gateway, additional `:ro` directories are also exposed to the Forge over
-authenticated SMB. See [additional read-only gateway mounts](FORGE.md#additional-read-only-gateway-mounts).
+In an SMB-enabled Forge gateway, you can separately approve a `:ro` directory for
+authenticated SMB with [`DRAUGR_FORGE_EXPORTS`](#draugr_forge_exports).
 
 **The mount is your live working tree, not a clone.** The mound sees uncommitted edits on the host
 at once: no commit, no push, no `dr-sync`. That is the difference from a dependency in a kit, which
@@ -1381,6 +1381,21 @@ An ssh session into the guest is elevated, so `init` reads the real list, and sa
 rather than report your paths as missing.
 
 ---
+
+### `DRAUGR_FORGE_EXPORTS`
+
+Default empty. Space-separated host paths to share over SMB from a gateway with an SMB
+vault. Set the list in the gateway's trusted `.draugr.conf` or `.draugr.local.conf`. Each
+path must also be mounted read-only through `DRAUGR_MOUNTS`. Omit the `:ro` suffix from
+the export list.
+
+```bash
+DRAUGR_FORGE_EXPORTS="/mnt/c/Code/TabuLua"
+```
+
+Accepts names of type `path`, such as `DRAUGR_FORGE_EXPORTS="@engine"`. See
+[Names for host values](#names-for-host-values) and
+[additional read-only gateway mounts](FORGE.md#additional-read-only-gateway-mounts).
 
 ### `DRAUGR_FORGE_LAYERS`
 Default empty, which means `C:\ForgeLayers`. Where

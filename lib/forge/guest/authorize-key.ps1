@@ -43,6 +43,7 @@ $keyFields = '(?<type>(?:ssh|ecdsa|sk)-\S+)\s+(?<body>[A-Za-z0-9+/]+={0,2})(?:\s
 $publicKeyPattern = [regex]("\A$keyFields\z")
 $options = '(?:(?:[^\s"]|"(?:\\.|[^"\\])*")+\s+)?'
 $entryPattern = [regex]("\A(?!#)$options$keyFields\z")
+$moundCommentPattern = '\Adraugr-mound:([A-Za-z0-9_.+][A-Za-z0-9_.+\-]*)\z'
 $infrastructureComments = 'appsandbox', 'draugr_admin_ed25519', 'draugr-tunnel', 'draugr_tunnel_ed25519'
 $removing = $RemoveComment -or $RemovePubKeyFile
 
@@ -65,6 +66,11 @@ if (-not $List -and -not $RemoveComment) {
 
 $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
 
+function Format-KeyComment([string]$Comment) {
+    # Like Format-ProbeField in banner.ps1, keep guest text safe to print.
+    return ($Comment -replace '\p{Cc}', '?')
+}
+
 function Show-KeyComments([string[]]$Lines) {
     Write-Host '--- authorized entries, by comment ---'
     $count = 0
@@ -76,10 +82,10 @@ function Show-KeyComments([string[]]$Lines) {
         switch -CaseSensitive ($comment) {
             '' { Write-Output '  (no comment)' }
             { $_ -cin 'draugr_forge_wsl', 'draugr-forge-wsl' } { Write-Output "  $comment (WSL key)" }
-            { $_ -cmatch '^draugr-mound:[A-Za-z0-9_.+][A-Za-z0-9_.+\-]*$' } {
+            { $_ -cmatch $moundCommentPattern } {
                 Write-Output "  $comment"
             }
-            default { Write-Output "  $comment (unmanaged)" }
+            default { Write-Output "  $(Format-KeyComment $comment) (unmanaged)" }
         }
     }
     if ($count -eq 0) { Write-Output '  (none)' }
@@ -157,7 +163,7 @@ try {
     }
 
     if ($removing) {
-        $target = if ($RemovePubKeyFile) { 'the WSL public key' } else { "comment '$RemoveComment'" }
+        $target = if ($RemovePubKeyFile) { 'the WSL public key' } else { "comment '$(Format-KeyComment $RemoveComment)'" }
         if ($matched.Count -eq 0) {
             Write-Host "No authorized key matching $target. Removed 0 entries."
         } else {
@@ -165,20 +171,20 @@ try {
             Write-Host "Removed $($matched.Count) authorized key entries matching $target."
             $lines = $kept.ToArray()
         }
-        if ($foundUnmanaged) { Write-Host "An unmanaged entry with comment '$plainMoundComment' remains." }
+        if ($foundUnmanaged) { Write-Host "An unmanaged entry with comment '$(Format-KeyComment $plainMoundComment)' remains." }
     } elseif ($ReplaceComment -and $sameBody) {
         # NAME THE ENTRY, AND THE WAY OUT. Adding a second comment for one key
         # is refused because a revocation would then remove one entry and leave
         # the other, and report success. Which command clears the old entry
         # depends on whether Draugr wrote it.
-        $cure = if ($sameBodyComment -cmatch '^draugr-mound:(.+)$') {
+        $cure = if ($sameBodyComment -cmatch $moundCommentPattern) {
                     "Revoke that one first:  dr-forge key rm $($Matches[1])"
                 } else {
                     'Draugr did not write that entry. Remove it in the guest as an Administrator, ' +
                     'after checking it against the public key of its owner.'
                 }
         throw ("this public key is already authorized under the comment " +
-               "'$sameBodyComment', not '$ReplaceComment'. $cure")
+               "'$(Format-KeyComment $sameBodyComment)', not '$(Format-KeyComment $ReplaceComment)'. $cure")
     } elseif ($sameBody -or ($matched.Count -eq 1 -and $matched[0] -ceq $PubKey)) {
         Write-Host 'already authorized. Nothing to do.'
         Write-Host 'DRAUGR_CHANGED=0'
@@ -186,8 +192,8 @@ try {
         $kept.Add($PubKey)
         Set-KeyLines $kept.ToArray() $exists
         if ($TunnelOptions) { Write-Host 'installed the tunnel key with its permitted forwards' }
-        elseif ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$ReplaceComment'" }
-        else { Write-Host "authorized $($incoming.Groups['type'].Value) $($incoming.Groups['comment'].Value)" }
+        elseif ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$(Format-KeyComment $ReplaceComment)'" }
+        else { Write-Host "authorized $($incoming.Groups['type'].Value) $(Format-KeyComment $incoming.Groups['comment'].Value)" }
         Write-Host 'DRAUGR_CHANGED=1'
         $lines = $kept.ToArray()
     }

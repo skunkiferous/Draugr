@@ -203,6 +203,48 @@ forge_key_mound() {
     [[ "$output" != *'has no forge key'* ]]
 }
 
+@test "dr-forge doctor: reports approved, missing and private gateway mounts and a stale vault credential" {
+    forge_key_mound
+    cat > .draugr.conf <<'EOF'
+DRAUGR_WIN_PUBLISH='18888:8888'
+DRAUGR_MOUNTS='/mnt/d/VaultHolder:ro /mnt/c/TabuLua:ro /mnt/c/Missing:ro /mnt/c/Private:ro'
+DRAUGR_FORGE_EXPORTS='/mnt/c/TabuLua /mnt/c/Missing'
+EOF
+    dr-trust --yes .draugr.conf
+    mkdir -p "$DR_MOCK_MOUND/etc/samba" "$DR_TMP/smbbin"
+    cat > "$DR_MOCK_MOUND/etc/samba/smb.conf" <<'EOF'
+[vault]
+   path = /d/VaultHolder
+# >>> draugr read-only mounts >>>
+[mount-tabulua]
+   path = /c/TabuLua
+# <<< draugr read-only mounts <<<
+EOF
+    cat > "$DR_TMP/smbbin/testparm" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--section-name=vault*) printf '/d/VaultHolder\n' ;;
+    *) cat "${@: -1}" ;;
+esac
+EOF
+    printf '#!/usr/bin/env bash\n[ "$*" = "-x smbd" ]\n' > "$DR_TMP/smbbin/pgrep"
+    chmod +x "$DR_TMP/smbbin/"*
+    export PATH="$DR_TMP/smbbin:$PATH"
+    export USERPROFILE='C:\Draugr-doctor-test-missing-profile'
+
+    run dr-forge doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"'/mnt/d/VaultHolder' is configured as 'vault'"* ]]
+    [[ "$output" == *"'/mnt/c/TabuLua' is configured as 'mount-tabulua'"* ]]
+    [[ "$output" == *"'/mnt/c/Missing' has no managed share"* ]]
+    [[ "$output" == *"'/mnt/c/Private' has no approved export"* ]]
+    [[ "$output" == *'runs with a vault share but no password file'* ]]
+
+    run env DR_MOCK_STATE=stopped dr-forge doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'gateway SMB mount'* && "$output" != *'no password file'* ]]
+}
+
 # --- status and doctor ------------------------------------------------------
 
 @test "dr-forge status: reports the chain the probe described" {

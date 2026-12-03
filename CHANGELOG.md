@@ -20,23 +20,22 @@ people reading the source, not for people calling it.
 
 ### Added
 
-- **Read-only gateway mounts in the Forge.** Extra `:ro` entries in the `DRAUGR_MOUNTS` of a
-  gateway with an SMB vault become read-only SMB shares, applied by `dr-up` at each run. Adding a
-  directory needs `dr-up --recreate`, because a bind mount is fixed when the mound is created.
-  The export is verified against the kernel, not against the configuration: a path whose mount
-  does not really carry `ro` is reported rather than served. Only the list that the gateway's own
-  `.draugr.conf` or `.draugr.local.conf` declares is exported, and `dr-up` says so when the list
-  came from elsewhere instead of dropping the shares without a word. The bundled Draugr skill
-  shows how to authenticate and find the shares from a Forge SSH session.
-
-  **`DRAUGR_MOUNTS` on such a gateway therefore has a second meaning**: the directories the SMB
-  boundary offers, to every Windows process and to any mound with a reach rule for that port, each
-  of which still needs the Samba password. `docs/SECURITY.md` has what that widens and the two
-  guarantees that hold against a mistake in the list.
+- **Read-only gateway SMB exports are opt-in.** Set `DRAUGR_FORGE_EXPORTS` in the gateway's
+  trusted project configuration to choose which `:ro` mounts to share. The list starts empty.
+  `dr-up` checks the kernel's mount flags and requires the Samba credential. Use
+  `dr-up --recreate` when adding a bind mount and `dr-up` when changing exports of existing
+  mounts. `dr-forge doctor` reports the gateway's read-only mounts, its Samba share configuration
+  and whether a configured vault share has lost its host password file.
 
 ### Removed
 
 ### Fixed
+
+- **SMB share revocation.** `dr-up` asks Samba to close connections to a removed share or a
+  share whose path changed. Generated shares explicitly disable guest access, and newly
+  generated gateway hooks stop Samba when the vault path is unset or the password file is missing.
+- **Forge key diagnostics.** Guest key comments are sanitized for display. A duplicate-key
+  refusal suggests a host command only when the comment matches a valid managed mound name.
 
 ## [0.14.0] — 2026-12-02
 

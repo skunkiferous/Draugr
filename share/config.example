@@ -359,6 +359,11 @@
 # than one drive are normal. --root overrides this for one command.
 #DRAUGR_FORGE_LAYERS="D:\ForgeLayers" 
 
+# In a trusted gateway's .draugr.conf or .draugr.local.conf, list the mounts
+# approved for authenticated SMB. Each path also needs a :ro DRAUGR_MOUNTS
+# entry. The list is empty by default and has no effect in this machine file.
+#DRAUGR_FORGE_EXPORTS="/mnt/c/Code/TabuLua"
+
 # --- Run-state dependencies -------------------------------------------------
 #
 # Other repositories whose mounds must RUN before this one is useful. One dr-up

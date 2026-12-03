@@ -865,7 +865,7 @@ DR_KEYS=(
     DRAUGR_ARCHIVE_MAX
     DRAUGR_REQUIRES DRAUGR_EXCLUSIVE DRAUGR_LINGER
     DRAUGR_SCAN DRAUGR_SCAN_PATTERNS DRAUGR_SCAN_FAIL
-    DRAUGR_FORGE DRAUGR_FORGE_NOSCAN DRAUGR_FORGE_LAYERS
+    DRAUGR_FORGE DRAUGR_FORGE_NOSCAN DRAUGR_FORGE_LAYERS DRAUGR_FORGE_EXPORTS
 )
 
 # One DRAUGR_AGENT_ARGS_<AGENT> for each agent. The loop adds them, so that
@@ -965,6 +965,7 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_KIT DRAUGR_KIT_STORE          # the kit carries the network rules
     DRAUGR_CLONE                         # a clone, or your tree bind-mounted
     DRAUGR_MOUNTS                        # which of your directories it sees
+    DRAUGR_FORGE_EXPORTS                 # which read-only mounts Samba offers
     DRAUGR_WIN_PUBLISH                   # what the mound offers to Windows
     DRAUGR_WIN_REACH DRAUGR_WSL_REACH    # what the mound may connect to, and where
     DRAUGR_ENV                           # which variables go in
@@ -1201,6 +1202,7 @@ _dr_defaults() {
     # both sides of the boundary. AppSandbox knows it by name, and so does the
     # tunnel supervisor. See docs/FORGE.md.
     DRAUGR_FORGE=
+    DRAUGR_FORGE_EXPORTS=
 
     # The Defender state that you declare for the guest, and that dr-forge
     # init CHECKS and reports. SEMICOLONS go between the paths. A Windows path
@@ -1329,6 +1331,7 @@ declare -gra DR_NAME_KEYS=(
     DRAUGR_WIN_PUBLISH:port:head
     DRAUGR_MODEL_URL:port:single
     DRAUGR_MOUNTS:path:mount
+    DRAUGR_FORGE_EXPORTS:path:whole
     DRAUGR_REQUIRES:path:whole
     DRAUGR_KIT_STORE:path:single
     DRAUGR_MEM_STORE:path:single

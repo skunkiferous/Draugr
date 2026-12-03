@@ -105,12 +105,13 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [ "$(calls create | wc -l)" -eq 1 ]
 }
 
-@test "dr-up: recreate passes only read-only Forge gateway mounts after its hook" {
+@test "dr-up: reconcile only approved read-only Forge gateway mounts after its hook" {
     mkdir -p .draugr/hooks
     cat > .draugr.conf <<'EOF'
 DRAUGR_FORGE=mock-vm
 DRAUGR_WIN_PUBLISH='127.0.0.1:18888:8888 127.0.0.1:18445:445'
 DRAUGR_MOUNTS='/mnt/d/VaultHolder:ro /mnt/d/ForgeScratch /mnt/c/UE4/Source/TabuLua:ro /mnt/c/Writable:rw'
+DRAUGR_FORGE_EXPORTS='/mnt/c/UE4/Source/TabuLua /mnt/c/Writable'
 EOF
     cat > .draugr/hooks/post-up <<'EOF'
 #!/usr/bin/env bash
@@ -123,22 +124,22 @@ EOF
 
     DR_MOCK_STATE=running run dr-up --yes --recreate
     [ "$status" -eq 0 ]
-    local hook_line share_call
+    local hook_line share_call snapshot
     hook_line=$(grep -nFx 'post-up ran' "$DR_MOCK_LOG")
-    share_call=$(grep -nF 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
+    snapshot=$(grep -n -- ' --remember$' "$DR_MOCK_LOG")
+    share_call=$(grep -nF 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG" | grep -v -- ' --remember$')
+    [ "${snapshot%%:*}" -lt "${hook_line%%:*}" ]
     [ "${hook_line%%:*}" -lt "${share_call%%:*}" ]
-    [[ "$share_call" == *' /d/VaultHolder /c/UE4/Source/TabuLua' ]]
-    [[ "$share_call" != *ForgeScratch* && "$share_call" != *Writable* ]]
+    [[ "$share_call" == *' /c/UE4/Source/TabuLua' ]]
+    [[ "$share_call" != *ForgeScratch* && "$share_call" != *Writable* && "$share_call" != *VaultHolder* ]]
+    [[ "$output" == *"cannot export '/mnt/c/Writable'"* ]]
 
-    # A mount list from another layer is not exported, and dr-up says so rather
-    # than quietly dropping the shares a previous run wrote.
     : > "$DR_MOCK_LOG"
-    DRAUGR_MOUNTS=/mnt/c/Private:ro DR_MOCK_STATE=running run dr-up
+    DRAUGR_FORGE_EXPORTS=/mnt/d/VaultHolder DR_MOCK_STATE=running run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" == *'exports none of them to the Forge'* ]]
-    [[ "$output" == *environment* ]]
-    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
-    [[ "$share_call" != *'/c/Private'* && "$share_call" != *TabuLua* ]]
+    [[ "$output" == *'ignoring DRAUGR_FORGE_EXPORTS from environment'* ]]
+    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG" | grep -v -- ' --remember$')
+    [[ "$share_call" != *VaultHolder* && "$share_call" != *TabuLua* ]]
 }
 
 # THE GATEWAY IS THE ONE dr_forge_publishes_proxy NAMES. The first version of
@@ -150,7 +151,7 @@ EOF
     cat > .draugr.conf <<'EOF'
 DRAUGR_FORGE=mock-vm
 DRAUGR_WIN_PUBLISH='18888:8888'
-DRAUGR_MOUNTS='/mnt/d/VaultHolder:ro'
+DRAUGR_MOUNTS='/mnt/c/TabuLua:ro'
 EOF
     printf '#!/usr/bin/env bash\n:\n' > .draugr/hooks/post-up
     chmod +x .draugr/hooks/post-up
@@ -162,8 +163,16 @@ EOF
     [ "$status" -eq 0 ]
     # The mound paths are the last arguments of the call, as above.
     local share_call
-    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG")
-    [[ "$share_call" == *' /d/VaultHolder' ]]
+    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG" | grep -v -- ' --remember$')
+    [[ "$share_call" != *TabuLua* ]]
+
+    : > "$DR_MOCK_LOG"
+    printf "DRAUGR_FORGE_EXPORTS='/mnt/c/TabuLua'\n" >> .draugr.conf
+    dr-trust --yes .draugr.conf
+    DR_MOCK_STATE=running run dr-up --yes
+    [ "$status" -eq 0 ]
+    share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG" | grep -v -- ' --remember$')
+    [[ "$share_call" == *' /c/TabuLua' ]]
 
     # The mound side of the same number is not the gateway, as the proxy test
     # in tests/forge.bats also asserts. Nothing is applied for it.

@@ -63,7 +63,7 @@ printf '%s\n' "${SMB_MOUNT_OPTIONS:-ro,nosuid,nodev}"
 EOF
     cat > "$SMB_FIXTURE/bin/smbcontrol" <<'EOF'
 #!/usr/bin/env bash
-[ -z "${SMB_RELOAD_FAILS:-}" ] || exit 1
+[ "$2" != reload-config ] || [ -z "${SMB_RELOAD_FAILS:-}" ] || exit 1
 printf '%s\n' "$*" >> "$SMB_FIXTURE/reloads"
 EOF
     # The script asks the question the gateway hook asks. A real pgrep in the
@@ -89,6 +89,7 @@ EOF
     [ "$(grep -c '^   read only = yes$' "$conf")" -eq 2 ]
     [ "$(grep -c '^   follow symlinks = no$' "$conf")" -eq 2 ]
     [ "$(grep -c '^   valid users = agent$' "$conf")" -eq 2 ]
+    [ "$(grep -c '^   guest ok = no$' "$conf")" -eq 2 ]
     ! grep -Fx '[mount-vaultholder]' "$conf" || return 1
     grep -Fx 'smbd reload-config' "$SMB_FIXTURE/reloads"
 
@@ -101,6 +102,36 @@ EOF
     [ "$status" -eq 0 ]
     grep -Fx '[manual]' "$conf"
     ! grep -F '[mount-' "$conf"
+}
+
+@test "gateway SMB shares: close removed and moved shares and leave unchanged connections alone" {
+    gateway_smb_fixture
+    local script="$DR_ROOT/lib/forge/gateway-shares.sh" conf="$SMB_FIXTURE/smb.conf"
+    local keep="$SMB_FIXTURE/UnrealEngine-Angelscript" moved="$SMB_FIXTURE/new/TabuLua"
+    mkdir -p "$moved" "$SMB_FIXTURE/Obsolete" "$SMB_FIXTURE/Interim"
+    cp "$conf" "$SMB_FIXTURE/base"
+    run bash "$script" "$conf" "$keep" "$SMB_FIXTURE/TabuLua" "$SMB_FIXTURE/Obsolete"
+    [ "$status" -eq 0 ]
+
+    run bash "$script" "$conf" --remember
+    [ "$status" -eq 0 ]
+    cp "$SMB_FIXTURE/base" "$conf" # The old hook rewrites the config.
+    : > "$SMB_FIXTURE/reloads"
+    run env SMB_RELOAD_FAILS=1 bash "$script" "$conf" "$keep" "$moved" "$SMB_FIXTURE/Interim"
+    [ "$status" -ne 0 ]
+    [ ! -s "$SMB_FIXTURE/reloads" ]
+    # Samba may have read the proposed file before the failed reload request.
+    run bash "$script" "$conf" --remember
+    [ "$status" -eq 0 ]
+    cp "$SMB_FIXTURE/base" "$conf"
+    run bash "$script" "$conf" "$keep" "$moved"
+    [ "$status" -eq 0 ]
+    [ "$(head -n 1 "$SMB_FIXTURE/reloads")" = 'smbd reload-config' ]
+    grep -Fx 'smbd close-share mount-obsolete' "$SMB_FIXTURE/reloads"
+    grep -Fx 'smbd close-share mount-tabulua' "$SMB_FIXTURE/reloads"
+    grep -Fx 'smbd close-share mount-interim' "$SMB_FIXTURE/reloads"
+    [ "$(wc -l < "$SMB_FIXTURE/reloads")" -eq 4 ]
+    grep -Fx "   path = $moved" "$conf"
 }
 
 @test "gateway SMB shares: refuses a writable kernel mount before updating Samba" {

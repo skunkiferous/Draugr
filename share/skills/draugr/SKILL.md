@@ -95,7 +95,8 @@ net.exe view '\\127.0.0.1'
 ```
 
 Use the listed names as UNC paths, such as `\\127.0.0.1\mount-tabulua`.
-The operator declares these read-only mounts in the gateway's `DRAUGR_MOUNTS`.
+The operator declares these read-only mounts in the gateway's `DRAUGR_MOUNTS`
+and approves the paths for SMB in `DRAUGR_FORGE_EXPORTS`.
 `Access is denied` on a fresh SSH connection can mean you still need the SMB
 login above. Keep the credential in the guest and use the mapper to read it.
 

@@ -593,14 +593,24 @@ Thus: mount it on the desktop, at either elevation, once.
 
 #### Additional read-only gateway mounts
 
-On a gateway with SMB vault service configured, append `:ro` entries to the gateway's
-`DRAUGR_MOUNTS` in `.draugr.conf` or `.draugr.local.conf` and run `dr-up --recreate` there. Draugr
-verifies each additional directory is actually mounted read-only and publishes it through the same
-SMB tunnel. The check asks the kernel, through `findmnt`, and not the configuration, so a `:ro` that
-did not take is reported rather than served. Mount lists supplied through the machine config or
-environment stay private to the mound, and `dr-up` says so rather than exporting them. Each later
-`dr-up` reconciles the list again, so removing an entry removes its share. If `smbd` is not running
-at that moment, the new list is written and applies when the hook next starts it.
+On a gateway with SMB vault service configured, mount each directory with `:ro` in
+`DRAUGR_MOUNTS`. In the gateway's trusted `.draugr.conf` or `.draugr.local.conf`, list the
+paths you approve for SMB in [`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports).
+The export list defaults to empty. On upgrade, choose which existing mounts to share.
+
+```bash
+DRAUGR_FORGE_EXPORTS="/mnt/c/UE4/Source/TabuLua"
+```
+
+Run `dr-up --recreate` to add new bind mounts or `dr-up` to change exports for existing
+mounts. Draugr checks the kernel's mount flags and publishes only read-only mounts.
+Removing an entry from the export list removes the share and disconnects its live SMB
+connections on the next `dr-up`. A path change under the same share name also disconnects
+clients. Map the share again after adding it back or changing its path. Unchanged shares keep
+their connections. If Samba is stopped, the updated list applies at its next start.
+
+Run `dr-forge doctor` in the gateway project to see its read-only mounts and Samba
+configuration. Use the Forge session to verify access over SMB.
 
 What this publishes, and to whom, is in
 [SECURITY.md](SECURITY.md#the-forge-if-you-turn-it-on).
