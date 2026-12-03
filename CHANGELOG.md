@@ -10,7 +10,17 @@ people reading the source, not for people calling it.
 
 ## [Unreleased]
 
+### Added
+
+### Removed
+
 ### Changed
+
+### Fixed
+
+## [0.14.1] — 2026-12-03
+
+### Fixed
 
 - **Two refusals of `dr-forge key` now name the way out.** A mound offering a key that the guest
   already authorizes under a different comment is still refused — two entries for one key would
@@ -26,8 +36,6 @@ people reading the source, not for people calling it.
   `dr-up --recreate` when adding a bind mount and `dr-up` when changing exports of existing
   mounts. `dr-forge doctor` reports the gateway's read-only mounts, its Samba share configuration
   and whether a configured vault share has lost its host password file.
-
-### Removed
 
 ### Fixed
 
@@ -2793,7 +2801,8 @@ Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
   name instead.
 - One repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.1
 [0.14.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.0
 [0.13.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.13.0
 [0.12.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.12.0
