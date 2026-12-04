@@ -1,10 +1,6 @@
 #!/usr/bin/env bats
-# The documentation, tested against the code, not against good intentions.
-#
-# Docs decay silently. Nothing fails when a key gets a meaning that nobody wrote
-# down, or when the README promises a command that nobody built. These tests
-# make both a red build. They test that things are *mentioned*. A test cannot do
-# more. Accuracy still needs a reader.
+# Check that the documentation names the commands and configuration keys
+# Draugr ships. Review the instructions themselves for accuracy.
 
 load helper
 
@@ -47,9 +43,8 @@ teardown() { dr_test_teardown; }
 
 # --- the machine a key names, and the names that are gone ---------------------
 #
-# These three exist because of one evening lost to a key called
-# DRAUGR_HOST_PORTS. Draugr runs in WSL, on Windows, and drives sandboxes that
-# are neither, so "the host" named a different machine in every sentence.
+# The retired DRAUGR_HOST_PORTS label used "host" for different machines.
+# Document which machine each replacement key affects.
 
 @test "docs: a key that names a machine says which machine, in its own section" {
     local c="$DR_ROOT/docs/CONFIG.md" key want body checked=0
@@ -164,7 +159,7 @@ teardown() { dr_test_teardown; }
     printf 'retired stubs checked in code: %s\n' "$found"
 }
 
-@test "docs: config.example invents no key the code does not have" {
+@test "docs: every key in config.example exists in the code" {
     # The other direction: a renamed key leaves behind a value that looks
     # correct, but silently does nothing.
     local key strays=()
@@ -184,7 +179,7 @@ teardown() { dr_test_teardown; }
     fi
 }
 
-@test "docs: project.example invents no key the code does not have" {
+@test "docs: every key in project.example exists in the code" {
     # project.example is a chosen SUBSET, and must stay one. A project commits
     # it, so it lists what a project usually sets, not all keys. Thus only one
     # direction. This cannot see a key that must be here and is not. That stays
@@ -209,9 +204,8 @@ teardown() { dr_test_teardown; }
 
 # --- each command that the docs promise really exists ------------------------
 
-# This was advisory while the README described commands that did not exist yet.
-# The last one, dr-code, shipped in 0.1.0, so now it blocks. The README is the
-# specification, and a specification that nobody implemented is a lie.
+# Require each documented command to exist. The last planned command,
+# dr-code, shipped in 0.1.0.
 @test "docs: every dr-* named in the README exists in bin/" {
     local cmd missing=()
     while read -r cmd; do
@@ -267,7 +261,7 @@ teardown() { dr_test_teardown; }
 
 # --- the release itself ---------------------------------------------------------
 
-@test "docs: the newest released CHANGELOG heading IS DRAUGR_VERSION" {
+@test "docs: the newest changelog release matches DRAUGR_VERSION" {
     # This used to be `grep -qF "[$DRAUGR_VERSION]"`, which asked whether the
     # version appears ANYWHERE in the file. Every past release is in there, so
     # the answer was yes whatever DRAUGR_VERSION said. Version 0.8.0 shipped and

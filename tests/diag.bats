@@ -1,11 +1,8 @@
 #!/usr/bin/env bats
-# A read of the sandboxd log. With it, a create failure is no longer a dead end.
-#
-# sbx reports a failed create only as `500 Internal Server Error: failed to run
-# sandbox container`. But its daemon has the failed command, its exit code, and
-# its captured output. Draugr reads that log, a file with no documentation and
-# an undocumented shape. Thus the tests below are about a FAILED read as much as
-# a good one. Each path must fall back to the old advice of dr-up.
+# Test the sandboxd log reports. sbx can report a failed create as
+# `500 Internal Server Error: failed to run sandbox container`. The daemon log
+# can name the failed command, exit code, and output. If Draugr cannot read
+# that entry, dr-up must still give its general advice.
 
 load helper
 
@@ -37,7 +34,7 @@ entry() {
 
 # --- the helpers ------------------------------------------------------------
 
-@test "dr_sbx_daemon_log: no log is a quiet failure, not an error" {
+@test "dr_sbx_daemon_log: returns failure without output when the log is missing" {
     dr_load_common
     run dr_sbx_daemon_log
     [ "$status" -eq 1 ]
@@ -52,7 +49,7 @@ entry() {
     [ "$output" = "$LOG" ]
 }
 
-@test "dr_sbx_log_mark: with no log at all, zero" {
+@test "dr_sbx_log_mark: returns zero when the log is missing" {
     dr_load_common
     run dr_sbx_log_mark
     [ "$status" -eq 0 ]
@@ -95,7 +92,7 @@ entry() {
     [ "${lines[2]}" = "  ENOENT: no such file" ]
 }
 
-@test "dr_sbx_log_error: the entry with a stage wins over ordinary noise" {
+@test "dr_sbx_log_error: prefers the entry with a stage" {
     dr_load_common
     mark=$(dr_sbx_log_mark)
     entry ERROR "the real cause" run_container
@@ -115,7 +112,7 @@ entry() {
 
 # The log gets written while it is read, so the last line is often only half
 # there. One torn line must not discard the entries before it.
-@test "dr_sbx_log_error: a torn final line does not lose the good ones" {
+@test "dr_sbx_log_error: keeps valid entries before an incomplete final line" {
     dr_load_common
     mark=$(dr_sbx_log_mark)
     entry ERROR "the real cause" run_container
@@ -184,7 +181,7 @@ entry_nested() {
     jq -cn --arg m "$inner" '{time:"t",level:"INFO",msg:$m}' >> "$LOG"
 }
 
-@test "dr_sbx_log_error: a nested cause beats an outer consequence" {
+@test "dr_sbx_log_error: prefers the cause in the nested entry" {
     # The shape of a refused start. In the real log window, nine nested lines
     # named the cause. The only outer ERROR said `endpoint not connected`,
     # which comes AFTER the VM fails to boot. A report of that line looks like
@@ -336,7 +333,7 @@ daemon_up() {
     [ "$status" -eq 2 ]
 }
 
-@test "dr_sbx_last_start_failed: a log with no start of this mound is a 2, not a 0" {
+@test "dr_sbx_last_start_failed: returns 2 if the log has no start for this mound" {
     # The difference that matters. A 0 here would read as "this mound started
     # cleanly", about a mound the log says nothing about.
     http_start draugr-other 500 "boom"
@@ -378,7 +375,7 @@ daemon_up() {
     [ "$status" -eq 0 ]
 }
 
-@test "dr_sbx_last_start_failed: an EARLIER daemon start supersedes nothing" {
+@test "dr_sbx_last_start_failed: an earlier daemon start leaves a later failure in effect" {
     # Order is the whole test. Read without it, every wedge looks cured, because
     # a daemon start is in the log of every machine.
     daemon_up

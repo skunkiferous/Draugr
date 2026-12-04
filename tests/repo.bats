@@ -1,29 +1,21 @@
 #!/usr/bin/env bats
-# Facts about the repository itself, not about its code.
+# Check the files and modes Git records, plus the formats of shipped templates.
 #
-# These tests exist because of a failure that is not visible locally. The
-# project is developed on /mnt/c. There, git sets core.filemode=false, and thus
-# ignores the executable bit of the filesystem. A new script runs well on the
-# machine of the developer. It arrives on Linux as mode 100644, which is not
-# executable. CI then dies with status 126, and nothing before CI says anything.
-#
-# It reached CI three times. The first version of this test missed the third. It
-# read `git ls-files`, which lists only files in the index, and a new command is
-# untracked. Thus this test walks the FILESYSTEM and asks git about each file.
-# It finds a file that is not staged, and also a file staged with the wrong
-# mode.
+# On /mnt/c, Git can set core.filemode=false and ignore executable bits on
+# disk. A script that runs locally can reach Linux as mode 100644 and fail
+# with status 126. Find candidate files on disk first so the test sees
+# untracked scripts as well as scripts with the wrong staged mode.
 
 load helper
 
-# The list is in tests/executable-paths.sh, not here. It has two consumers, and
-# they must always agree. If one of these files is not executable, this test
-# fails the build, and .githooks/pre-commit fixes it before the commit. That
-# script explains WHICH files are on the list.
+# The test and .githooks/pre-commit read the same list in
+# tests/executable-paths.sh. The hook corrects staged modes before commit.
+# This test detects a wrong mode even where the hook did not run.
 want_executable() {
     "$DR_ROOT/tests/executable-paths.sh"
 }
 
-@test "every script that must be executable will arrive executable" {
+@test "Git records executable mode for each required script" {
     git -C "$DR_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
         || skip "not a git work tree"
 
@@ -57,7 +49,7 @@ want_executable() {
     return 1
 }
 
-@test "the mode check is actually looking at something" {
+@test "the executable file list includes the commands" {
     # A guard on the guard. If the paths above match no file, the test passes
     # because it finds nothing. We are then back at the start, but with a green
     # tick.
@@ -85,7 +77,7 @@ want_executable() {
 # The hook is the half of this that runs in time, so it is tested as all other
 # code is. A fake repository, not this one, because the assertion is about what
 # `git add` records. Here, that makes the index of the repo under test dirty.
-@test "the pre-commit hook sets the bit that git add cannot" {
+@test "the pre-commit hook sets executable mode in the Git index" {
     local fake="$BATS_TEST_TMPDIR/fake"
     mkdir -p "$fake/bin" "$fake/tests" "$fake/.githooks"
     cp "$DR_ROOT/tests/executable-paths.sh" "$fake/tests/"
@@ -172,7 +164,7 @@ want_executable() {
     fi
 }
 
-@test "the two kit examples keep their formats, which are a deliberate pair" {
+@test "the two kit examples cover their respective schema versions" {
     # share/kit.example is v2 ON PURPOSE. dr-init writes whichever format the
     # sbx of this machine reads, so an older sbx still needs the v2 spelling.
     # A well-meant migration of that file breaks every such machine, and

@@ -1,43 +1,28 @@
-# daemon.ps1: the life cycle of AppSandbox, as one command.
+# daemon.ps1: report, stop, start, or restart the AppSandbox daemon.
+# dr-forge daemon runs this script on Windows.
 #
-# ==> bin/dr-forge daemon RUNS IT. You can run it yourself, but rarely. <==
+# dr-layer must stop the daemon before it edits vms.cfg. Start AppSandbox
+# with elevation because HCS and the http.sys listener need it. Start-Process
+# -Verb RunAs prompts once. Requests to the running daemon use a bearer token.
 #
-# WHY IT EXISTS. Each dr-layer verb that rewrites vms.cfg (adopt, freeze, thaw,
-# drop, new) refuses while the daemon runs. The daemon has no window, so nobody
-# can follow "close AppSandbox". Before, layer.ps1 printed six lines to paste
-# into an elevated PowerShell, and a seventh to start it again. The user asked
-# for one command.
-#
-# ONLY `start` NEEDS ELEVATION, and the old instructions were wrong about that.
-# The README of the headless API says clearly that the gate is on the RUN of the
-# daemon, not on a call to it. HCS and the http.sys bind both need it. A
-# request has the bearer token and nothing else. A TEST from an ordinary shell
-# showed this: POST /vms/<n>/stop worked. Thus the shutdowns need no elevation,
-# and only the --headless restart does. Start-Process -Verb RunAs shows exactly
-# one question for it.
-#
-# WE CANNOT CHOOSE THE ORDER. POST /shutdown is refused with 409 while a VM
-# runs, unless {"force":true}, and that TERMINATES the guests. A terminated
-# guest is a dirty disk, and these commands exist to freeze disks. Thus this
-# script does not offer force. The VMs shut down gracefully, the script waits
-# for each one, and then the daemon stops. See headless-api\asb.py,
-# shutdown_daemon().
+# Stop each VM before you stop the daemon. POST /shutdown returns 409
+# if a VM runs. Its {"force":true} option terminates guests and can leave
+# dirty disks. This script waits for a clean shutdown of each guest.
+# See shutdown_daemon() in headless-api\asb.py.
 #
 #   powershell -ExecutionPolicy Bypass -File .\daemon.ps1 -Mode status
 #   powershell -ExecutionPolicy Bypass -File .\daemon.ps1 -Mode stop
 #   powershell -ExecutionPolicy Bypass -File .\daemon.ps1 -Mode start
 #
-# EXIT CODES, because a front end must know a refusal from a failure:
-#   0   done. For `status`, the daemon runs
-#   2   the arguments are wrong
-#   3   only for `status`: the daemon is down. Not a failure, a fact
-#   4   only for `status`: the daemon answers, and did not list its VMs. Thus
-#       this cannot say which run, and to report an empty list is to guess
-#   20  nothing was confirmed down, so the daemon did not change: a VM that did
-#       not stop, or a list of VMs that could not be read
+# Exit codes
+#   0   success
+#   2   invalid arguments
+#   3   status: the daemon is down
+#   4   status: the daemon did not list its VMs
+#   20  the daemon stayed up because a VM did not stop or the list failed
 #   21  the daemon did not stop
-#   22  the script did not find AppSandbox.exe to start it
-#   24  elevation was refused
+#   22  AppSandbox.exe was missing
+#   24  the operator declined elevation
 param(
     [string]$Mode = 'status',
     [int]   $TimeoutSec = 180
@@ -58,10 +43,7 @@ if ($validModes -notcontains $Mode) {
 
 $asbDir   = Join-Path $env:ProgramData 'AppSandbox'
 $hostJson = Join-Path $asbDir 'host.json'
-# WHERE THE SCRIPT LAST SAW THE EXE. `start` runs at a time with no process to
-# ask. Thus the status and stop paths of this script record the path while the
-# daemon IS up, and `start` reads it later. A list of probable directories is a
-# guess. This is an observation.
+# Save the running daemon's executable path so start can find it later.
 $exeNote  = Join-Path $asbDir 'draugr-daemon-path.txt'
 
 # --- is it there, and what does it say? ---------------------------------------------------
@@ -78,19 +60,9 @@ function Get-Daemon {
     } catch { return $null }
 }
 
-# $null means "I could not ask". THE CALLERS ARE WHAT MAKES THAT TRUE, and this
-# function cannot do it alone: PowerShell unrolls an array on the way out of a
-# function, so `return @()` and `return $null` arrive at `$v = Get-Vms $d` as
-# exactly the same $null. A mutation run proved it, putting `return @()` back
-# changed no behaviour at all. The defect was never the value here. It was that
-# nobody tested it.
-#
-# Both callers read the failure as "nothing runs": the status line said "no VM
-# runs, so the daemon can stop directly", and the wait below treated a VM
-# missing from a failed listing as one that had shut down, after which this
-# script asks the daemon to stop while a guest is still writing to its disk.
-# Each caller now has its own test for $null, and each of those is mutated in
-# tmp/run-mut-a6.sh.
+# A failed listing returns no VM state. PowerShell can turn both an empty
+# array and a failed call into $null. Callers must check the result before
+# they report no running VMs or tell the daemon to shut down.
 function Get-Vms($d) {
     try { return @((Invoke-RestMethod -Uri "$($d.Endpoint)/v1/vms" -Headers $d.Header -TimeoutSec 15).vms) }
     catch { return $null }
@@ -123,7 +95,7 @@ if ($Mode -eq 'status') {
     if (-not $d) {
         Say 'AppSandbox is DOWN.'
         if (Test-Path $hostJson) {
-            Note 'host.json is there, and nothing answers. Thus the last daemon died, and did not exit.'
+            Note 'host.json exists, but the daemon did not respond.'
         }
         $exe = Find-Exe
         if ($exe) { Note "start it:  dr-forge daemon start   ($exe)" }
@@ -134,15 +106,15 @@ if ($Mode -eq 'status') {
     Say "AppSandbox is UP: $($d.Version) on $($d.Endpoint)"
     $vms = Get-Vms $d
     if ($null -eq $vms) {
-        Warn 'the daemon answers, but it did not list its VMs. Thus this cannot say which run.'
+        Warn 'the daemon did not list its VMs. Draugr cannot tell which ones are running.'
         exit 4
     }
     $running = @($vms | Where-Object { $_.running } | ForEach-Object { $_.name })
     if ($running.Count) {
         Note "running: $($running -join ', ')"
-        Note 'these shut down first. The API refuses a daemon shutdown while a VM runs'
+        Note 'The stop command shuts down these VMs before it stops the daemon.'
     } else {
-        Note 'no VM runs, so the daemon can stop directly'
+        Note 'No VMs are running. You can stop the daemon now.'
     }
     Note "registered: $(($vms | ForEach-Object { $_.name }) -join ', ')"
     exit 0

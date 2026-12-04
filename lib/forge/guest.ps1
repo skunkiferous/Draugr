@@ -1,37 +1,24 @@
-# guest.ps1: run commands, transfer files, or manage login keys inside the forge.
+# guest.ps1: run commands, copy files, or manage SSH keys in a Forge VM.
+# dr-forge runs this script on Windows.
 #
-# ==> bin/dr-forge RUNS IT, ON THE WINDOWS SIDE. You do not type it. <==
+# probe.ps1 only reads state. Keep commands that can change the guest here
+# so a status probe can run while a layer is under construction.
 #
-# WHY A SECOND POWERSHELL FILE, and not three new modes in probe.ps1: probe.ps1
-# is read-only by contract, and says so at the top. These three verbs ACT.
-# Because they are separate, the probe stays safe to run during the build of a
-# layer. At that time, you most want to look.
+# AppSandbox and its SSH relay listen on Windows loopback. WSL loopback
+# refers to WSL, so this script uses SSH from Windows.
 #
-# WHY IT IS ON THE WINDOWS SIDE: the API of AppSandbox and the ssh relay of the
-# guest both bind the WINDOWS loopback. Inside WSL2, 127.0.0.1 is the loopback
-# of WSL (a test showed this, see lib/forge/common.sh). ssh from WSL cannot
-# reach the relay, so the ssh must happen here.
+# bin/dr-forge wraps commands to preserve their exit status and encodes
+# them as Base64. The guest decodes them after they pass through Bash,
+# WSL, PowerShell, and SSH. The encoding keeps quotes and braces intact.
+# In tests, PowerShell 5.1 removed braces from native command arguments.
+# Feeding a multiline command to powershell -Command - also lost lines.
 #
-# WHY THE COMMAND ARRIVES AS BASE64. A command typed in WSL goes through five
-# parsers: bash, the argv translation of WSL, the parser of PowerShell, the
-# argument handling of ssh, and the PowerShell of the guest. Each of these
-# parsers removes a layer of quotes. Two examples from tests in this project:
-# PowerShell 5.1 silently REMOVES { and } from the arguments of native commands,
-# so a guest curl saw %http_code, not %{http_code}. Also, `powershell -Command
-# -` runs stdin line by line. Thus it reads a multi-line foreach as not
-# complete, and loses the rest, with exit code 0 and no output. Base64 is the
-# one encoding that none of the five can damage. Its alphabet is A-Za-z0-9+/=,
-# and the guest decodes it once, at the far end. bin/dr-forge does the encoding,
-# and also adds the exit-code wrapper there.
-#
-# EXIT CODES, because "it printed an error and exited 0" is the worst result,
-# and this project already shipped it once:
-#   10  no AppSandbox daemon (or a host.json with nothing behind it)
-#   11  no such VM, or the VM does not run
-#   12  the daemon reported no ssh port
-#   13  the admin key is missing
-#   other codes  the exit code of ssh or scp. For exec, that is the exit code of the GUEST
-# Nothing here hides a failure to make the output tidier.
+# Exit codes
+#   10  AppSandbox did not answer.
+#   11  The VM is missing or stopped.
+#   12  The daemon reported no SSH port.
+#   13  The admin key is missing.
+#   Other codes come from ssh or scp. exec returns the guest command status.
 param(
     [string]$Mode = '',
     [string]$Vm = '',
@@ -43,10 +30,9 @@ param(
     [string]$KeyComment = ''
 )
 
-# NOT [Parameter(Mandatory)], and not for style. A [Parameter()] attribute in a
-# param block makes the script cmdlet-bound. Then $PSScriptRoot is EMPTY while
-# PowerShell evaluates the defaults above. That cost an evening in
-# forge-engine-layer.ps1. The code below validates the values.
+# Validate arguments below. A [Parameter()] attribute makes the script
+# cmdlet-bound. PowerShell then sees an empty $PSScriptRoot while it
+# evaluates the default arguments.
 if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-rm', 'key-rm-wsl') {
     Write-Error "guest.ps1: unknown mode '$Mode'"; exit 2
 }
@@ -91,9 +77,8 @@ if ($Mode -eq 'key-rm-wsl') {
 }
 
 # --- the daemon ---------------------------------------------------------------------------
-# Tested by EFFECT. A host.json with nothing behind it means that the last
-# daemon died, and did not exit. With only the file, the code connects to a port
-# that nobody holds.
+# Call the daemon to test whether it responds. host.json alone can remain
+# after a daemon stops unexpectedly.
 $hostJson = Join-Path $env:ProgramData 'AppSandbox\host.json'
 if (-not (Test-Path $hostJson)) {
     Fail 10 'the AppSandbox daemon does not run (no host.json).' 'start it, or run dr-forge doctor to see the whole chain.'
@@ -122,19 +107,17 @@ if (-not $st.running) {
 }
 
 # --- the port, read now and never cached --------------------------------------------------
-# TWO TESTS ON ONE DAY showed this. vms.cfg said 57351 while the guest used
-# 54501. The API answered 57351, and minutes later 57589, with sshState=2 all
-# the time. No field says that a port is final, so the code reads it at the time
-# of use.
+# Read the current port from the daemon. The port in vms.cfg can be stale.
+# Tests recorded port changes while sshState stayed at 2.
 try { $si = Asb "/vms/$Vm/sshInfo" } catch { $si = $null }
 if (-not $si -or -not $si.port) {
-    Fail 12 "the daemon reports no ssh port for '$Vm'." 'the boot of the guest is possibly not complete. dr-forge status shows the relay.'
+    Fail 12 "the daemon reports no ssh port for '$Vm'." 'The guest can still be starting. Run dr-forge status to see the relay.'
 }
 $port = [int]$si.port
 $user = if ($si.user) { $si.user } else { 'forge' }
 
 if (-not (Test-Path $AdminKey)) {
-    Fail 13 "the admin ssh key is missing: $AdminKey" 'give -AdminKey, or let dr-layer provision make it (its phase 1 makes a missing key).'
+    Fail 13 "the admin ssh key is missing: $AdminKey" 'Give the key path with -AdminKey or run dr-layer provision to create it.'
 }
 
 # Shared by all three. StrictHostKeyChecking=accept-new, not `no`. The relay

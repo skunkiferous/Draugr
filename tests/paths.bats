@@ -1,6 +1,5 @@
 #!/usr/bin/env bats
-# Path translation. One repository has three names. A mix-up of them causes the
-# most bugs in this tool, so the table is complete on purpose.
+# Test path translation between Windows, WSL, and the mound.
 
 load helper
 
@@ -103,14 +102,14 @@ teardown() { dr_test_teardown; }
     [ "$output" = draugr-app.v2-beta ]
 }
 
-# The case of the repo folder used to be kept, and it decided for the life of
-# the mound whether a kit can ever be added to it in place.
+# sbx reuses the mound name for the image when it adds a kit in place.
+# Image names require lowercase letters.
 @test "dr_sandbox_name: lower-cases the name of the folder" {
     run dr_sandbox_name /mnt/c/Code/MyApp
     [ "$output" = draugr-myapp ]
 }
 
-@test "dr_sandbox_name: a folder of nothing but punctuation still gives a name" {
+@test "dr_sandbox_name: derives a name from a folder with only punctuation" {
     run dr_sandbox_name "/mnt/c/Code/..."
     [ "$output" = draugr-mound ]
 }
@@ -148,7 +147,7 @@ teardown() { dr_test_teardown; }
     dr_sandbox_image_safe draugr-app.v2-beta
 }
 
-@test "dr_sandbox_image_safe: a capital letter is not" {
+@test "dr_sandbox_image_safe: rejects a capital letter" {
     ! dr_sandbox_image_safe draugr-Draugr || return 1
     ! dr_sandbox_image_safe draugr-unrealForge || return 1
 }
@@ -156,7 +155,7 @@ teardown() { dr_test_teardown; }
 # dr_sandbox_name used to keep a plus sign, and an image name has no place for
 # one. That is why it stopped. A mound that an older Draugr built can still
 # carry one, and is of the same kind as an upper-case one: no kit in place.
-@test "dr_sandbox_image_safe: a plus sign is not, and an older name may hold one" {
+@test "dr_sandbox_image_safe: rejects a plus sign in an older mound name" {
     run dr_sandbox_name_legacy /mnt/c/Code/app.v2+beta
     [ "$output" = draugr-app.v2+beta ]
     ! dr_sandbox_image_safe "$output" || return 1
@@ -196,7 +195,7 @@ teardown() { dr_test_teardown; }
     [ "$output" = '\\wsl.localhost\Ubuntu\home\me\.config\draugr\kits\lua' ]
 }
 
-@test "dr_path_win_kit: the distro name is read, not assumed" {
+@test "dr_path_win_kit: uses the configured WSL distribution name" {
     WSL_DISTRO_NAME=Debian run dr_path_win_kit /home/me/kit
     [ "$output" = '\\wsl.localhost\Debian\home\me\kit' ]
 }
@@ -208,7 +207,7 @@ teardown() { dr_test_teardown; }
     [ "$status" -ne 0 ]
 }
 
-@test "dr_path_win: stays strict, because a WORKSPACE cannot use the UNC form" {
+@test "dr_path_win: rejects the UNC form for workspace paths" {
     # This guard must not regress. If this passes, Draugr accepts a repo on ext4
     # here, and it then fails deep inside sbx.
     WSL_DISTRO_NAME=Ubuntu run dr_path_win /home/me/project
@@ -322,10 +321,8 @@ teardown() { dr_test_teardown; }
 
 # --- a name is not a path ----------------------------------------------------
 #
-# Identifiers arrive from places Draugr does not control (a plugin registry
-# that a build sandbox wrote, a marketplace that named itself) and the host
-# then puts them in a path. These two helpers are what stands between such a
-# name and `rm -rf`.
+# Draugr builds paths from identifiers supplied by plugin registries and
+# marketplaces. Check the identifier and the resulting path before removal.
 
 @test "dr_simple_name: accepts what an identifier really looks like" {
     dr_simple_name "superpowers"

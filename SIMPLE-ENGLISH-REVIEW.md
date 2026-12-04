@@ -130,6 +130,18 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   need their remaining prose reviewed. All 589 targeted Bats tests passed.
   ShellCheck and all four repository lint checks passed.
 
+- Reviewed prose in the AppSandbox daemon, guest command, VM removal, and
+  snapshot scripts. Clarified comments and file permission diagnostics in
+  the opening and private-file sections of lib/common.sh. Updated the
+  assertions in tests/config.bats. Reviewed the log, path, documentation,
+  and repository test descriptions.
+- A full run after the transfer and Forge share changes reported 1,707
+  passed, 1 baseline path-case failure, and 96 Windows-only skips. The
+  follow-up ten-suite run after the AppSandbox and private-file wording
+  changes reported 505 passed, the same path-case failure, and 96 skips.
+  The failing assertion needs a case-insensitive Windows drive fixture.
+  The local fixture is case-sensitive.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -209,10 +221,10 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 - [x] `lib/forge/banner.ps1`
 - [ ] `lib/forge/common.sh`
-- [ ] `lib/forge/daemon.ps1`
+- [x] `lib/forge/daemon.ps1`
 - [x] `lib/forge/forward.ps1`
 - [x] `lib/forge/gateway-shares.sh`
-- [ ] `lib/forge/guest.ps1`
+- [x] `lib/forge/guest.ps1`
 - [x] `lib/forge/guest/authorize-key.ps1`
 - [x] `lib/forge/guest/cleanup.ps1`
 - [x] `lib/forge/guest/harden-sshd.ps1`
@@ -240,11 +252,11 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `lib/forge/parents.ps1`
 - [ ] `lib/forge/probe.ps1`
 - [ ] `lib/forge/provision.ps1`
-- [ ] `lib/forge/rm.ps1`
+- [x] `lib/forge/rm.ps1`
 - [ ] `lib/forge/screen-access.ps1`
 - [ ] `lib/forge/screen.ps1`
 - [x] `lib/forge/sizing.ps1`
-- [ ] `lib/forge/snap.ps1`
+- [x] `lib/forge/snap.ps1`
 - [x] `lib/forge/sshauth.ps1`
 - [ ] `lib/forge/tunnel.ps1`
 - [x] `lib/forge/vault-access.ps1`
@@ -288,8 +300,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `tests/cp.bats`
 - [ ] `tests/data.bats`
 - [x] `tests/dep.bats`
-- [ ] `tests/diag.bats`
-- [ ] `tests/docs.bats`
+- [x] `tests/diag.bats`
+- [x] `tests/docs.bats`
 - [ ] `tests/doctor.bats`
 - [x] `tests/env.bats`
 - [x] `tests/executable-paths.sh`
@@ -321,11 +333,11 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/model.bats`
 - [ ] `tests/mound.bats`
 - [ ] `tests/names.bats`
-- [ ] `tests/paths.bats`
+- [x] `tests/paths.bats`
 - [ ] `tests/plugin.bats`
 - [ ] `tests/policy.bats`
 - [x] `tests/pty_run.py`
 - [ ] `tests/reach.bats`
-- [ ] `tests/repo.bats`
+- [x] `tests/repo.bats`
 - [x] `tests/skills.bats`
 - [ ] `tests/sync.bats`

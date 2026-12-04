@@ -1,20 +1,14 @@
-# snap.ps1: the one baseline of the forge. Take it, or go back to it.
+# snap.ps1: take or restore the baseline snapshot of a Forge VM.
+# dr-forge runs this script on Windows.
 #
-# ==> bin/dr-forge RUNS THIS, ON THE WINDOWS SIDE. Do not type it. <==
+# Take one baseline per VM. AppSandbox 0.1.8 always builds a snapshot
+# from the disk that it recorded for the first snapshot. A second snapshot
+# keeps the old baseline and puts later work on a branch.
+# See snapshot_take in src\backend_win\snapshot.c and upstream PR #199
+# (issue #152). See docs/FORGE.md for backup and rollback.
 #
-# ONE BASELINE, BECAUSE OF A BUG, not a preference. `snapshot_take` builds each
-# snapshot as a differencing child of the disk recorded at the FIRST snapshot.
-# It never uses the disk that the VM runs on (read: src\backend_win\snapshot.c,
-# still in 0.1.8). Thus a SECOND snapshot silently keeps the old baseline. The
-# work since then goes to a branch that nobody knows about. The first one is
-# correct. Thus this takes exactly one, and refuses a second. A move of the
-# baseline waits for upstream PR #199 (issue #152). docs/FORGE.md, "Backup and
-# rollback".
-#
-# THE CALL SEQUENCE COMES FROM THE SOURCE, NOT A GUESS. It comes from the client
-# and the example that AppSandbox ships at C:\AppSandbox\headless-api\ (asb.py,
-# examples\full_lifecycle.py). The last call that was a guess from its neighbors
-# cost a failed `dr-forge rm` and a 405:
+# AppSandbox publishes these calls in C:\AppSandbox\headless-api\asb.py
+# and examples\full_lifecycle.py.
 #
 #   GET    /vms/<n>/snapshots                  {snapshots:[{index,name,branchCount,branches}],
 #                                               baseBranches, current:{snapIndex,branchIndex}}
@@ -119,7 +113,7 @@ try { $st = Asb GET "/vms/$Vm" } catch { Fail 11 "the daemon knows no VM called 
 function Get-Tree {
     try { return Asb GET "/vms/$Vm/snapshots" } catch {
         if ((Code $_) -eq 501) {
-            Fail 24 'this host does not do snapshots (501). Snapshots and branches are Windows-only.'
+            Fail 24 'this host does not support snapshots (501). Snapshots and branches require Windows.'
         }
         Fail 23 "the daemon did not list the snapshots of '$Vm': $($_.Exception.Message)"
     }
@@ -169,7 +163,7 @@ function Stop-Vm([bool]$MayForce) {
     Say "waiting up to $GraceSec s for it to power off"
     if (Wait-Stopped $GraceSec) { Say 'stopped'; return $true }
     if (-not $MayForce) { return $false }
-    Say 'it did not stop in the grace period. Pulling the plug through the daemon'
+    Say 'The VM did not shut down before the timeout. Asking the daemon to force it to stop.'
     try { $null = Asb POST "/vms/$Vm/stop" } catch { }
     return (Wait-Stopped 120)
 }
@@ -271,7 +265,7 @@ if ($curBranch -ge 0) {
                  ": $($_.Exception.Message). Nothing was lost. The baseline is still there.")
     }
 } else {
-    Say "the VM is on no branch (current branch $curBranch), so nothing needs a discard"
+    Say "The VM has no active branch (current branch $curBranch)."
 }
 
 $branch = "work-$(Get-Date -Format 'yyyyMMdd-HHmm')"
@@ -284,7 +278,7 @@ try {
              'The baseline did not change. Run again to try the branch again.')
 }
 if (-not (Wait-Running $TimeoutSec)) {
-    Fail 23 "'$Vm' started from the baseline, but it did not come up in $TimeoutSec s."
+    Fail 23 "'$Vm' started from the baseline but did not report a running state within $TimeoutSec s."
 }
 
 Write-Output 'phase=rolled'

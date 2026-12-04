@@ -551,7 +551,7 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     run dr_private_why "$DR_TMP/trusted"
     [ "$status" -eq 1 ]
     [[ "$output" == *"644"* ]]
-    [[ "$output" == *"did not take"* ]]
+    [[ "$output" == *"Draugr requires mode 600"* ]]
 }
 
 # THE CASE A MODE TEST ALONE MISSES. With `options = "metadata"` in
@@ -619,7 +619,7 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [ -z "$output" ]
     [ "$(stat -c %a "$DRAUGR_CONFIG_HOME/trusted")" = 600 ]
 
-    dr_private_why() { printf 'it is on a Windows drive, where a Linux mode keeps nobody out'; return 1; }
+    dr_private_why() { printf 'it is on a Windows drive, where Linux file permissions cannot restrict Windows processes'; return 1; }
     run dr_trust_add "$repo/.draugr.conf"
     [ "$status" -eq 0 ]
     [[ "$output" == *"the trust file is not private"* ]]

@@ -2,15 +2,10 @@
 #
 # lib/common.sh: the shared code for all dr-* commands.
 #
-# Commands source this file. Nothing runs it directly. Code that only one
-# command needs stays in that command. This file holds only the code that
-# repeats. The names of internal helpers start with _dr_. A project
-# configuration that is sourced is then unlikely to overwrite them.
-#
-# This is the most complex file in the project. The difficult code is here on
-# purpose, so that the command scripts can stay simple. If you do not know a
-# bash construct in this file, read docs/HACKING.md. It lists the constructs
-# that the project uses.
+# Commands source this file for shared functions. Keep functions that only
+# one command uses in that command. Start internal names with _dr_ to reduce
+# collisions with values in project configuration.
+# See docs/HACKING.md for the Bash patterns used here.
 
 # Include guard. A script can source this file twice, for example directly and
 # again through a helper. The second time, do nothing. Use `return`, not
@@ -89,8 +84,8 @@ dr_debug() {
 }
 
 # dr_die <message> [remedy...]
-# Each fatal error names the fix. With only "not a git repository", the reader
-# must search for the fix. "run git init, or cd into your project" gives it.
+# State what failed first. If you know how to fix it, include the command
+# or next step.
 dr_die() {
     dr_error "$1"
     shift
@@ -107,26 +102,12 @@ dr_heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF" >&2; }
 
 # dr_help [file]: print the first comment block of a script as its help text.
 #
-# The --help text of each command is its header comment. Only then can the two
-# not drift apart. Before, each script used `sed -n '2,Np' "$0"`, and N had to
-# be the number of the last comment line. In 17 of 27 commands, N was one too
-# large, so --help ended with a stray `set -euo pipefail`. The cause was not a
-# bad count. When someone changes a header, the range becomes wrong. It is
-# better to delete that kind of upkeep than to do it correctly.
+# Use the header as the source for --help. A fixed line range can print the
+# first command if an edit shortens the header.
 #
-# The function starts at line 2, to skip the shebang. It stops at the first line
-# that is not a comment. It removes one leading "# " from each line. It also
-# stops at a linter directive. That last rule is necessary. A "disable=" pragma
-# for the full file must come before the first command. Thus in dr-mem, it is
-# in the header block. It is data for a machine, not text for a reader of --help.
-#
-# (The text above uses careful words. If a comment line STARTS with the name of
-# the linter, the linter reads it as a bad directive and fails the full file. A
-# comment here once did that.)
-# The function holds back blank lines. When a real line follows, it prints
-# them. Thus --help does not end with blank lines. This matters for a header
-# that ends with a "#" separator. The header of dr-mem does that, above the
-# directive for the linter.
+# Skip the shebang and strip the first "# " from each comment. Stop at
+# a ShellCheck directive or a line of code. Store blank comment lines
+# until the next line of text so that help ends on text.
 dr_help() {
     awk 'NR == 1         { next }
          /^# shellcheck/ { exit }
@@ -1935,7 +1916,7 @@ dr_private_why() {
         real=$(readlink -m -- "$f" 2>/dev/null) || real=$f
     fi
     if dr_path_win "$real" >/dev/null 2>&1; then
-        printf 'it is on a Windows drive, where a Linux mode keeps nobody out'
+        printf 'it is on a Windows drive, where Linux file permissions cannot restrict Windows processes'
         return 1
     fi
     mode=$(dr_file_mode "$f")
@@ -1943,9 +1924,9 @@ dr_private_why() {
     # Reported apart, because "the mode is 777" and "I could not read the mode"
     # send you to look at different things, and neither one is "it is private".
     if [ -n "$mode" ]; then
-        printf 'the mode is %s and not 600, so the chmod did not take' "$mode"
+        printf 'the file has mode %s. Draugr requires mode 600' "$mode"
     else
-        printf 'the mode of the file could not be read at all'
+        printf 'the file mode could not be read'
     fi
     return 1
 }
@@ -1963,12 +1944,11 @@ dr_private_file() {
     return 1
 }
 
-# The cure, in one place, because both branches above and every caller need the
-# same sentence and a second copy of it drifts.
+# Give the same steps to every caller that finds an unprotected file.
 dr_private_file_cure() {
-    dr_warn '  Whatever can write such a file decides what it means. Keep this state on a'
-    dr_warn '  Linux filesystem: the default is inside your WSL home, and DRAUGR_CONFIG_HOME'
-    dr_warn '  is what moves it. docs/SECURITY.md names the locations that work.'
+    dr_warn '  Other users with access to this file can read or change it.'
+    dr_warn '  Keep it on a Linux filesystem, such as your WSL home directory.'
+    dr_warn '  To change its location, set DRAUGR_CONFIG_HOME. See docs/SECURITY.md.'
 }
 
 # dr_replace_private <file>: replace <file> with the input from stdin.

@@ -1,26 +1,15 @@
-# rm.ps1: delete a forge VM, after it shows all that goes with it.
+# rm.ps1: inspect and remove a Forge VM. dr-forge runs this on Windows.
 #
-# ==> bin/dr-forge RUNS THIS, ON THE WINDOWS SIDE. Do not type it. <==
+# AppSandbox derives the folder to remove from the VM disk path. It drops
+# the file name. For branch_* and snapshot_* disks, it also drops a trailing
+# \snapshots. The AppSandbox guard rejects a drive root. If a VM uses
+# D:\Archive\base.vhdx, a delete can remove D:\Archive\.
+# See "The VM folder comes from the disk path" in docs/FORGE-DISKS.md.
 #
-# THE HAZARD. `asb_vm_delete` calls `remove_dir_recursive` on the folder that it
-# DERIVES from the disk path of the VM. It removes the filename. If the file is
-# named `branch_*` or `snapshot_*`, it also removes a trailing `\snapshots`. The
-# only guard on that recursion is against a drive root (docs/FORGE-DISKS.md,
-# "The VM's folder is derived from the disk path"). Thus, for a VM on
-# `D:\Archive\base.vhdx`, a delete can remove `D:\Archive\`. People often put a
-# VM near the layer store. A test showed that each VM on this machine reports
-# `diskDirectory: C:\ForgeLayers`, the store of all frozen layers. It is safe
-# only because each VM gets its own subfolder.
-#
-# Thus this script does not tell the daemon to delete and then hope. It finds
-# the folder that the delete removes. If that folder holds something that no VM
-# must take with it, it refuses. If not, it reports the contents and the size,
-# so that the caller can show them before it asks.
-#
-# TWO MODES, because the inspection must happen BEFORE the confirmation, and the
-# delete after it:
-#   inspect   read-only. key=value lines, the shape bin/dr-forge can read without a parser.
-#   delete    stop the VM if it runs, then delete it.
+# Use inspect to report the folder, its files, and their size before the
+# operator confirms removal. It prints key=value lines for dr-forge.
+# Use delete to stop the VM if it runs, then remove it.
+# Refuse to remove a folder with entries that do not belong to the VM.
 #
 # EXIT CODES:
 #   0 fine   2 misuse   10 no daemon   11 no such VM   12 a removal of the folder is not safe
@@ -137,9 +126,8 @@ if ($Mode -eq 'inspect') {
 }
 
 # --- delete -------------------------------------------------------------------------------
-# This side repeats the refusal, and does not trust the caller. Inspect and
-# delete are two crossings of the boundary, and all can change between them.
-# This test is the one that decides, and the exit code comes from it.
+# Check the folder again before removal. Its contents can change between
+# the first report and the operator's confirmation.
 if ($unsafe.Count -gt 0) {
     Fail 12 "refusing to delete '$Vm': $($unsafe -join '; ')"
 }
@@ -191,18 +179,13 @@ try {
     $code = 0
     if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
     if ($code -eq 409) {
-        Fail 13 "'$Vm' cannot be deleted yet. The daemon reports a state conflict (409). For a delete, that means that it is still building. Wait until it is complete, then run again."
+        Fail 13 "The daemon reported a state conflict (409) while deleting '$Vm'. Wait for the VM to finish building, then retry."
     }
     Fail 13 "the daemon refused to delete '$Vm': $($_.Exception.Message)"
 }
 
-# Proved by effect. A 200 from a young API is not the same as a VM that is gone.
-#
-# AND AN ERROR IS NOT A PROOF EITHER. This was `try { Asb GET } catch { $still =
-# $false }`, so a timeout, a 500 or an expired token all read as "it is gone",
-# and the line below then cleared the pinned host key of a VM that can still be
-# registered, after printing phase=gone. Only the documented 404, confirmed
-# against the list of VMs, means absent. See vmstate.ps1.
+# Confirm that the VM is absent before clearing its host key. Treat HTTP 404
+# as absence only if the VM list agrees. See vmstate.ps1.
 Start-Sleep -Seconds 2
 $state = Get-ForgeVmState $Vm
 if ($state -ne 'absent') {
