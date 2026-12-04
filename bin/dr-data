@@ -1,24 +1,18 @@
 #!/usr/bin/env bash
-# dr-data: move DRAUGR_DATA files between host and mound, next to git.
+# dr-data: copy DRAUGR_DATA files between the host and mound with rsync.
 #
-# Git is good for source code, but not for a 4 GB parquet file in mid-process.
-# This is the second channel. rsync uses the same ssh transport as dr-sync. A
-# file goes to the SAME path in the repo on both sides. Thus a script that reads
-# tmp/raw/2024.parquet works without change on both sides.
+# rsync uses the same SSH connection as dr-sync. A file keeps its path
+# relative to the repository on both sides. For example, a script can read
+# tmp/raw/2024.parquet from the same path on the host and in the mound.
 #
-# Always one direction at a time. A parquet file has no merge algorithm. If both
-# sides changed it, a sync in two directions selects one version without a
-# message, and destroys the other. Thus each transfer names the side that wins.
+# Pick one direction for each transfer. If both copies changed, the source
+# replaces the destination copy.
 #
-# Nobody reviews a pull. dr-merge gives you a commit to read. rsync gives you a
-# file name and a byte count, and then the bytes are on your disk. Thus
-# `dr-data diff` shows what a pull writes. Each pull names the files that come,
-# and marks each file that looks like something you run.
-#
-# A pull lands in a host-owned staging directory first, outside the repository,
-# and the review reads THAT tree before anything is published. A dry run
-# describes a mound that keeps working afterwards. The staged tree is the files
-# themselves. See the `pull` branch at the end of this file.
+# Use dr-data diff to see what a pull would change. A pull reports the
+# incoming paths and warns about files that look executable.
+# During a pull, Draugr first copies the files into a temporary directory
+# outside the host repository. It checks those copies before it puts
+# them in the project.
 #
 #   dr-data status   dry run, BOTH directions: what moves, and how much
 #   dr-data diff     what a pull CHANGES, as a real diff where possible
@@ -221,15 +215,14 @@ list_incoming() {
     out=$(incoming_names) || rc=$?
     case "$rc" in
         0) ;;
-        2) dr_die "Draugr cannot tell what a pull would land" \
+        2) dr_die "Draugr cannot list the files that the pull would copy" \
                "rsync printed the line above where a file name belongs. A symlink" \
                "or another non-regular file in the mound does that: Draugr does" \
                "not transfer those, so the preview cannot account for one." \
                "Look at the mound before you pull:  dr-shell" ;;
-        *) dr_die "could not preview what a pull would land" \
-               "The dry run failed, so the review would be empty, and an empty" \
-               "review is not the same answer as 'nothing to pull'." \
-               "Is the mound reachable?  dr-status" ;;
+        *) dr_die "could not preview the files that the pull would copy" \
+               "The dry run failed. Draugr cannot tell whether there are files to pull." \
+               "Run dr-status to see whether the mound is reachable." ;;
     esac
 
     names=()
@@ -341,10 +334,10 @@ report_incoming() {
         rc=1
     fi
 
-    # This is the reason for all of this section. The mode tells nothing (see
-    # dr_data_exec_shaped), so the name gets the mark, and the mark is clear.
+    # Use the file name to flag executable files. On Windows drives,
+    # dr_data_exec_shaped cannot use the mode to identify them.
     if [ ${#DR_IN_EXEC[@]} -gt 0 ]; then
-        dr_warn "${#DR_IN_EXEC[@]} incoming file(s) look RUNNABLE:"
+        dr_warn "${#DR_IN_EXEC[@]} incoming file(s) have names that indicate executable files:"
         for f in "${DR_IN_EXEC[@]}"; do printf '    %s\n' "$f" >&2; done
         printf '  %sThe agent wrote these, and you did not read them. On a Windows drive%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2

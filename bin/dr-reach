@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# dr-reach: let the mound connect to a service on WINDOWS or on the WSL machine.
+# dr-reach: let the mound connect to a service on Windows or WSL.
 #
-# The opposite of dr-ports. dr-ports publishes a port that the mound listens on,
-# so that a browser on Windows can connect in. This opens a port that one of
-# YOUR machines listens on, so that the agent can connect out.
+# dr-reach opens access from a mound to a host port. Use dr-ports
+# to publish a mound port so that the Windows host can connect to it.
 #
 #   dr-reach                     what this mound can reach, on both machines
 #   dr-reach win                 ... on Windows only
@@ -13,10 +12,8 @@
 #   dr-reach wsl --only 11434    open that one and close the ones Draugr opened
 #                                from this project's configuration before
 #
-# THE MACHINE IS A WORD YOU TYPE, never a default. This command used to be
-# called dr-hostport, and "host" meant the WSL machine in it while it meant
-# Windows in dr-ports. Two keys and two words cost an evening, so the name of
-# the machine is now required and cannot be guessed wrong.
+# Choose win or wsl before you open a port. The old dr-hostport command
+# used "host" for WSL. dr-ports uses "host" for Windows.
 #
 #   win   Windows 127.0.0.1. A mound reaches it through its OWN proxy, as
 #         host.docker.internal, so raw TCP never works there and an HTTP client
@@ -25,12 +22,9 @@
 #   wsl   the machine Draugr runs in. The service must listen on 0.0.0.0,
 #         because the mound reaches its ADDRESS and not its loopback.
 #
-# You name only the PORT, never the address. That is the purpose. WSL gets a new
-# address at each boot, and you cannot pin it. A rule with a literal IP is
-# correct until the next reboot. Then it fails CLOSED and SILENTLY. The
-# interception layer of the sandbox accepts the connection, and drops it with
-# no error. This command finds the address at each run, and removes its rules
-# for addresses that this machine no longer has.
+# Give the port number. The command finds the current WSL address and removes
+# its rules for old addresses. After a reboot, the sbx proxy can accept a
+# connection for an old address and drop it without an error.
 #
 # At each start, dr-up passes DRAUGR_WIN_REACH and DRAUGR_WSL_REACH to --only,
 # once per side. This restores access after a reboot and closes recorded ports

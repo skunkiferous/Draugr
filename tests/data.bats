@@ -670,7 +670,7 @@ setup_pull() {
     fake_rsync chatter
     run dr-data diff
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot tell what a pull would land"* ]]
+    [[ "$output" == *"cannot list the files that the pull would copy"* ]]
     [ ! -s "$DR_FAKE_RSYNC_LOG" ]
 }
 
@@ -739,7 +739,7 @@ setup_pull() {
     printf 'Write-Host hi\n' > "$DR_FAKE_MOUND/payload.PS1"
     run dr-data pull -y
     [ "$status" -eq 0 ]
-    [[ "$output" == *"look RUNNABLE"* ]]
+    [[ "$output" == *"have names that indicate executable files"* ]]
     [[ "$output" == *"payload.PS1"* ]]
     # --yes answers the question, so it is published, with the warning on the
     # record, which is the point of printing it even then.

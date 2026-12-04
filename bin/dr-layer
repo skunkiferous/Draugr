@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# dr-layer: the disk layers of the forge VM, from this side of the boundary.
+# dr-layer: manage the virtual disk layers of a Forge VM.
 #
-# A layer is a differencing VHDX. Its parent is the layer below it. Only the TOP
-# disk is ever registered as a VM, so AppSandbox cannot reach the disks below.
-# That is important, because a VM delete removes its folder recursively.
+# A differencing VHDX stores changes to its parent disk. Register only the
+# top disk with AppSandbox. Deleting a VM deletes its folder, including
+# everything inside it.
 #
 #   layer-0    Windows and the base tools        frozen
 #   layer-1    accounts, Visual Studio           frozen
@@ -289,13 +289,9 @@ _DR_LAYER_PHASES_OFF='netfx'
 # says so.
 _dr_phases=$(printf '%s' "$_DR_LAYER_PHASES" | tr -s '[:space:]' ' ')
 
-# --only NAMES WHAT YOU WANT. It becomes skips here, and does not go to
-# PowerShell as its own argument. The code calculates the inversion from the
-# list above. Thus each existing --only skips a phase that somebody adds
-# tomorrow, and nobody must edit a second table. That is the reason for this
-# flag, and not a copy of twelve --skip- flags in another repository. See
-# docs/FORGE.md, "Naming the phases you want". provision.ps1 learns nothing, so
-# it cannot disagree.
+# Turn --only into skip flags for every phase outside the selection.
+# When the phase list grows, an existing --only still runs the same phases.
+# provision.ps1 receives only the skip flags.
 if [ -n "$only" ]; then
     # TWO SWITCHES FOR ONE DECISION CAN DISAGREE. A run that obeys both obeys
     # neither. That is also the reason for the refusal of --skip-netfx.
@@ -378,11 +374,11 @@ if [ "$action" = provision ] && [ -z "$verify_only" ]; then
         "$_dr_bin/dr-up" || dr_die "the gateway mound did not start." \
             "Its dr-up told the reason, above."
     elif [ -n "${DRAUGR_REQUIRES:-}" ]; then
-        dr_info "starting the requirements of this project, with the gateway"
+        dr_info "starting the project dependencies, including the gateway"
         "$_dr_bin/dr-dep" up || dr_die "the requirements of this repo did not start." \
             "dr-dep told the reason, above."
     else
-        dr_warn "nothing here tells where the gateway comes from. The guest can have no way out."
+        dr_warn "this project does not name a Forge gateway. The guest can lose network access."
         printf '  %sThe gateway is the mound that publishes 127.0.0.1:18888. Name it in\n' "$_DR_DIM" >&2
         printf '  DRAUGR_REQUIRES, or run this from the project that names it. To make\n' >&2
         printf '  one, see dr-forge gateway <dir>.%s\n' "$_DR_OFF" >&2

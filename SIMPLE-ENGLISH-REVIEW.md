@@ -122,6 +122,14 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   passed 348 tests and skipped 96 checks that need Windows. The final
   gateway checks use mocked Samba and SSH.
 
+- Reviewed the 0.11.0 release notes. The original headings and fenced
+  examples match. Resume the changelog at 0.10.0.
+- Reviewed the help and selected diagnostics in dr-archive, dr-data, dr-kit,
+  dr-layer, dr-mem, dr-plugin, and dr-reach. Updated wording assertions in
+  tests/archive.bats and tests/data.bats. These commands and test files still
+  need their remaining prose reviewed. All 589 targeted Bats tests passed.
+  ShellCheck and all four repository lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`

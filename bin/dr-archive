@@ -156,7 +156,7 @@ export_preconditions() {
         1) dr_die "the mound holds agent context that no export has captured" \
                "An archive of this project would not have it." \
                "Bring it out first:  dr-mem export" ;;
-        *) dr_warn "could not ask the mound about agent context (dr-mem check answered $rc)" ;;
+        *) dr_warn "could not check for unexported agent context (dr-mem check exited with $rc)" ;;
     esac
 
     # The same shape for commits, and the same refusal to read 2 as 0.
@@ -167,7 +167,7 @@ export_preconditions() {
         1) dr_die "the mound holds commits this host has not fetched" \
                "The bundle would not have them." \
                "Fetch them first:  dr-sync" ;;
-        *) dr_warn "could not ask the mound about unfetched commits (dr-sync answered $rc)" ;;
+        *) dr_warn "could not check for unfetched commits (dr-sync --check-only exited with $rc)" ;;
     esac
 
     # Data is reported and not refused. dr-data status answers about a mound,
@@ -286,13 +286,13 @@ export_scan_gate() {
         fi
     done < "$listfile"
     [ "$found" -eq 0 ] && return 0
-    dr_error "$found file(s) above are about to be packed and look like credentials"
+    dr_error "$found file(s) listed above match credential patterns and would enter the archive"
     if [ "${DRAUGR_SCAN_FAIL:-block}" = block ]; then
-        dr_die "refusing to write an archive that carries a credential" \
-            "An archive travels, which makes it the worst place for one." \
+        dr_die "Draugr stopped the export because the archive could contain credentials." \
+            "Anyone with the archive can read the files it contains." \
             "Move them out of the repo, or set DRAUGR_SCAN_FAIL=warn to continue."
     fi
-    dr_warn "DRAUGR_SCAN_FAIL is not block, so the archive is written anyway"
+    dr_warn "DRAUGR_SCAN_FAIL permits the export. Draugr will write the archive."
     return 0
 }
 
@@ -500,7 +500,7 @@ archive_pack() {
     }
     mv -- "$final" "$out" || {
         rm -f -- "$final"
-        dr_die "could not put the finished archive at $out"
+        dr_die "could not move the finished archive to $out"
     }
 }
 
@@ -545,9 +545,9 @@ do_export() {
     while IFS= read -r n; do
         [ -n "$n" ] || continue
         if unsafe_pack_name "$n"; then
-            dr_die "a file has a name this archive cannot carry: $n" \
-                "The hash list is read line by line, so a backslash or a control" \
-                "character in a name has no safe spelling here." \
+            dr_die "the archive does not support this file name: $n" \
+                "The archive stores one hash and path per line. A backslash or control" \
+                "character in the file name prevents Draugr from reading the list safely." \
                 "Rename it, or leave the data out with --no-data."
         fi
     done < "$inventory"
@@ -836,8 +836,8 @@ import_publish() {
         for rel in "${rels[@]+"${rels[@]}"}"; do
             cp -- "$tree/data/$rel" "$target/$rel" || return 1
         done
-        # A test on the VALUE and not ${same:+...}: `same=0` is a set and
-        # non-empty value, so that form would always print ", 0 already there".
+        # Print the count of identical files only if it is positive.
+        # ${same:+...} also expands when same=0.
         if [ "$same" -gt 0 ]; then
             dr_info "data -> $target (${#rels[@]} file(s), $same already identical)"
         else

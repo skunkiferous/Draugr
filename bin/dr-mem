@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# dr-mem: keep the memory of the agent across dr-rm.
+# dr-mem: save agent memory before dr-rm and restore it in a new mound.
 #
-# The disk image of the mound stays after dr-stop, and dies with dr-rm. All that
-# the agent learned about your project dies with it, unless you exported it
-# first. Each agent keeps its memory in its own place, so the layout comes from
-# lib/agents/<agent>.sh, not from here. Claude Code files it under a key from
-# the absolute path of the project. That path differs on each side of the
-# boundary. Thus a simple copy goes to a directory that the agent never reads,
-# with no message. That is why this command exists.
+# dr-stop keeps the mound disk. dr-rm removes it. To keep what the agent
+# learned about your project, export the memory before you remove the mound.
+# Each module in lib/agents/<agent>.sh supplies the memory layout for its agent.
+# Claude Code uses the full project path to name its memory directory.
+# The path can differ between the host and the mound.
 #
 #   dr-mem status              where memory is on each side, and how much
 #   dr-mem export              mound -> $DRAUGR_MEM_STORE. Do this before dr-rm
@@ -542,13 +540,10 @@ import)
         dr_die "$source_dir has no supported context files"
     fi
 
-    # Memory is not notes. An agent loads it into context, and mostly acts on
-    # it. Thus the import of a directory is more like a run of a script than a
-    # copy of data. That is why an unknown source gets a question each time.
-    dr_warn "memory is instructions, not only notes"
-    printf '  %sThe agent loads imported files into its context, and mostly%s\n' \
-        "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %strusts them. Import your own freely. Read the files of others first.%s\n' \
+    # Ask before importing memory from an unknown source. The next agent
+    # can read the imported memory and follow the instructions in it.
+    dr_warn "the agent can follow instructions in imported memory"
+    printf '  %sReview files from other sources before you import them.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     if [ -z "$trusted" ]; then
         dr_confirm "Import $n file(s) from $source_dir into $DRAUGR_SANDBOX?" \
@@ -576,7 +571,7 @@ import)
     # and no agent has to know this about sbx.
     mound_sh 'sudo -n chown -R agent:agent "$1" && sudo -n chmod -R u+rwX "$1"' \
         "$DR_MOUND_STAGE" \
-        || dr_warn "chown failed. The agent possibly cannot update these memories."
+        || dr_warn "could not give the agent write access to the imported memory."
 
     dr_agent_mem_unpack "$DR_REPO" "$DR_MOUND_STAGE" \
         || dr_die "could not place the memory in $DRAUGR_SANDBOX"

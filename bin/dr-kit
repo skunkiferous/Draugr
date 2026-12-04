@@ -1,22 +1,17 @@
 #!/usr/bin/env bash
-# dr-kit: test, show, and apply the sbx kits of this project, and keep a
-# library.
+# dr-kit: inspect and apply sbx kits, and keep a library of shared kits.
 #
-# A kit declares what the agent gets INSIDE the mound: network rules, install
-# commands, ports, and environment. Draugr does not parse it. sbx does. These
-# are thin wrappers, so that you get the error text of sbx itself.
+# A kit declares network rules, install commands, ports, and environment
+# variables for a mound. sbx reads the kit. Draugr shows its errors.
 #
-# DRAUGR_KIT is a LIST. sbx merges kits, and does not select one. Thus a project
-# kit and a shared "lua" kit from your library compose:
+# Set DRAUGR_KIT to a space-separated list. sbx combines the entries.
+# This example uses a project kit and a shared "lua" kit:
 #
 #   DRAUGR_KIT=".draugr/kit lua"
 #
-# Draugr adds one thing: it sees their changes. dr-up records each kit at
-# creation, and reports drift. It does not rebuild your sandbox silently.
-#
-# You can apply only one change to a running mound: kits ADDED to the end of the
-# list. sbx refuses to add a kit that it already has, and cannot remove one.
-# Thus a changed or removed kit needs `dr-up --recreate`. apply tells which.
+# dr-up records the kits when it creates a mound and reports later changes.
+# If you add kits to the end of the list, use dr-kit apply. If you edit,
+# remove, or reorder a kit, use dr-up --recreate.
 #
 #   dr-kit validate    test each kit, with the diagnostics of sbx
 #   dr-kit show        what they declare

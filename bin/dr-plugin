@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dr-plugin: manage the plugin library that each mound reads, and never install
-# a plugin on your host.
+# dr-plugin: manage a shared plugin library on the host.
+# The installation commands run inside temporary mounds.
 #
 #   dr-plugin                          what the library holds, and if it is connected
 #   dr-plugin list                     the plugins in it, with versions
@@ -14,14 +14,12 @@
 #   dr-plugin clean                    remove old versions that nothing removes
 #   dr-plugin rollback                 put the previous library back
 #
-# `add` takes a MARKETPLACE, not a plugin. It registers the repository, and then
-# installs what that marketplace lists: all of it, or only the plugins that you
-# name after it. Thus a marketplace needs no separate step. The code finds the
-# name of the registration, and you do not type it, because a repository decides
-# it: obra/superpowers arrives as superpowers-marketplace. Thus a plugin that
-# you name can be bare. The code completes it with the new name. On a REPEAT
-# add, no new name appears, because the marketplace is already registered. Then
-# the code uses the name that the registry holds for that source.
+# Give add a marketplace repository and any plugin names to install.
+# If you omit plugin names, add installs every plugin that the repository lists.
+# The repository supplies its registered name. For example, obra/superpowers
+# registers as superpowers-marketplace. Draugr adds that suffix to each plugin
+# name. If the marketplace is already registered, Draugr reads its name
+# from the registry.
 #
 # A plugin is code that runs. Hooks run at session start, MCP servers are
 # processes, and bin/ goes on the PATH of the Bash tool. Thus the rule is the
@@ -392,7 +390,7 @@ build_harvest() {
     local mount; mount=$(dr_path_mound "$BUILD/seed")
     dr_sbx exec "$BUILD_SANDBOX" sh -c \
         'rm -rf "$1" && cp -a "$2" "$1"' sh "$mount" "$WORK" \
-        || dr_die "could not copy the built library back out"
+        || dr_die "could not copy the built library from the temporary mound"
 }
 
 # build_mound_start: create it once for each run, and make sure that it goes

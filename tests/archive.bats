@@ -192,7 +192,7 @@ arc_export() {
     printf 'AWS_SECRET=hunter2\n' > "$repo/data/secrets.env"
     run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"look like credentials"* ]]
+    [[ "$output" == *"match credential patterns"* ]]
     [ ! -f "$DR_TMP/a.tar.gz" ]
 }
 
@@ -910,7 +910,7 @@ arc_relist() {
     printf 'k\n' > "$ARC_KIT/unreal/id_rsa"
     run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"look like credentials"* ]]
+    [[ "$output" == *"match credential patterns"* ]]
     [[ "$output" == *"kits/unreal/id_rsa"* ]]
     [ ! -e "$DR_TMP/a.tar.gz" ]
 }
