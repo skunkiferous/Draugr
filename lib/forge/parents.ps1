@@ -1,64 +1,31 @@
-# lib/forge/parents.ps1: who differences from this disk, and what the host
-# recorded about it.
+# Record which Forge disks depend on other disks. layer.ps1 loads this file.
 #
-# ==> YOU DO NOT TYPE THIS. lib/forge/layer.ps1 dot-sources it. <==
+# thaw and drop must stop if a disk still has a child. The scan covers
+# -Root, ForgeLayers on each fixed drive, and each VhdxPath in vms.cfg.
+# The index records children that can sit outside those locations.
+# This addresses finding U05 from the security review.
 #
-# THE FINDING (U05 of the security review). `thaw` and `drop` both refuse to
-# touch a layer that another layer differences from, and both learn about
-# children by SCANNING three places: -Root, the ForgeLayers of every fixed drive, and
-# each VhdxPath in vms.cfg. A scan is bounded by where it looks. A child outside
-# all three is invisible, and the two verbs then do the one thing the guard
-# exists to prevent: a write to the parent of a differencing child, which
-# damages the child with no message anywhere in the stack.
+# Tests used temporary 64 MB disks. Get-VHD reports the parent of a child
+# but has no list of children. A child remains readable and reports its
+# old ParentPath if its parent moves or disappears.
+# Hyper-V stores the target when -ParentPath contains a junction.
 #
-# MEASURED, elevated, on throwaway 64 MB disks that nothing else was able to see
-# (tmp/u05-measure.log and tmp/u05-identity.log hold the full runs):
+# DiskIdentifier identifies a chain. A parent, child, and grandchild can
+# share it. Set-VHD -ParentPath -IgnoreIdMismatch can change the parent
+# without changing that identifier.
 #
-#   - A PARENT CANNOT BE ASKED FOR ITS CHILDREN. Get-VHD exposes no such
-#     property, on either side of a chain. Thus the scan is not a lazy choice, it
-#     is the only thing the platform offers, and an INVENTORY is the only way
-#     to know about a child that the scan cannot reach.
-#   - A CHILD STAYS READABLE after its parent is renamed AND after it is
-#     deleted, still reporting the old ParentPath. Thus a record can always be
-#     re-checked against the disk it names, which is what makes a guard out of
-#     an inventory rather than a list of hopes.
-#   - A JUNCTION IN -ParentPath IS RESOLVED when the child is created: Hyper-V
-#     stores the real target. Thus the path matching below is sound. That was NOT
-#     the assumption this was written under, and the measurement overturned it.
-#   - DiskIdentifier IS THE IDENTITY OF THE CHAIN, not of one edge. A parent, its
-#     child and its grandchild all report the same value. And `Set-VHD
-#     -ParentPath -IgnoreIdMismatch` does not update it, so it can be left
-#     naming a chain that the child no longer belongs to.
+# Record the child path, parent path, and identifier. Check whether the
+# child still points to this parent. Compare its identifier with both the
+# recorded value and the disk at ParentPath.
 #
-# SO A RECORD IS A PAIR, AND A DISAGREEMENT INSIDE THE PAIR IS THE ALARM.
-# ParentPath is exact about which disk an edge points at, and is a path.
-# DiskIdentifier is immune to the spelling of a path, and only scopes the chain.
-# Neither is enough alone. An entry is (child, parent, id), and a re-check asks
-# three questions: does the child still name this parent, is its identifier
-# still the recorded one, and does its identifier agree with the disk its
-# ParentPath actually names? The third is what catches an -IgnoreIdMismatch
-# re-parent, which is the one state that the check built into Hyper-V refuses.
+# The index can block a layer operation. drop still chooses its target
+# from -Name and -Root through Test-LayerName and Test-UnderRoot.
+# A missing entry leaves the scan as the remaining check.
 #
-# WHAT THIS INDEX MUST NEVER DO, and the reason it needs no trust decision of its
-# own: it can only ever ADD A REFUSAL. Nothing here authorises a delete, a write
-# or a publication. A corrupt or hostile entry can make a layer verb refuse to
-# run, or, by being removed, take the guard back to what the scan alone can
-# see. It can never make `drop` remove something, because `drop` still resolves
-# its target from -Name and -Root, through Test-LayerName and Test-UnderRoot, as
-# it always did. That is why this file sits beside the other host state and not
-# inside the trust mechanism of dr-trust.
-#
-# WHERE IT LIVES, AND WHY NOT %LOCALAPPDATA%. layer.ps1 re-launches itself
-# elevated. With over-the-shoulder elevation that child runs as ANOTHER account,
-# and %LOCALAPPDATA% then names the profile of that account, so the verb that
-# records a child and the verb that reads the record use two different
-# files, and the protection disappears without a message. %ProgramData% is
-# the same path for every account on the machine, and is where AppSandbox keeps
-# host.json for the same reason. A new file there is readable by every local
-# user (measured), and that is accepted rather than repaired: Draugr sets no
-# Windows permission, and docs/SECURITY.md says why. The paragraph above is what
-# makes that safe here. A weak ACL on this file costs a false refusal and can
-# never produce an authorisation.
+# Keep the index in %ProgramData%. With elevation under another account,
+# %LOCALAPPDATA% points to that account's profile. %ProgramData% gives
+# both accounts the same index. Tests found that all local users could
+# read the file. See docs/SECURITY.md for the host protection model.
 
 # Get-FullPath, Test-LayerName and Test-UnderRoot. layer.ps1 dot-sources this
 # file as well, which only re-defines the same functions.

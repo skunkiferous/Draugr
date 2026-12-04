@@ -178,6 +178,13 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   fenced examples. Reviewed the 0.10.0 Changed section of the changelog.
   Resume the release history under 0.10.0 Fixed.
 
+- Reviewed the opening explanations in parents.ps1, probe.ps1, tunnel.ps1,
+  and guest/reduce-churn.ps1. The rest of each file still needs review. All
+  non-comment lines match the previous revision. The Forge, layer, and
+  repository run passed all 296 tests for the first three files.
+  The next Forge batch can start with the banner and supervisor checks in
+  probe.ps1, then continue with the log messages in tunnel.ps1.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`

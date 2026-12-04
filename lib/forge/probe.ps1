@@ -1,40 +1,16 @@
-# probe.ps1: report the liveness chain of the forge, one fact on each line, and
-# change nothing.
+# Report the state of the Forge without changing it.
+# bin/dr-forge runs this script on Windows. The AppSandbox API and guest
+# SSH relay listen on Windows loopback. WSL loopback is a different address.
 #
-# ==> bin/dr-forge RUNS IT, ON THE WINDOWS SIDE. You do not type it. <==
+# dr-forge uses powershell.exe -File to preserve arguments across Bash,
+# WSL, and PowerShell. Output uses one key=value line per fact. Omit a
+# fact if the probe did not run. Use an empty value if the probe ran
+# and found nothing.
 #
-# WHY A POWERSHELL FILE IN A BASH PROJECT. dr-forge runs in WSL, and from there
-# it cannot reach AppSandbox. Its API binds the WINDOWS loopback, and inside
-# WSL2, 127.0.0.1 is the loopback of WSL. A TEST SHOWED THIS. WSL can read
-# host.json through /mnt/c, so it has the token and the port. But neither
-# 127.0.0.1:8787 nor the Windows host IP (172.19.192.1) accepts a connection.
-# Only a process on the Windows side can connect, and WSL can run
-# `powershell.exe`. The ssh relay port of the guest is on the same loopback, so
-# guest commands must go the same way.
-#
-# WHY A FILE, NOT powershell.exe -Command "...". A command string from bash goes
-# through four parsers: bash, the argv translation of WSL, the parser of
-# PowerShell, and the shell of the guest. Each quote and backslash loses a layer
-# somewhere. draugr-gateway learned this at a high cost, and uses -File for
-# exactly this reason. Thus: a file, and key=value as output.
-#
-# THE OUTPUT IS key=value, one on each line, for `read` on the bash side. Values
-# never have a newline. A missing fact is a missing line, not an empty one. Thus
-# bash knows the difference between "not tested" and "tested and empty".
-#
-# EACH LINK IS TESTED BY ITS EFFECT, NOT BY ITS EXISTENCE. That rule is the
-# purpose of this file (docs/FORGE.md). A running tunnel supervisor process is
-# not a working forward. A forward open on the host does not mean that something
-# answers inside the guest. Once, each link looked healthy except the important
-# one, and the symptom was three links away: Unreal reported no internet. Thus
-# the code tests the proxy with a question to THE GUEST, whether it can fetch a
-# page. Nothing here trusts a process list.
-#
-# IT IS READ-ONLY, completely, on purpose. It starts nothing, stops nothing, and
-# writes nothing. Thus it is safe to run during the build of a layer. At that
-# time, you most want to look. -Deep adds the two tests that go into the guest
-# through ssh. Without it, the probe stays on the host side, and takes about a
-# second.
+# Test whether the connection works. A process or listening port can
+# exist even when the guest does not respond. -Deep uses SSH to test
+# the guest and ask whether it can fetch a page through the proxy.
+# Without -Deep, the script runs the host-side checks.
 param(
     [Parameter(Position = 0)][string]$Vm = '',
     [switch]$Deep,
@@ -63,8 +39,7 @@ function Emit([string]$k, $v) { Write-Output ("{0}={1}" -f $k, (Format-ProbeFiel
 Emit 'vm' $Vm
 
 # --- link 1: the AppSandbox daemon -------------------------------------------------------
-# By effect. A host.json with nothing behind it means that the last daemon DIED,
-# and did not exit. The file alone reports a healthy daemon that is not there.
+# A host.json file can remain after a crash. Ask the daemon whether it responds.
 $hostJson = Join-Path $env:ProgramData 'AppSandbox\host.json'
 $daemon = $null
 if (Test-Path $hostJson) {
@@ -89,17 +64,12 @@ function Asb([string]$Path) {
 }
 
 # --- link 2: the VM ----------------------------------------------------------------------
-# agentOnline is the own guest agent of AppSandbox. The code reports it, because
-# only it says that the boot of the guest is complete. But it says NOTHING about
-# sshd. That is why link 3 is separate.
+# agentOnline reports whether the AppSandbox guest agent is ready.
+# Test the guest SSH server separately.
 $st = $null
 if ($daemon -and $Vm) {
-    # THE LIST COMES FIRST, and that order is its purpose. Asked after, it only
-    # named the alternatives in a refusal. Asked here, it also tells "there is
-    # no such VM" from "the daemon did not answer". Those are different faults,
-    # with different fixes. A TEST, directly after the first real `dr-layer
-    # adopt`: the VM in the configuration had just become a layer, and status
-    # reported it as "unknown".
+    # Ask for the VM list first. A successful list can show that a VM name
+    # is absent. A failed request tells us nothing about registration.
     $known = $null
     try { $known = @((Asb '/vms').vms | ForEach-Object { $_.name }) } catch { }
     if ($null -ne $known) { Emit 'vms_known' ($known -join ' ') }
@@ -123,11 +93,9 @@ if ($daemon -and $Vm) {
 }
 
 # --- link 3: ssh into the guest ----------------------------------------------------------
-# THE CODE READS THE PORT AGAIN, AND NEVER CACHES IT. TWO TESTS ON ONE DAY:
-# vms.cfg said 57351 while the guest used 54501. At the time that agentOnline
-# became true, the API answered 57351, and a few minutes later 57589. sshState
-# is 2 in both cases, so no field tells you that a port is final. Only a command
-# that comes back is proof.
+# Read the current port. In tests, vms.cfg listed 57351 while the guest
+# used 54501. The API later moved from 57351 to 57589 with sshState=2.
+# A guest command tests whether the current relay works.
 $sshPort = 0
 if ($daemon -and $Vm -and $st -and $st.running) {
     try {

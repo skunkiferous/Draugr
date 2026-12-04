@@ -1,55 +1,26 @@
-# reduce-churn.ps1: stop the writes of Windows into a differencing disk that
-# give nothing.
+# Reduce writes to a Forge differencing disk. Run this in the guest
+# with administrator rights. A guest SSH session runs with those rights.
 #
-# ==> RUN THIS IN THE GUEST, elevated. An ssh session already is elevated. <==
+# The child disk stores 2 MB blocks. A 4 KB change to a file in the
+# parent can use a whole new block in the child. Deleting the guest
+# file does not free the blocks that the child allocated.
 #
-# WHY WRITES COST SO MUCH IN A LAYERED VM. A differencing child grows by each
-# block that was ever WRITTEN, and never gives one back. If you delete a 10 GB
-# file in the guest, the child keeps its size. The block is **2 MB**. Thus a
-# change of 4 KB to a file in the parent costs 2 MB. Thus small scattered writes
-# become very much larger.
+# In a test, ue-427-test used a 31.0 GiB child and a 21.6 GiB parent.
+# The guest wrote 6.63 GiB across 3,907 files. Scattered writes and NTFS
+# metadata such as $MFT, $LogFile, and $Bitmap accounted for most of the
+# difference. The guest had no hiberfil.sys. Its 512 MB page file had
+# a peak use of 71 MB.
 #
-# A TEST INSIDE `ue-427-test` showed this, and proved the obvious theory wrong.
-# Its child was 31.0 GiB over a parent of 21.6 GiB. But all that was written
-# since the creation of the VM was only **6.63 GiB in 3,907 files**. The missing
-# ~24 GiB was amplification: a few thousand scattered file writes, and the own
-# metadata of NTFS ($MFT, $LogFile, $Bitmap), rewritten all the time in places
-# far apart.
+# Windows grows a system-managed page file according to its crash-dump
+# configuration and its committed memory. With automatic dumps, a second
+# crash within four weeks can grow it to the smaller of RAM and 32 GB.
+# The test host had 127.9 GiB of RAM and an 8192 MB page file with no use.
 #
-# THUS THE TARGET IS SCATTERED FREQUENT WRITES, NOT LARGE FILES. The same test
-# found no hiberfil.sys (an AppSandbox guest never creates one), and
-# pagefile.sys at 512 MB, with a peak use of 71 MB. The first version of this
-# script was for those two files, and neither was a problem. The order below
-# follows what the test really showed.
-#
-#   hiberfil.sys   40-75% of RAM, written at each hibernate, and a VM never hibernates.
-#                  Pure waste: nothing ever reads this file.
-#   pagefile.sys   paging rewrites it all the time. Thus its blocks go into the child early,
-#                  and stay there forever.
-#
-# WHAT SYSTEM MANAGEMENT REALLY DOES. The obvious claim is wrong, and this
-# comment had it until a correction. Microsoft documents no single formula. The
-# minimum follows the crash-dump configuration, and the growth after that
-# follows the commit charge. After the commit charge passes about 90% of the
-# commit limit, the file grows. With the default automatic dump, it starts
-# SMALL, and grows to min(RAM, 32 GB) only after a second crash within four
-# weeks. "1.5x RAM" and "3x RAM" are troubleshooting guesses that became
-# folklore. A TEST on the host: 127.9 GiB of RAM, system-managed, 8192 MB
-# allocated, peak use 0 MB. That is about a sixteenth of RAM.
-#
-# THUS THE REASON FOR A FIXED RANGE IS NOT THAT SYSTEM MANAGEMENT WASTES SPACE.
-# The reason is that the growth has no limit in principle, and each block that
-# it touches is permanent in a differencing child. A floor keeps a small guest
-# working. A ceiling limits the worst case. The same value for initial and
-# maximum is worse than both. It makes the whole file exist, also for a guest
-# that never needs it.
-#
-# WHAT THIS CANNOT DO. It stops the growth, but cannot undo it. Blocks already
-# in a differencing child stay there until the chain is flattened, or the VM is
-# built again. Thus a run on a VM that already grew is useful, because it stops
-# the growth. But it frees nothing.
-#
-# IT IS IDEMPOTENT. Each step reads the current state first, and says so.
+# Use a minimum and maximum to limit future writes. An equal minimum
+# and maximum allocates the maximum even if the guest needs less.
+# This script cannot reclaim blocks that the child already holds.
+# To reclaim them, flatten the disk chain or rebuild the VM.
+# Repeating this script checks each setting before it changes it.
 #
 #   -PageFileInitialMb <n>  the floor. 0 does not touch the pagefile.
 #   -PageFileMaxMb <n>      the ceiling. Must be at least the floor.
@@ -65,19 +36,15 @@ if ($PageFileInitialMb -gt 0 -and $PageFileMaxMb -lt $PageFileInitialMb) {
 
 $ErrorActionPreference = 'Continue'
 $changed = $false
-# SEPARATE from $changed, because the two halves differ. Hibernation off deletes
-# hiberfil.sys at once, but a pagefile resize does nothing until the guest
-# restarts. One marker for both advises a reboot for a change that already
-# happened.
+# Changes to the page file need a restart. Disabling hibernation removes
+# hiberfil.sys immediately, so track the restart separately.
 $rebootNeeded = $false
 
 function Say([string]$m) { Write-Host "  $m" }
 
 # --- scheduled defrag ----------------------------------------------------------------------
-# THE WORST THING THAT CAN RUN ON A DIFFERENCING DISK. Defrag rewrites large
-# parts of the volume to make files contiguous. Each block that it touches goes
-# into the child, for an order that the guest cannot change. The real layout is
-# the VHDX chain of the host. Pure cost, and it is scheduled by default.
+# Defragmentation rewrites guest blocks. Each changed block takes space
+# in the child disk. The host still controls the layout of the VHDX chain.
 $defragPath = '\Microsoft\Windows\Defrag\'
 $defrag = Get-ScheduledTask -TaskName 'ScheduledDefrag' -TaskPath $defragPath -ErrorAction SilentlyContinue
 if (-not $defrag) {
@@ -96,9 +63,8 @@ if (-not $defrag) {
 }
 
 # --- SysMain -------------------------------------------------------------------------------
-# Superfetch writes prefetch and trace data all the time, in small scattered
-# pieces, to predict program starts that a build VM does not make. The 2 MB
-# block punishes exactly that pattern.
+# SysMain writes prefetch and trace data in small pieces. On this disk,
+# scattered writes can allocate many 2 MB blocks.
 $sm = Get-Service -Name SysMain -ErrorAction SilentlyContinue
 if (-not $sm) {
     Say 'SysMain: not present'

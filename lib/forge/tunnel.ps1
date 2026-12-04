@@ -1,14 +1,9 @@
-# tunnel.ps1: hold the SSH tunnel, the only way out of the forge VM.
+# Keep the Forge SSH tunnel open. lib/forge/vm.ps1 -Mode tunnel starts
+# this script on Windows.
 #
-# ==> lib/forge/vm.ps1 -Mode tunnel STARTS IT, ON THE WINDOWS SIDE. It runs a long time. <==
-#
-# WHY THIS IS IN DRAUGR. `dr-forge up` starts the mound, the VM, and this
-# tunnel. Thus `up` REQUIRES this code, and all that dr-forge requires belongs
-# in this repository. Before, it came from the gateway project. Then Draugr
-# needed a file that it does not ship. A gateway in another place, or with a new
-# name, broke `up` with a message about the directory layout of somebody else.
-# Only the AppSandbox daemon stays on the other side of that line, because its
-# start needs elevation.
+# dr-forge up starts the gateway, VM, and tunnel. The tunnel script
+# lives here so it can run with a gateway project in any location.
+# Start the AppSandbox daemon with elevation before the VM needs it.
 #
 # WHAT IT FORWARDS, and why:
 #
@@ -26,25 +21,14 @@
 #                                 normal git and data commands of Draugr can reach the VM.
 #                                 The code and the data are in the VM, not in a mound.
 #
-# THE RELAY PORT MOVES, and 18022 is the answer. Two tests showed it. vms.cfg
-# said 57351, but the guest was on 54501. The API answered 57351, then 57589
-# some minutes later. An sbx policy rule with such a port soon becomes wrong.
-# This loop reads it again at each reconnect. Thus it is the one place that can
-# hold a port fixed. 18022 never changes, so the gateway mound needs one rule,
-# `localhost:18022`, forever. See docs/FORGE.md, "The channel".
+# Read the relay port from the AppSandbox sshInfo API at each reconnect.
+# vms.cfg can report a stale port. A test found 57351 in the file while
+# the guest used 54501. In another test the API moved from 57351 to 57589.
+# The separate fixed port 18022 lets callers use one localhost:18022 rule.
+# See the channel section in docs/FORGE.md.
 #
-# THE PORT COMES FROM THE DAEMON, NOT FROM vms.cfg. The version of the gateway
-# parsed that file. It has no documentation, and a test showed it was wrong (the
-# 54501 case above). sshInfo is the authority. A question to it also shows when
-# the daemon is absent. A logon task can start this before AppSandbox runs. Then
-# "waiting for the daemon" is the true answer. A port from a file that nobody
-# serves is not.
-#
-# IT IS SILENT, and writes to a log. It can run from a logon task that nobody
-# watches, so console output has no useful place. Before, it went to a
-# PowerShell window on the desktop at each boot. The window filled with
-# "Connection refused", because the VM did not run yet. Both parts were wrong.
-# The window must not exist, and a VM that is off is not an error.
+# The logon task can start before AppSandbox or the VM. Wait for them and
+# write to the log so the task needs no console window.
 param(
     [string]$Vm       = '',
     [string]$User     = 'forge',
