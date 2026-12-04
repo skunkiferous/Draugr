@@ -1,9 +1,6 @@
 #!/usr/bin/env bats
-# Named host values: the bindings table, the resolution, and the refusals.
-#
-# The feature exists because a committed .draugr.conf cannot know a host fact.
-# So these tests care most about two things: that a name resolves to what THIS
-# host says, and that an unresolved name is never answered with a guess.
+# Test the table that maps shared names to values on the current host.
+# A reference must use that binding. Leave an unbound name unresolved.
 
 load helper
 
@@ -53,7 +50,7 @@ names_repo() {
     [ "${#DR_NAME_BAD[@]}" -eq 0 ]
 }
 
-@test "names: a line that arrived with CRLF still binds" {
+@test "names: reads a binding with a CRLF line ending" {
     # A names file edited on Windows. Without the \r strip, "5432\r" fails its
     # own type check and the reason is invisible on screen.
     printf 'port  db  5432\r\n' > "$DRAUGR_CONFIG_HOME/names"
@@ -68,13 +65,13 @@ names_repo() {
     [ "${DR_NAME_VALUE[db]}" = 5432 ]
 }
 
-@test "names: a path that holds a space keeps it whole" {
+@test "names: keeps spaces in a path value" {
     bind 'path  docs  /mnt/c/two words/here'
     dr_name_read
     [ "${DR_NAME_VALUE[docs]}" = "/mnt/c/two words/here" ]
 }
 
-@test "names: a second binding for one name is refused, and the first stands" {
+@test "names: rejects a second binding and keeps the first" {
     # A table with two answers for one name is a bug, and picking one of them
     # silently is the exact failure this layer removes.
     bind 'port  db  5432' 'port  db  9999'
@@ -124,7 +121,7 @@ names_repo() {
     [ -z "$(dr_name_problems)" ]
 }
 
-@test "names: no bindings file at all is not an error" {
+@test "names: allows a missing bindings file" {
     rm -f "$DRAUGR_CONFIG_HOME/names"
     dr_name_read
     [ "${#DR_NAME_TYPE[@]}" -eq 0 ]
@@ -181,7 +178,7 @@ names_repo() {
     [ -z "$(dr_name_problems)" ]
 }
 
-@test "names: the loader resolves, not only the resolver" {
+@test "names: the configuration loader resolves names" {
     # Every test above calls dr_name_resolve_all itself. This one proves that
     # dr_load_config calls it, which is the only way a real command gets a
     # resolved value. A mutation that removed the call from the loader survived
@@ -226,7 +223,7 @@ names_repo() {
     [[ "$(dr_name_problems)" == *"DRAUGR_WSL_REACH @nope unbound"* ]]
 }
 
-@test "names: a port used where a path belongs is a different answer" {
+@test "names: reports a type mismatch for a port used as a path" {
     bind 'port  db  5432'
     DRAUGR_MOUNTS="@db:rw"
     dr_name_resolve_all
@@ -270,7 +267,7 @@ names_repo() {
     [[ "$output" == *"dr-name set"* ]]
 }
 
-@test "names: a command that only reports carries on, and still says it" {
+@test "names: a read-only command reports the unbound name and continues" {
     names_repo 'DRAUGR_WSL_REACH="@db"
 ' || skip "no writable Windows drive path"
 
@@ -323,7 +320,7 @@ names_repo() {
 
 # --- the verb -----------------------------------------------------------------
 
-@test "dr-name: set, get and unset round-trip, and the table is 600" {
+@test "dr-name: set, get, and unset use a table with mode 600" {
     run dr-name set port db 5432
     [ "$status" -eq 0 ]
 
@@ -481,7 +478,7 @@ DRAUGR_MOUNTS="@plugins:ro"
 }
 
 # The replacement must use a new temporary file.
-@test "dr-name set: the temporary file is created, not spelled" {
+@test "dr-name set: uses a unique temporary file" {
     # A pre-existing link at a predictable path must stay unused.
     mkdir -p "$DRAUGR_CONFIG_HOME"
     ln -s "$DR_TMP/elsewhere" "$DRAUGR_CONFIG_HOME/names.tmp"
@@ -498,7 +495,7 @@ DRAUGR_MOUNTS="@plugins:ro"
     [ -z "$output" ]
 }
 
-@test "dr-name set: a held lock stops a second writer rather than losing its edit" {
+@test "dr-name set: a held lock prevents a second writer from editing the table" {
     # A rename protects each replacement. The lock also prevents one
     # writer from discarding another writer's edit.
     dr-name set port db 5432
@@ -514,7 +511,7 @@ DRAUGR_MOUNTS="@plugins:ro"
 }
 
 # A skipped configuration file makes the result incomplete.
-@test "dr-name check: a configuration layer that was not read answers 2" {
+@test "dr-name check: returns 2 if it skips a configuration file" {
     local repo
     repo=$(dr_make_repo nm) || return 1
     printf 'DRAUGR_WSL_REACH="@db"\n' > "$repo/.draugr.conf"
@@ -527,7 +524,7 @@ DRAUGR_MOUNTS="@plugins:ro"
     [[ "$output" == *"dr-trust"* ]]
 }
 
-@test "dr-name check: 1 wins over 2, because a problem found is a definite answer" {
+@test "dr-name check: returns 1 for a known problem even if a file was skipped" {
     local repo
     repo=$(dr_make_repo nm) || return 1
     # A known problem takes precedence over an incomplete result.
@@ -537,7 +534,7 @@ DRAUGR_MOUNTS="@plugins:ro"
     [ "$status" -eq 1 ]
 }
 
-@test "dr-name check: with every layer read and every name bound it is still 0" {
+@test "dr-name check: returns 0 if all files were read and all names resolve" {
     local repo
     repo=$(dr_make_repo nm) || return 1
     printf 'DRAUGR_WSL_REACH="@db"\n' > "$DRAUGR_CONFIG_HOME/config"

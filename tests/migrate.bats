@@ -1,11 +1,7 @@
 #!/usr/bin/env bats
-# dr-migrate: renaming the retired keys in configuration files that already exist.
-#
-# The refusal in dr_config_require_resolved handles one reader with one project.
-# This command exists for a machine that already has twenty, and the thing it
-# must never do is more than it was asked: it renames a key on the line that
-# assigns it, and it leaves everything else -- values, comments, spacing, the
-# file's mode, the commit -- exactly as it was.
+# Test how dr-migrate finds project configuration and renames retired keys.
+# It updates the key in an assignment and preserves the value, comments,
+# spacing, and file mode. The operator commits the changes.
 
 load helper
 
@@ -26,7 +22,7 @@ mig_repo() {
 
 # --- finding the files ------------------------------------------------------
 
-@test "dr-migrate --scan: finds a retired key in the repository you stand in" {
+@test "dr-migrate --scan: finds a retired key in the current repository" {
     local r
     r=$(mig_repo scanhere 'DRAUGR_HOST_PORTS="11435"
 ') || return 1
@@ -40,7 +36,7 @@ mig_repo() {
     grep -qF 'DRAUGR_HOST_PORTS="11435"' "$r/.draugr.conf"
 }
 
-@test "dr-migrate --scan: finds a file through the trust record, from elsewhere" {
+@test "dr-migrate --scan: finds a file in another repository through the trust record" {
     # The claim that makes this command useful on a real machine: the trust
     # record holds the path of every config file ever accepted, so a project you
     # are not standing in is still found. Without this the command would only
@@ -89,7 +85,7 @@ mig_repo() {
     [[ "$output" != *"sub/.draugr.conf"* ]]
 }
 
-@test "dr-migrate --scan: says the list is what Draugr can see, not what exists" {
+@test "dr-migrate --scan: reports that it can miss projects" {
     # Draugr keeps no registry of projects. A command that implies it found them
     # all teaches the reader to stop looking.
     cd "$DR_TMP" || return 1
@@ -118,7 +114,7 @@ DRAUGR_AGENT=claude
     ! grep -q DRAUGR_PORTS "$r/.draugr.conf"
 }
 
-@test "dr-migrate: the old key did WSL, so that is what it becomes" {
+@test "dr-migrate: renames DRAUGR_HOST_PORTS to DRAUGR_WSL_REACH" {
     local r
     r=$(mig_repo splitkey 'DRAUGR_HOST_PORTS="11435"
 ') || return 1
@@ -145,7 +141,7 @@ DRAUGR_AGENT=claude
     grep -qxF '#DRAUGR_WSL_REACH="11434"' "$r/.draugr.conf"
 }
 
-@test "dr-migrate: a file that USES the key as a value is reported, never edited" {
+@test "dr-migrate: reports and skips a file that reads the retired key in a value" {
     local r before
     r=$(mig_repo selfref 'DRAUGR_HOST_PORTS="11435"
 DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
@@ -175,7 +171,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     [ "$(cat "$r/.draugr.conf")" = "$before" ]
 }
 
-@test "dr-migrate: an English mention in a comment is listed, not rewritten" {
+@test "dr-migrate: reports a reference in a comment and preserves its wording" {
     # Nearly every real configuration has one of these, from the shipped
     # template, so refusing the file over it would refuse the whole machine. And
     # a sentence is not a key: rewriting one that records the old name on
@@ -251,7 +247,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     dr_trust_is_trusted "$r/.draugr.conf"
 }
 
-@test "dr-migrate: a file that was NOT trusted does not become trusted" {
+@test "dr-migrate: preserves the untrusted state of a file" {
     local r
     r=$(mig_repo untrusted 'DRAUGR_HOST_PORTS="11435"
 ') || return 1
@@ -262,7 +258,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     ! dr_trust_is_trusted "$r/.draugr.conf"
 }
 
-@test "dr-migrate: a writer during the batch does not get its bytes trusted" {
+@test "dr-migrate: does not trust changes from another writer during the batch" {
     # THE ONE COMMAND THAT EDITS A FILE AND THEN ACCEPTS THE RESULT, so the one
     # place where somebody else can be the author of what gets trusted. The
     # mound has the repository mounted writable, which is the whole point of a
@@ -341,7 +337,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     [ "$output" = 1 ]        # replaced, not appended twice
 }
 
-@test "dr_trust_holds: answers for the bytes given, not for the path now" {
+@test "dr_trust_holds: checks trust against the supplied hash" {
     printf 'before\n' > "$DR_TMP/g"
     local was
     was=$(_dr_hash "$DR_TMP/g")

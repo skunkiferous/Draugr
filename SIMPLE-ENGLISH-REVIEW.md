@@ -152,6 +152,9 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   older writable skills mounts from new read-only mounts. Its headings and
   fenced examples match. All 34 documentation and repository tests passed.
 
+- Reviewed comments and test descriptions in the host binding and
+  migration suites. All 73 tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -192,7 +195,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `bin/dr-diff`
 - [ ] `bin/dr-doctor`
 - [ ] `bin/dr-forge`
-- [ ] `bin/dr-go`
+- [x] `bin/dr-go`
 - [x] `bin/dr-hostport`
 - [x] `bin/dr-init`
 - [ ] `bin/dr-kit`
@@ -331,7 +334,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `tests/lint-native-stderr.sh`
 - [x] `tests/lint-pkill-scope.sh`
 - [ ] `tests/mem.bats`
-- [ ] `tests/migrate.bats`
+- [x] `tests/migrate.bats`
 - [ ] `tests/missingrepo.bats`
 - [x] `tests/mocks/ip`
 - [x] `tests/mocks/netsh.exe`
@@ -342,7 +345,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `tests/mocks/ssh`
 - [ ] `tests/model.bats`
 - [ ] `tests/mound.bats`
-- [ ] `tests/names.bats`
+- [x] `tests/names.bats`
 - [x] `tests/paths.bats`
 - [ ] `tests/plugin.bats`
 - [ ] `tests/policy.bats`
