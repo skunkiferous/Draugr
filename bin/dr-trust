@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# dr-trust: accept a project configuration after you review it.
+# dr-trust: approve project files that Draugr runs on the host.
 #
-# .draugr.conf is shell, and a source of it runs it. At your first accept,
-# Draugr records its hash. It refuses to source a version that it did not see.
-# Your shell makes the same agreement with direnv, for the same reason.
+# Draugr runs .draugr.conf as shell code. Review it before you approve
+# it. Draugr records a hash and checks it before running the file.
 #
-#   dr-trust                 review and accept the configuration files of this repo
-#   dr-trust <file>          accept one file
-#   dr-trust --list          the files that are trusted now
-#   dr-trust --revoke <file> remove the trust
+#   dr-trust                 review and approve this project's files
+#   dr-trust <file>          approve one file
+#   dr-trust --list          list approved files and show any changes
+#   dr-trust --revoke <file> remove approval for one file
 set -euo pipefail
 
 DR_PROG=dr-trust
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -30,106 +28,97 @@ while [ $# -gt 0 ]; do
         --revoke)  action=revoke ;;
         -y|--yes)  DR_ASSUME_YES=1 ;;
         -h|--help) dr_help "$0"; exit 0 ;;
-        -*) dr_die "unknown option: $1" "Try: dr-trust --help" ;;
+        -*) dr_die "Unknown option $1." "Run dr-trust --help" ;;
         *)  files+=("$1") ;;
     esac
     shift
 done
 
-# --list: read the trust file, and hash each entry again. Thus the report tells
-# what you trusted, and also whether the file is still the same.
+# Compare the current file hashes with the approved hashes.
 if [ "$action" = list ]; then
-    [ -f "$DR_TRUST_FILE" ] || { printf 'Nothing trusted yet.\n'; exit 0; }
-    printf '%s\n' "Trusted project configuration files ($DR_TRUST_FILE):"
+    [ -f "$DR_TRUST_FILE" ] || { printf 'You have not approved any project files yet.\n'; exit 0; }
+    printf '%s\n' "Approved project files ($DR_TRUST_FILE)"
 
     # Each record is "<hash>  <path>", and read splits it into two variables.
     while read -r hash path; do
         [ -n "$path" ] || continue
         if [ ! -f "$path" ]; then
-            state="${_DR_DIM}(file is gone)${_DR_OFF}"
+            state="${_DR_DIM}file missing${_DR_OFF}"
         elif [ "$(_dr_hash "$path")" = "$hash" ]; then
             state="${_DR_GREEN}current${_DR_OFF}"
         else
-            state="${_DR_YELLOW}EDITED after you trusted it${_DR_OFF}"
+            state="${_DR_YELLOW}changed since approval${_DR_OFF}"
         fi
         printf '  %-58s %b\n' "$path" "$state"
     done < "$DR_TRUST_FILE"
     exit 0
 fi
 
-# By default, all files in this repo that Draugr runs on your machine. Hooks are
-# in that set, as the configuration files are. They are scripts that run on the
-# HOST, as you, and they come with a clone, as a configuration does.
+# With no path, review local project configuration and hooks.
 if [ ${#files[@]} -eq 0 ]; then
     repo=$(dr_repo_root)
     for f in "$repo/.draugr.conf" "$repo/.draugr.local.conf"; do
         [ -f "$f" ] && files+=("$f")
     done
 
-    # Only the hooks that really run. dr_hook ignores a hook that is not
-    # executable. Its trust records a promise about a file that nothing reads.
+    # Draugr only runs hooks with the execute bit.
     for f in "$repo"/.draugr/hooks/*; do
         [ -x "$f" ] && files+=("$f")
     done
 
     [ ${#files[@]} -gt 0 ] || dr_die \
-        "nothing to trust in $repo" \
+        "No project files to approve in $repo." \
         "Draugr runs .draugr.conf, .draugr.local.conf, and .draugr/hooks/*." \
-        "Create a config with:  dr-init"
+        "Run dr-init to create a configuration."
 fi
 
-# --revoke: remove the path from the trust file. The key of each entry is the
-# absolute path. Thus resolve the typed path before the comparison, and fix its
-# case. On a Windows drive, `pwd` reports the path as you typed it
-# (dr_path_canon_case).
+# Use the full path and normalize its case before comparing it with
+# the saved path. On a Windows drive, pwd keeps the case you typed.
 if [ "$action" = revoke ]; then
     for f in "${files[@]}"; do
         abs=$(dr_path_canon_case "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
         if [ -f "$DR_TRUST_FILE" ] && grep -qF "  $abs" "$DR_TRUST_FILE"; then
             grep -vF "  $abs" "$DR_TRUST_FILE" > "$DR_TRUST_FILE.tmp" || :
             mv "$DR_TRUST_FILE.tmp" "$DR_TRUST_FILE"
-            dr_ok "revoked $abs"
+            dr_ok "Removed approval for $abs."
         else
-            dr_warn "$abs was not trusted"
+            dr_warn "There was no approval for $abs."
         fi
     done
     exit 0
 fi
 
 for f in "${files[@]}"; do
-    [ -f "$f" ] || dr_die "no such file: $f"
+    [ -f "$f" ] || dr_die "Cannot find $f."
     abs=$(dr_path_canon_case "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
 
     if dr_trust_is_trusted "$abs"; then
-        dr_ok "already trusted, unchanged: $abs"
+        dr_ok "$abs is already approved and has not changed."
         continue
     fi
 
-    # Show it. This is the purpose of the command. A question that you accept
-    # without a read is worse than no question, because it feels like care.
+    # Show the file so the user can read what they are approving.
     dr_heading "$abs"
     printf '%s\n' "${_DR_DIM}---------------------------------------------------------------${_DR_OFF}" >&2
     cat "$abs" >&2
     printf '%s\n' "${_DR_DIM}---------------------------------------------------------------${_DR_OFF}" >&2
-    printf 'This file is shell. Draugr runs it. ' >&2
+    printf 'Draugr runs this file as shell code. ' >&2
 
-    # Three cases: --yes (you already reviewed it), an interactive question, or
-    # no terminal. With no terminal, refuse. A silent trust of a configuration
-    # in a script is exactly the failure that this guards against.
+    # Ask in a terminal unless the user already gave --yes.
     if [ -n "${DR_ASSUME_YES:-}" ]; then
-        printf 'Accepting (--yes).\n' >&2
+        printf 'Approved with --yes.\n' >&2
     elif [ -t 0 ]; then
-        printf 'Trust it? [y/N] ' >&2
+        printf 'Approve this file? [y/N] ' >&2
         read -r reply
         case "$reply" in
             y|Y|yes|Yes) ;;
-            *) dr_warn "not trusted: $abs"; continue ;;
+            *) dr_warn "Skipped $abs."; continue ;;
         esac
     else
-        dr_die "refusing to trust $abs without a terminal" \
-               "Run dr-trust in a terminal, or give --yes if you already reviewed it."
+        dr_die "Cannot ask for approval for $abs without a terminal." \
+               "Run dr-trust in a terminal. If you already reviewed the file, use --yes."
     fi
 
     dr_trust_add "$abs"
-    dr_ok "trusted $abs"
+    dr_ok "Approved $abs."
 done

@@ -1,9 +1,6 @@
 #!/usr/bin/env bats
-# The guards: dr-scan, dr-kit, dr-policy, dr-ports.
-#
-# dr-scan has real logic, so its tests use real files in a real git repo. The
-# other three are thin wrappers over sbx. Thus their tests are about the command
-# line that they build, and the refusals that they make first.
+# Test dr-scan with files in a Git repository. The other tests check
+# which commands the wrappers send to sbx and when they stop first.
 
 load helper
 
@@ -26,7 +23,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
 @test "dr-scan: a clean repo passes" {
     run dr-scan
     [ "$status" -eq 0 ]
-    [[ "$output" == *"no files that look like credentials"* ]]
+    [[ "$output" == *"No untracked file names match the credential patterns"* ]]
 }
 
 @test "dr-scan: finds an untracked .env" {
@@ -36,19 +33,18 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *".env"* ]]
 }
 
-@test "dr-scan: finds a gitignored secret, which is the whole point" {
+@test "dr-scan: finds a Git-ignored file with a matching name" {
     printf 'secrets.env\n' > "$REPO/.gitignore"
     printf 'AWS_SECRET=hunter2\n' > "$REPO/secrets.env"
     git add -A && git commit -qm ignore
     run dr-scan
     [ "$status" -ne 0 ]
     [[ "$output" == *"secrets.env"* ]]
-    # The message must explain the mechanism. If not, the reply is "but it is
-    # ignored".
+    # Name the mount that lets the agent read an ignored file.
     [[ "$output" == *"/run/sandbox/source"* ]]
 }
 
-@test "dr-scan: ignores a COMMITTED .env - that is a different problem" {
+@test "dr-scan: skips a committed .env" {
     printf 'SECRET=1\n' > "$REPO/.env"
     git add -A && git commit -qm "committed env"
     run dr-scan
@@ -77,12 +73,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *"deep/nested/.env"* ]]
 }
 
-# A PATTERN IS A PATTERN, NOT A FILE IN THE CURRENT DIRECTORY. An unquoted
-# expansion of DRAUGR_SCAN_PATTERNS does pathname expansion as well as word
-# splitting, so "*.key" was replaced by the names it happened to match where the
-# command ran. With one such file next to it, the broad pattern became that one
-# name, every other candidate was compared against it, and the nested secret
-# below went unreported while block mode exited 0.
+# An unquoted expansion used to match files in the current directory
+# before the scan could compare the pattern with nested names.
 @test "dr-scan: a pattern is not expanded against the directory it runs in" {
     export DRAUGR_SCAN_PATTERNS='*.key'
     printf 'x\n' > "$REPO/visible.key"
@@ -93,8 +85,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *"nested/hidden.key"* ]]
 }
 
-# The same expansion, with the decoy TRACKED, so the only finding left is the
-# nested one. Under the bug the scan reported nothing at all and passed.
+# Track the top-level file so only the nested file can match the scan.
 @test "dr-scan: a tracked decoy does not hide an untracked nested match" {
     export DRAUGR_SCAN_PATTERNS='*.key'
     printf 'x\n' > "$REPO/visible.key"
@@ -107,16 +98,14 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" != *"visible.key"* ]]
 }
 
-# A backstop that cannot run must not report a clean result. The failure of git used
-# to be discarded with `2>/dev/null || true`, which left an empty candidate list
-# and printed "no files that look like credentials".
-@test "dr-scan: a file listing that fails is a refusal, not a clean report" {
+# Git used to return an empty list when enumeration failed. The scan
+# treated that failure as a clean result.
+@test "dr-scan: reports and stops when Git cannot list files" {
     local real
     real=$(command -v git)
     mkdir -p "$DR_TMP/bin"
-    # ONLY ls-files fails, and everything else reaches the real git. A mock that
-    # fails every call is refused by dr_context first, and the test passes
-    # without ever reaching the scan.
+    # Let Git run all other commands. Otherwise dr_context would stop
+    # the test before it reached the scan.
     {
         printf '#!/usr/bin/env bash\n'
         printf 'case " $* " in *" ls-files "*) exit 3 ;; esac\n'
@@ -126,8 +115,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     export PATH="$DR_TMP/bin:$PATH"
     run dr-scan
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot list the untracked files"* ]]
-    [[ "$output" != *"no files that look like credentials"* ]]
+    [[ "$output" == *"Cannot list the untracked files"* ]]
+    [[ "$output" != *"No untracked file names match the credential patterns"* ]]
 }
 
 # --- dr-scan: what the agent can leave behind --------------------------------
@@ -142,12 +131,11 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     mkdir -p "$SKILLS/mystery-skill"
     run dr-scan
     [[ "$output" == *"mystery-skill"* ]]
-    [[ "$output" == *"it stays after sbx rm"* ]]
+    [[ "$output" == *"The store stays after sbx rm"* ]]
 }
 
 @test "dr-scan: a skill alone does not fail the scan" {
-    # Only credentials change the exit status. A skill that you installed on
-    # purpose is not a failure, so this is only information.
+    # The scan lists skills without changing the exit status.
     mkdir -p "$SKILLS/deliberate"
     run dr-scan
     [ "$status" -eq 0 ]
@@ -162,9 +150,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
 
 # --- how dr-go uses it ------------------------------------------------------
 
-# A gitignored secret, not a plain untracked one. An untracked file makes the
-# tree dirty. Then dr-go refuses for that reason, and the test passes without a
-# run of the scan.
+# Use a Git-ignored file so the dirty-tree check lets dr-go reach the scan.
 @test "dr-go: a credential blocks it before the mound is created" {
     dr_add_ignored_secret "$REPO"
     run dr-go
@@ -245,9 +231,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *"dr-kit apply"* ]]
 }
 
-# And it must not name that path on a mound that can never use it. sbx commits
-# an image named after the sandbox to add a kit without destroying the mound,
-# and an image name takes no capital letter. There, apply can only say so.
+# An image name cannot contain uppercase letters. sbx builds one
+# from the mound name when it applies a kit.
 @test "dr-up: drift on an upper-case mound points at the recreate, not at apply" {
     export DR_MOCK_NAME=draugr-Repo DRAUGR_SANDBOX=draugr-Repo
     mkdir -p "$REPO/.draugr/kit"

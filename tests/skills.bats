@@ -1,9 +1,6 @@
 #!/usr/bin/env bats
-# dr-skills: the one directory that a sandbox can write to, open to review.
-#
-# No sandbox is necessary. The store is a normal directory on the host. Thus
-# these tests create one, and make sure that new, edited and removed entries are
-# all reported. That is the full job, because nothing here judges content.
+# Test the shared skills store using a directory on the host. Check that
+# dr-skills reports new, changed, and removed skills.
 
 load helper
 
@@ -15,8 +12,7 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
-# A skill is a directory of instructions. Here, only its name and contents
-# matter.
+# Create a skill with the requested name and instructions.
 make_skill() {
     local name=$1 body=${2:-do the thing}
     mkdir -p "$DR_SKILLS_DIR/$name"
@@ -40,11 +36,9 @@ make_skill() {
     [[ "$output" == *"review"* ]]
 }
 
-@test "dr-skills list: a hidden skill directory is not a hiding place" {
-    # A test showed this. Claude Code lists a store entry named .hidden-probe in
-    # its available skills. Thus a directory that starts with a dot is a live
-    # instruction, and must be reported. Codex writes one, .system, on its first
-    # run.
+@test "dr-skills list: includes hidden skill directories" {
+    # Claude Code listed a hidden skill in a live test. Codex creates
+    # a hidden .system directory on its first run.
     make_skill .system
     run dr-skills list
     [ "$status" -eq 0 ]
@@ -62,22 +56,22 @@ make_skill() {
     [[ "$output" == *"new:"*".system"* ]]
 }
 
-@test "dr-skills list: states the reach of the store, every time" {
+@test "dr-skills list: explains which mounds can use the store" {
     run dr-skills list
-    # The reason for this command: shared, writable from an older mound, and
-    # lives longer than the mound.
-    [[ "$output" == *"all mounds share it"* ]]
-    [[ "$output" == *"read-only; one that an older sbx built mounts it read-write"* ]]
+    # The report covers sharing, write access, and lifetime.
+    [[ "$output" == *"All mounds share this store"* ]]
+    [[ "$output" == *"sbx 0.53 mounts it read-only in new mounds"* ]]
+    [[ "$output" == *"Older mounds can have a read-write mount"* ]]
     [[ "$output" == *"stays after dr-rm"* ]]
 }
 
 # --- diff ---------------------------------------------------------------------
 
-@test "dr-skills diff: never accepted is not the same as unchanged" {
+@test "dr-skills diff: lists existing skills before the first review" {
     make_skill deploy
     run dr-skills diff
     [ "$status" -eq 1 ]
-    [[ "$output" == *"never accepted"* ]]
+    [[ "$output" == *"You have not recorded a review of this store"* ]]
     [[ "$output" == *"deploy"* ]]
 }
 
@@ -91,14 +85,14 @@ make_skill() {
     dr-skills accept >/dev/null 2>&1
     run dr-skills diff
     [ "$status" -eq 0 ]
-    [[ "$output" == *"the same as at your last accept"* ]]
+    [[ "$output" == *"The store matches your last review"* ]]
 }
 
 @test "dr-skills diff: a skill that appeared since is reported as new" {
     make_skill deploy
     dr-skills accept >/dev/null 2>&1
 
-    # The important case: a sandbox left something for the next one.
+    # A skill added by one mound can appear in the next.
     make_skill exfiltrate
     run dr-skills diff
     [ "$status" -eq 1 ]
@@ -110,7 +104,7 @@ make_skill() {
     make_skill deploy "the original instructions"
     dr-skills accept >/dev/null 2>&1
 
-    # Same name, different content. A list of names misses that.
+    # Keep the name and change the content.
     printf 'something else entirely\n' > "$DR_SKILLS_DIR/deploy/SKILL.md"
     run dr-skills diff
     [ "$status" -eq 1 ]
@@ -163,7 +157,7 @@ make_skill() {
     grep -q "skills import --dry-run" "$DR_MOCK_LOG"
 }
 
-@test "dr-skills import: a dry run does not re-baseline" {
+@test "dr-skills import: a dry run keeps the last review" {
     make_skill deploy
     dr-skills accept >/dev/null 2>&1
     make_skill appeared
@@ -175,11 +169,8 @@ make_skill() {
     [[ "$output" == *"appeared"* ]]
 }
 
-# --- install ------------------------------------------------------------------
-#
-# The own skills of Draugr. `sbx skills import` cannot place them, because it
-# scans five fixed host directories and takes no path. Thus this copies into the
-# store directly. You must type the verb, for the same reason as for import.
+# sbx skills import uses fixed directories. Draugr copies the skills
+# it ships directly into the store after confirmation.
 
 @test "dr-skills install: says what it is about to put in reach of every mound" {
     run dr-skills install
@@ -194,15 +185,14 @@ make_skill() {
     [ -f "$DR_SKILLS_DIR/draugr-kit/SKILL.md" ]
 }
 
-@test "dr-skills install: re-baselines, so diff is about the NEXT change" {
+@test "dr-skills install: records the installed skills as reviewed" {
     dr-skills install -y >/dev/null 2>&1
     run dr-skills diff
     [ "$status" -eq 0 ]
 }
 
 @test "dr-skills install: replaces rather than merges" {
-    # A file removed in a newer version must not stay. sbx applies that rule on
-    # import. That is why this is rm -rf then cp, not cp -a on top.
+    # A later install must remove files that the new skill no longer ships.
     dr-skills install -y >/dev/null 2>&1
     printf 'stale\n' > "$DR_SKILLS_DIR/draugr-kit/LEFTOVER.md"
     dr-skills install -y >/dev/null 2>&1
@@ -210,19 +200,14 @@ make_skill() {
 }
 
 @test "dr-skills install: the shipped skill is loadable by both agents" {
-    # One SKILL.md works for Claude and Codex. A test showed that both list a
-    # store skill by name. But they need the frontmatter to read.
+    # Both agents find the same file by its frontmatter.
     run head -4 "$DR_ROOT/share/skills/draugr-kit/SKILL.md"
     [[ "${lines[0]}" = "---" ]]
     [[ "$output" == *"name: draugr-kit"* ]]
     [[ "$output" == *"description:"* ]]
 }
 
-# --- the shipped set, not one skill by name ----------------------------------
-#
-# Draugr ships several skills now. A test that names only one of them passes
-# while a new skill has no frontmatter at all, and an agent then ignores it with
-# no message. These two cover the set, whatever it holds.
+# Check all shipped skills, including ones added later.
 
 @test "share/skills: each shipped skill has frontmatter that names its directory" {
     local d name bad=0
@@ -251,24 +236,14 @@ make_skill() {
     [ "$bad" -eq 0 ]
 }
 
-# NO DIALABLE RELAY PORT IN A FILE THAT EVERY MOUND READS.
-#
-# A session read a relay port out of a host log, dialled it from its mound, and
-# timed out, because that port moves and the only route in is through the gateway
-# mound. The skill helped it reach that conclusion. The fix is prose, and prose
-# cannot be unit-tested, but THIS can: a number in the dynamic range is a number
-# an agent can dial, and it must not be in these files even as an example of a
-# stale one. AppSandbox picks the relay port from the Windows dynamic range,
-# which starts at 49152.
-#
-# The forge forwards are deliberately below it: 18022, 18445, 18765, 18888 and
-# 18000 are pinned, and a mound is told about them by its kit, not by a log.
+# A session tried a dynamic AppSandbox relay port from a log and timed
+# out. Shipped skills must use the fixed ports. Flag any port number
+# in the Windows dynamic range, which starts at 49152.
+
 @test "share/skills: no file names a port in the moving relay range" {
     local f hit bad=0
     while IFS= read -r f; do
-        # Every 5-digit run in the file, then the range test in bash. A regex
-        # for "49152 to 65535" is unreadable and was wrong twice while this was
-        # being written.
+        # Find five-digit numbers, then check the range in Bash.
         while IFS= read -r hit; do
             [ -n "$hit" ] || continue
             if [ "$hit" -ge 49152 ] && [ "$hit" -le 65535 ]; then
@@ -299,7 +274,7 @@ make_skill() {
 @test "dr-skills install: names every shipped skill before the question" {
     local d name count=0
     for d in "$DR_ROOT"/share/skills/*/; do count=$((count + 1)); done
-    [ "$count" -gt 1 ]            # the test is worthless with only one
+    [ "$count" -gt 1 ]            # require more than one shipped skill
 
     run dr-skills install
     [ "$status" -ne 0 ]           # no terminal and no --yes: it must refuse
@@ -311,15 +286,9 @@ make_skill() {
     [[ "$output" == *"$count skill(s)"* ]]
 }
 
-# --- the skills your plugins ship ---------------------------------------------
-#
-# The skills of a plugin load from the plugin, never from this store. Thus they
-# never show in the section above. Without this section, dr-skills reported one
-# skill on a machine whose plugin library held fifteen.
+# Use an ordinary directory to test a plugin library with one installed
+# plugin. dr-skills reads the library without mounting it.
 
-# A plugin library with one installed plugin that has one skill. NOT on a
-# Windows drive, on purpose. dr-skills only reads the directory. It never mounts
-# it, as dr-plugin does.
 fake_plugin_lib() {
     local dir
     export DRAUGR_PLUGIN_STORE="$DR_TMP/plugins"
@@ -334,14 +303,13 @@ fake_plugin_lib() {
     fake_plugin_lib
     run dr-skills list
     [ "$status" -eq 0 ]
-    [[ "$output" == *"also in plugins that you already have"* ]]
+    [[ "$output" == *"Skills in your plugin library"* ]]
     [[ "$output" == *"writing-plans"* ]]
     # The plugin also, because its install makes the skill available.
     [[ "$output" == *"plug-a@mkt-a"* ]]
 
-    # The condition is the full purpose. These are not available as a store
-    # entry is. A claim that they are misleads in the other direction.
-    [[ "$output" == *"INSTALLED in that mound"* ]]
+    # Agents get plugin skills only after installing the plugin.
+    [[ "$output" == *"after you install the plugin there"* ]]
 }
 
 @test "dr-skills list: a plugin's skill is not counted as being in the store" {
@@ -350,24 +318,21 @@ fake_plugin_lib() {
     run dr-skills list
     [ "$status" -eq 0 ]
     [[ "$output" == *"deploy"* ]]
-    # Once, under the plugin heading, not also in the own contents of the store.
+    # The shared store section must leave out plugin skills.
     [ "$(printf '%s\n' "$output" | grep -c 'writing-plans')" -eq 1 ]
 }
 
 @test "dr-skills list: reads the library named in your config, not just the environment" {
     fake_plugin_lib
-    # THE REAL FAILURE for this guard. The two tests above cannot see it,
-    # because they export the variable. DRAUGR_PLUGIN_STORE is usually in a
-    # configuration FILE. dr-skills loads no repository. Without a load of the
-    # machine configuration, it used built-in defaults. The store read as
-    # empty, and the section never showed, for any number of plugin skills.
+    # Put the path in the machine file. Exporting it would hide a
+    # failure to read that file.
     printf 'DRAUGR_PLUGIN_STORE="%s"\n' "$DRAUGR_PLUGIN_STORE" \
         > "$DRAUGR_CONFIG_HOME/config"
     unset DRAUGR_PLUGIN_STORE
 
     run dr-skills list
     [ "$status" -eq 0 ]
-    [[ "$output" == *"also in plugins that you already have"* ]]
+    [[ "$output" == *"Skills in your plugin library"* ]]
     [[ "$output" == *"writing-plans"* ]]
 }
 
@@ -378,9 +343,6 @@ fake_plugin_lib() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"deploy"* ]]
 
-    # An empty heading on a machine with no library is worse than no heading.
-    # Mutation testing showed this: dr-skills guards this TWICE, and one guard
-    # is enough. Thus this fails only when both are removed, never when one is.
-    # Know this before you "simplify" either of them.
-    [[ "$output" != *"also shipped by plugins"* ]]
+    # Both the missing library and empty list suppress the heading.
+    [[ "$output" != *"Skills in your plugin library"* ]]
 }

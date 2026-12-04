@@ -38,7 +38,11 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   Updated the Forge guidance assertions in `tests/skills.bats`. Its other tests still need a prose pass.
   All 134 targeted Bats tests passed. ShellCheck and the four repository lint checks passed.
   The gateway tests use mocks. This mound does not have a live Forge or nginx instance.
-  Next batch starts with the trust, scan, and skills commands.
+- Reviewed the trust, scan, and skills commands and their assertions and test prose in
+  `tests/exposure.bats`, `tests/guards.bats`, and `tests/skills.bats`.
+  The scan now describes potential credentials and the writable skills mount in older mounds.
+  All 290 targeted tests passed. A final run of the 83 tests in the edited suites also passed.
+  All four repository lint checks passed. Next batch starts with network policy and mound removal.
 
 ## Documentation and release notes
 
@@ -96,15 +100,15 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `bin/dr-ports`
 - [ ] `bin/dr-reach`
 - [ ] `bin/dr-rm`
-- [ ] `bin/dr-scan`
+- [x] `bin/dr-scan`
 - [ ] `bin/dr-send`
 - [x] `bin/dr-setup`
 - [x] `bin/dr-shell`
-- [ ] `bin/dr-skills`
+- [x] `bin/dr-skills`
 - [ ] `bin/dr-status`
 - [x] `bin/dr-stop`
 - [ ] `bin/dr-sync`
-- [ ] `bin/dr-trust`
+- [x] `bin/dr-trust`
 - [ ] `bin/dr-up`
 
 ## Shared shell code and agent adapters
@@ -203,12 +207,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/doctor.bats`
 - [ ] `tests/env.bats`
 - [ ] `tests/executable-paths.sh`
-- [ ] `tests/exposure.bats`
+- [x] `tests/exposure.bats`
 - [ ] `tests/forge-api.bats`
 - [ ] `tests/forge-gateway.bats`
 - [ ] `tests/forge-ps.bats`
 - [ ] `tests/forge.bats`
-- [ ] `tests/guards.bats`
+- [x] `tests/guards.bats`
 - [ ] `tests/harness.bats`
 - [ ] `tests/helper.bash`
 - [ ] `tests/incoming.bats`
@@ -237,5 +241,5 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/pty_run.py`
 - [ ] `tests/reach.bats`
 - [ ] `tests/repo.bats`
-- [ ] `tests/skills.bats`
+- [x] `tests/skills.bats`
 - [ ] `tests/sync.bats`
