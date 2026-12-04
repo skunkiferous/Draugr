@@ -1,0 +1,226 @@
+# Simple English review plan
+
+Review base: `9b63634`. The checklist covers all 179 files tracked at that commit.
+Review documentation, comments, help, diagnostics, prompts, and other text that scripts show people.
+Use the Plain mode of Simple English 2.1.2. Include `CHANGELOG.md` and preserve release history.
+The two untracked security review reports are existing workspace artifacts outside the tracked repository.
+
+## Work and checkpoints
+
+1. Read each file for its intended audience and behavior. Use short sentences, clear actors, and precise terms.
+2. Keep commands, flags, identifiers, paths, examples, protocol text, and cited error output intact. Review
+   standard text such as `LICENSE` for scope and retain its published wording.
+3. For each changed message, search its callers, documentation, and tests for the original wording.
+   Update assertions that describe the changed output. Keep assertions that cover its behavior.
+4. Run relevant tests and lint checks before each checkpoint. Note Windows-only checks that require a Windows host.
+5. Mark a file reviewed after its prose and output have received a full pass. Record partial files by section or function.
+   Commit each batch with this plan so that the next session can resume from Git.
+
+To resume, read the latest checkpoint in this file and inspect the working tree for any changes since that commit.
+Use the first unchecked file in the next batch named in the checkpoint. Review any partial file from the stated section.
+Before the last checkpoint, make sure that every file is accounted for and run the full test suite and lint checks.
+
+## Progress
+
+- Inventory recorded at `9b63634`. Begin with the shared CLI help, setup comments, and small user-facing commands.
+- Verification pending for the full review.
+
+## Documentation and release notes
+
+- [ ] `CHANGELOG.md`
+- [ ] `README.md`
+- [ ] `docs/AGENT-SUPPORT.md`
+- [ ] `docs/CLAUDE_PLUGINS.md`
+- [ ] `docs/CONFIG.md`
+- [ ] `docs/DEPENDENCIES.md`
+- [ ] `docs/DESIGN.md`
+- [ ] `docs/FORGE-DISKS.md`
+- [ ] `docs/FORGE.md`
+- [ ] `docs/HACKING.md`
+- [ ] `docs/SECURITY.md`
+- [ ] `docs/SETUP.md`
+- [ ] `docs/TODO-host-vscode.md`
+- [ ] `docs/TROUBLESHOOTING.md`
+- [ ] `docs/WORKFLOW.md`
+
+## Project configuration and install files
+
+- [ ] `.gitattributes`
+- [ ] `.githooks/pre-commit`
+- [ ] `.github/workflows/ci.yml`
+- [ ] `.gitignore`
+- [ ] `.vscode/settings.json`
+- [ ] `LICENSE`
+- [ ] `install.sh`
+
+## Commands
+
+- [ ] `bin/dr`
+- [ ] `bin/dr-archive`
+- [ ] `bin/dr-code`
+- [ ] `bin/dr-config`
+- [ ] `bin/dr-cp`
+- [ ] `bin/dr-data`
+- [ ] `bin/dr-dep`
+- [ ] `bin/dr-diff`
+- [ ] `bin/dr-doctor`
+- [ ] `bin/dr-forge`
+- [ ] `bin/dr-go`
+- [ ] `bin/dr-hostport`
+- [ ] `bin/dr-init`
+- [ ] `bin/dr-kit`
+- [ ] `bin/dr-layer`
+- [ ] `bin/dr-log`
+- [ ] `bin/dr-ls`
+- [ ] `bin/dr-mem`
+- [ ] `bin/dr-merge`
+- [ ] `bin/dr-migrate`
+- [ ] `bin/dr-name`
+- [ ] `bin/dr-plugin`
+- [ ] `bin/dr-policy`
+- [ ] `bin/dr-ports`
+- [ ] `bin/dr-reach`
+- [ ] `bin/dr-rm`
+- [ ] `bin/dr-scan`
+- [ ] `bin/dr-send`
+- [ ] `bin/dr-setup`
+- [ ] `bin/dr-shell`
+- [ ] `bin/dr-skills`
+- [ ] `bin/dr-status`
+- [ ] `bin/dr-stop`
+- [ ] `bin/dr-sync`
+- [ ] `bin/dr-trust`
+- [ ] `bin/dr-up`
+
+## Shared shell code and agent adapters
+
+- [ ] `lib/agents/claude.sh`
+- [ ] `lib/agents/codex.sh`
+- [ ] `lib/agents/default.sh`
+- [ ] `lib/common.sh`
+- [ ] `lib/plugins/codex.sh`
+
+## Forge scripts
+
+- [ ] `lib/forge/banner.ps1`
+- [ ] `lib/forge/common.sh`
+- [ ] `lib/forge/daemon.ps1`
+- [ ] `lib/forge/forward.ps1`
+- [ ] `lib/forge/gateway-shares.sh`
+- [ ] `lib/forge/guest.ps1`
+- [ ] `lib/forge/guest/authorize-key.ps1`
+- [ ] `lib/forge/guest/cleanup.ps1`
+- [ ] `lib/forge/guest/harden-sshd.ps1`
+- [ ] `lib/forge/guest/install-automation.ps1`
+- [ ] `lib/forge/guest/install-base-tools.ps1`
+- [ ] `lib/forge/guest/install-guest-base.ps1`
+- [ ] `lib/forge/guest/install-msys2.ps1`
+- [ ] `lib/forge/guest/install-netfx3.ps1`
+- [ ] `lib/forge/guest/install-screen-server.ps1`
+- [ ] `lib/forge/guest/install-shot.ps1`
+- [ ] `lib/forge/guest/install-tunnel-key.ps1`
+- [ ] `lib/forge/guest/install-vscode.ps1`
+- [ ] `lib/forge/guest/install-windows-online.ps1`
+- [ ] `lib/forge/guest/mount-vault.ps1`
+- [ ] `lib/forge/guest/preflight.ps1`
+- [ ] `lib/forge/guest/reduce-churn.ps1`
+- [ ] `lib/forge/guest/revoke-key.ps1`
+- [ ] `lib/forge/guest/set-computer-name.ps1`
+- [ ] `lib/forge/guest/write-manifest.ps1`
+- [ ] `lib/forge/guestexec.ps1`
+- [ ] `lib/forge/hostkey.ps1`
+- [ ] `lib/forge/init.ps1`
+- [ ] `lib/forge/layer.ps1`
+- [ ] `lib/forge/layerpath.ps1`
+- [ ] `lib/forge/parents.ps1`
+- [ ] `lib/forge/probe.ps1`
+- [ ] `lib/forge/provision.ps1`
+- [ ] `lib/forge/rm.ps1`
+- [ ] `lib/forge/screen-access.ps1`
+- [ ] `lib/forge/screen.ps1`
+- [ ] `lib/forge/sizing.ps1`
+- [ ] `lib/forge/snap.ps1`
+- [ ] `lib/forge/sshauth.ps1`
+- [ ] `lib/forge/tunnel.ps1`
+- [ ] `lib/forge/vault-access.ps1`
+- [ ] `lib/forge/vm.ps1`
+- [ ] `lib/forge/vmscfg.ps1`
+- [ ] `lib/forge/vmstate.ps1`
+
+## Templates and shipped skills
+
+- [ ] `share/config.example`
+- [ ] `share/cpp-kit.example/README.md`
+- [ ] `share/cpp-kit.example/spec.yaml`
+- [ ] `share/gateway.example/README.md.in`
+- [ ] `share/gateway.example/draugr.conf.in`
+- [ ] `share/gateway.example/hooks/post-up`
+- [ ] `share/gateway.example/kit/spec.yaml`
+- [ ] `share/gateway.example/kits/base/spec.yaml`
+- [ ] `share/gateway.example/kits/unreal/spec.yaml`
+- [ ] `share/kit-v3.example/spec.yaml`
+- [ ] `share/kit.example/spec.yaml`
+- [ ] `share/ollama-proxy/README.md`
+- [ ] `share/ollama-proxy/nginx.conf.template`
+- [ ] `share/ollama-proxy/ollama-proxy`
+- [ ] `share/project.example`
+- [ ] `share/skills/draugr-handoff/SKILL.md`
+- [ ] `share/skills/draugr-kit/SKILL.md`
+- [ ] `share/skills/draugr-recreate/SKILL.md`
+- [ ] `share/skills/draugr/SKILL.md`
+- [ ] `share/ssh-config-forge-mound.snippet`
+- [ ] `share/ssh-config-forge.snippet`
+- [ ] `share/ssh-config.snippet`
+
+## Tests, fixtures, and lint scripts
+
+- [ ] `tests/agents.bats`
+- [ ] `tests/appsandbox_mock.py`
+- [ ] `tests/archive.bats`
+- [ ] `tests/attach.bats`
+- [ ] `tests/codex.bats`
+- [ ] `tests/config.bats`
+- [ ] `tests/cp.bats`
+- [ ] `tests/data.bats`
+- [ ] `tests/dep.bats`
+- [ ] `tests/diag.bats`
+- [ ] `tests/docs.bats`
+- [ ] `tests/doctor.bats`
+- [ ] `tests/env.bats`
+- [ ] `tests/executable-paths.sh`
+- [ ] `tests/exposure.bats`
+- [ ] `tests/forge-api.bats`
+- [ ] `tests/forge-gateway.bats`
+- [ ] `tests/forge-ps.bats`
+- [ ] `tests/forge.bats`
+- [ ] `tests/guards.bats`
+- [ ] `tests/harness.bats`
+- [ ] `tests/helper.bash`
+- [ ] `tests/incoming.bats`
+- [ ] `tests/kits.bats`
+- [ ] `tests/layer.bats`
+- [ ] `tests/lint-comments.sh`
+- [ ] `tests/lint-inverted.sh`
+- [ ] `tests/lint-native-stderr.sh`
+- [ ] `tests/lint-pkill-scope.sh`
+- [ ] `tests/mem.bats`
+- [ ] `tests/migrate.bats`
+- [ ] `tests/missingrepo.bats`
+- [ ] `tests/mocks/ip`
+- [ ] `tests/mocks/netsh.exe`
+- [ ] `tests/mocks/pgrep`
+- [ ] `tests/mocks/powershell.exe`
+- [ ] `tests/mocks/sbx`
+- [ ] `tests/mocks/ss`
+- [ ] `tests/mocks/ssh`
+- [ ] `tests/model.bats`
+- [ ] `tests/mound.bats`
+- [ ] `tests/names.bats`
+- [ ] `tests/paths.bats`
+- [ ] `tests/plugin.bats`
+- [ ] `tests/policy.bats`
+- [ ] `tests/pty_run.py`
+- [ ] `tests/reach.bats`
+- [ ] `tests/repo.bats`
+- [ ] `tests/skills.bats`
+- [ ] `tests/sync.bats`
