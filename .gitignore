@@ -1,6 +1,6 @@
 tmp
 .claude/settings.local.json
 
-# Draugr can sandbox its own repo. This is the layer for each user. It never ships.
+# Keep each user's local Draugr configuration out of Git.
 .draugr.local.conf
 appsandbox.log

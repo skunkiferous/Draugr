@@ -25,7 +25,11 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - Inventory recorded at `9b63634`. Begin with the shared CLI help, setup comments, and small user-facing commands.
 - Reviewed 10 entry points. Updated the `dr-stop` output assertion in `tests/mound.bats`.
   The targeted Bats run passed 47 tests. Bash syntax and all four repository lint checks passed.
-  Next batch starts with the install and repository configuration files, then the setup guide and SSH templates.
+- Reviewed 12 setup files, including the installation guide, SSH templates, and CI comments. All 27 targeted Bats tests passed.
+  Verified that the fenced examples in the setup guide match the previous version. The MIT license and SSH markers keep their standard wording.
+- The full baseline run at the starting revision reported 1,707 passed, 1 failed, and 96 Windows-only skips.
+  The failure was `trust survives the case the path was typed in` in `tests/paths.bats`.
+  Next batch starts with the shipped project and kit examples, the Forge disk guide, and the VS Code notes.
 
 ## Documentation and release notes
 
@@ -40,20 +44,20 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `docs/FORGE.md`
 - [ ] `docs/HACKING.md`
 - [ ] `docs/SECURITY.md`
-- [ ] `docs/SETUP.md`
+- [x] `docs/SETUP.md`
 - [ ] `docs/TODO-host-vscode.md`
 - [ ] `docs/TROUBLESHOOTING.md`
 - [ ] `docs/WORKFLOW.md`
 
 ## Project configuration and install files
 
-- [ ] `.gitattributes`
-- [ ] `.githooks/pre-commit`
-- [ ] `.github/workflows/ci.yml`
-- [ ] `.gitignore`
-- [ ] `.vscode/settings.json`
-- [ ] `LICENSE`
-- [ ] `install.sh`
+- [x] `.gitattributes`
+- [x] `.githooks/pre-commit`
+- [x] `.github/workflows/ci.yml`
+- [x] `.gitignore`
+- [x] `.vscode/settings.json`
+- [x] `LICENSE`
+- [x] `install.sh`
 
 ## Commands
 
@@ -85,7 +89,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-rm`
 - [ ] `bin/dr-scan`
 - [ ] `bin/dr-send`
-- [ ] `bin/dr-setup`
+- [x] `bin/dr-setup`
 - [x] `bin/dr-shell`
 - [ ] `bin/dr-skills`
 - [ ] `bin/dr-status`
@@ -170,9 +174,9 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `share/skills/draugr-kit/SKILL.md`
 - [ ] `share/skills/draugr-recreate/SKILL.md`
 - [ ] `share/skills/draugr/SKILL.md`
-- [ ] `share/ssh-config-forge-mound.snippet`
-- [ ] `share/ssh-config-forge.snippet`
-- [ ] `share/ssh-config.snippet`
+- [x] `share/ssh-config-forge-mound.snippet`
+- [x] `share/ssh-config-forge.snippet`
+- [x] `share/ssh-config.snippet`
 
 ## Tests, fixtures, and lint scripts
 

@@ -12,53 +12,40 @@ jobs:
   shellcheck:
     runs-on: ubuntu-latest
     steps:
-      # Pinned to a commit, not to the moving tag `v4`. A tag is a name that
-      # its owner can repoint at any commit, so `@v4` says "whatever actions
-      # publishes under that name when this job runs". A SHA is the artifact
-      # itself: the code that runs here is the code somebody read. The trailing
-      # comment is the release it came from, for humans; git does not read it.
-      #
-      # To move it, take the commit of the release you have read, and change
-      # the comment with it. Both jobs below use the same line:
+      # Pin the action to the reviewed commit. A tag can move.
+      # To update it, use the SHA of the release you reviewed and update
+      # the version comment. Use the same SHA in both jobs.
       #   curl -sS https://api.github.com/repos/actions/checkout/tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Lint
-        # bin/* and tests/mocks/* have no extension, so a glob finds them. They
-        # are not named. Thus a new mock gets linted, and nobody must remember
-        # to add it here.
+        # Use globs to cover commands and mocks without extensions.
+        # A new file is included automatically.
         run: shellcheck --external-sources --shell=bash lib/common.sh lib/agents/*.sh lib/plugins/*.sh lib/forge/*.sh install.sh tests/mocks/* bin/* .githooks/* tests/executable-paths.sh share/ollama-proxy/ollama-proxy
 
       - name: Comment density
-        # The premise of Draugr is that you can read a file before you trust
-        # it. Thus a block with no comments is a defect. See docs/HACKING.md.
-        #
-        # No arguments, on purpose. The file list is in the script, so that a
-        # local run tests exactly what CI tests. Before, the list was here, and
-        # a bare local run silently tested nothing.
+        # Each long code block needs a comment. See docs/HACKING.md.
+        # The script holds the file list so that CI and local runs use the
+        # same files.
         run: ./tests/lint-comments.sh
 
       - name: Inverted assertions that cannot fail
-        # set -e ignores a command after `!`. Thus a `! cmd` in the middle of a
-        # test in a .bats file always passes. When this test was written,
-        # sixteen assertions of the suite were dead. The test job below
-        # reported all of them as green. See docs/HACKING.md.
+        # set -e ignores the failure of a command after !. A bare ! in the
+        # middle of a Bats test can let a broken assertion pass. This check
+        # found sixteen such assertions. See docs/HACKING.md.
         run: ./tests/lint-inverted.sh
 
       - name: Native stderr that Stop will make fatal
-        # PowerShell 5.1 wraps a REDIRECTED native stderr line as a NativeCommandError,
-        # and $ErrorActionPreference = 'Stop' makes it a terminating error. A guard
-        # that only had to see an ABSENT scheduled task thus threw at each absence.
-        # That is each first install. See docs/FORGE.md.
+        # PowerShell 5.1 can turn redirected native stderr into a terminating
+        # error under Stop. A check for an absent scheduled task can fail this
+        # way on the first install. See docs/FORGE.md.
         run: ./tests/lint-native-stderr.sh
 
       - name: Process patterns in tests that are not scoped to the test
-        # CI runs bats -j 8. An unscoped `pkill -f` in a test matches the
-        # processes of every OTHER test, and killed the stand-in of one that
-        # was running at the same time. Two tests of tests/mem.bats failed
-        # that way on every push from 0.8.0 to 0.10.0, and passed on every
-        # local run. See the header of the script.
+        # A process match needs the path of its own test. CI runs Bats
+        # with -j 8, so an unscoped pkill -f can stop a parallel test's
+        # stand-in process. See tests/lint-pkill-scope.sh.
         run: ./tests/lint-pkill-scope.sh
 
   test:
@@ -66,10 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install test dependencies
-        # rsync is named, although the runner image has it: the eight
-        # `data filters` tests move a real tree with it, and they skip without
-        # one. The skip guard below then fails the job for an unlisted reason,
-        # which is right, but installing it is better than discovering it.
+        # Install rsync so that the data filter tests can move files.
         run: sudo apt-get update && sudo apt-get install -y bats jq python3 rsync
       - name: Configure git for the fixtures
         run: |
@@ -78,50 +62,32 @@ jobs:
           git config --global init.defaultBranch main
 
       - name: Provide a writable /mnt/c
-        # The mound commands refuse each repo outside /mnt/<drive>, because sbx
-        # cannot mount one. That test only matches strings, so a plain directory
-        # passes it, and the tests stay real on a Linux runner. Without this,
-        # each mound test skips, and the job passes with nothing tested.
+        # Mound commands require /mnt/<drive> paths. Give the tests a writable
+        # directory with that path on the Linux runner.
         run: sudo mkdir -p /mnt/c/Temp && sudo chmod 1777 /mnt/c/Temp
 
       - name: Run tests
-        # One run, kept in a file, so that the skip test below costs nothing.
-        # set -o pipefail stops tee from hiding the exit status of bats.
+        # Save Bats output for the skip check. pipefail tells the job when
+        # Bats fails even if tee succeeds.
         run: |
           set -o pipefail
           bats -j 8 tests/ | tee bats.log
 
       - name: Fail if any test skipped
-        # A green tick hides a skip. If /mnt/c stops being writable, each mound
-        # test does nothing, and the job still passes. This makes "tested
-        # nothing" a failure.
-        #
-        # TWO REASONS ARE ALLOWED, and only these two. tests/forge-api.bats runs
-        # the real PowerShell against a mock daemon. A Linux runner cannot do
-        # that, so here it skips by design. That is a declared fact about the
-        # runner, not something that silently stopped working.
-        #
-        # An ALLOWLIST of reasons, not of files, on purpose. A new skip reason
-        # in that same file is news, and the build must say so. Most of all, "no
-        # Windows-visible scratch directory" stays fatal. That IS the problem
-        # that this step must catch.
+        # Allow only the documented reasons that require Windows PowerShell.
+        # An unwritable Windows-path fixture would skip mound tests and leave
+        # their behavior untested. Fail the job for that reason or any new one.
         run: |
           bad=$(grep '# skip' bats.log \
                   | grep -vE 'skip (no real powershell\.exe - not a Windows host|only the mock is on PATH)$' || :)
           if [ -n "$bad" ]; then
             printf '%s\n' "$bad"
-            # The reasons go into the annotation as well as the log, because a
-            # job log needs admin rights on this repository while the
-            # annotations do not. Twice in one release a build said only
-            # "tests skipped", and the reason had to be fetched by hand before
-            # anybody could start. An annotation carries no newline, so the
-            # lines are joined.
+            # Include up to three skip lines in the annotation. Readers can
+            # see the annotation without access to the full job log. Join
+            # the lines because the annotation takes one line.
             echo "::error::tests skipped for an unlisted reason: $(printf '%s' "$bad" | head -3 | tr '\n' '~') (see docs/HACKING.md, 'Pattern: mocking sbx')"
             exit 1
           fi
           echo "platform skips, allowed: $(grep -c '# skip' bats.log)"
 
-  # The documentation tests are in tests/docs.bats, and run with all the rest.
-  # They were a separate advisory job while the README described commands that
-  # did not exist yet. The last one shipped in 0.1.0. Now they are normal
-  # blocking tests, and need no job of their own.
+  # Run tests/docs.bats with the rest of the blocking test suite.

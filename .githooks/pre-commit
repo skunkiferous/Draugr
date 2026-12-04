@@ -1,50 +1,32 @@
 #!/usr/bin/env bash
-# Set the executable bit on the scripts that need it, in the index, before the
-# commit exists.
+# Set the executable bit in the Git index before the commit.
+# On /mnt/c, Git sets core.fileMode=false and can stage a new script as
+# 100644. Linux cannot execute a file with that mode. Use
+# git update-index --chmod=+x to correct the mode in the index.
 #
-# The development of this repository is on /mnt/c. There, git sets
-# core.fileMode=false, and ignores the executable bit of the filesystem. Thus a
-# new script runs here, but gets committed as mode 100644. On Linux, nothing can
-# execute it. `git add` cannot carry the bit, and `chmod` cannot either. On this
-# checkout, the mode is ONLY in the index. Only `git update-index --chmod=+x`
-# writes it there.
+# tests/executable-paths.sh lists the files that must be executable.
+# Fix their modes before tests/repo.bats has to report them in CI.
 #
-# tests/repo.bats already fails a build for this, and CI goes red. Both happen
-# after the commit. That is too late for a reminder. It cost one red release,
-# and ten commits of a tests/mocks/ssh that silently did not execute. Thus this
-# fixes it at the last moment that still allows action.
-#
-# It fixes, and does not refuse, because there is nothing to decide. Each path
-# in tests/executable-paths.sh is there because something executes it. A hook
-# that blocks is only the same reminder that people forget, one step earlier.
-#
-# Enable it once for each clone, with:  git config core.hooksPath .githooks
+# For each clone, enable the hook with git config core.hooksPath .githooks.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel) || exit 0
 list="$root/tests/executable-paths.sh"
 
-# A clone older than the list, or a rebase at an old revision, must not break a
-# commit. Correctness does not depend on this file (it depends on repo.bats).
-# Thus each failure path is "do nothing, quietly".
+# Skip the hook if the checkout has no executable path list.
+# This can happen during a rebase onto an older revision.
 [ -x "$list" ] || exit 0
 
 fixed=()
 while IFS= read -r path; do
     [ -f "$path" ] || continue
 
-    # The mode AND the repo-relative name both come from the answer of git.
-    # This does not remove $root from the front of the name. That looks
-    # obvious, but is wrong on Git Bash. There, rev-parse says C:/Code/Draugr,
-    # and the path list says /c/Code/Draugr. It is the same directory with a
-    # different spelling, and the prefix never matches.
-    #
-    # ls-files -s prints "<mode> <sha> <stage>\t<path>".
+    # Get the mode and repository-relative path from git ls-files -s.
+    # Git Bash can use C:/Code/Draugr and /c/Code/Draugr for the same path.
+    # Read Git's relative name to avoid comparing those prefixes.
     entry=$(git ls-files -s --full-name -- "$path" 2>/dev/null) || continue
 
-    # Only files already in the index. A listed script that is not added is not
-    # part of this commit. A stage here silently commits something that the
-    # author did not ask for.
+    # Leave untracked scripts alone. This hook must only change staged entries.
     [ -n "$entry" ] || continue
 
     mode=${entry%% *}
@@ -56,7 +38,6 @@ done < <("$list")
 
 [ ${#fixed[@]} -gt 0 ] || exit 0
 
-# Said aloud, not done silently. The new commit now has a mode change that
-# nobody typed. A surprise in a diff is worse than a noisy hook.
+# List the files whose modes the hook changed.
 printf 'pre-commit: made executable in the index (mode 100644 -> 100755):\n' >&2
 printf '  %s\n' "${fixed[@]}" >&2

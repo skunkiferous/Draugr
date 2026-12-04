@@ -1,24 +1,14 @@
 # >>> draugr forge (managed) >>>
-# The route from WSL to a forge VM. Only `dr-setup --forge` writes it. A machine
-# with no forge never sees this block. Nothing in WSL can connect directly to the
-# VM. AppSandbox binds the WINDOWS loopback, and in WSL2, 127.0.0.1 belongs to
-# WSL. Thus the route is WSL -> the gateway mound -> the pinned WINDOWS port
-# 18022 -> the sshd of the guest, and this block holds that route. With it, dr-sync,
-# dr-send, dr-merge, and dr-data need no special transport for the forge. They
-# address the VM by name, and ssh does the rest.
+# dr-setup --forge writes this block for connections from WSL to a Forge VM.
+# SSH connects through the gateway mound and the pinned Windows port 18022.
+# dr-sync, dr-send, dr-merge, and dr-data use this route.
 #
-# ONE BLOCK FOR ALL VMS, because the port is pinned. 18022 is fixed, so that the
-# mound needs one rule, not one for each VM. The cost: the alias of each forge VM
-# goes to the same place, and the first hop drops the name of the VM. Thus the VM
-# of the tunnel supervisor answers. A block for each VM is the same bytes with a
-# different Host line. If one stays after its VM is deleted, it silently reaches
-# a DIFFERENT guest. That is how a push goes to the wrong machine. `dr-forge
-# doctor` tells the two apart. See docs/FORGE.md, "The pinned port has a price".
+# Each Forge alias reaches the VM that the tunnel supervisor currently serves.
+# A stale alias can send a push to the wrong guest. Use dr-forge doctor to
+# check the route. See "The pinned port has a price" in docs/FORGE.md.
 #
-# socat, NOT ProxyJump. ProxyJump makes the jump host open a direct TCP
-# connection. Raw TCP from the mound to host.docker.internal -- which is the
-# WINDOWS machine, not WSL and not the mound -- does not work. It
-# must be a CONNECT through the own proxy of the mound, and socat does that.
+# socat uses HTTP CONNECT through the mound's proxy. A direct TCP
+# connection from the mound to host.docker.internal cannot reach the port.
 Host *.forge
     HostName host.docker.internal
     Port 18022
@@ -26,14 +16,11 @@ Host *.forge
     IdentityFile "@FORGE_KEY@"
     IdentitiesOnly yes
     ProxyCommand ssh -o BatchMode=yes @FORGE_GATEWAY@.sbx socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128
-    # A FILE OF THEIR OWN, because each forge VM is on the same pinned
-    # host:port, so they all collide on one known_hosts line. With a separate
-    # file, a removal of the key of a rebuilt guest cannot touch the key of a
-    # real server. The entry of a deleted VM is one file to clean, not a line
-    # to find.
+    # Keep Forge host keys in a separate file because every VM uses
+    # the same forwarding port. Removing a rebuilt VM's key leaves the
+    # known-hosts entries for other servers in place.
     UserKnownHostsFile "@FORGE_KNOWN_HOSTS@"
-    # accept-new, not no. A guest rebuilt from a layer is a new host key on the
-    # same port. Here, that is normal, not suspicious. A CHANGED key still
-    # refuses. That is the case that this test exists for.
+    # Accept a host key on the first connection. If a recorded key
+    # changes, refuse the connection.
     StrictHostKeyChecking accept-new
 # <<< draugr forge (managed) <<<

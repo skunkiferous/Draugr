@@ -1,6 +1,5 @@
-# Draugr's scripts run under bash in WSL. A CRLF line ending anywhere in them
-# produces "bad interpreter: /usr/bin/env bash^M", so force LF regardless of
-# core.autocrlf on the machine that checks the repo out.
+# Keep LF line endings for the Bash scripts in WSL. CRLF can cause
+# "bad interpreter: /usr/bin/env bash^M". The rules below override core.autocrlf.
 *           text=auto eol=lf
 bin/*       text eol=lf
 *.sh        text eol=lf
