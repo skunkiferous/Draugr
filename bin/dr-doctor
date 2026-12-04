@@ -205,9 +205,9 @@ if sbx_path=$(dr_find_sbx 2>/dev/null); then
     _alias_doc='Details: "sbx cannot find its own files" in docs/TROUBLESHOOTING.md'
     case "$_alias_rc:${_alias%% *}" in
         0:junction)
-            ok "sbx state alias" "$_alias_win, a junction to its state" ;;
+            ok "sbx state alias" "$_alias_win, a junction to the daemon state directory" ;;
         0:*)
-            ok "sbx state alias" "none yet. The daemon makes it when it starts" ;;
+            ok "sbx state alias" "the daemon will create the junction when it starts" ;;
         1:plain)
             bad "sbx state alias" "$_alias_win is not a junction" \
                 "sbx reaches its state through a junction there. While something" \
@@ -237,7 +237,7 @@ if sbx_path=$(dr_find_sbx 2>/dev/null); then
                 "$_alias_doc" ;;
         *)
             # Not a tick: nothing was measured, and a 2 must never read as a 0.
-            note "sbx state alias" "not checked: the daemon log of sbx does not name it" ;;
+            note "sbx state alias" "the sbx log does not name a state junction" ;;
     esac
 else
     bad "sbx.exe" "not found" \
@@ -310,11 +310,11 @@ if [ -f "$ssh_config" ] && grep -qE '^[[:space:]]*Host[[:space:]]+\*\.sbx' "$ssh
     if printf '%s' "$proxy" | grep -q 'sbx'; then
         ok "*.sbx block" "present in ~/.ssh/config"
     else
-        bad "*.sbx block" "present, but without an sbx ProxyCommand" \
+        bad "*.sbx block" "the block has no sbx ProxyCommand" \
             "Rewrite it with:  dr-setup --force"
     fi
 else
-    bad "*.sbx block" "missing from the ~/.ssh/config of WSL" \
+    bad "*.sbx block" "missing from ~/.ssh/config in WSL" \
         "People often forget this step. 'sbx setup ssh' configures only the" \
         "WINDOWS ssh client. WSL has its own configuration. Without this block," \
         "'ssh <name>.sbx' and the ssh:// transport of git do not work here." \
@@ -325,34 +325,27 @@ fi
 # --- trusted state ---------------------------------------------------------
 printf '\n%sTrusted state%s\n' "$_DR_BOLD" "$_DR_OFF"
 
-# A LINE IN THE TRUST FILE IS PERMISSION TO RUN CODE. It tells Draugr to source
-# a .draugr.conf, and to source a file is to run it. So "who can write this
-# file" is the same question as "who decides what Draugr runs", and the mode
-# that is supposed to answer it is not enforced on every file system
-# (dr_private_why has the measurements).
-#
-# Tested here because the file is WRITTEN RARELY and the exposure lasts. The
-# warning at dr-trust time is seen once, months ago, by somebody who was
-# thinking about something else.
+# A trust entry lets Draugr run the named configuration file as shell code.
+# Check the trust file each time because its permissions can change after
+# dr-trust writes it.
 if [ ! -f "$DR_TRUST_FILE" ]; then
-    note "trust file" "none yet, so nothing is trusted ($DR_TRUST_FILE)"
+    note "trust file" "no trust record at $DR_TRUST_FILE"
 elif _priv_why=$(dr_private_why "$DR_TRUST_FILE"); then
     ok "trust file" "private to you ($(dr_file_mode "$DR_TRUST_FILE"), $(grep -c . "$DR_TRUST_FILE" 2>/dev/null || echo 0) line(s))"
 else
     bad "trust file" "$_priv_why" \
         "$DR_TRUST_FILE" \
-        "Each line in it tells Draugr to SOURCE a .draugr.conf without asking," \
-        "and to source a file is to run it. Whatever can write this file decides" \
-        "that, so the record is not a decision only you can make." \
-        "Keep it on a Linux file system: unset DRAUGR_CONFIG_HOME, or point it" \
-        "inside your WSL home. docs/SECURITY.md names the locations that work."
+        "The trust file tells Draugr which configuration files it can run as shell code." \
+        "Anyone who can write this file can change what Draugr trusts." \
+        "Keep the file on a Linux filesystem." \
+        "Unset DRAUGR_CONFIG_HOME or point it inside your WSL home. See docs/SECURITY.md."
 fi
 
 # A process with write access to the bindings table can redirect a host
 # port or change a mount path. Report the file's protection here and when
 # dr-name writes it.
 if [ ! -f "$DR_NAMES_FILE" ]; then
-    note "bindings table" "none yet, so no name is bound ($DR_NAMES_FILE)"
+    note "bindings table" "no bindings table at $DR_NAMES_FILE"
 elif _priv_why=$(dr_private_why "$DR_NAMES_FILE"); then
     ok "bindings table" "private to you ($(dr_file_mode "$DR_NAMES_FILE"), $(grep -c . "$DR_NAMES_FILE" 2>/dev/null || echo 0) line(s))"
 else
@@ -390,7 +383,7 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         if dr_trust_is_trusted "$f"; then
             ok "$name" "trusted"
         else
-            bad "$name" "not trusted, so Draugr IGNORES it" \
+            bad "$name" "Draugr skipped this file because it is untrusted" \
                 "Draugr sources this file, so it runs the file." \
                 "Read it, then run:  dr-trust"
         fi
@@ -568,16 +561,13 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             # reason costs the work in those mounds. dr_sbx_disk_held holds the
             # test, and dr-up acts on the same one.
             1) _start_adv=(
-                   "dr-up prints the whole error and names the remedy that fits it."
-                   "Then:  dr-up"
+                   "Run dr-up to see the full error and what to do next."
                )
                if dr_sbx_disk_held "$_start_why"; then
                    _start_adv=(
-                       "A daemon that came back from a crash can hold the disk of a mound"
-                       "open. Then every start returns 500, and no state here shows it."
-                       "Stop the daemon. The next sbx command starts a new, detached one:"
-                       "  sbx daemon stop"
-                       "Then:  dr-up"
+                       "The daemon can hold the mound disk open after it recovers from a crash."
+                       "Run sbx daemon stop on Windows to release the disk."
+                       "Run dr-up again. The next sbx command starts a fresh daemon."
                        'Details: "block device" in docs/TROUBLESHOOTING.md'
                    )
                fi
@@ -585,7 +575,7 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                # characters, and the part that identifies the failure is at the
                # front. The text already came through the printable filter, in
                # dr_sbx_last_start_failed.
-               soft "mound last start" "$DRAUGR_SANDBOX failed, and nothing since says otherwise" \
+               soft "mound last start" "the last recorded start of $DRAUGR_SANDBOX failed" \
                    "sandboxd recorded:" \
                    "  ${_start_why:0:200}" \
                    "${_start_adv[@]}" ;;
@@ -659,7 +649,7 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                     alive)
                         ok "$DRAUGR_AGENT model" "$DRAUGR_MODEL at $_murl" ;;
                     stalled)
-                        bad "$DRAUGR_AGENT model" "the proxy answers, but no server is behind it" \
+                        bad "$DRAUGR_AGENT model" "the proxy responds, but the model server does not" \
                             "$_murl serves /healthz but not /api/version. Thus the" \
                             "proxy runs, and the model server does not." \
                             "Start it:  ollama serve" ;;
@@ -742,7 +732,7 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             "Nothing breaks, but the resource continues to run. To release it:  dr-dep release"
     done
 else
-    soft "git repository" "$PWD is not one" \
+    soft "git repository" "$PWD is outside a Git repository" \
         "Draugr works on one repository at a time. Go to a project, or run 'git init'."
 fi
 

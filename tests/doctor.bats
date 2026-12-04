@@ -122,7 +122,7 @@ foreign_skill() {
     chmod 644 "$DRAUGR_CONFIG_HOME/trusted"
     run dr-doctor
     [[ "$output" == *"644"* ]]
-    [[ "$output" == *"SOURCE a .draugr.conf"* ]]
+    [[ "$output" == *"configuration files it can run as shell code"* ]]
     # The red mark, and not the yellow one or the dot.
     [[ "$output" == *"✗ trust file"* ]]
 }
@@ -132,7 +132,7 @@ foreign_skill() {
 @test "dr-doctor: no trust file at all is a note, not a failure" {
     rm -f "$DRAUGR_CONFIG_HOME/trusted"
     run dr-doctor
-    [[ "$output" == *"none yet"* ]]
+    [[ "$output" == *"no trust record at"* ]]
     [[ "$output" != *"✗ trust file"* ]]
 }
 
@@ -173,7 +173,7 @@ foreign_skill() {
 @test "dr-doctor: no bindings table at all is a note, not a failure" {
     rm -f "$DRAUGR_CONFIG_HOME/names"
     run dr-doctor
-    [[ "$output" == *"no name is bound"* ]]
+    [[ "$output" == *"no bindings table at"* ]]
     [[ "$output" != *"✗ bindings table"* ]]
 }
 
@@ -331,7 +331,7 @@ alias_log_line() {
     ln -s "$STATE" "$ALIAS"
     run dr-doctor
     [[ "$output" == *"✓ sbx state alias"* ]]
-    [[ "$output" == *"a junction to its state"* ]]
+    [[ "$output" == *"a junction to the daemon state directory"* ]]
 }
 
 @test "dr-doctor: a plain directory in place of the alias is a failure, with a safe fix" {
@@ -376,7 +376,7 @@ alias_log_line() {
     export DR_MOCK_FAIL=ls
     run dr-doctor
     [[ "$output" == *"✓ sbx state alias"* ]]
-    [[ "$output" == *"none yet"* ]]
+    [[ "$output" == *"the daemon will create the junction when it starts"* ]]
     [[ "$output" == *"Hypervisor Platform"* ]]
 }
 
@@ -397,7 +397,7 @@ alias_log_line() {
     printf '%s\n' '{"time":"t","level":"INFO","msg":"nothing about paths"}' > "$STATE/daemon.log"
     run dr-doctor
     [[ "$output" == *"sbx state alias"* ]]
-    [[ "$output" == *"not checked"* ]]
+    [[ "$output" == *"the sbx log does not name a state junction"* ]]
     [[ "$output" != *"✓ sbx state alias"* ]] || return 1
     [[ "$output" != *"✗ sbx state alias"* ]] || return 1
 }
@@ -542,7 +542,7 @@ wedge_log() {
     run dr-doctor
     [[ "$output" == *"mound last start"* ]]
     [[ "$output" == *"no such kit"* ]]
-    [[ "$output" == *"dr-up prints the whole error"* ]]
+    [[ "$output" == *"Run dr-up to see the full error"* ]]
     [[ "$output" != *"sbx daemon stop"* ]] || return 1
 }
 

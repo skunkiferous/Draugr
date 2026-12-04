@@ -219,9 +219,9 @@ if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
         # It names only what it looked at. With a side given, the other side
         # was never examined, and a claim about it would be invented.
         if [ -n "$side" ]; then
-            dr_info "$DRAUGR_SANDBOX can connect to no $side port"
+            dr_info "no $side port rules for $DRAUGR_SANDBOX"
         else
-            dr_info "$DRAUGR_SANDBOX can connect to no port of either machine"
+            dr_info "no Windows or WSL port rules for $DRAUGR_SANDBOX"
         fi
         printf '  %sOpen one with:  dr-reach win <port>   or   dr-reach wsl <port>%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
@@ -272,8 +272,8 @@ fi
 # the rule was still in force. The caller then believed the agent could no longer
 # reach a host service.
 #
-# The rule list is captured first for the same reason: read through a process
-# substitution, a failed query is an empty loop, which printed "was not open".
+# Save the result of the rule query before the loop. If the query fails,
+# report that error. An empty process substitution can hide the failure.
 #
 # Both an explicit close and --only use this function.
 # Return 0 if the port is closed or was already closed.
@@ -319,12 +319,11 @@ _forget_port() {
         [ "$p" = "$port" ] || keep+=("$p")
     done < <(dr_reach_recorded "$side" "$DRAUGR_SANDBOX")
     dr_reach_record_set "$side" "$DRAUGR_SANDBOX" "${keep[@]+"${keep[@]}"}" || \
-        dr_warn "could not update the host-port record of $DRAUGR_SANDBOX"
+        dr_warn "could not update the list of host ports opened for $DRAUGR_SANDBOX"
 }
 
-# A close that worked is a close the record must forget. A close that did not
-# is reported by _close_port, and this command ends with 1 rather than going on
-# to open anything: "closed" is a security claim and so is the exit status.
+# Remove the port from the record only after the close succeeds.
+# If a close fails, return 1 before opening any new ports.
 _close_failed=0
 for port in "${close[@]+"${close[@]}"}"; do
     if _close_port "$port"; then
@@ -406,21 +405,13 @@ if [ -n "$only" ]; then
     while IFS= read -r port; do
         [ -n "$port" ] || continue
         case "$_wanted" in *" $port "*) continue ;; esac
-        dr_info "$side $port is no longer asked for by this project"
+        dr_info "$side $port is no longer in this project configuration"
         if _close_port "$port"; then
             _stale=$((_stale + 1))
         else
             _close_failed=1
-            # A PORT THAT IS STILL OPEN STAYS IN THE RECORD. The record is the
-            # only thing that says Draugr opened this port, and so the only
-            # thing that makes a later run try again. Dropping one that failed
-            # to close turns a reported failure into an allow that nobody owns:
-            # the explicit --close path above keeps it, through _forget_port
-            # being called only on success, and this path has to agree.
-            #
-            # It matters most where the list is now empty. dr-up skips a side
-            # with no configured port and no record, so a record that forgot
-            # the port means nothing ever looks at it again.
+            # Keep the port in the record if close fails. dr-up uses this
+            # record to retry even when the new port list is empty.
             _kept+=("$port")
         fi
     done < <(dr_reach_recorded "$side" "$DRAUGR_SANDBOX")
@@ -429,7 +420,7 @@ if [ -n "$only" ]; then
     # open because closing it failed. _close_port has already reported each.
     dr_reach_record_set "$side" "$DRAUGR_SANDBOX" \
         ${open[@]+"${open[@]}"} ${_kept[@]+"${_kept[@]}"} || \
-        dr_warn "could not write the host-port record of $DRAUGR_SANDBOX"
+        dr_warn "could not save the list of host ports opened for $DRAUGR_SANDBOX"
 
     # Report rules for unrequested ports. Reuse _all_rules so this
     # report agrees with the no-argument listing and _write_host_env.

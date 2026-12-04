@@ -543,7 +543,7 @@ networkingMode=nat
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     run dr-reach wsl --only 11435
     [ "$status" -eq 0 ]
-    [[ "$output" == *"no longer asked for"* ]]
+    [[ "$output" == *"is no longer in this project configuration"* ]]
     grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
     grep -q "policy allow network --sandbox $SANDBOX 172.19.192.26:11435" "$DR_MOCK_LOG"
 }
@@ -589,7 +589,7 @@ networkingMode=nat
     # Once an explicit close removes the record, --only has nothing to close.
     run dr-reach wsl --only
     [ "$status" -eq 0 ]
-    [[ "$output" != *"no longer asked for"* ]]
+    [[ "$output" != *"is no longer in this project configuration"* ]]
 }
 
 # A REPORTED FAILURE THAT NOBODY WILL EVER RETRY is worse than a failure: the
@@ -648,7 +648,7 @@ networkingMode=nat
     # The project asks for nothing now, so everything recorded must close.
     run dr-reach wsl --only
     [ "$status" -eq 0 ]
-    [[ "$output" == *"no longer asked for"* ]]
+    [[ "$output" == *"is no longer in this project configuration"* ]]
     grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
 
     # And the carry-forward happens once: the old file is gone afterwards.

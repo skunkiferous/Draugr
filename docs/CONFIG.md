@@ -429,78 +429,68 @@ Default empty. A container image to use in place of the default of the agent.
 ## What the agent may reach
 
 ### `DRAUGR_KIT`
-Default `.draugr/kit`. A **list, separated by spaces**, of directories, ZIPs, git refs or OCI
-images that hold [`sbx` kits](https://docs.docker.com/ai/sandboxes/customize/kits/).
+Default `.draugr/kit`. List the directories, ZIP archives, Git refs, or OCI
+images that hold kits. Separate the entries with spaces.
+sbx reads each kit for network rules, setup commands, and other features.
+`dr-init` writes a starter `spec.yaml`. Commit it with the project.
+[sbx kit documentation](https://docs.docker.com/ai/sandboxes/customize/kits/)
 
-**Network rules and setup commands are not Draugr keys.** They belong to the kit. That is a
-declarative format from Docker, which already does the job, and also works with plain
-`sbx run --kit`. `dr-init` writes a starter `spec.yaml`. Commit it.
-
-It is a list, because `sbx` **merges** the kits, and does not select one. A test showed that two
-mixins on one sandbox gave both their install commands and both their network rules. Thus a shared
-kit *adds* to the kit of the project:
+sbx combines the entries in the list. In a test with two mixins, sbx
+applied both sets of install commands and network rules.
 
 ```bash
 DRAUGR_KIT=".draugr/kit lua"     # this project's kit, plus the library's "lua"
 ```
 
-Each entry resolves in this order: an absolute path, a directory in the repo, a named kit in
-`DRAUGR_KIT_STORE`, and then an entry with `:` or `@`, passed through as an OCI or git reference.
-Draugr searches the repo before the library, so a local directory of the same name always wins.
+Draugr tries an absolute path, a path inside the repository, and then a
+kit name in `DRAUGR_KIT_STORE`. If an entry with `:` or `@` does not match
+any of those, Draugr passes it to sbx as an OCI or Git reference.
 
-Draugr tries each of those two times: first with `.<agent>` added, then plain. Thus with
-`DRAUGR_AGENT=codex`, `.draugr/kit.codex` wins over `.draugr/kit`, and a library kit `lua.codex`
-wins over `lua`. Most kits do not need this. Network rules, install commands and ports belong to
-the project, not to the agent that runs in it. An OCI or git reference gets no suffix. Draugr must
-not make up a tag in the registry of another party.
+For a local path or library kit, Draugr tries the `.<agent>` suffix first.
+With `DRAUGR_AGENT=codex`, it prefers `.draugr/kit.codex` to `.draugr/kit`
+and `lua.codex` to `lua`. It passes remote references without a suffix.
 
-A kit **can** pin itself with `requires: agent: claude`. `sbx` then refuses to combine it with
-other agents:
+A kit that declares `requires: agent: claude` only works with Claude Code.
+An attempt to use it with Codex can produce this sbx error.
 
 ```text
 ERROR: request failed: 400 Bad Request: kit_artifacts: compose:
 kit "myproject" requires base agent "claude" but was composed with "codex"
 ```
 
-`sbx kit validate` accepts such a kit, because the mismatch exists only at creation. Thus Draugr
-reads the field itself, and refuses first, in `dr-up`, `dr-kit validate` and `dr-doctor`. `dr-init`
-does not write the field. With the agent of today fixed in a committed file, a try of a different
-agent needs an edit, not a configuration value.
+`sbx kit validate` accepts this kit because the mismatch depends on the
+agent chosen at creation. `dr-up`, `dr-kit validate`, and `dr-doctor`
+report the mismatch before creation. If you want collaborators to choose
+their own agent, leave the field out of the committed kit.
 
-When the list changed after the build of the mound, `dr-up` warns, because an apply recreates the
-container. That must be a decision, not a side effect. The **method** depends on the change,
-because `sbx` can only add a kit to a running mound *(measured)*. `dr-kit apply` adds kits at the
-end of the list in place, and keeps the clone. A kit that you edited, removed or moved needs
-`dr-up --recreate`. The reason is not caution. `sbx kit add` refuses a kit that the sandbox already
-has. When it adds a new one, the old rules stay in force beside the new ones. Thus an edit that
-narrows, applied that way, narrows nothing. `dr-kit apply` finds your case, and says so. A remote
-reference gives only its *name* to that comparison. Draugr cannot see a tag that moved, and
-`dr-kit drift` says so, and does not claim that all is clean.
+`dr-up` reports changes to the kit list since mound creation. Use
+`dr-kit apply` to add new kits at the end of the list and keep the clone.
+If you edit, remove, or reorder a kit, run `dr-up --recreate`. sbx keeps
+the old rules while it adds new ones. `dr-kit drift` compares remote
+references by name. A tag that moves can still have the same name.
 
 ### `DRAUGR_KIT_STORE`
 > Accepts a name of type `path`, as in `DRAUGR_KIT_STORE="@kits"`. See [Names for host values](#names-for-host-values).
 
-Default `~/.config/draugr/kits`. Your library of named kits, shared between repositories. "The Lua
-toolchain" is a fact about you, not about one repo.
+Default `~/.config/draugr/kits`. This is the library of kits that projects
+on this host can share.
 
-| | |
+| Command | Result |
 |---|---|
-| `dr-kit save <name>` | copy the own kit of this project into the library |
-| `dr-kit list` | the contents, with each `displayName` |
-| `dr-kit adopt` | write hosts opened with `dr-policy --allow` into the kit of this project |
+| `dr-kit save <name>` | Copies the project kit to the library. |
+| `dr-kit list` | Lists the kits and their `displayName` values. |
+| `dr-kit adopt` | Writes hosts opened with `dr-policy --allow` into the project kit. |
 
-`adopt` is the end of the loop to build your own kit, in
-[WORKFLOW.md](WORKFLOW.md#letting-the-agent-build-the-kit). It reads back the hosts that were
-opened for the mound. It skips the hosts that the kit already declares, and writes the rest into
-the runtime allow list of the kit: `caps.network.allow` on a v2 kit, and the `runtime.allow` of the
-network-policy capability on a v3 one. Thus you need to remember nothing while the loop runs. It
-edits only that one block. If it does not know the shape of a kit, it reports it, and does not change it.
+`dr-kit adopt` skips hosts that the kit already allows. It adds the other
+hosts to `caps.network.allow` in a v2 kit or to `runtime.allow` in the
+network-policy capability of a v3 kit. If Draugr cannot read the kit format,
+it reports the problem and stops.
+[Build a project kit](WORKFLOW.md#letting-the-agent-build-the-kit)
 
-`save` copies, and does not make a symlink, so an edit on one side never silently changes the
-other. But an edit of the library copy puts each repo that uses it into drift, until
-`dr-up --recreate` rebuilds it. That is the purpose of drift detection, not a fault in it. To share
-between *machines*, `sbx kit pack` and `sbx kit push` already work, and an OCI reference is a valid
-`DRAUGR_KIT` entry.
+`dr-kit save` makes a separate copy. If you edit the shared copy, projects
+that use it report a kit change. Run `dr-up --recreate` to apply the edit.
+To share a kit across hosts, use `sbx kit pack` and `sbx kit push`. Each
+host can then use its OCI reference in `DRAUGR_KIT`.
 
 ### `DRAUGR_WIN_PUBLISH`
 > Accepts a name of type `port`, as in `DRAUGR_WIN_PUBLISH="@web:5173"`. See [Names for host values](#names-for-host-values).
@@ -633,19 +623,19 @@ each reboot. Thus each place where you write it down becomes wrong.
 ### `DRAUGR_MOUNTS`
 > Accepts a name of type `path`, as in `DRAUGR_MOUNTS="@plugins:ro"`. See [Names for host values](#names-for-host-values).
 
-Default empty. Extra host directories, separated by spaces, each `PATH[:ro]`:
+Default empty. List the host directories with a space between each
+`PATH[:ro]` entry.
 
 ```bash
 DRAUGR_MOUNTS="/mnt/c/Docs/api:ro"
 ```
 
-Draugr translates the paths to the Windows spelling that `sbx` needs. They must be on a Windows
-drive. **A sandbox can read each byte of each mount.** Never mount `~/.claude`, which holds your
-agent credentials.
+Use a path on a Windows drive. Draugr converts it to the form sbx needs.
+The agent can read all files in an extra mount. Keep `~/.claude` and other
+directories with credentials outside the mounts.
 
-**A mount arrives at the mirrored path**, by the same rule as the repo itself. `C:\Code\TabuLua`
-shows at `/c/Code/TabuLua`. Thus a sibling project stays a sibling, and a relative path between the
-two works unchanged:
+Draugr preserves the path under the Windows drive in the mound.
+For example, `C:\Code\TabuLua` appears at `/c/Code/TabuLua`.
 
 ```bash
 # in C:\Code\MyGame/.draugr.conf
@@ -657,23 +647,19 @@ DRAUGR_MOUNTS="/mnt/c/Code/TabuLua:ro"
 /c/Code/TabuLua               ← the mount, read-only
 ```
 
-`../TabuLua` resolves from inside the clone, with no rewrite. Measured: the agent reads it,
-`echo >>` and `touch` both fail with `:ro`, and the clone stays writable.
+From inside the clone, `../TabuLua` reaches the mount. In a test with
+`:ro`, the agent could read files in the mount. Both `echo >>` and
+`touch` failed there. The clone stayed writable.
 
-In an SMB-enabled Forge gateway, you can separately approve a `:ro` directory for
-authenticated SMB with [`DRAUGR_FORGE_EXPORTS`](#draugr_forge_exports).
+If the Forge gateway has SMB, approve a read-only mount for authenticated
+SMB separately. [Forge exports](#draugr_forge_exports)
 
-**The mount is your live working tree, not a clone.** The mound sees uncommitted edits on the host
-at once: no commit, no push, no `dr-sync`. That is the difference from a dependency in a kit, which
-stays at the version that you last published.
+The mound reads the live host directory. It can see uncommitted changes
+as soon as they appear. `dr-scan` checks the current repository, so review
+the contents of every extra mount for credentials.
 
-Two results follow. The agent sees your work in progress, also a half-finished refactor. And
-`dr-scan` does **not** look inside extra mounts, because it scans only the current repository. Thus
-the agent can read a file that looks like a credential in a mounted directory, and nothing reports
-it.
-
-> **Mounts become fixed when Draugr builds the mound.** A new one in `.draugr.conf` has no effect
-> on an existing sandbox. `dr-up` says so, and names the key. `dr-up --recreate` rebuilds.
+Draugr sets mounts at creation. To apply a change to an existing mound,
+run `dr-up --recreate`.
 
 ---
 

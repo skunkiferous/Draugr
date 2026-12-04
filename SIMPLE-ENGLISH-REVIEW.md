@@ -163,6 +163,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   settings in docs/CONFIG.md. The guide now sends Claude Code users to sign
   in inside the mound. Other sections still need review.
 
+- Reviewed the remaining dr-doctor and dr-reach wording, plus the kit
+  and mount sections of docs/CONFIG.md. Updated matching assertions in
+  tests/doctor.bats and tests/reach.bats. These test files still need their
+  prose reviewed. All 394 command tests and 193 configuration and
+  documentation tests passed. ShellCheck and all four lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -201,7 +207,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-data`
 - [x] `bin/dr-dep`
 - [x] `bin/dr-diff`
-- [ ] `bin/dr-doctor`
+- [x] `bin/dr-doctor`
 - [ ] `bin/dr-forge`
 - [x] `bin/dr-go`
 - [x] `bin/dr-hostport`
@@ -217,7 +223,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-plugin`
 - [x] `bin/dr-policy`
 - [x] `bin/dr-ports`
-- [ ] `bin/dr-reach`
+- [x] `bin/dr-reach`
 - [x] `bin/dr-rm`
 - [x] `bin/dr-scan`
 - [x] `bin/dr-send`
