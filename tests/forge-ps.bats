@@ -1127,7 +1127,7 @@ fw_owner() {
     run ps_with forward.ps1 "$(fw_owner 30456 0 false) \
 \$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
 if (\$m -match 'holds 127') { Write-Output \$m; exit 9 }; \
-if (\$m -notmatch 'claims the forwards') { Write-Output \$m; exit 8 }; exit 0"
+if (\$m -notmatch 'has reserved the host forwards and is between connections') { Write-Output \$m; exit 8 }; exit 0"
     [ "$status" -eq 0 ]
 }
 
@@ -1165,6 +1165,6 @@ if (\$m -notmatch 'forge-tunnel.claim') { Write-Output \$m; exit 8 }; exit 0"
     run ps_with forward.ps1 "$(fw_owner 30456 0 false) \
 \$m = Get-ForwardOwnerRefusal \$o 'layer-2-uesrc' 18022; \
 if (\$m -match 'End it first') { Write-Output \$m; exit 9 }; \
-if (\$m -notmatch 'End it:') { Write-Output \$m; exit 8 }; exit 0"
+if (\$m -notmatch 'Stop that supervisor with taskkill.exe /PID 30456 /F') { Write-Output \$m; exit 8 }; exit 0"
     [ "$status" -eq 0 ]
 }

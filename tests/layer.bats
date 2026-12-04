@@ -655,7 +655,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     # And each says where it runs, in its first six lines, because that is the
     # question.
     grep -q 'RUNS ON THE WINDOWS HOST' "$DR_ROOT/lib/forge/screen-access.ps1"
-    grep -q 'RUNS ON THE WINDOWS HOST' "$DR_ROOT/lib/forge/vault-access.ps1"
+    grep -q 'Run on the Windows host' "$DR_ROOT/lib/forge/vault-access.ps1"
 }
 
 # Each .ps1 call that a person can copy from a comment has the prefix. Without
@@ -1184,7 +1184,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     local va="$DR_ROOT/lib/forge/vault-access.ps1"
     grep -q 'if (-not \$elc) {' "$va"
     grep -q 'could not read EnableLinkedConnections from the guest' "$va"
-    grep -q 'UNKNOWN, not absent' "$va"
+    grep -q 'could not tell whether Explorer can see the mapped drives' "$va"
     # And the real negative still has its own branch, which shows the value.
     grep -q "elseif (\$elc -ne '1')" "$va"
 }

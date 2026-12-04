@@ -1,34 +1,24 @@
-# lib/forge/vmscfg.ps1: all code that knows the shape of the vms.cfg of
-# AppSandbox.
+# Read and write AppSandbox's vms.cfg for layer.ps1.
 #
-# ==> DO NOT TYPE IT. lib/forge/layer.ps1 dot-sources it. <==
+# Draugr edits vms.cfg to manage layers because AppSandbox has no API
+# to promote a VM to a template and the snapshot bug blocks that route.
+# Keep the format-specific code here so it can go away when the backend
+# supports the workflow. See AppSandbox PR #199 and docs/FORGE.md.
 #
-# THIS FILE IS THE WORKAROUND, alone on purpose (docs/FORGE.md, "The layer
-# mechanism as a command"). Layers come from edits of this file, because
-# AppSandbox gives no other way. It has no call to promote a VM to a template,
-# and the snapshot bug blocks the other way. The format has no documentation,
-# and a test showed one field was old. If PR #199 is merged, the fix is to
-# delete this file. Nobody must untangle it from the orchestration.
-#
-# THE DAEMON MUST BE DOWN before a write here. It rewrites vms.cfg at each
-# change, so it loses an edit made under it. layer.ps1 has that precondition.
-# This file does not test it.
+# layer.ps1 checks that the daemon is down before writing. AppSandbox
+# can overwrite an edit to vms.cfg while the daemon is running.
 
 $cfgPath = Join-Path $env:ProgramData 'AppSandbox\vms.cfg'
 
-# The configuration that a child must inherit. These are the only keys that go
-# from a layer to its children. GpuMode, GpuName, and NetworkMode most of all. A
-# layer that is different from its parent in those works differently from its
-# base.
+# Copy these settings from the parent layer. Keeping the GPU and
+# network settings preserves how the guest runs.
 $script:carried = @('OsType', 'ImagePath', 'RamMB', 'CpuCores', 'GpuMode', 'GpuName',
                     'NetworkMode', 'AdminUser')
 
-# ------------------------------------------------------------------------ vms.cfg, safely
-# Each block stays as its RAW lines. This script generates again only the blocks
-# that it adds or removes. Thus an unknown key goes through a round trip with no
-# change.
+# Keep each block's original setting lines. Rewriting the file keeps
+# unknown keys in blocks that the caller did not change.
 function Read-Cfg {
-    if (-not (Test-Path $cfgPath)) { Fail "no vms.cfg at $cfgPath"; exit 21 }
+    if (-not (Test-Path $cfgPath)) { Fail "Cannot find vms.cfg at $cfgPath."; exit 21 }
     $blocks = @()
     $cur = $null
     foreach ($line in [IO.File]::ReadAllLines($cfgPath)) {
@@ -40,9 +30,7 @@ function Read-Cfg {
         }
     }
     if ($cur) { $blocks += $cur }
-    # The caller wraps this in @(), and must continue to do so. A single block
-    # from here arrives as a scalar, not as an array of one. See the comment at
-    # `$cfg = @(...)`.
+    # The caller uses @() because PowerShell unwraps a single result.
     $blocks
 }
 function Get-Val($block, [string]$key) {
@@ -50,13 +38,9 @@ function Get-Val($block, [string]$key) {
     $null
 }
 function Write-Cfg($blocks) {
-    # The same unrolling hazard as Read-Cfg, from the other side. If a caller
-    # gives one block, this then iterates its PROPERTIES, not the block. A cheap
-    # guard.
+    # Accept a single block or an array of blocks.
     $blocks = @($blocks)
-    # UTF-8 WITH a BOM and CRLF endings, because AppSandbox wrote that (a test
-    # showed that the file starts with ef bb bf). Plain UTF-8 or LF endings can
-    # work for a time, and then fail.
+    # Match the UTF-8 BOM and CRLF endings that AppSandbox writes.
     $sb = New-Object Text.StringBuilder
     foreach ($b in $blocks) {
         [void]$sb.Append("[$($b.Header)]`r`n")
@@ -64,33 +48,27 @@ function Write-Cfg($blocks) {
         [void]$sb.Append("`r`n")
     }
     $backup = "$cfgPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
-    if ($WhatIfOnly) { Note "would back up to $backup and rewrite vms.cfg"; return }
+    if ($WhatIfOnly) { Note "Would save a backup to $backup and rewrite vms.cfg."; return }
     Copy-Item $cfgPath $backup
-    # THE FILE CAN CARRY THE READ-ONLY ATTRIBUTE, with the daemon down, and
-    # WriteAllText throws on one. Measured on this host. Without this, every
-    # verb that writes a block fails at the LAST step, after it has already
-    # created a disk and a layer.json, and the message is about a path.
-    #
-    # The attribute is cleared and then put back, so the file is left as it was
-    # found. This is an ATTRIBUTE, not a permission: nothing here reads, sets or
-    # relies on a Windows ACL. The same attribute is what freezes a layer disk.
+    # WriteAllText cannot replace a file with the read-only attribute.
+    # Clear the attribute for the write and restore it afterward.
+    # This leaves its access control list untouched.
     $ro = $false
     $item = Get-Item $cfgPath -Force -ErrorAction SilentlyContinue
     if ($item -and $item.IsReadOnly) {
         $ro = $true
         Set-ItemProperty -Path $cfgPath -Name IsReadOnly -Value $false
-        Note 'vms.cfg was read-only. Clearing that for the write, and setting it again after.'
+        Note 'Temporarily clearing the read-only attribute on vms.cfg so it can be written.'
     }
     try {
         [IO.File]::WriteAllText($cfgPath, $sb.ToString(), (New-Object Text.UTF8Encoding($true)))
     } finally {
         if ($ro) { Set-ItemProperty -Path $cfgPath -Name IsReadOnly -Value $true }
     }
-    Note "vms.cfg written. The previous one is kept as $(Split-Path $backup -Leaf)"
+    Note "Wrote vms.cfg and kept the previous file as $(Split-Path $backup -Leaf)."
 }
 
-# Shaped as a cfg block, so that Get-Val works on it with no change. Two
-# accessors for the same values must stay the same, and one day they do not.
+# Convert metadata to the same block structure that Get-Val reads.
 function ConvertTo-CfgBlock($info, [string]$label) {
     $lines = @("Name=$label")
     foreach ($k in $script:carried) {
@@ -99,20 +77,9 @@ function ConvertTo-CfgBlock($info, [string]$label) {
     [pscustomobject]@{ Header = 'VM'; Lines = $lines }
 }
 
-# One value of a block, replaced, as a NEW block. Nothing is edited in place,
-# because Read-Cfg keeps every block as its raw lines and a round trip must not
-# change a key that this code does not know.
-#
-# IT IS APPLIED TO THE SOURCE BLOCK, not to the block that is written. $src
-# feeds both Save-LayerInfo and New-VmBlock, and `thaw` builds the block again
-# from the layer.json that the first of those wrote. A sizing value that reached
-# only the VM block would be reverted by the next thaw, which is the worst shape
-# of bug this area can have: a number that is right until an unrelated command
-# runs.
-#
-# A key that is not in the block is APPENDED. ConvertTo-CfgBlock leaves out a
-# carried key whose value is empty, so a layer.json with no RamMB arrives as a
-# block with no RamMB line, and `set` must still be able to give it one.
+# Return a copy with the requested key replaced or appended.
+# The caller updates the source block before saving layer.json and the
+# VM block. thaw can then rebuild the VM with the same settings.
 function Set-CfgVal($block, [string]$key, $value) {
     $lines = @()
     $done = $false
@@ -123,12 +90,8 @@ function Set-CfgVal($block, [string]$key, $value) {
     [pscustomobject]@{ Header = $block.Header; Lines = $lines }
 }
 
-# The VM block that `new` and `thaw` both write. It is in one place, because the
-# two must stay the same. A diff of vms.cfg between a created layer and a thawed
-# one must show only the values that are really different. SshEnabled and
-# InstallComplete are constants here. Nothing can reach a layer with neither.
-# Without InstallComplete, AppSandbox offers to install Windows on a disk that
-# already has it.
+# Build the same VM block for new and thaw. Enable SSH for access.
+# InstallComplete stops AppSandbox from offering to reinstall Windows.
 function New-VmBlock([string]$Name, $Src, [string]$VhdxPath, [int]$HddGb, [int]$SshPort) {
     $lines = @(
         "Name=$Name"
@@ -149,8 +112,8 @@ function New-VmBlock([string]$Name, $Src, [string]$VhdxPath, [int]$HddGb, [int]$
     [pscustomobject]@{ Header = 'VM'; Lines = $lines }
 }
 
-# The next free ssh port. If the requested port is in use, a refusal. AppSandbox
-# itself starts at 57350. The daemon picks one above the highest port in use.
+# Use the requested SSH port if it is free. Otherwise, when no port
+# was requested, start at 57350 or use one above the highest in use.
 function Resolve-SshPort([int]$Want, $VmBlocks) {
     if (-not $Want) {
         $used = @($VmBlocks | ForEach-Object { [int](Get-Val $_ 'SshPort') } | Where-Object { $_ })

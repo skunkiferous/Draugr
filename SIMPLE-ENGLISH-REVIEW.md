@@ -56,7 +56,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   TightVNC, .NET Framework 3.5, and cleanup. Updated the preflight message assertion in
   `tests/layer.bats`, which still needs a full prose pass. The Forge run passed 314 tests
   and skipped 81 that need Windows. The follow-up filtered run also passed. All four
-  repository lint checks passed. Next batch starts with the smaller Forge host scripts.
+  repository lint checks passed.
+- Reviewed ten Forge host helpers for SSH, disk paths, VM state and sizing, staging, vault setup,
+  and AppSandbox configuration. Updated wording checks in `tests/forge-ps.bats` and
+  `tests/layer.bats`. Both test files still need a full prose pass. The Forge run passed
+  282 tests and skipped 96 Windows-only tests. A follow-up run passed 21 targeted checks.
+  All four repository lint checks passed. Next batch starts with the dependency guide.
 
 ## Documentation and release notes
 
@@ -135,10 +140,10 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 ## Forge scripts
 
-- [ ] `lib/forge/banner.ps1`
+- [x] `lib/forge/banner.ps1`
 - [ ] `lib/forge/common.sh`
 - [ ] `lib/forge/daemon.ps1`
-- [ ] `lib/forge/forward.ps1`
+- [x] `lib/forge/forward.ps1`
 - [ ] `lib/forge/gateway-shares.sh`
 - [ ] `lib/forge/guest.ps1`
 - [ ] `lib/forge/guest/authorize-key.ps1`
@@ -160,25 +165,25 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `lib/forge/guest/revoke-key.ps1`
 - [x] `lib/forge/guest/set-computer-name.ps1`
 - [ ] `lib/forge/guest/write-manifest.ps1`
-- [ ] `lib/forge/guestexec.ps1`
-- [ ] `lib/forge/hostkey.ps1`
+- [x] `lib/forge/guestexec.ps1`
+- [x] `lib/forge/hostkey.ps1`
 - [ ] `lib/forge/init.ps1`
 - [ ] `lib/forge/layer.ps1`
-- [ ] `lib/forge/layerpath.ps1`
+- [x] `lib/forge/layerpath.ps1`
 - [ ] `lib/forge/parents.ps1`
 - [ ] `lib/forge/probe.ps1`
 - [ ] `lib/forge/provision.ps1`
 - [ ] `lib/forge/rm.ps1`
 - [ ] `lib/forge/screen-access.ps1`
 - [ ] `lib/forge/screen.ps1`
-- [ ] `lib/forge/sizing.ps1`
+- [x] `lib/forge/sizing.ps1`
 - [ ] `lib/forge/snap.ps1`
-- [ ] `lib/forge/sshauth.ps1`
+- [x] `lib/forge/sshauth.ps1`
 - [ ] `lib/forge/tunnel.ps1`
-- [ ] `lib/forge/vault-access.ps1`
+- [x] `lib/forge/vault-access.ps1`
 - [ ] `lib/forge/vm.ps1`
-- [ ] `lib/forge/vmscfg.ps1`
-- [ ] `lib/forge/vmstate.ps1`
+- [x] `lib/forge/vmscfg.ps1`
+- [x] `lib/forge/vmstate.ps1`
 
 ## Templates and shipped skills
 
