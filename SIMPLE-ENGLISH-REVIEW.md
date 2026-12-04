@@ -89,6 +89,9 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   previous version. All 34 docs and repo tests passed.
   Next batch starts with the troubleshooting guide or resumes the changelog at 0.12.0.
 
+- Reviewed the troubleshooting guide. All 99 documentation and diagnostic tests passed.
+  The existing fenced examples match. The clipboard workaround now uses a fenced example.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -104,7 +107,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `docs/SECURITY.md`
 - [x] `docs/SETUP.md`
 - [x] `docs/TODO-host-vscode.md`
-- [ ] `docs/TROUBLESHOOTING.md`
+- [x] `docs/TROUBLESHOOTING.md`
 - [x] `docs/WORKFLOW.md`
 
 ## Project configuration and install files
