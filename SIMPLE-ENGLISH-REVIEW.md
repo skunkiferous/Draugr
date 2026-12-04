@@ -82,13 +82,17 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   targeted Bats tests passed. ShellCheck and all four repository lint checks passed.
 - Reviewed the changelog introduction and releases 0.14.1 through 0.13.0. All release
   headings are intact. The change log remains unchecked until the older releases have
-  been reviewed. Resume there at 0.12.0. Other unchecked documentation can be reviewed
-  in parallel batches of sections.
+  been reviewed. Resume there at 0.12.0.
+- Reviewed the README, including the workflow, command tables, Forge, and shared skills.
+  Replaced older descriptions of Forge access and writable skills with the version and
+  setup that each claim applies to. Its headings and executable examples match the
+  previous version. All 34 docs and repo tests passed.
+  Next batch starts with the troubleshooting guide or resumes the changelog at 0.12.0.
 
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
-- [ ] `README.md`
+- [x] `README.md`
 - [x] `docs/AGENT-SUPPORT.md`
 - [ ] `docs/CLAUDE_PLUGINS.md`
 - [ ] `docs/CONFIG.md`
