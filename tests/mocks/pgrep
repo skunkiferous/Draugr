@@ -1,22 +1,13 @@
 #!/usr/bin/env bash
-# A stand-in for pgrep, so that dr_agent_mem_quiesce has a fixed answer.
+# Mock pgrep so the quiesce probe sees only the processes a test sets.
+# The mock sbx runs the probe on the host. A real pgrep found the
+# host's process named codex and made a memory test fail.
 #
-# The real pgrep reads the process table of the HOST, and the mock sbx runs the
-# quiesce probe on the host, not in a mound. Thus each process named `codex` on
-# the machine changed the result of a test. MEASURED: a copy of /bin/sleep named
-# `codex` changed "codex check: unexported session history is not nothing to
-# lose" from ok to not ok, at tests/mem.bats:553. When the copy stopped, the
-# test was ok again. Under `bats -j 8`, that looked like a random failure, and
-# like a real defect in dr-mem.
-#
-#   DR_MOCK_AGENT_RUNNING   the names of the running processes, separated by
-#                           spaces. Unset means none, which is the quiet answer.
-#   DR_MOCK_PGREP_BROKEN    exit 2, as the real pgrep does for its own errors.
-#                           Thus a test can cover "could not tell".
-#   DR_MOCK_AGENT_UNTIL_STOP  the processes of DR_MOCK_AGENT_RUNNING end when the
-#                           mock sbx logs a `stop`, as every process in a real
-#                           mound does. Thus a test can see what happens AFTER
-#                           the stop, for example the export that dr-go repeats.
+# DR_MOCK_AGENT_RUNNING lists running process names separated by spaces.
+# Leave it unset to report no processes.
+# DR_MOCK_PGREP_BROKEN returns status 2, the pgrep error code.
+# DR_MOCK_AGENT_UNTIL_STOP hides processes once the mock sbx logs stop.
+# Tests can then check a follow-up export after the agent stops.
 set -euo pipefail
 
 [ -n "${DR_MOCK_PGREP_BROKEN:-}" ] && exit 2
@@ -26,9 +17,8 @@ if [ -n "${DR_MOCK_AGENT_UNTIL_STOP:-}" ] && [ -n "${DR_MOCK_LOG:-}" ] \
     exit 1
 fi
 
-# Only the last word that is not a flag is the pattern. -x and -f change what
-# the real pgrep compares. This mock always compares the whole name, because
-# each caller in Draugr passes -x.
+# Use the last argument that is not a flag as the pattern. Draugr
+# passes -x, so the mock compares the whole process name.
 want=
 for arg in "$@"; do
     case "$arg" in
@@ -39,8 +29,7 @@ done
 
 for name in ${DR_MOCK_AGENT_RUNNING:-}; do
     if [ "$name" = "$want" ]; then
-        # A realistic pid, because pgrep prints one for each match, and a
-        # caller can read it. No code in Draugr reads it yet.
+        # Print one PID like pgrep does for a match.
         printf '4242\n'
         exit 0
     fi

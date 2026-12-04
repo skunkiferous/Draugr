@@ -1,21 +1,16 @@
 #!/usr/bin/env bash
-# A stand-in for the `ip` of iproute2, so that dr_host_ip has a fixed answer.
+# Mock ip so dr_host_ip has a fixed answer. The WSL address can
+# change each time WSL starts.
 #
-# The real tool reports an address that WSL gets at each boot. That is the full
-# reason for dr_host_ip. Thus a test that depends on it tests the current lease
-# of the developer.
-#
-#   DR_MOCK_HOST_IP   the address to report. Unset means a probable default.
-#                     EMPTY means a route with no `src`. That exercises "this is
-#                     not WSL".
+# DR_MOCK_HOST_IP sets the address to report. Leave it unset for the
+# default address. Set it to an empty string to report a route with no src.
 set -euo pipefail
 
 case "$*" in
     *"route get"*)
         ip=${DR_MOCK_HOST_IP-172.19.192.26}
         if [ -z "$ip" ]; then
-            # A real answer for an interface with no source address. The route
-            # resolves, but there is no source.
+            # Report a route that has no source address.
             printf '1.1.1.1 dev eth0 \n    cache \n'
             exit 0
         fi

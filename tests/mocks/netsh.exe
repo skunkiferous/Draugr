@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# A stand-in for the netsh.exe of Windows, so that dr_wsl_portproxy has a fixed
-# answer. The real one exists only on a Windows host, so without this mock the
-# same test answers "no rules" here and "could not ask" on the CI runner.
+# Mock Windows netsh.exe so dr_wsl_portproxy tests can run on Linux.
 #
-#   DR_MOCK_PORTPROXY   unset or empty   no rules. What a clean host answers:
-#                                        status 0 and a single newline, which
-#                                        was measured on one
-#                       rules            one v4tov4 rule, in the shape and the
-#                                        column order the real tool prints
-#                       broken           netsh itself fails
+# DR_MOCK_PORTPROXY controls the result.
+#   unset or empty   no rules, with exit status 0 and a newline
+#   rules            one v4tov4 rule in the same format as netsh
+#   broken           a failed netsh call
 set -euo pipefail
 
 case "$*" in
@@ -19,8 +15,7 @@ case "$*" in
                 exit 1
                 ;;
             rules)
-                # The real header is localized, which is why dr_wsl_portproxy
-                # tests for emptiness and not for these words.
+                # netsh translates these headings. The code only checks for rows.
                 printf '\nListen on ipv4:             Connect to ipv4:\n\n'
                 printf 'Address         Port        Address         Port\n'
                 printf -- '--------------- ----------  --------------- ----------\n'

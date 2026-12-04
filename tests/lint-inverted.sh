@@ -1,54 +1,35 @@
 #!/usr/bin/env bash
-# lint-inverted.sh: find bats assertions that cannot fail.
+# lint-inverted.sh: find Bats assertions that cannot fail the test.
 #
-# THE RULE: in a .bats test, an inverted command (`! cmd`) must be the LAST
-# command of its test. In each other place, bats discards it, and the assertion
-# is dead.
-#
-# WHY, from a test with bats on this machine:
+# Keep a bare ! command as the last command in a test. Like set -e,
+# Bats continues after an inverted command fails. When it comes last,
+# its exit code becomes the result of the test.
 #
 #   @test "inverted, LAST command" { ! true; }            -> not ok   (fails)
 #   @test "inverted, MID test"     { ! true; true; }      -> ok       (PASSES)
 #   @test "plain failure, MID test" { false; true; }      -> not ok   (fails)
 #
-# bats stops a test at the first failed command, as `set -e` does. POSIX says
-# that `set -e` ignores a command after `!`. Thus a `! grep` in the middle of a
-# test finds what it finds, and the test continues anyway. It only looks like it
-# works in the last place, where the own exit status of the test carries it.
+# A previous check found 16 inverted assertions that could not fail.
+# Two still passed when a mutation test restored the defect.
 #
-# This is real, and not rare. When this script was written, the suite had 59
-# inverted assertions, and SIXTEEN of them were dead. Two of them were written
-# on that same day. They passed a mutation test that put back the exact bug that
-# they had to catch. An assertion that cannot fail is worse than an absent one.
-# The suite reports it as tested.
-#
-# THE FIX IS ONE TOKEN. `|| return 1` makes the failure explicit, and `set -e`
-# cannot ignore an explicit failure:
+# Add || return 1 to an inverted assertion that comes before another
+# command, for example:
 #
 #   ! grep -q nope file || return 1
 #
-# `run cmd`, then `[ "$status" -ne 0 ]`, is also correct. It is the right choice
-# when the test wants to read $output later. But it overwrites $status and
-# $output, and the assertions around it can still need them.
+# You can use run cmd followed by [ "$status" -ne 0 ]. run replaces
+# $status and $output, so finish checking any previous result first.
 #
-# KNOWN FALSE POSITIVE: `if ! cmd; then` and `while ! cmd; do`. An inverted
-# command in a CONDITION is not an assertion, and set -e never applied to it.
-# Thus it is not dead. But this script judges only by position, and flags it.
-# This happened once, during a test in tests/forge.bats. That test now compares
-# two counts, which reads better anyway, so nothing is blocked. A narrower rule
-# must find a condition (a line that starts with if/elif/while/until, or one
-# that ends in `; then` or `; do`). Do that the next time that it costs somebody
-# something, not at the end of an unrelated session.
+# The line-based check can flag inverted commands in conditions.
+# Conditions such as if ! cmd use the result to pick a branch.
 #
-#   ./tests/lint-inverted.sh                 all that CI tests. Use this one
-#   ./tests/lint-inverted.sh tests/x.bats    only these files
+#   ./tests/lint-inverted.sh                check the same files as CI
+#   ./tests/lint-inverted.sh tests/x.bats   check one file
 set -euo pipefail
 
 status=0
 
-# With no arguments, each .bats file. The list is here, not in
-# .github/workflows/ci.yml, for the reason in lint-comments.sh: one list, so
-# that a local run tests exactly what CI tests.
+# Without arguments, use the same list of Bats files as CI.
 if [ $# -eq 0 ]; then
     root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
     set -- "$root"/tests/*.bats
@@ -56,17 +37,10 @@ fi
 
 for f in "$@"; do
     [ -f "$f" ] || continue
-    # One pass for each file. The state is the current test, and the place of
-    # its last real command. An inverted line is recorded, and judged only at
-    # the closing brace, because "is it last" has no answer before that.
-    #
-    # A real command is a line that is not blank and not a comment. Continuation
-    # lines that end in a backslash are not special here. An inverted assertion
-    # across lines still STARTS on the line that this matches. The position test
-    # is about that start.
+    # Record inverted lines and the last command in each test. Check
+    # their positions when the test ends. Skip blank lines and comments.
     awk -v file="$f" '
-        # The name, without @test, the quotes, or the opening brace. A person
-        # reads it, and does not need the syntax.
+        # Keep the test name for the report.
         /^@test / { intest = 1
                     name = $0
                     sub(/^@test[[:space:]]+"?/, "", name)
@@ -74,10 +48,10 @@ for f in "$@"; do
                     delete inv; ninv = 0; last = 0; next }
         !intest { next }
         /^}[[:space:]]*$/ {
-            # Judged here: each inverted line except the one at `last` is dead.
+            # Allow an explicit return or fail after an inverted command.
             for (i = 1; i <= ninv; i++)
                 if (inv[i] != last)
-                    printf "%s:%d: inverted assertion is not the last command, so it cannot fail\n          %s\n          in %s\n",
+                    printf "%s:%d: This inverted assertion cannot fail the test because another command follows it.\n          %s\n          in %s\n",
                            file, inv[i], invtext[inv[i]], name > "/dev/stderr"
             for (i = 1; i <= ninv; i++) if (inv[i] != last) bad++
             intest = 0; next
@@ -98,12 +72,11 @@ for f in "$@"; do
     ' "$f" || status=1
 done
 
-# Said after the list, not on each line. The explanation is the same for all of
-# them. A reader needs the fix once, not sixteen copies of the reason.
+# Give the fix once after listing the findings.
 if [ "$status" -ne 0 ]; then
     printf '\n'
-    printf 'Each one above found what it found, and the test passed anyway.\n' >&2
-    printf 'Add  || return 1  to each, or use run cmd with a status test. The\n' >&2
-    printf 'header of this script has the test result. docs/HACKING.md has the rule.\n' >&2
+    printf 'Bats can pass after any of these assertions fails.\n' >&2
+    printf 'Add || return 1, or use run and check the exit status.\n' >&2
+    printf 'See docs/HACKING.md for examples.\n' >&2
 fi
 exit "$status"

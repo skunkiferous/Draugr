@@ -47,17 +47,21 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   `tests/mem.bats`, `tests/mound.bats`, `tests/policy.bats`, and `tests/sync.bats`.
   These four suites still need a full prose pass. The six-suite run passed all 422 tests,
   and a focused run passed 58 tests. ShellCheck and all four repository lint checks passed.
-  Next batch starts with test helpers and the design notes.
+- Reviewed the design notes, agent support guide, four lint scripts, executable-path list,
+  five test mocks, and the pseudo-terminal runner. The guides keep their headings and code blocks.
+  Ran all four linters on the repo and on deliberate bad inputs. Verified that the runner keeps
+  the child's output and status. Bats passed 156 tests for docs, repo, attach, and reach, then 71
+  tests for docs and agent support. Next batch starts with the smaller Forge guest scripts.
 
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
 - [ ] `README.md`
-- [ ] `docs/AGENT-SUPPORT.md`
+- [x] `docs/AGENT-SUPPORT.md`
 - [ ] `docs/CLAUDE_PLUGINS.md`
 - [ ] `docs/CONFIG.md`
 - [ ] `docs/DEPENDENCIES.md`
-- [ ] `docs/DESIGN.md`
+- [x] `docs/DESIGN.md`
 - [x] `docs/FORGE-DISKS.md`
 - [ ] `docs/FORGE.md`
 - [ ] `docs/HACKING.md`
@@ -211,7 +215,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/docs.bats`
 - [ ] `tests/doctor.bats`
 - [ ] `tests/env.bats`
-- [ ] `tests/executable-paths.sh`
+- [x] `tests/executable-paths.sh`
 - [x] `tests/exposure.bats`
 - [ ] `tests/forge-api.bats`
 - [ ] `tests/forge-gateway.bats`
@@ -223,27 +227,27 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/incoming.bats`
 - [ ] `tests/kits.bats`
 - [ ] `tests/layer.bats`
-- [ ] `tests/lint-comments.sh`
-- [ ] `tests/lint-inverted.sh`
-- [ ] `tests/lint-native-stderr.sh`
-- [ ] `tests/lint-pkill-scope.sh`
+- [x] `tests/lint-comments.sh`
+- [x] `tests/lint-inverted.sh`
+- [x] `tests/lint-native-stderr.sh`
+- [x] `tests/lint-pkill-scope.sh`
 - [ ] `tests/mem.bats`
 - [ ] `tests/migrate.bats`
 - [ ] `tests/missingrepo.bats`
-- [ ] `tests/mocks/ip`
-- [ ] `tests/mocks/netsh.exe`
-- [ ] `tests/mocks/pgrep`
+- [x] `tests/mocks/ip`
+- [x] `tests/mocks/netsh.exe`
+- [x] `tests/mocks/pgrep`
 - [ ] `tests/mocks/powershell.exe`
 - [ ] `tests/mocks/sbx`
-- [ ] `tests/mocks/ss`
-- [ ] `tests/mocks/ssh`
+- [x] `tests/mocks/ss`
+- [x] `tests/mocks/ssh`
 - [ ] `tests/model.bats`
 - [ ] `tests/mound.bats`
 - [ ] `tests/names.bats`
 - [ ] `tests/paths.bats`
 - [ ] `tests/plugin.bats`
 - [ ] `tests/policy.bats`
-- [ ] `tests/pty_run.py`
+- [x] `tests/pty_run.py`
 - [ ] `tests/reach.bats`
 - [ ] `tests/repo.bats`
 - [x] `tests/skills.bats`

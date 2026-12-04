@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# A stand-in for the ssh client. Records its argv, so that tests can assert on
-# the remote command that Draugr built. It returns, and contacts nothing.
+# Mock SSH by recording the requested command without connecting.
 #
-#   DR_MOCK_LOG      file to append the argv to, with the prefix "ssh ", so that
-#                    the calls() helper can find it beside the sbx lines
-#   DR_MOCK_FAIL     with "ssh" in it, each connection fails
-#   DR_MOCK_SSH_RC   the exit code in other cases. It acts as the status of the
-#                    far side. For dr-go, that is the status of the agent
+# DR_MOCK_LOG names the log. Prefix each entry with ssh so calls() can
+# read it beside the sbx entries.
+# DR_MOCK_FAIL containing ssh makes the connection fail.
+# DR_MOCK_SSH_RC sets the remote exit code, which is the agent's exit
+# code for dr-go.
 #
-# It does not interpret the remote command. The string that Draugr builds must
-# be the string that reaches the shell of the mound. The tests decode it
-# themselves.
+# The caller gets the result without the mock interpreting the remote
+# shell command. The tests decode that command themselves.
 set -euo pipefail
 
 if [ -n "${DR_MOCK_LOG:-}" ]; then
@@ -21,15 +19,11 @@ case " ${DR_MOCK_FAIL:-} " in
     *" ssh "*) printf 'mock ssh: connection failed\n' >&2; exit 255 ;;
 esac
 
-# `ssh -G <host>` prints the configuration that ssh uses, and connects to
-# nothing. dr-forge asks it whether the alias of the forge is defined. Thus the
-# mock must answer it, and not exit silently. A silent exit reads as "no alias"
-# in each test.
+# ssh -G reports the effective configuration. dr-forge reads it to
+# determine whether the Forge alias is defined.
 #
-#   DR_MOCK_SSH_ALIAS=<host>:<port>   a DEFINED alias, with a proxy through the mound
-#   unset                             the bare defaults that ssh prints when no Host block
-#                                     matches: the name as hostname, port 22, no proxy.
-#                                     That is exactly how "undefined" looks.
+# DR_MOCK_SSH_ALIAS=<host>:<port> reports an alias with the mound proxy.
+# Leave it unset to report the host name, port 22, and no proxy.
 case " $* " in
     *" -G "*)
         if [ -n "${DR_MOCK_SSH_ALIAS:-}" ]; then
@@ -45,15 +39,10 @@ case " $* " in
         exit 0 ;;
 esac
 
-# The liveness probe that dr-forge runs over that alias. It can answer only if
-# an alias exists. Thus the two stay consistent: no alias, no chain.
-#
-#   DR_MOCK_SSH_CHAIN=no   a DEFINED alias whose chain still does not carry. A test showed
-#                          this. The forward of the supervisor was bound, but the guest
-#                          refused each channel over it. sshd binds the permitopen of the
-#                          tunnel key at authentication time, and the list became wider after
-#                          that. Links 6 and 7 passed all the time. Thus this state must be
-#                          separate from "no alias". If not, nobody can test the advice.
+# The dr-forge probe needs an alias and a working SSH route.
+# Set DR_MOCK_SSH_CHAIN=no for an alias whose connection fails.
+# This happened in a test after permitopen changed. sshd still used the
+# earlier list it read when the tunnel key authenticated.
 case " $* " in
     *DRAUGR_WSL_OK*)
         if [ "${DR_MOCK_SSH_CHAIN:-}" = no ]; then
