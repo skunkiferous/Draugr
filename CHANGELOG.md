@@ -467,68 +467,52 @@ severity issues. This release fixes all twelve.
 
 ### Added
 
-- **`dr-doctor` now measures what a `0.0.0.0` bind inside WSL reaches, where three documents used
-  to assert it.** `share/ollama-proxy` binds `0.0.0.0`, and its own header, its README and
-  [SECURITY.md](docs/SECURITY.md) all stated flatly that nothing off the host could reach it. That
-  holds for a WSL on NAT, which is the default, and it held here when it was measured: WSL 2.6.1,
-  no `.wslconfig`, no portproxy rule, `eth0` on a NAT subnet behind the host. It is not a fact
-  about every machine. `networkingMode=mirrored` makes the distro share the interfaces of the host,
-  so the same bind answers the whole network, and a `netsh interface portproxy` rule forwards a
-  port of the LAN in whatever the mode says. Both are the machine owner's settings, and Draugr can
-  change neither.
+- `dr-doctor` reports which network can reach a service bound to
+  `0.0.0.0` in WSL. The Ollama proxy uses that address so a mound can
+  connect from outside the distribution. Tests on WSL 2.6.1 found NAT
+  with no `.wslconfig` or `portproxy` rule. In that setup, the binding
+  stayed on the host.
 
-  **It does not bind somewhere else instead.** A mound reaches that proxy from *outside* the
-  distro, so a loopback bind would turn the feature off — and under mirrored networking an address
-  of the distro *is* an address of the host, so narrowing the bind is not the fix it looks like.
-  The change is detection and a report: a `WSL networking` section with two lines, the networking
-  mode and the forwarding rules. No new configuration key, and nothing binds differently.
+  With `networkingMode=mirrored`, WSL shares the host interfaces and
+  the same binding can reach the LAN. A `netsh interface portproxy` rule
+  can also forward a LAN port. The `WSL networking` section reports
+  the network mode and the forwarding rules.
 
-  Both lines follow the three-answer contract in [HACKING.md](docs/HACKING.md) — confined to this
-  machine, also on your LAN, or **not established** — and the reassuring answer is never printed
-  for something nobody measured. `consomme` reports as not established, because WSL falls back to
-  it from a failed NAT, so it is only *probably* as confined as NAT. A `networkingMode` written in
-  a section other than `[wsl2]` reports as not established too: the key shipped under
-  `[experimental]` in WSL 2.0.0 and errors in the wild still name `experimental.networkingMode`, so
-  ignoring one there is the single path that could print a false "not on your LAN". A value WSL
-  itself does not recognise reports as confined, because Microsoft's documentation says such a
-  value means NAT. The level follows what the project actually opens: with no `DRAUGR_HOST_PORTS`
-  and no `DRAUGR_MODEL`, mirrored networking is a note and not a warning, because Draugr exposes
-  nothing on such a machine, and a warning there is the false colour that teaches people to ignore
-  the real one.
+  The report gives three answers: this machine only, also on the LAN, or
+  not established. It reports `consomme` and a `networkingMode` outside
+  `[wsl2]` as not established. WSL can fall back to `consomme` when NAT
+  fails. WSL 2.0.0 used `[experimental]` for the network mode. Microsoft's
+  documentation says WSL falls back to NAT for an unrecognized mode.
 
-- **`DRAUGR_INCOMING_MAX_FILES` and `DRAUGR_INCOMING_MAX_SIZE`** — one ceiling for everything that
-  arrives from a mound: a data pull, a memory export and a Codex plugin build. Defaults `100000`
-  and `8G`; empty or `0` turns a check off; the size takes `K`, `M`, `G` and `T` and a bare number
-  is bytes. See the entry under Fixed for what they do and what they do not: the bytes are already
-  in the staging directory when a limit is applied, so this is a ceiling on what gets **published**
-  into your repository, memory store and plugin library, and not a disk quota.
+  If `DRAUGR_HOST_PORTS` and `DRAUGR_MODEL` are both empty, the report
+  gives a note for mirrored networking. Neither feature exposes a port
+  in that configuration. [Contributor guide](docs/HACKING.md)
 
-- **The `draugr` skill now answers "my work needs a credential."** Its who-does-what table had no
-  row for a service login, so an agent that needed one looked, found nothing under `dr-*`, and
-  named `sbx secret set github --sandbox <mound> -t "$(gh auth token)"`: the right mechanism with
-  the widest possible key, and without the cost that the skill's own four-part rule asks for. The
-  row is there now, and a section with it. **Never ask for a token to be pasted into the mound**,
-  written to a file or put in `DRAUGR_ENV` — `sbx` keeps service credentials on the host and its
-  proxy authenticates each request, so a credential inside a mound buys nothing and can leak.
-  Scope a secret to one mound with `--sandbox` instead of globally. Offer the cheaper answer first:
-  for a private repository the operator can clone it on the host and mount it read-only with
-  `DRAUGR_MOUNTS=<path>:ro`, and then no credential exists near the agent at all. And if a token
-  really is the answer, say what it costs — `gh auth token` is the whole account, read and write,
-  on every repository the operator can reach, which is a password and not a key for one door. The
-  section ends with the part no command can check: whatever the agent reads, the model provider
-  reads, so for source under a licence the operator accepted, the agent asks before reading it.
-  Nothing in `dr-*` changes. `sbx secret` stays a command the operator types, as
-  [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) already says, and `dr-doctor` still reports only
-  the agent's own credential, because that is the one Draugr needs to build a working mound.
-  [SECURITY.md](docs/SECURITY.md) states the rule the skill follows from, under **The credential a
-  mound never needs**: for a repository that is yours and for one that is not, the answer is the
-  same read-only mount, so a mound never needs a credential of yours to *look* at something. That
-  is not a new restriction. It is the boundary Draugr already draws — a clone to work in, the real
-  repository read-only, a `git push` to `origin` that cannot work because that remote **is** the
-  read-only mount, and everything leaving on the host where you read it first — said for
-  credentials. The two things it does not cover are named there too: the agent's own sign-in, which
-  is required and which the proxy holds on the host, and *writing* to a service, which is yours to
-  do.
+- `DRAUGR_INCOMING_MAX_FILES` and `DRAUGR_INCOMING_MAX_SIZE` limit
+  what a data pull, memory export, or Codex plugin build can publish on
+  the host. The defaults are `100000` files and `8G`. Set either value
+  to empty or `0` to turn off that check. The size accepts `K`, `M`,
+  `G`, and `T`. A number without a suffix counts bytes.
+
+  Draugr checks the limits after the files arrive in staging and before
+  it copies them into the repository, memory store, or plugin library.
+
+- The `draugr` skill explains what to do when a mound needs access to a
+  service. Keep service tokens on the host. sbx manages them and its proxy
+  authenticates the requests. Keep tokens out of the mound, its files,
+  and `DRAUGR_ENV`. If a secret is necessary, scope it to a single mound
+  with `--sandbox`.
+
+  When the agent needs to read a private repository, clone it on the host
+  and mount it with `DRAUGR_MOUNTS=<path>:ro`. A token from `gh auth token`
+  can grant broad access under the operator's account. Review the license
+  before the agent reads restricted source. The model provider can receive
+  the source that the agent reads.
+
+  Run `sbx secret` on the host. `dr-doctor` reports the agent credential
+  it needs to start the mound. Host access to the agent's work still follows
+  the normal fetch and review workflow. [Troubleshooting](docs/TROUBLESHOOTING.md)
+  [Safety model](docs/SECURITY.md#the-credential-a-mound-never-needs)
 
 ### Changed
 

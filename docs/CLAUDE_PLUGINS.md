@@ -33,9 +33,9 @@ dr-plugin remove <plugin>@<mkt>        # uninstall, deregister, disable, reclaim
 dr-plugin rollback                     # swap back to the previous library
 ```
 
-**`add` takes a marketplace, not a plugin**, and the registration is not a separate step. Normal
-use is two commands: register the catalog, then install from it. `add` does both. If you name
-nothing after the marketplace, you get all its plugins. If you name plugins, you get only those:
+Give `add` a marketplace repository. The command registers the marketplace
+and installs plugins from it. If you omit plugin names, it installs every
+plugin in the marketplace. If you supply names, it installs those plugins.
 
 ```bash
 dr-plugin add obra/superpowers                     # every plugin it lists
@@ -43,51 +43,38 @@ dr-plugin add obra/superpowers superpowers         # only that one
 dr-plugin add anthropics/claude-code a b c         # only those three
 ```
 
-`dr-plugin` finds the *registered* name of the marketplace. You do not type it, because the
-repository sets it: `obra/superpowers` arrives as `superpowers-marketplace`. Thus the plugin that
-you name can be bare, and `dr-plugin` adds the new marketplace name.
+`dr-plugin` reads the marketplace name from the repository. For example,
+`obra/superpowers` registers as `superpowers-marketplace`. Give the plugin
+name without the marketplace suffix. Draugr adds the suffix.
 
-**On a second `add` of the same repository, nothing new arrives**, because the marketplace is
-already there. Thus the name comes from the registry, which records the source of each marketplace.
-That lets a second `add` give an answer. With no plugin named, it reports the registered marketplace
-of the source, what is installed from it, and whether it is switched on. Then it points at
-`dr-plugin update`.
+If you run `add` again with only the same repository, it reads the registered
+name and reports what is installed and enabled. Use `dr-plugin update` to
+refresh the installed plugins.
 
-With no arguments, `dr-plugin` tests the three values that let a mound reach the library. If they
-are missing, it prints the exact lines. Thus you only need to know the store.
+Run `dr-plugin` with no arguments to see the settings the mound needs.
+If a setting is missing, the command prints the line to add.
 
-Each plugin operation happens inside a mound that Draugr creates for it, and later destroys. Your
-host never runs plugin code. It gets a directory, and mounts it back read-only. Draugr always edits
-a copy of the library. Thus a failed build changes nothing, and the previous library stays as
-`seed.old`.
+Draugr uses a temporary mound for plugin installs, updates, and removals.
+The host mounts the result read-only in other mounds. Draugr works on a copy
+and publishes it when the operation succeeds. It keeps the previous copy
+as `seed.old`.
 
-**The rest of this page tells what that command does, and why.** Read it if you want to do it by
-hand, or if something does not work. Each claim below was measured. One fact shapes all of it:
-
-> `sbx cp` extracts a tar, so **directories merge and same-named files are replaced**.
-
-Thus a copy of a rebuilt library over an existing one adds and never removes. Updates keep old
-versions forever, and a manual removal frees nothing. `dr-plugin` avoids this, because it never
-uses `dr-cp`. It works on a copy on the host, and swaps it.
+`sbx cp` extracts a tar archive. It merges directories and replaces files of
+the same name. Copying a rebuilt library over an old one leaves obsolete files
+in place. `dr-plugin` replaces the library directory when the new copy is ready.
 
 ## Why plugins are a different problem from skills
 
-A skill is instructions. A plugin is **code that runs**. Hooks run on session start and after tool
-use. MCP servers are processes. `bin/` goes on the `PATH` of the Bash tool. For a plugin with a
-`package.json`, the install runs `npm ci --ignore-scripts` on it.
+A skill supplies instructions. A plugin can run code. Hooks can run when a
+session starts or a tool finishes. MCP servers run as separate processes.
+The Bash tool adds `bin/` to `PATH`. If a plugin has a `package.json`,
+installation runs `npm ci --ignore-scripts`.
 
-That is the full reason for this page. Draugr trusts an agent in a mound, because the mound is
-disposable, and cannot reach your machine. Third-party plugin code has exactly the same status as
-the agent. It is safe inside a mound. Do not install it on your host so that a mound can use it.
-
-Thus this page follows one rule:
-
-**Your host stores plugin bytes. It never runs them.**
-
-Here, persistence and safety pull in opposite directions. A mound is disposable, so all that must
-stay after `dr-rm` must be on the host. That rule resolves the conflict. Each option below keeps
-the plugin fully inside the mound, or keeps it on the host as inert files, mounted **read-only**.
-None of them needs `claude plugin install` on Windows.
+Run installation in a mound. Keep any host copy as files for the mound to
+read. The next sections describe how to keep plugins after `dr-rm` without
+running their code on Windows. The shared skills store was writable from
+mounds that older versions of sbx created.
+[Safety model](SECURITY.md#trap-2--the-skills-store-is-a-writable-door-out)
 
 ## Where a plugin lives inside a mound
 
@@ -127,7 +114,7 @@ with that rule.
 | 2. Kit `commands.install` | each mound of one repo | yes, installs again | nothing | no | two lines in the kit |
 | 3. `--plugin-dir` | where you set it | yes | inert files | **no** | a clone **and** a flag |
 | 4. Seed directory | each mound | the content, yes | inert files | **no** | one command, and an install in each mound |
-| 5. Shared skills store | each mound, each agent | yes | inert files | **yes** | a clone |
+| 5. Shared skills store | each mound, each agent | yes | inert files | yes on older mounds | a clone |
 
 The full documentation of option 4 is below. The others are short here.
 
@@ -226,23 +213,20 @@ mounds. Refer to [the configuration](#the-configuration).
 
 ### 5. The shared skills store
 
-A plugin directory in the shared skills store loads as `<name>@skills-dir`, with no marketplace and
-no install step. The store is mounted at `~/.claude/skills` in each claude mound. Thus one copy
-reaches each mound on the machine, and stays after `dr-rm`. It is the cheapest option, and it is
-last on purpose.
+Claude Code mounts the shared skills store at `~/.claude/skills`. It can
+load a plugin directory as `<name>@skills-dir` without a marketplace or an
+install step. The host copy stays after `dr-rm` and reaches other mounds.
 
-> The store is the one path by which a sandbox can write to your host. Each mound shares it, and it
-> lives longer than the mound that wrote it. That is already the reason for `dr-skills diff`, for
-> *instructions*. A plugin puts **executables** there: hook scripts that each mound runs at each
-> session start, in a directory that each mound can rewrite. One compromised mound edits the script.
-> The next, unrelated mound runs the edit.
->
-> `dr-skills diff` and `dr-skills accept` still reduce the risk, and still work. But option 4 gives
-> the same reach with the directory mounted **read-only**. That removes the risk, and does not only
-> review it. Use option 4.
+Older mounds can mount this store read-write. A mound can then change a
+plugin hook and another mound can run that copy later. Use
+`dr-skills diff` to review changes and `dr-skills accept` to record the
+contents. Use a read-only seed directory when a writable store would let
+other mounds change the plugin. sbx 0.53 uses a read-only mount for new
+mounds.
+[Shared skills safety](SECURITY.md#trap-2--the-skills-store-is-a-writable-door-out)
 
-The store is also shared between agents. Thus a plugin there is also in reach of your codex mounds.
-Nothing loads it there, and it only uses disk space.
+Codex mounds can also read files from this shared store. Codex does not
+load Claude Code plugins from it.
 
 ---
 

@@ -142,6 +142,16 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   The failing assertion needs a case-insensitive Windows drive fixture.
   The local fixture is case-sensitive.
 
+- Finished the dr-go prose pass. The writable mount prompt names the
+  working tree, and the data warnings explain when to run dr-data push.
+  Updated the configuration example and the matching positive and negative
+  assertions in tests/mound.bats. The full test-file prose pass is pending.
+  All 307 targeted tests passed.
+- Reviewed the 0.10.0 Added section. Resume at 0.10.0 Changed. The Claude
+  Code plugin guide now describes the shared library and distinguishes
+  older writable skills mounts from new read-only mounts. Its headings and
+  fenced examples match. All 34 documentation and repository tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`

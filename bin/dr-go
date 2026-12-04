@@ -106,7 +106,7 @@ elif dr_is_true "$DRAUGR_AGENT_CONTINUE" && [ -z "$args_given" ]; then
     # Said once, where it is decided. dr-doctor reports the same thing as a
     # warning, because a key that does nothing is worth one line in a report
     # and not a line on every attach.
-    dr_debug "DRAUGR_AGENT_CONTINUE is on, and Draugr has no words for $DRAUGR_AGENT"
+    dr_debug "DRAUGR_AGENT_CONTINUE is on. Draugr cannot resume sessions for $DRAUGR_AGENT."
 fi
 
 # --- the two reasons to refuse ----------------------------------------------
@@ -133,7 +133,7 @@ if dr_is_true "$DRAUGR_REQUIRE_CLEAN" && [ -z "$dirty" ] && dr_is_true "$DRAUGR_
             all=$(git -C "$DR_REPO" status --porcelain | wc -l)
             blocking=$(dr_data_dirty_blockers "$DR_REPO" | wc -l)
             if [ "$((all - blocking))" -gt 0 ]; then
-                dr_info "$((all - blocking)) more match DRAUGR_DATA and are exempt. These are not."
+                dr_info "$((all - blocking)) other changed file(s) match DRAUGR_DATA and do not block this session."
             fi
         fi
 
@@ -143,10 +143,8 @@ if dr_is_true "$DRAUGR_REQUIRE_CLEAN" && [ -z "$dirty" ] && dr_is_true "$DRAUGR_
         # "old -> new".
         if dr_data_dirty_blockers "$DR_REPO" |
                sed 's/^...//; s/.* -> //' | grep -qxF .gitignore; then
-            dr_info ".gitignore is one of them. Commit it. The clone ignores what the"
-            dr_info "COMMITTED .gitignore ignores, so an uncommitted rule changes nothing"
-            dr_info "for the agent. For a rule only for THIS checkout, use .git/info/exclude."
-            dr_info "It is untracked, so this test never sees it."
+            dr_info ".gitignore has changes. Commit them so the clone uses the new ignore rules."
+            dr_info "For a rule that applies only to this checkout, use .git/info/exclude."
         fi
 
         # A stash stores changes in .git. The agent can read them through
@@ -171,28 +169,18 @@ if [ -n "$DRAUGR_DATA" ] && [ "$DRAUGR_DATA_PUSH" != auto ]; then
     stale=$(( $(git -C "$DR_REPO" status --porcelain | wc -l) \
               - $(dr_data_dirty_blockers "$DR_REPO" | wc -l) ))
     if [ "$stale" -gt 0 ]; then
-        dr_warn "$stale changed data file(s) do not go to the mound"
-        printf '  %sDRAUGR_DATA_PUSH is %s, so nothing moves them, and the agent uses%s\n' \
+        dr_warn "$stale changed data file(s) will not reach the mound automatically"
+        printf '  %sDRAUGR_DATA_PUSH is %s. The agent will use the files already in the mound.%s\n' \
             "$_DR_DIM" "$DRAUGR_DATA_PUSH" "$_DR_OFF" >&2
-        printf '  %sthe copy that is already there. Send them first with:  dr-data push%s\n' \
+        printf '  %sTo send the changes first, run dr-data push.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
 fi
 
-# The other direction. DRAUGR_CLONE=false bind-mounts your real working tree
-# read-write, and Draugr exists to prevent that. It asks each time, and no
-# configuration key stops the question. That is the purpose.
-#
-# AND IT IS NO LONGER THE CONFIGURATION THAT DECIDES. `if ! dr_is_true
-# "$DRAUGR_CLONE"` asks what you want for the NEXT mound. dr-up reuses the one
-# you have, so a mound built with DRAUGR_CLONE=false keeps your tree
-# read-write however the key reads today, and the question was skipped. A
-# security review attached to such a mound with no prompt at all.
-#
-# The mound that exists is asked about itself (see dr_mound_tree_state, which
-# also says why neither .draugr.conf nor the create stamp can be the source:
-# the agent can write both of them in exactly this case). Only a CONFIRMED
-# clone goes quiet. "I could not tell" asks.
+# Ask before attaching to a mound that can write the host working tree.
+# DRAUGR_CLONE selects the mode for the next mound. Check the actual mount
+# if a mound already exists. An agent with write access can change both
+# .draugr.conf and the create stamp. Ask if the daemon cannot report the mount.
 if dr_sandbox_exists "$DRAUGR_SANDBOX"; then
     tree=$(dr_mound_tree_state "$DRAUGR_SANDBOX" "$DR_REPO")
 else
@@ -208,9 +196,8 @@ case "$tree" in
         # you asked for a bind mount and this mound is not one, which is safe
         # but not what the configuration says.
         if ! dr_is_true "$DRAUGR_CLONE"; then
-            printf '  %sDRAUGR_CLONE is false, but THIS MOUND is a clone. The key applies at%s\n' \
+            printf '  %sThis mound uses a clone. To apply DRAUGR_CLONE=false, run dr-up --recreate.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %sthe next:  dr-up --recreate%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         fi ;;
     writable)
         dr_warn "the agent gets your real working tree, read-write"
@@ -225,7 +212,7 @@ case "$tree" in
             printf '  %sA key cannot change a mound that exists:  dr-up --recreate%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         fi
-        dr_confirm "Continue without the mound?" || dr_die "cancelled" ;;
+        dr_confirm "Continue with a read-write mount of your working tree?" || dr_die "cancelled" ;;
     *)
         dr_warn "Draugr cannot tell whether $DRAUGR_SANDBOX has your working tree read-write"
         printf '  %ssbx did not name a mount for %s. Until that is clear, this asks%s\n' \
@@ -235,9 +222,8 @@ case "$tree" in
         dr_confirm "Continue anyway?" || dr_die "cancelled" ;;
 esac
 
-# Scan BEFORE the mound exists, not after. The purpose is to find a credential
-# before something can read it, and dr-up makes the read-only mount. With
-# DRAUGR_SCAN_FAIL=block, a finding stops here. That is the reason for the test.
+# Scan before dr-up creates the source mount. With DRAUGR_SCAN_FAIL=block,
+# a match stops dr-go before the agent can read the file.
 if dr_is_true "$DRAUGR_SCAN" && [ -x "$_dr_bin/dr-scan" ]; then
     "$_dr_bin/dr-scan" --quiet
 fi
@@ -246,14 +232,9 @@ fi
 # state machine, and `dr-up --print` shows correctly what dr-go does.
 "$_dr_bin/dr-up" ${DR_ASSUME_YES:+--yes}
 
-# The model must answer before the agent starts. Without this, the session
-# looks normal, and each prompt fails with a dial error that names only an
-# address. This feature exists to replace that failure.
-#
-# After dr-up, on purpose. dr-up runs post-up, and the proxy documents that
-# hook for its start. An earlier test refuses a setup that was about to work.
-# Before the tty test, so that a dr-go from a script fails on the real problem,
-# not on the missing terminal.
+# Test the model before starting the agent so an unavailable server stops
+# the attach. Run dr-up first because the post-up hook can start the proxy.
+# Report a model failure before checking for an interactive terminal.
 if [ -n "$DRAUGR_MODEL" ]; then
     model_url=$(dr_model_url) || dr_die \
         "DRAUGR_MODEL is set, but Draugr could not resolve the address of this machine" \
@@ -388,8 +369,8 @@ if [ ${#agent_args[@]} -gt 0 ] && [ ${#sess_flags[@]} -gt 0 ]; then
     fi
 fi
 
-# The test comes after dr-up. Thus `dr-go` from a script still creates the mound
-# before it reports that it cannot attach.
+# dr-up can create the mound before a noninteractive caller reaches
+# the terminal check.
 dr_require_tty dr-go
 
 dr_hook pre-attach "$DR_REPO"

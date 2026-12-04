@@ -934,35 +934,27 @@ Default `draugr`. The name of the git remote that points at the mound. Draugr ne
 `origin`.
 
 ### `DRAUGR_REQUIRE_CLEAN`
-Default `true`. Refuses `dr-go` when the working tree is dirty. A clone contains *only the committed
-history*. Uncommitted work is not in it, and the agent silently builds on old code. `dr-go --dirty`
-overrides this for one run.
+Default `true`. In clone mode, `dr-go` stops if the host working tree has
+uncommitted changes. The agent starts from the committed history.
+To skip this check for one run, use `dr-go --dirty`.
 
-Paths that match `DRAUGR_DATA` are exempt. A different mechanism moves them, and you never commit
-them.
-
-**The exemption is all or nothing.** One dirty file that is *not* data still stops the session. The
-purpose of the test is to stop an agent that works from old code, and one old file is sufficient.
-The refusal names only the files that blocked, and counts the rest:
+Files that match `DRAUGR_DATA` do not block the session. Use `dr-data`
+to transfer those files. If one changed source file remains, `dr-go`
+reports it and counts the files that match `DRAUGR_DATA`.
 
 ```text
 dr-go: your working tree has uncommitted changes
 ?? skills.txt
 ?? skills/
-dr-go: 15 more match DRAUGR_DATA and are exempt. These are not.
+dr-go: 15 other changed file(s) match DRAUGR_DATA and do not block this session.
 ```
 
-**`.gitignore` is the circular case, and it is not exempt.** You add a pattern to it, so that other
-files do not block. That edit then blocks by itself. An exemption is worse than the problem. The
-mound gets a clone, and a clone contains only commits. Thus **the clone of the agent does not have
-an uncommitted ignore rule**. Under such a rule, `DRAUGR_DATA` files that rsync moved in look
-untracked to the agent. That is how a scratch directory that you thought was ignored gets committed.
-Commit the `.gitignore`. That step makes the rule true on both sides.
+If `.gitignore` has changes, commit them so the clone uses the new rules.
+Otherwise, files that `dr-data` copies into the mound can appear untracked
+there. The agent could commit a scratch file that you wanted to ignore.
 
-For a rule for *this* checkout only, use **`.git/info/exclude`**. It is untracked, so it never
-reaches this test, and you never commit it. The same limit applies in reverse. `git clone` does not
-copy it, so the clone of the agent also ignores it. The difference: there you selected the
-difference on purpose.
+If an ignore rule only applies on the host checkout, put it in
+`.git/info/exclude`. Git keeps that rule local to the checkout.
 
 ### `DRAUGR_STOP_ON_EXIT`
 Default `false`. When true, `dr-go` stops the mound after you leave the agent. That is the last step,

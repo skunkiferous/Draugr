@@ -622,7 +622,7 @@ stale_tracking_ref() {
     printf 'scratch/\n' >> "$REPO/.gitignore"
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
-    [[ "$output" == *".gitignore is one of them"* ]]
+    [[ "$output" == *".gitignore has changes"* ]]
     [[ "$output" == *".git/info/exclude"* ]]
     ! attached
 }
@@ -635,7 +635,7 @@ stale_tracking_ref() {
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
     [[ "$output" != *"info/exclude"* ]]
-    [[ "$output" != *".gitignore is one of them"* ]]
+    [[ "$output" != *".gitignore has changes"* ]]
 }
 
 @test "dr-go: --dirty overrides the clean-tree check" {
@@ -643,14 +643,14 @@ stale_tracking_ref() {
     DR_MOCK_STATE=running run dr-go --dirty
     # Still fails, but on the terminal test, not the clean one. That proves that
     # --dirty got past it.
-    [[ "$output" != *"clone only contains commits"* ]]
+    [[ "$output" != *"The agent starts from the committed history."* ]]
     [[ "$output" == *"needs a terminal"* ]]
 }
 
 @test "dr-go: DRAUGR_REQUIRE_CLEAN=false has the same effect" {
     printf 'wip\n' > "$REPO/scratch.txt"
     DRAUGR_REQUIRE_CLEAN=false DR_MOCK_STATE=running run dr-go
-    [[ "$output" != *"clone only contains commits"* ]]
+    [[ "$output" != *"The agent starts from the committed history."* ]]
 }
 
 @test "dr-go: a dirty DRAUGR_DATA file does not block" {
@@ -659,7 +659,7 @@ stale_tracking_ref() {
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
     # Data changes are exempt, so it gets past the clean test to the terminal
     # test.
-    [[ "$output" != *"clone only contains commits"* ]]
+    [[ "$output" != *"The agent starts from the committed history."* ]]
     [[ "$output" == *"needs a terminal"* ]]
 }
 
@@ -682,14 +682,14 @@ stale_tracking_ref() {
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
     [[ "$output" == *"source.py"* ]]
     [[ "$output" != *"big.bin"* ]]
-    [[ "$output" == *"1 more match DRAUGR_DATA"* ]]
+    [[ "$output" == *"1 other changed file(s) match DRAUGR_DATA"* ]]
 }
 
 @test "dr-go: with no DRAUGR_DATA there is nothing to count" {
     printf 'wip\n' > "$REPO/source.py"
     DR_MOCK_STATE=running run dr-go
     [[ "$output" == *"source.py"* ]]
-    [[ "$output" != *"exempt"* ]]
+    [[ "$output" != *"other changed file(s) match DRAUGR_DATA"* ]]
 }
 
 @test "dr-go: refuses to attach without a terminal" {
@@ -723,7 +723,7 @@ stale_tracking_ref() {
     # effect either, and one dim line says so.
     DRAUGR_CLONE=false DR_MOCK_TREE=clone DR_MOCK_STATE=running run dr-go
     [[ "$output" != *"read-write"* ]]
-    [[ "$output" == *"THIS MOUND is a clone"* ]]
+    [[ "$output" == *"This mound uses a clone."* ]]
 }
 
 @test "dr-go: a mound sandboxd cannot describe still prompts" {
@@ -1340,7 +1340,7 @@ go_output() {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DRAUGR_DATA_PUSH=manual DR_MOCK_STATE=running run dr-go
-    [[ "$output" == *"do not go to the mound"* ]]
+    [[ "$output" == *"will not reach the mound automatically"* ]]
     [[ "$output" == *"dr-data push"* ]]
 }
 
@@ -1348,11 +1348,11 @@ go_output() {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
-    [[ "$output" != *"will not reach the mound"* ]]
+    [[ "$output" != *"will not reach the mound automatically"* ]]
 }
 
 @test "dr-go: silent when push is off but no data file is dirty" {
     printf 'wip\n' > "$REPO/source.py"
     DRAUGR_DATA="tmp/**" DRAUGR_DATA_PUSH=off DR_MOCK_STATE=running run dr-go
-    [[ "$output" != *"will not reach the mound"* ]]
+    [[ "$output" != *"will not reach the mound automatically"* ]]
 }
