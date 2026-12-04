@@ -76,7 +76,14 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   comments and test names still need a pass. Bats passed 375 tests for configuration
   and initialization and 44 tests for file copy and documentation.
   ShellCheck and all four repository lint checks passed.
-  Next batch starts with the commit transfer commands.
+- Reviewed dr-send, dr-sync, and the workflow guide, and updated the wording assertions
+  in `tests/sync.bats` and `tests/mound.bats`. Both files still need full prose passes.
+  Verified that the workflow guide keeps its headings and fenced examples. All 223
+  targeted Bats tests passed. ShellCheck and all four repository lint checks passed.
+- Reviewed the changelog introduction and releases 0.14.1 through 0.13.0. All release
+  headings are intact. The change log remains unchecked until the older releases have
+  been reviewed. Resume there at 0.12.0. Other unchecked documentation can be reviewed
+  in parallel batches of sections.
 
 ## Documentation and release notes
 
@@ -94,7 +101,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `docs/SETUP.md`
 - [x] `docs/TODO-host-vscode.md`
 - [ ] `docs/TROUBLESHOOTING.md`
-- [ ] `docs/WORKFLOW.md`
+- [x] `docs/WORKFLOW.md`
 
 ## Project configuration and install files
 
@@ -135,13 +142,13 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-reach`
 - [x] `bin/dr-rm`
 - [x] `bin/dr-scan`
-- [ ] `bin/dr-send`
+- [x] `bin/dr-send`
 - [x] `bin/dr-setup`
 - [x] `bin/dr-shell`
 - [x] `bin/dr-skills`
 - [x] `bin/dr-status`
 - [x] `bin/dr-stop`
-- [ ] `bin/dr-sync`
+- [x] `bin/dr-sync`
 - [x] `bin/dr-trust`
 - [ ] `bin/dr-up`
 

@@ -48,7 +48,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"nothing new on draugr/main"* ]]
     [[ "$output" != *"nothing new in the mound"* ]]
     # It still says what IS there. That half must not break again.
-    [[ "$output" == *"do NOT track"* ]]
+    [[ "$output" == *"outside the tracked branch"* ]]
 }
 
 @test "dr-sync: fetches the agent's commits and counts them" {
@@ -394,7 +394,7 @@ mound_branch_commit() {
     run dr-sync
     [ "$status" -eq 0 ]
     [[ "$output" == *"sbx-kit-lua-deps"* ]]
-    [[ "$output" == *"do NOT track"* ]]
+    [[ "$output" == *"outside the tracked branch"* ]]
 }
 
 @test "dr-sync: tells you how to review it, and the hint works" {
@@ -474,7 +474,7 @@ mound_head_ref() {
     run dr-sync
     [[ "$output" == *"nothing new on draugr/main"* ]]
     [[ "$output" != *"nothing new in the mound"* ]]
-    [[ "$output" == *"do NOT track"* ]]
+    [[ "$output" == *"outside the tracked branch"* ]]
 }
 
 # --- the hole dr-rm trusted ---------------------------------------------------
@@ -568,7 +568,7 @@ host_commit() {
 @test "dr-sync: says send when the mound has never seen them" {
     host_commit
     run dr-sync
-    [[ "$output" == *"Send them with"* ]]
+    [[ "$output" == *"Run dr-send to send them"* ]]
     [[ "$output" != *"not merged"* ]]
 }
 
@@ -578,7 +578,7 @@ host_commit() {
     run dr-sync
     [[ "$output" == *"not merged"* ]]
     [[ "$output" == *"dr-send --merge"* ]]
-    [[ "$output" != *"send them with"* ]]
+    [[ "$output" != *"Run dr-send to send them"* ]]
 }
 
 @test "dr-sync: mirrors the mound's host ref so the host can see it" {
@@ -595,7 +595,7 @@ host_commit() {
     deliver
     host_commit second
     run dr-sync
-    [[ "$output" == *"Send them with"* ]]
+    [[ "$output" == *"Run dr-send to send them"* ]]
     [[ "$output" != *"not merged"* ]]
 }
 
@@ -653,7 +653,7 @@ fake_mound_source() {
     fake_mound_source
     run dr-send --merge
     [ "$status" -ne 0 ]
-    [[ "$output" == *"the mound is on simple-english, not main"* ]]
+    [[ "$output" == *"The mound has simple-english checked out. Draugr skipped the fast-forward of main."* ]]
     # Both halves. The message can be correct while the merge still runs. A
     # test on the message alone does not see that.
     [[ "$(cat "$DR_MOCK_LOG")" != *"merge --ff-only"* ]]
@@ -665,7 +665,7 @@ fake_mound_source() {
     fake_mound_source
     run dr-send --merge
     [ "$status" -eq 0 ]
-    [[ "$output" == *"the mound is now at your main"* ]]
+    [[ "$output" == *"The mound fast-forwarded main to the sent commit"* ]]
     [[ "$(cat "$DR_MOCK_LOG")" == *"merge --ff-only"* ]]
 }
 
@@ -839,8 +839,8 @@ HOOK
     fake_mound_source
     DR_MOCK_FAIL_AT=rev-parse run dr-send --merge
     [ "$status" -eq 0 ]
-    [[ "$output" == *"could not read the merged commit inside the mound"* ]]
-    [[ "$output" == *"the merge itself worked"* ]]
+    [[ "$output" == *"Could not read the merged commit in the mound"* ]]
+    [[ "$output" == *"Git merged the branch"* ]]
     run git -C "$REPO" rev-parse --verify --quiet refs/draugr/merged/main
     [ "$status" -ne 0 ]
 }
@@ -880,7 +880,7 @@ HOOK
     run dr-sync
     [[ "$output" == *"merged your 1 commit(s)"* ]]
     [[ "$output" != *"dr-send --merge"* ]] || return 1
-    [[ "$output" != *"Send them with"* ]] || return 1
+    [[ "$output" != *"Run dr-send to send them"* ]] || return 1
 }
 # --- dr-send: a ref the clone cannot read ------------------------------------
 #
@@ -906,7 +906,7 @@ HOOK
     # the stand-in tree that only the test knows about.
     [[ "$output" == *"rm ${REPO#/mnt}/.git/refs/tags/v0.7.0"* ]]
     # And the old advice is gone, because here it sends the reader nowhere.
-    [[ "$output" != *"Does the mound run"* ]] || return 1
+    [[ "$output" != *"make sure the clone is at"* ]] || return 1
 }
 
 @test "dr-send: every unreadable ref is listed, not only the first" {
@@ -931,7 +931,7 @@ HOOK
     host_commit
     run dr-send
     [ "$status" -ne 0 ]
-    [[ "$output" == *"could not fetch inside the mound"* ]]
+    [[ "$output" == *"Could not fetch inside the mound"* ]]
     [[ "$output" != *"cannot read"* ]] || return 1
 }
 

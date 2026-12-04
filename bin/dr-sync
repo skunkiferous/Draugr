@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
-# dr-sync: fetch the commits of the agent from the mound onto draugr/<branch>.
+# dr-sync: fetch the agent's commits to draugr/<branch> on the host.
 #
-# This is the important direction. The sandbox never pushes to you. You pull
-# from it. Nothing merges, and nothing on your branch moves. After this, you
-# have a remote-tracking branch to review with dr-log and dr-diff. When you
-# accept it, use dr-merge.
+# Review the fetched commits with dr-log and dr-diff. Run dr-merge
+# when you are ready to apply them to your branch.
 #
-#   dr-sync              fetch and report
-#   dr-sync --no-fetch   report on what you already fetched, and contact nothing
-#   dr-sync --quiet      say something only if something is new
-#   dr-sync --check-only do not fetch. Exit 0: nothing to lose. 1: unfetched
-#                        commits exist. 2: unknown (dr-rm uses it)
+#   dr-sync               fetch and report
+#   dr-sync --no-fetch    report from refs you already fetched
+#   dr-sync --quiet       show new work only
+#   dr-sync --check-only  check for unfetched commits without fetching
+#
+# --check-only exits 0 if all commit tips are on the host, 1 if any
+# are missing, or 2 if the check cannot tell.
 set -euo pipefail
 
 DR_PROG=dr-sync
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# dr-rm uses --check-only before it destroys a mound, so it must change nothing.
-# It asks the sandbox what it has, and compares, with no fetch.
+# dr-rm uses --check-only to ask what the mound has before removing it.
 fetch=1
 check_only=
 quiet=
@@ -32,26 +30,19 @@ while [ $# -gt 0 ]; do
         --check-only) check_only=1 ;;
         -q|--quiet)   quiet=1 ;;
         -h|--help)    dr_help "$0"; exit 0 ;;
-        *) dr_die "unknown option: $1" "Try: dr-sync --help" ;;
+        *) dr_die "Unknown option $1." "Run dr-sync --help" ;;
     esac
     shift
 done
 
 dr_context
 
-# No $branch here now. Before, --check-only asked the mound about one named
-# branch. Now it asks about all of them.
+# The normal report uses this ref. The loss check reads all mound branches.
 tracking=$(dr_tracking_ref)
 
-# --- check-only: does the destruction of the mound lose work? ---------------
-#
-# The correct test is not "did I merge it?", but "do I have the objects?". After
-# a fetch, they are in the host repo, and stay after dr-rm. ls-remote asks the
-# sandbox directly, and does not trust a tracking ref that can be old.
-#
-# Three results, not two. Do not report "I could not connect to the mound" as
-# "nothing to lose". That opens the gate on the one command that destroys work.
-# dr-rm changes a 2 into a warning and a question, not a silent permission.
+# A fetched commit stays on the host even when it has not been merged.
+# Check the actual branch tips in the mound. dr-rm stops when the
+# check cannot tell whether there are unfetched commits.
 if [ -n "$check_only" ]; then
     if ! dr_sandbox_exists "$DRAUGR_SANDBOX"; then
         exit 0
@@ -59,18 +50,8 @@ if [ -n "$check_only" ]; then
 
     url=$(dr_sandbox_url)
 
-    # ls-remote connects to the mound through ssh, and that starts a stopped
-    # mound. The timeout is a safety net, so that a host with no connection
-    # fails and does not hang. `timeout` is in coreutils and can be missing.
-    # Thus there are two branches with the same commands.
-    #
-    # To capture the status, the assignment must BE the tested command. With
-    # `out=$(…) || out=` and then $?, the status is from the fallback
-    # assignment. That always works, and no connection looks like a success.
-    # EACH branch, not only the tracked one. Before, the code asked only about
-    # refs/heads/$branch. Then an agent that committed on its own branch got
-    # "nothing to lose", and dr-rm trusts this answer before it destroys the
-    # mound. The guard had a hole exactly where agents really work.
+    # ls-remote can start a stopped mound over SSH. Limit the wait
+    # when timeout is installed. Save Git's exit status on failure.
     rc=0
     if command -v timeout >/dev/null 2>&1; then
         out=$(timeout 60 git -C "$DR_REPO" ls-remote --heads "$url" 2>/dev/null) || rc=$?
@@ -78,16 +59,12 @@ if [ -n "$check_only" ]; then
         out=$(git -C "$DR_REPO" ls-remote --heads "$url" 2>/dev/null) || rc=$?
     fi
 
-    # "Answered, and nothing is there" differs from "never answered". For a
-    # mound with no branches, ls-remote works and gives empty output. That is a
-    # real answer: the agent never committed anything.
+    # A successful query with no output means the mound has no branches.
     if [ -n "$out" ]; then
         while IFS= read -r line; do
             [ -n "$line" ] || continue
             tip=${line%%	*}
-            # ^{commit} forces the object to resolve as a commit. cat-file -e is
-            # a silent "do we already have this?" test. One missing tip on a
-            # branch is enough for the answer "yes, this loses work".
+            # Ask Git whether the host has this tip as a commit object.
             git -C "$DR_REPO" cat-file -e "$tip^{commit}" 2>/dev/null || exit 1
         done <<< "$out"
         exit 0
@@ -96,50 +73,41 @@ if [ -n "$check_only" ]; then
     exit 2
 fi
 
-# --- the normal path --------------------------------------------------------
+# A fetch needs a mound. --no-fetch reads the refs already on disk.
 
 # Only a fetch needs a mound. --no-fetch reports on refs that are already on
 # this disk. Before, it refused without a sandbox. After dr-rm, you most want to
 # ask "what did I keep?", and exactly then it did not answer.
 if [ -n "$fetch" ] && ! dr_sandbox_exists "$DRAUGR_SANDBOX"; then
     dr_die "$DRAUGR_SANDBOX does not exist, so there is nothing to fetch" \
-           "To report on what you already fetched:  dr-sync --no-fetch" \
-           "Create it with:  dr-up"
+           "Run dr-sync --no-fetch to report on fetched commits." \
+           "Run dr-up to create it."
 fi
 
 if [ -n "$fetch" ]; then
     url=$(dr_remote_ensure)
     [ -n "$quiet" ] || dr_info "fetching from $url"
 
-    # The ssh connection starts a stopped sandbox, and that takes a few seconds.
-    # Thus this can wait with no output.
+    # The SSH connection can wait while the mound starts.
     git -C "$DR_REPO" fetch --prune "$DRAUGR_REMOTE" || dr_die \
-        "could not fetch from $DRAUGR_SANDBOX" \
-        "Make sure that the mound is reachable:  dr-status" \
-        "And that the ssh of WSL knows about *.sbx hosts:  dr-doctor"
+        "Could not fetch from $DRAUGR_SANDBOX." \
+        "Run dr-status to check the mound." \
+        "Run dr-doctor to check the WSL SSH configuration for *.sbx hosts."
 fi
 
 dr_require_tracking_ref
 
-# --- report -----------------------------------------------------------------
-#
-# Two counts, because they answer different questions. What did the agent do
-# that you did not see? What do you have that it did not get (dr-send)?
+# Count the commits available for review and the host commits that
+# the tracked branch in the mound does not yet include.
 ahead=$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking" 2>/dev/null || printf 0)
 behind=$(git -C "$DR_REPO" rev-list --count "$tracking..HEAD" 2>/dev/null || printf 0)
 
-# Read this before the report, not after it, because the first line of the
-# report needs it. `ahead` counts ONE branch, but "nothing new in the mound"
-# is a statement about the whole mound. If the agent worked on a branch of its
-# own, that line came directly above the list of its work. The two looked like
-# a contradiction, and a user asked which one was true.
+# Include other branches before deciding what counts as new work.
 mapfile -t _others < <(dr_other_branches)
 
-# For new work, list it, and name the next two commands. At this step of the
-# loop, you decide to look more closely, or to accept.
+# List new commits and give the commands to review or merge them.
 if [ "$ahead" -eq 0 ]; then
-    # Say "in the mound" only if it is true for the mound. If there are
-    # untracked branches, something IS new there, and the next lines name it.
+    # A clean tracked branch can still have work on other branches.
     if [ ${#_others[@]} -gt 0 ]; then
         [ -n "$quiet" ] || dr_ok "nothing new on $tracking. It is the same as your branch."
     else
@@ -148,63 +116,46 @@ if [ "$ahead" -eq 0 ]; then
 else
     dr_ok "$ahead new commit(s) on $tracking"
     git -C "$DR_REPO" log --oneline --no-decorate "HEAD..$tracking" | sed 's/^/  /'
-    printf '\n  %sReview:  dr-diff        Accept:  dr-merge%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '\n  %sRun dr-diff to review or dr-merge to apply the commits.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
 fi
 
-# Say it, because the agent works from a clone that is older than these, and
-# sooner or later the two conflict.
-#
-# The advice depends on where the commits are. dr-send leaves them on
-# refs/remotes/host/<branch> inside the mound, and does NOT move the branch of
-# the agent. Thus draugr/<branch> stays behind. Before, this always said "send
-# them with dr-send", also directly after a dr-send that worked. A second send
-# changed nothing, so the loop had no exit.
+# Decide which command helps based on whether the host commits have
+# reached host/<branch> in the mound and whether the agent merged them.
 if [ "$behind" -gt 0 ] && [ -z "$quiet" ]; then
     send_state=$(dr_send_state)
     if [ "$send_state" = merged ]; then
-        # The host records a merge, and the fetch that just ran still left you
-        # ahead. Thus the merge went to a branch this fetch does not track, or
-        # the mound moved its branch afterwards. Name neither dr-send nor
-        # dr-send --merge: the commits are delivered, and they are merged.
-        dr_info "the mound merged your $behind commit(s), and this fetch did not bring them back on $tracking"
-        printf '  %sLook at which branch the mound is on:  dr-status%s\n' \
+        # A merge is recorded, but the tracked branch remains behind.
+        # The merge can be on another branch or the branch may have moved.
+        dr_info "The mound merged your $behind commit(s). The fetch still shows $tracking behind the host."
+        printf '  %sRun dr-status to check which branch the mound uses.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     elif [ "$send_state" = unmerged ]; then
-        dr_info "the mound has your $behind commit(s) on host/$DRAUGR_BRANCH, not merged"
-        printf '  %sThe agent decides when to take them:  git merge host/%s%s\n' \
+        dr_info "The mound has your $behind commit(s) on host/$DRAUGR_BRANCH. They are not merged."
+        printf '  %sThe agent can run git merge host/%s%s\n' \
             "$_DR_DIM" "$DRAUGR_BRANCH" "$_DR_OFF" >&2
-        printf '  %sOr do it for the agent:  dr-send --merge%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     else
-        dr_info "you have $behind commit(s) that the mound does not have. Send them with:  dr-send"
+        dr_info "The mound is missing $behind host commit(s). Run dr-send to send them."
     fi
 fi
 
-# --- the branches nobody was looking at -------------------------------------
-#
-# Always reported, also with --quiet, because this case was silent before. The
-# fetch got these, and then each command said that there was nothing new. An
-# agent that makes its own branch name is normal, not an error. Thus this
-# informs, and does not warn. The exception: the tracked branch is empty, and
-# these are the only work.
-#
-# The code reads _others further up, because the first line of the report
-# needs it.
+# Show new commits on other branches even in quiet mode. A clean
+# tracked branch can leave these as the only work to review.
 if [ ${#_others[@]} -gt 0 ]; then
     if [ "$ahead" -eq 0 ]; then
-        dr_warn "the agent worked on ${#_others[@]} branch(es) that you do NOT track:"
+        dr_warn "The agent worked on ${#_others[@]} branch(es) outside the tracked branch."
     else
-        dr_info "the agent also worked on ${#_others[@]} branch(es) that you do not track:"
+        dr_info "The agent also worked on ${#_others[@]} other branch(es)."
     fi
     for _entry in "${_others[@]}"; do
         printf '    %-44s %s commit(s)\n' "${_entry% *}" "${_entry##* }" >&2
     done
 
-    # DRAUGR_BRANCH is an ordinary configuration key, so the environment can
-    # change it for one command. A review of one of these needs no new flag.
+    # Set DRAUGR_BRANCH for a single dr-diff command to show this branch.
     _first=${_others[0]%% *}
-    printf '  %sReview one with:  DRAUGR_BRANCH=%s dr-diff%s\n' \
+    printf '  %sTo review one, run DRAUGR_BRANCH=%s dr-diff%s\n' \
         "$_DR_DIM" "${_first#"$DRAUGR_REMOTE"/}" "$_DR_OFF" >&2
-    printf '  %sThese are already fetched. They are on your disk, not only in the mound.%s\n' \
+    printf '  %sThese branches were already fetched and are available on the host.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
 fi
 

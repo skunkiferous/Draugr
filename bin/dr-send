@@ -1,36 +1,28 @@
 #!/usr/bin/env bash
-# dr-send: make your newest host commits available inside the mound.
+# dr-send: send your latest host commits to the mound.
 #
-# The obvious way, a push from the host into the clone, does not work. The clone
-# has that branch checked out, and git refuses to update a checked-out branch
-# from outside. Thus the transfer runs from the *inside*, as a fetch from the
-# read-only host mount at /run/sandbox/source. No network, no daemon, no ssh:
-# the repository is already there.
-#
-# It fetches, and does not merge, because the agent can be in the middle of an
-# edit in that clone.
+# Git rejects a push to a branch already checked out in the clone.
+# The clone fetches from its read-only host mount at /run/sandbox/source.
+# The fetched commits go to host/<branch> for the agent to use.
 #
 #   dr-send            fetch your commits into the mound as host/<branch>
-#   dr-send --merge    also merge them, if the tree of the agent is clean
+#   dr-send --merge    also fast-forward the agent's branch if its tree is clean
 set -euo pipefail
 
 DR_PROG=dr-send
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# --merge is only on request, because the agent can be in the middle of an edit.
-# By default, the commits become available, and the user inside decides the
-# time to take them.
+# Let the agent keep editing without a merge unless the user asks for one.
 merge=
 while [ $# -gt 0 ]; do
     case "$1" in
         --merge)   merge=1 ;;
         -h|--help) dr_help "$0"; exit 0 ;;
-        *) dr_die "unknown option: $1" "Try: dr-send --help" ;;
+        *) dr_die "Unknown option $1." "Run dr-send --help" ;;
     esac
     shift
 done
@@ -38,26 +30,21 @@ done
 dr_context
 
 dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
-    "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
+    "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."
 
-# Only committed work can go. The mount shows your files to the agent, but a
-# fetch moves commits. Thus uncommitted work is not in the transfer.
-#
-# The warning skips DRAUGR_DATA files. They never go this way, and they have
-# their own command. If the list named them, it looked as if dr-send lost them.
-# In a repo of data, that was the whole message.
+# A fetch transfers commits. Warn about source changes the fetch
+# cannot send. Data files have their own transfer command.
 if ! dr_repo_is_clean "$DR_REPO"; then
     _blocking=$(dr_data_dirty_blockers "$DR_REPO")
     if [ -n "$_blocking" ]; then
-        dr_warn "you have uncommitted changes. Only committed work goes."
+        dr_warn "The host has uncommitted changes. Commit them to include them in a send."
         printf '%s\n' "$_blocking" >&2
     fi
 
-    # Say it once, quietly, and not never. Data moves on its own schedule, so
-    # "dr-send moved everything" is a wrong belief.
+    # Name the data command for files that travel separately.
     _data=$(( $(git -C "$DR_REPO" status --porcelain | wc -l) - $(printf '%s' "$_blocking" | grep -c . || true) ))
     if [ "$_data" -gt 0 ]; then
-        printf '  %s%s data file(s) go separately:  dr-data push%s\n' \
+        printf '  %s%s data file(s) can be sent with dr-data push%s\n' \
             "$_DR_DIM" "$_data" "$_DR_OFF" >&2
     fi
 fi
@@ -65,166 +52,110 @@ fi
 branch=$DRAUGR_BRANCH
 clone=$(dr_path_mound "$DR_REPO")
 
-# refs/remotes/host/<branch>, not a local branch name. Thus nothing inside the
-# clone is overwritten, and the agent sees it as a remote to merge from.
-dr_info "sending $branch into $DRAUGR_SANDBOX"
-# A fetch reads EVERY ref of the clone before it transfers anything. Thus one
-# unreadable ref stops dr-send although the commits, the mound and the mount
-# are all fine. It happens: a ref file left EMPTY by a write that never
-# finished, for example by a mound that stopped in the middle of a fetch. git
-# names the ref in its own output, so Draugr can name it too, instead of asking
-# whether the mound runs.
+# Fetch into a remote-tracking ref so the clone's current branch stays put.
+dr_info "Sending $branch to $DRAUGR_SANDBOX."
+# A broken ref in the clone can stop any fetch. If Git fails,
+# look for refs it reported as unreadable.
 if ! dr_sbx exec "$DRAUGR_SANDBOX" \
         git -C "$clone" fetch /run/sandbox/source "$branch:refs/remotes/host/$branch"
 then
-    # `2>&1 >/dev/null` keeps the warnings and throws the list of refs away.
-    # The order matters: stderr goes to the pipe first, and stdout goes away
-    # after it. The other order sends both to the pipe.
-    # shellcheck disable=SC2016  # $1 is the sh of the mound, not this shell
+    # Send stderr to the pipe before discarding stdout so the pipe
+    # receives only warnings.
+    # shellcheck disable=SC2016  # the mound shell expands $1
     _broken=$(dr_mound_sh 'git -C "$1" for-each-ref 2>&1 >/dev/null' "$clone" \
               | sed -n 's/^.*ignoring broken ref //p')
 
     if [ -n "$_broken" ]; then
-        # One line for each ref, indented, so that several of them read as a
-        # list and not as a sentence.
+        # Show each broken ref on its own line.
         _refs=()
         while IFS= read -r _r; do
             if [ -n "$_r" ]; then _refs+=("    $_r"); fi
         done <<< "$_broken"
 
-        # `git update-ref -d` is the obvious cure, and it does NOT work. It
-        # reads the ref before it deletes it, and refuses with "reference
-        # broken". A test showed this. Thus the advice names the file.
+        # update-ref -d reads the ref first and refuses a broken one.
+        # Git cannot repair it through that command.
         dr_die \
-            "the clone in $DRAUGR_SANDBOX has a ref that git cannot read" \
-            "A fetch reads every ref first. Thus this stops dr-send even though" \
-            "your commits and the mound are fine." \
+            "Git cannot read a ref in the clone in $DRAUGR_SANDBOX." \
+            "Git checks every ref before it fetches. The fetch stopped at the" \
+            "following ref entries." \
             "${_refs[@]}" \
-            "git update-ref -d refuses a broken ref, so remove the file:" \
+            "git update-ref -d cannot remove a broken ref. Remove the ref file directly." \
             "  dr-shell -- rm $clone/.git/${_refs[0]#    }" \
-            "The next dr-send writes the ref again, correctly."
+            "Run dr-send again to fetch the branch."
     fi
 
     dr_die \
-        "could not fetch inside the mound" \
-        "Does the mound run, and is $clone the clone of the agent?  dr-status"
+        "Could not fetch inside the mound." \
+        "Run dr-status to check the mound and make sure the clone is at $clone."
 fi
 
-# dr-status and dr-sync use refs/draugr/sent/<branch> to tell "the mound never
-# saw these" from "delivered, but not merged". Before, only the extra fetch
-# refspec of dr-sync wrote that mark. Thus the mark came only if you synced
-# AFTER you sent. In the usual order, you collect the work of the agent, and
-# then you send yours. Then the mark never came, because at fetch time the
-# mound had no refs/remotes/host/* to copy. dr-status then said "Use dr-send"
-# for ever. This mark exists to stop that loop.
-#
-# After the fetch, not before it: a failed delivery must not write a mark.
-# $branch, not HEAD, because $branch is what dr-send just sent. The refspec of
-# dr-sync stays. It is still the only thing that can CORRECT the mark when the
-# host/* ref of the mound is older than what the host believes it sent. An
-# example is a dr-up --recreate that threw the clone away.
+# Record the delivered branch for dr-status once the fetch succeeds.
+# dr-sync can correct this mark if the clone's host ref is older,
+# for example after dr-up --recreate.
 git -C "$DR_REPO" update-ref "$(dr_sent_ref)" "$(git -C "$DR_REPO" rev-parse "$branch")" \
-    || dr_warn "could not mark $branch as sent. dr-status can still tell you to use dr-send."
+    || dr_warn "Could not record the send for $branch. dr-status may ask you to send it again."
 
-dr_ok "your commits are on host/$branch inside the mound"
+dr_ok "Your commits are on host/$branch inside the mound."
 
-# A stop here is the normal case. Thus name both ways forward. Do not let the
-# reader guess what "available inside the mound" gives.
+# The default transfer is complete. Show how to merge later.
 if [ -z "$merge" ]; then
-    printf '  %sThe agent can take them with:  git merge host/%s%s\n' \
+    printf '  %sThe agent can run git merge host/%s%s\n' \
         "$_DR_DIM" "$branch" "$_DR_OFF" >&2
-    printf '  %sOr do it now with:  dr-send --merge%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     exit 0
 fi
 
-# --merge is only on request, and still refuses on a dirty clone. The agent can
-# be in the middle of an edit there, and a merge mixes it up.
+# A fast-forward needs a clean working tree so it does not disrupt an edit.
 if ! dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" diff --quiet HEAD 2>/dev/null; then
     dr_die \
-        "the tree of the agent has uncommitted changes. No merge into it." \
-        "Ask the agent to commit, then run again:  dr-send --merge" \
-        "Or do nothing. The commits are already there as host/$branch."
+        "The agent has uncommitted changes. Draugr skipped the merge." \
+        "Ask the agent to commit, then run dr-send --merge again." \
+        "The commits are available as host/$branch."
 fi
 
-# `git merge` applies to the branch that is CHECKED OUT in the clone, and that
-# is not always $branch. An agent often works on a branch of its own. Before,
-# no code here read the HEAD of the clone. Thus the refusal below named
-# host/$branch, but git tried the merge on a different branch.
-#
-# A test showed the result. The clone was on `simple-english`, and its own
-# `main` WAS ready for a fast-forward. dr-send said "could not fast-forward the
-# mound to host/main" one line after dr-sync said "nothing new in the mound -
-# draugr/main matches your branch". The two lines looked like a contradiction.
-# The real answer, that the merge went to a third branch, was in neither.
-#
-# With a detached HEAD, symbolic-ref fails. An empty answer means "cannot
-# tell", and the code continues to the merge below. Do not refuse because of a
-# question that got no answer.
+# Check which branch the clone has checked out. The host can have
+# sent main while the agent works on a different branch. If HEAD is
+# detached or the query fails, leave the decision to Git.
 _head=$(dr_sbx exec "$DRAUGR_SANDBOX" \
             git -C "$clone" symbolic-ref --short HEAD 2>/dev/null) || _head=
 _head=${_head%%[[:space:]]*}
 if [ -n "$_head" ] && [ "$_head" != "$branch" ]; then
     dr_die \
-        "the mound is on $_head, not $branch. dr-send did not merge." \
-        "host/$branch is in the mound. To merge it there, run in the mound:" \
-        "  git merge host/$branch            on $_head, a real merge" \
-        "Or move $branch of the mound forward:" \
+        "The mound has $_head checked out. Draugr skipped the fast-forward of $branch." \
+        "host/$branch is in the mound. To merge it into the current branch, run" \
+        "  git merge host/$branch            # merge into $_head" \
+        "To fast-forward $branch instead, run in the mound" \
         "  git checkout $branch && git merge --ff-only host/$branch"
 fi
 
 dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" merge --ff-only "host/$branch" \
     || dr_die \
-        "could not fast-forward the mound to host/$branch" \
-        "The agent has commits of its own, so this needs a real merge." \
-        "Fetch its work first with dr-sync, or merge inside the mound:  dr-shell"
+        "Could not fast-forward the mound to host/$branch." \
+        "The branches may have separate commits. Review both before merging." \
+        "Run dr-sync to fetch the agent's work, or use dr-shell to merge in the mound."
 
-# Record the merge in the HOST repository. Until now nothing here saw it, so
-# dr-status kept printing "delivered, not merged. Use dr-send --merge." after a
-# merge that had worked. A user ran that advice, saw the same screen, and
-# reported it.
+# Record the commit that the clone has after the merge. Other sends
+# can advance host/<branch>, and the host branch can also move while
+# the first fetch is running. Neither ref can confirm what HEAD got.
 #
-# AT THE COMMIT THE MOUND HAS, asked of the mound. Not at the sent ref. That
-# mark is written from $branch on the HOST, and the mound fetched before that
-# line ran. So if your branch moved in between, the mark names a commit the
-# mound never received, and a receipt copied from it would say "merged" about
-# work that is not in there.
-#
-# AND NOT host/$branch EITHER, which is what this read was. That ref lives
-# inside the mound, and a second dr-send moves it: one running between the merge
-# above and this read made the receipt name a commit that had been fetched and
-# not merged. The same over-claim as the sent mark, one step further in, and the
-# second security review found it.
-#
-# HEAD of the clone is the answer, because the refusal further up has already
-# established that $branch is what is checked out there, and --ff-only leaves
-# HEAD exactly at what it merged. A value read from HEAD therefore cannot
-# describe more than the mound has, whatever else moves meanwhile.
-#
-# This also turns the race into the right answer instead of a wrong one.
-# dr_send_state compares the merged ref with the sent ref for EQUALITY, so a
-# mound that merged an older commit answers `unmerged`, and dr-status asks for
-# another dr-send. That is true, and it is what you want it to say.
-#
-# A question that got no answer records nothing: an empty or failed rev-parse
-# must not become a receipt. The cut removes the \r that sbx can add.
-#
-# After the merge, never before it. A merge that failed must record nothing.
+# dr_send_state compares this recorded commit with the sent ref.
+# If they differ, the status report can still show work to merge.
+# A failed or empty rev-parse writes no record. Strip the carriage
+# return that sbx can add.
 _merged=$(dr_sbx exec "$DRAUGR_SANDBOX" \
               git -C "$clone" rev-parse HEAD 2>/dev/null) || _merged=
 _merged=${_merged%%[[:space:]]*}
 if [ -n "$_merged" ]; then
     git -C "$DR_REPO" update-ref "$(dr_merged_ref)" "$_merged" \
-        || dr_warn "could not record the merge. dr-status can still ask you to run dr-send --merge."
+        || dr_warn "Could not record the merge. dr-status may ask you to run dr-send --merge again."
 else
-    dr_warn "could not read the merged commit inside the mound, so the merge is not recorded."
-    dr_info "the merge itself worked. dr-status can still ask you to run dr-send --merge."
+    dr_warn "Could not read the merged commit in the mound. Draugr did not record the merge."
+    dr_info "Git merged the branch. dr-status may still ask you to run dr-send --merge."
 fi
 
-dr_ok "the mound is now at your $branch"
+dr_ok "The mound fast-forwarded $branch to the sent commit."
 
-# <remote>/<branch> moves only on a dr-sync, so this screen is out of date until
-# then. dr-send does not run the sync itself: it fetches the work of the agent,
-# which can bring back commits you have not looked at, and that is your choice
-# to make and not a side effect of a send.
-printf '  %sYour view of the mound updates on the next:  dr-sync%s\n' \
+# The host's tracking ref only moves on dr-sync. Leave that fetch
+# for a separate command so the user chooses when to receive new work.
+printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
     "$_DR_DIM" "$_DR_OFF" >&2

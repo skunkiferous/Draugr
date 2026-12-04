@@ -4,9 +4,8 @@ All notable changes to Draugr are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Draugr uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-The public surface — the thing semver applies to — is the `dr-*` commands, their exit codes, the
-`DRAUGR_*` configuration keys and the hook names. `lib/common.sh` is internal: it is documented for
-people reading the source, not for people calling it.
+Semantic versioning applies to the `dr-*` commands, their exit codes,
+`DRAUGR_*` configuration keys, and hook names. `lib/common.sh` is internal.
 
 ## [Unreleased]
 
@@ -22,338 +21,205 @@ people reading the source, not for people calling it.
 
 ### Fixed
 
-- **Two refusals of `dr-forge key` now name the way out.** A mound offering a key that the guest
-  already authorizes under a different comment is still refused — two entries for one key would
-  make a revocation look like a success — but the refusal now names that comment and the command
-  that clears it, which differs depending on whether Draugr wrote the entry. And a revocation
-  prints the entries that remain, so it takes no second command to see whether it worked.
+- When a guest already allows a mound's public key under another comment,
+  `dr-forge key add` names the existing comment and explains how to clear it.
+  Duplicate entries could make revocation appear to work while the guest
+  still accepted the key. Revocation now shows which entries remain.
 
 ### Added
 
-- **Read-only gateway SMB exports are opt-in.** Set `DRAUGR_FORGE_EXPORTS` in the gateway's
-  trusted project configuration to choose which `:ro` mounts to share. The list starts empty.
-  `dr-up` checks the kernel's mount flags and requires the Samba credential. Use
-  `dr-up --recreate` when adding a bind mount and `dr-up` when changing exports of existing
-  mounts. `dr-forge doctor` reports the gateway's read-only mounts, its Samba share configuration
-  and whether a configured vault share has lost its host password file.
+- Gateway SMB exports start empty. Set `DRAUGR_FORGE_EXPORTS` in the
+  gateway's trusted project configuration to choose which `:ro` mounts
+  to share. `dr-up` checks the kernel's mount flags and requires the
+  Samba password. Use `dr-up --recreate` to add a bind mount, or `dr-up`
+  to change which existing mounts are exported. `dr-forge doctor`
+  reports the mounts, Samba configuration, and a missing vault password file.
 
 ### Fixed
 
-- **SMB share revocation.** `dr-up` asks Samba to close connections to a removed share or a
-  share whose path changed. Generated shares explicitly disable guest access, and newly
-  generated gateway hooks stop Samba when the vault path is unset or the password file is missing.
-- **Forge key diagnostics.** Guest key comments are sanitized for display. A duplicate-key
-  refusal suggests a host command only when the comment matches a valid managed mound name.
+- `dr-up` asks Samba to close connections when a share is removed or
+  its path changes. Generated shares turn off guest access. New gateway
+  hooks stop Samba when the vault path or password file is missing.
+- Draugr removes control characters from guest key comments before
+  printing them. A duplicate-key error suggests a host command only
+  when the comment names a valid managed mound.
 
 ## [0.14.0] — 2026-12-02
 
 ### Added
 
-- **SSH access from a mound to its forge.** `dr-forge key add` authorizes a key generated in the
-  running mound and configures its `*.forge` SSH alias. After a mound recreate, running it again
-  replaces the old authorization. `dr-forge key list` shows guest key comments, and `dr-forge key rm`
-  revokes managed mound keys. Revoking the WSL key requires `--force` and its local public key.
-  Enrollment validates the mound's SSH config before granting access. The tunnel installer shares
-  the authorization lock, so it cannot restore entries from before a revocation.
+- `dr-forge key add` lets a mound reach its Forge VM over SSH. It
+  authorizes a key from the running mound and sets up its `*.forge`
+  alias. Run it again after rebuilding the mound to replace the old
+  authorization. `dr-forge key list` shows key comments in the guest.
+  `dr-forge key rm` revokes managed mound keys. Revoking the WSL key
+  requires `--force` and the local public key.
+- Enrollment checks the mound's SSH configuration before it grants
+  access. The tunnel installer shares the authorization lock so it
+  cannot bring back a revoked entry.
 
 ### Fixed
 
-- **A refusal that told you to end a process, and not how.** Starting a forge while another VM's
-  tunnel supervisor owns the forward said "End it first" and stopped there. A user asked, fairly,
-  how they were meant to do that. The message now ends with the command —
-  `End it:  taskkill.exe /PID <pid> /F` — and `taskkill.exe` is chosen because it carries no quotes
-  and no backslashes, so the line survives being copied out of a WSL shell.
-
-  Two further things were wrong in the same sentence, and both were measured on a real host rather
-  than reasoned about. It named the ssh **child**, when ending that achieves nothing here: the
-  supervisor reconnects within ten seconds and binds the port again for the same wrong VM. And in
-  the case that prompted this the child pid was `0`, because there was no child at all. It also said
-  it "holds 127.0.0.1:18022" while nothing was listening on that port — a supervisor between
-  reconnects holds no port, which is the state `Get-SupervisorClaim` exists to see, so the message
-  now says whether the port is held or merely claimed.
-
-  The sentence moved to `lib/forge/forward.ps1` so that it can be tested by calling it. `vm.ps1` is
-  a script that starts and stops VMs, so a grep was the only reach a test had into it, and a grep
-  passes on all three of these.
-
-  **Nothing in Draugr ends a supervisor.** There is no verb for it and `dr-forge down` does not
-  touch one, which is why the command belongs in the message: that is where the reader is standing.
+- When another VM's tunnel supervisor reserves the host forwards,
+  `dr-forge` names the supervisor and prints `taskkill.exe /PID <pid> /F`.
+  This command works from WSL without Windows path quoting. Stopping
+  the SSH child alone lets the supervisor reconnect to the same VM.
+  The message says whether the port is bound or the supervisor is
+  between connections. `dr-forge down` leaves the supervisor running.
+  The message lives in `lib/forge/forward.ps1` so tests can call it directly.
 
 ## [0.13.0] — 2026-12-01
 
 ### Fixed
 
-A security review of the port-key rename found eight things. Each was reproduced before it was
-fixed, and each fix was mutated back out to see the test that catches it fail.
+The port-key security review found eight issues. Tests reproduced the original
+failures and caught each one when the fix was removed.
 
-- **`dr-migrate` could record trust for bytes it did not write.** It tested trust, read the file,
-  replaced it, and then re-read the path to hash it — and the records are written after the whole
-  batch, so for the first file of a run that last gap lasted as long as the rest of the migration.
-  Anything that can write the checkout could therefore have had unreviewed shell code accepted
-  into the trust record, and a mound has the repository mounted writable by design. The file is now
-  read once into a snapshot: the trust test asks about the snapshot's bytes, the rewrite reads the
-  snapshot, and the record names the hash of the bytes `dr-migrate` wrote. `dr_trust_add` accepts
-  that hash, and the new `dr_trust_holds` answers for bytes you hold rather than for whatever is at
-  the path now.
-
-- **A retired key in a configuration file Draugr declined to read stopped nothing.** The scan that
-  records a retired key asks whether the variable is set, which a file nobody sourced can never
-  make true, and the two retired names had left `DR_KEYS_BOUNDARY`. So a legacy project file that
-  was refused before the rename was passed over in silence afterwards, and the mound was built from
-  the machine configuration instead. A skipped layer is now scanned as text for retired keys too,
-  and the refusal names the file and says it was not read.
-
-- **`dr-reach <machine> --only` forgot a port it had failed to close.** The record is the only
-  thing that says Draugr opened a port, so dropping one that is still open turned a reported
-  failure into an allow that nothing would ever revisit — and with an empty list, `dr-up` skips the
-  side entirely. Ports that failed to close now stay in the record and are retried, which is what
-  the explicit `--close` path already did.
-
-- **The port record that `dr-hostport` wrote was never read again.** It lives under
-  `$XDG_STATE_HOME`, so it survives reboots, and the rules it describes stay in the sandbox policy.
-  An upgrade therefore lost ownership of rules it had applied, and changing a port left the old one
-  open with nothing claiming it. The WSL side now reads that record when it has none of its own,
-  and removes it once it has written one.
-
-- **Two places printed a command this release renamed.** `dr-reach` advised `dr-hostport --close
-  <port>`, which only refuses, and wrote "dr-hostport writes this file" into the mound's
-  `host.env`, which was untrue. `tests/docs.bats` checked the documents and not the code; it now
-  refuses a retired command name on any code line in `bin/` or `lib/`, leaving comments free so the
-  history stays writable.
-
-- **The forge probe's read of port 18022 had no total bound.** `ReceiveTimeout` bounds one read and
-  the reader looped until a newline, so an endpoint that sent a byte at a time and never ended the
-  line held `dr-forge status` and the far-end check the transfer commands use, and grew the string
-  while it did. There was a test asserting the read was "bounded at both ends", and it passed. The
-  read now has a deadline and a byte cap, a fragment is not reported as a banner, and every field
-  the probe prints is stripped of control characters — the answer comes from whatever holds that
-  port, not necessarily from the guest.
-
-- **`dr-send --merge` could record a commit the mound had fetched and not merged.** The receipt was
-  read from `host/<branch>` inside the mound after the merge, and a second `dr-send` moves that ref.
-  It is now read from the clone's `HEAD`, which after a fast-forward is exactly what was merged and
-  cannot describe more than the mound has.
-
-- **`dr-layer` wrote `layer.json` elevated without checking the name.** It re-launches itself as an
-  administrator for the VHD cmdlets, and `WriteAllText` follows a symbolic link, so a link left at
-  that name would send that write elsewhere. The read is checked too, because that file decides
-  which `GpuMode` and `NetworkMode` a new layer inherits. What remains open is noted in
-  `lib/forge/layerpath.ps1`: which accounts can write a layer store on a real host is not yet
-  established, and that is the question that decides whether anything further is needed.
+- `dr-migrate` could record trust for a file that changed after it wrote
+  the new settings. It now takes a snapshot, checks trust against that
+  snapshot, and records the hash of the bytes it wrote.
+- Draugr now scans a skipped configuration file as text for retired keys.
+  This catches old keys even when Draugr did not run the file and cannot
+  find the variables in its environment. The error names the skipped file.
+- `dr-reach <machine> --only` keeps a record of ports that it failed to
+  close. It can retry them on the next run.
+- The WSL side reads the old `dr-hostport` port record when it has none
+  of its own. It removes the old record after writing the new one. An
+  upgrade can now keep track of the rules it already applied.
+- `dr-reach` now names itself in its close command and in the comment
+  in `host.env`. The docs tests reject retired commands on code lines in
+  `bin/` and `lib/`. Comments can still refer to the old commands.
+- The Forge probe limits the SSH banner's total read time and byte count.
+  A partial line cannot count as a banner. The probe removes control
+  characters from fields supplied by whatever answers on port 18022.
+- `dr-send --merge` records the clone's `HEAD` after the fast-forward.
+  Another send can advance `host/<branch>` without merging it, so that
+  ref could record a commit the agent never took.
+- `dr-layer` checks `layer.json` before reading or writing it. A
+  symbolic link could redirect an administrator's write or alter the
+  settings a layer inherits. The review did not establish which
+  accounts can write a layer store on a real host.
 
 ### Changed
 
-- **BREAKING: the port keys now name the machine they mean.** `DRAUGR_PORTS` is
-  `DRAUGR_WIN_PUBLISH`, `DRAUGR_HOST_PORTS` is `DRAUGR_WSL_REACH`, and the new
-  `DRAUGR_WIN_REACH` does the thing neither of them could: let a mound reach a service on
-  **Windows** `127.0.0.1`. `dr-hostport` is `dr-reach`, and the machine is its first word —
-  `dr-reach win 18022` or `dr-reach wsl 11434`.
+- **Breaking change.** `DRAUGR_PORTS` became `DRAUGR_WIN_PUBLISH`.
+  `DRAUGR_HOST_PORTS` became `DRAUGR_WSL_REACH`. The new
+  `DRAUGR_WIN_REACH` gives a mound access to services on Windows
+  loopback. `dr-hostport` became `dr-reach`, which takes a machine
+  as its first argument, such as `dr-reach win 18022` or
+  `dr-reach wsl 11434`.
 
-  Draugr runs in WSL, on Windows, and drives sandboxes that are neither, so "host" named a
-  different machine in every sentence. `DRAUGR_PORTS` published to the **Windows** loopback.
-  `DRAUGR_HOST_PORTS` opened the **WSL** machine's address, and required the service to listen on
-  `0.0.0.0`. Both called it the host, and a service on Windows `127.0.0.1` — a forge VM's ssh
-  forward, say — was reachable through neither. That ambiguity cost an evening of a reader's time
-  and more of mine, which is the whole reason for the rename.
+  When Draugr sees a retired key, it names the file and replacement.
+  For `DRAUGR_HOST_PORTS`, it shows both reach keys and names the one
+  that preserves the old behavior. Reporting commands still show the
+  current settings. The `dr-hostport` stub and migration tools were
+  planned to remain for one release.
 
-  **Nothing is lost silently.** Nothing in Draugr reported an unknown `DRAUGR_*` key, so a rename
-  would have dropped the setting from every project on every machine with no message. A retired key
-  is now a refusal that names the file it came from and the key to use; because `DRAUGR_HOST_PORTS`
-  **split**, its message names both new keys and says which one keeps the old behaviour. A reporting
-  command still reports instead of refusing, through the one exemption list that every other
-  configuration refusal uses. `dr-hostport` stays for one release as a stub that says the same
-  thing, rather than becoming "command not found". Both go in 0.14.0.
+  Update reach rules with the next `dr-up`. Existing published ports
+  stay as sbx created them. The drift check skips keys that an older
+  `.draugr/create.applied` did not record.
 
-  **No mound has to be rebuilt.** The reach rules are applied at every start, so the next `dr-up`
-  writes them again from the new keys, and the published ports were fixed when `sbx` created the
-  mound and are unaffected. An old `.draugr/create.applied` records the former key name, and drift
-  skips a key that is not in the stamp, so no false warning follows.
+  Windows reach uses `localhost:<port>`. WSL reach uses the address
+  that WSL has at its current boot, so `dr-up` refreshes its rules.
+  Each side keeps its own record. Bind a WSL service to `0.0.0.0`
+  for access from the mound. A bare port in `DRAUGR_MODEL_URL` can
+  use either reach key. The mound's `~/.draugr/host.env` adds
+  `DRAUGR_WSL_ADDR` and keeps `DRAUGR_HOST_ADDR` for one release.
 
-  The two sides are genuinely different machines and are kept apart: a `win` rule names
-  `localhost:<port>` and is stable across reboots, a `wsl` rule names the address of the day and is
-  rewritten each start, each side keeps its own record so one reconcile cannot close the other's
-  ports, and "bind it to `0.0.0.0`" is advice only on the WSL side. `DRAUGR_MODEL_URL` is satisfied
-  by a port in **either** reach key, because the shipped `share/ollama-proxy` runs in WSL and
-  nothing stops a model server on Windows.
+- `dr-migrate` renames these keys in existing configuration files.
+  Use `--scan` to list files and `--dry-run` to preview edits. The
+  command looks in the machine configuration, the current or named
+  repository, the trust record, and repository paths in memory export
+  markers. The list covers the files it can find.
 
-  `~/.draugr/host.env`, which your own scripts source inside the mound, gains `DRAUGR_WSL_ADDR` and
-  keeps `DRAUGR_HOST_ADDR` for one release. Nothing can warn about a script that reads the old name,
-  because a variable in that file is not a Draugr key.
+  It renames assignments and commented assignments and preserves
+  values, comments, spacing, and line endings. A reference such as
+  `DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"` needs manual review. Draugr
+  leaves the whole file in place in that case. It lists mentions in
+  prose comments without changing them. Trust carries over only if
+  the file was trusted beforehand. The command leaves commits to you.
 
-- **`dr-migrate` renames the retired keys in the configuration files you already have.** The
-  refusal above tells one reader about one file, which is right for a stranger with one project and
-  useless on a machine that already has twenty. `--scan` lists what it found, `--dry-run` shows the
-  exact line change, and the plain command applies it after printing all of them. It goes in 0.14.0
-  with the stubs.
+- The networking docs name each machine. Inside a mound,
+  `host.docker.internal` reaches Windows. `gateway.docker.internal`
+  names the mound's proxy. Published ports are on Windows loopback
+  and WSL cannot reach them through its own loopback.
 
-  **Finding the projects is the hard half, and the trust record turns out to be the answer.** Draugr
-  keeps no registry of projects, but `$DR_CONFIG_USER/trusted` holds the canonical path of every
-  configuration file you have ever accepted, which is the closest thing to one that exists. It also
-  reads the machine configuration, the repository you are standing in, any directory you name, and
-  the `repo:` line inside each memory store's export marker — the store's own directory name cannot
-  be used, because `/`, `\` and `:` all become `-` in it and a real hyphen is spelled the same way.
-  The report says plainly that this is what Draugr can see and not what exists.
+  The docs now show `DRAUGR_WIN_REACH="18022"` for Forge SSH, both
+  reach keys for bare model ports, and the
+  `ADDRESS:WINDOWS:MOUND` form of `DRAUGR_WIN_PUBLISH`. They also
+  explain why a Windows service bound to loopback can still be
+  reached through a Windows reach rule.
 
-  **It renames a key, not a line.** Values, comments, spacing and line endings survive, and the
-  preview shows the line it removes rather than the block it inserts. Three kinds of mention get
-  three different answers: an assignment is renamed, including a commented-out one, because nothing
-  refuses for those and nothing reports them either, so a copied template keeps teaching a key that
-  is read by nothing; a key read as a *value*, as in `DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"`, leaves
-  the whole file untouched, because renaming one half of that line changes what it means and which
-  half was meant is not for a command to decide; and an English mention in a comment is listed and
-  left alone, because nearly every real configuration has one from the shipped template, and a
-  sentence that records the old name on purpose would be made false by rewriting it.
-
-  Editing a `.draugr.conf` drops its trust, so a migration with no answer for that would leave every
-  project refusing at the next `dr-up`. Trust is re-added **only** for a file that was trusted
-  before, and the only change made is a key name, so there is nothing new to review — the same
-  reason `dr-init` trusts what Draugr itself wrote. A file that was not trusted stays untrusted. It
-  does not commit: a `.draugr.conf` is shared, and on the host Draugr leaves that to you.
-
-- **Every networking sentence in the documentation now says which machine it means**, and three
-  tests keep it that way. A key whose name claims a machine must name that machine in its own
-  `CONFIG.md` section, with the key names stripped out of the section first — `DRAUGR_WSL_REACH`
-  contains "WSL", so a search over the raw text would pass for a section that explains nothing. No
-  document may show a retired key in a line you could paste, or a renamed command with arguments
-  after it; prose about the rename is fine, a copyable dead line is not. `CHANGELOG.md` is the one
-  file exempt, because rewriting old entries to use today's names would make it a record of nothing.
-
-  The sweep corrected real errors rather than only names. `SECURITY.md` and `README.md` both printed
-  "the service must listen on `0.0.0.0`" under a heading that now covers both reach keys, and it is
-  **false for the Windows one**: a `localhost:` rule reaches a service bound to Windows `127.0.0.1`,
-  so on that side binding to loopback is not a defence and the `share/ollama-proxy` pattern gives
-  none — it works because the WSL side demands `0.0.0.0`. `FORGE.md` had the measured route into a
-  forge guest and could not say which key opens it, because until now none did, so it told the
-  reader to run `sbx policy allow` by hand; `DRAUGR_WIN_REACH="18022"` is that key. `CONFIG.md` had
-  two `dr-hostport --only` lines left over, the `host.env` example taught the variable name that
-  goes away next release, and one paragraph appeared twice in the same section. Both shipped
-  examples said a bare `DRAUGR_MODEL_URL` port must be in `DRAUGR_WSL_REACH`, while the check
-  accepts either reach key. And `DRAUGR_WIN_PUBLISH` has always taken an `ADDRESS:WINDOWS:MOUND`
-  triple — the generated forge gateway uses one — which was never written down.
-
-- **`docs/CONFIG.md` names the four machines once, and every networking sentence says which it
-  means.** Windows, the WSL machine, the mound, and the forge, with the three facts that are easiest
-  to get backwards: `host.docker.internal` inside a mound is **Windows**, not WSL;
-  `gateway.docker.internal` is the mound's **own proxy** and has nothing to do with the forge
-  gateway mound; and a published port is on the Windows loopback, so `curl` from WSL does not reach
-  it.
+  Tests require each machine-specific key to name the machine in
+  its section without counting names inside the keys. They also
+  check for copyable examples with retired keys or commands.
+  The changelog keeps the names each release used.
 
 ### Added
 
-- **`dr-layer set <name> --ram N --cores N` changes the sizing of a layer that exists, and `new`
-  takes the same two flags.** Draugr wrote `RamMB` into every VM block and gave no way to set it. A
-  child inherits that key from its parent, so the 8192 MB that `provision` uses *for the build*
-  propagated down a whole chain, and the comment on that default says what the number is for: "for
-  the BUILD. A working forge wants ~48 GB. Edit it later." Nothing could edit it later, because
-  `--ram` and `--cores` existed only on `provision`, which creates a VM from an ISO.
+- `dr-layer set <name> --ram N --cores N` resizes the RAM and CPU
+  allocation of an existing layer. `dr-layer new` takes the same
+  flags. Before this release, only provisioning could set them, and
+  child layers inherited the values. The update writes both the VM
+  block and `layer.json` so a later thaw keeps the chosen values.
+  A frozen layer only has `layer.json`. These commands require the
+  daemon to be down.
 
-  `set` writes the VM block **and** the `layer.json` beside the disk, because `thaw` rebuilds the
-  block from that file: a value written to one of them is reverted by an unrelated later command.
-  For the same reason, `new` applies its override to the source block, which feeds both writers. A
-  frozen, unregistered layer has only `layer.json`, which is the normal state of a base rather than
-  an error. It refuses `HddGB`, which can only ever grow, which `thaw` reads from the real disk
-  rather than from the record, and which on a differencing layer is bounded by the parent -- so
-  growing one means growing every disk below it. AppSandbox 0.1.14 did add `hddGb` to its `edit`
-  call, which removes one of those three obstacles and not the other two. It leaves `GpuMode`,
-  `GpuName` and `NetworkMode` alone as well: a layer that differs from its parent in
-  those behaves differently from its base, and that needs its own confirmation rather than a ride on
-  a sizing flag. Like every layer verb except `provision`, it needs the daemon down.
+  Disk growth remains separate. Differencing disks depend on the
+  size of their parent disks, and thaw reads the disk's real capacity.
+  The sizing flags also leave `GpuMode`, `GpuName`, and `NetworkMode`
+  as they were.
 
-  The three routes that existed before were all bad. A hand edit of `vms.cfg` loses the backup that
-  Draugr makes and risks the byte format. The API's `edit` needs the daemon up, which the other
-  layer verbs forbid. And freeze, edit, thaw is three steps with an ordering trap, because
-  `freeze --unregister` rewrites `layer.json` from the block before removing it, so an edit made
-  first is overwritten.
+- `freeze`, `thaw`, `set`, and `new --parent` can look up a bare layer
+  name in the configured root, fixed drives' `ForgeLayers` directories,
+  and disks registered in `vms.cfg`. If a name matches on more than one
+  drive, Draugr lists the matches. If it cannot list a store, it reports
+  the uncertainty. Use `--root` to choose a store. `drop` still requires
+  `--root` or a full path because it removes the layer directory.
 
-- **A bare layer name now resolves across every layer store, and an ambiguous one is refused.**
-  `--root` is recorded nowhere, so a layer created with `--root D:\ForgeLayers` was invisible to
-  every later verb unless the flag was repeated, and the refusal named
-  `C:\ForgeLayers\<name>\disk.vhdx` — a path you never typed, about a disk Draugr could already
-  see, since it scans the root, every fixed drive's `ForgeLayers` and every disk named in
-  `vms.cfg`. `freeze`, `thaw`, `set` and the `--parent` of `new` use that scan now, so `--root` is a
-  disambiguator rather than something to remember. A name that matches in two stores is a refusal
-  that lists them, because picking one would write to a disk on another drive, and a store that
-  could not be listed answers "cannot tell" rather than "not found". **`drop` is the exception and
-  still requires `--root` or a full path**: it removes a directory, so it says where the layer is
-  and never resolves one for you.
-
-- **`appsandbox.log` is gitignored in a new project.** Draugr does not write that file: a forge
-  project gets it by hand, from the host, so an agent can read the host's log through the source
-  mount. It is large, it churns, and the name can mean nothing else, so it was per-project work in
-  every forge project. Existing projects pick it up at the next `dr-init`, which only ever adds the
-  entries that are missing.
+- `dr-init` adds `appsandbox.log` to `.gitignore` so a Forge project can
+  put a host log in the read-only source mount without tracking it. It
+  adds the entry to existing projects when missing.
 
 ### Changed
 
-- **`dr-forge status` reports 18022, and tests it by effect.** That is the port the data path runs
-  on — `dr-sync`, `dr-send`, `dr-merge` and `dr-data` all reach the guest through it — and it was
-  the one forward the probe never looked at, so the screen you read when the channel is in doubt
-  could not show the channel. It is checked now, and the check is the version line that `sshd`
-  sends first, because the forward stays bound while the far end is gone: a listener on this side
-  proves only that the supervisor runs. The row tells "the guest sshd answered" from "far end
-  silent" from "something that is not sshd answered". Nothing is sent and nothing authenticates, and
-  the read is bounded at two seconds for the connect and two for the line, so a silent far end
-  cannot hang the report. Without `--deep`, `doctor` now says that a bound-but-silent 18022 cannot
-  carry a command, which it could not say before at all.
+- `dr-forge status` checks port 18022 for the guest's SSH version line.
+  It can distinguish a guest reply, a silent far end, and a reply that
+  does not look like SSH. The probe sends no credentials or commands.
+  Connection setup and the banner read each have a two-second limit.
+  `dr-forge doctor` can report a bound but silent port without `--deep`.
 
-- **`tunnel task absent` no longer reads as the fault.** Nothing in Draugr registers that scheduled
-  task: it is optional host setup, so a supervisor can start before you log in, and a forge started
-  with `dr-forge up` has no task for ever. The row now joins the facts that do decide traffic, which
-  the code already had — `absent, which is normal. A supervisor holds the forwards, serving '<vm>'`,
-  or `absent, and nothing holds the forwards. THAT is the fault here, not the task`. `doctor` says
-  the same when the supervisor link is green. A session read that row as the cause of a failure
-  three steps away.
+- The tunnel report explains when an absent scheduled task is normal.
+  The task is optional. A supervisor can hold the forwards without it.
+  The report shows when the forwards themselves are missing.
 
-- **The Draugr skill says the forge is out of reach, and why.** It mentioned the forge once, in a
-  glossary row, and then taught that the operator's machine is `host.docker.internal` "after they
-  add a rule for that port". Given a relay port out of a host log, that is a complete and correct
-  chain of reasoning to the wrong answer, and an agent followed it: the port moves, and the only
-  route from Linux is a separate gateway mound. The skill now says that reaching the forge from a
-  mound is the design and not a fault, that the port must never be taken from a log, a config file
-  or an API answer, and what to use instead. It also records the trap that made the agent's own
-  probe unreadable: the 403-with-a-body is an HTTP answer from the proxy, while a raw TCP probe of
-  a port with no rule simply times out, so a timeout is not evidence that nothing is listening.
-  `draugr-handoff` repeats that caveat where it makes the 403 claim. **No relay port number appears
-  under `share/skills/` any more, and a test refuses one**: a number in a file that every mound
-  reads is a number an agent can dial.
+- The shipped Draugr skills explain which path reaches a Forge and why
+  a relay port copied from a log can be stale. The handoff skill also
+  explains that HTTP refusals have response bodies, while an unallowed
+  raw TCP connection can time out. The shipped skills tests reject
+  port numbers in AppSandbox's dynamic relay range.
 
-- **The forge documentation describes AppSandbox 0.1.14, not 0.1.8.** `docs/FORGE.md` gains
-  "AppSandbox 0.1.14: what it changes for Draugr", read from the source of that tag: what is
-  confirmed unchanged (the snapshot bug, byte-identical from 0.1.8 to 0.1.14 and to upstream
-  `main`, so the layer workaround stays; and VM-by-name addressing, which every `dr-forge` call
-  uses), what is worth having (a screenshot and desktop-input API that 0.1.8 does not have at all,
-  an SSH session API, a discoverable operation catalogue and capability list, disk growth on a
-  stopped VM), and the five Draugr assumptions that a commit in that range puts in doubt. Two of
-  those are on Draugr's own side: 0.1.14 writes `Id=` and `DiskResizeSupported=1` into each VM
-  block, and `New-VmBlock` writes a fixed list of keys, so a `thaw` drops both. Nothing in Draugr
-  has to change to keep working on 0.1.14; what is left of the upgrade is a measuring session,
-  which needs the host on that version and no forge in use.
+- The Forge guide covers changes in AppSandbox 0.1.14, including
+  screenshots, desktop input, SSH sessions, capability discovery,
+  and disk growth for a stopped VM. VM names still work in API
+  calls. The snapshot source matched older releases, so the layer
+  workaround stays. The guide also records assumptions that need a
+  live upgrade test, including how thaw handles `Id=` and
+  `DiskResizeSupported=1` in VM entries.
 
-- **The per-checkout gitignore entries are one list, read by both writers.** `bin/dr-init` had four
-  and the `create-add-all` path in `lib/common.sh` had three: `.draugr/create.applied` was in one
-  and not the other, so a repository created in that mode reported Draugr's own stamp as an
-  untracked file, which with `DRAUGR_REQUIRE_CLEAN=true` blocks `dr-go`. Nothing compared the two
-  lists. A test does now.
+- `dr-init` and repository creation use the same list of per-checkout
+  ignore entries. This keeps `.draugr/create.applied` from blocking
+  `dr-go` as an untracked file in a newly created repository.
 
 ### Fixed
 
-- **A read-only `vms.cfg` no longer stops a layer verb at its last step.** The file carries the
-  read-only attribute on this host even with the daemon down, and the write threw on it — after the
-  disk and the `layer.json` had already been created, with a message about a path. The attribute is
-  cleared for the write and set again afterwards, so the file is left as it was found. This is a
-  file attribute, not a permission: nothing in Draugr reads, sets or relies on a Windows ACL.
-
-- **`dr-layer --gpu-mode` no longer offers a mode that does not exist.** Its refusal said
-  "needs 0, 1, or 2", and `provision.ps1` described mode 2 as "try all". AppSandbox has only two
-  modes and its API answers `gpuMode must be 0 (None) or 1 (Default GPU).` — on 0.1.8, which this
-  host runs, as on 0.1.14, both read from its source. So a value Draugr invited came back as a plain
-  400 from the daemon, three steps after it was typed. The flag now takes 0 or 1, and says so here
-  rather than after the crossing to Windows.
-
-- **`dr-layer --ram` and `--cores` refuse a value that is not a number.** `--disk-gb` and
-  `--ssh-port` have always been checked here. These two were `provision`-only, where a wrong value
-  cost one refusal from the API; they reach `layer.ps1` now, where a non-numeric value fails to bind
-  and comes back as a message about a type rather than about a flag.
+- Draugr temporarily clears the read-only attribute on `vms.cfg`
+  when writing it and restores the attribute afterward. This lets
+  layer commands finish when AppSandbox leaves the file read-only.
+- `dr-layer --gpu-mode` accepts 0 (None) or 1 (Default GPU). It
+  rejects 2 before calling AppSandbox.
+- `dr-layer --ram` and `--cores` report invalid numbers before passing
+  them to PowerShell or AppSandbox.
 
 ## [0.12.0] — 2026-11-29
 

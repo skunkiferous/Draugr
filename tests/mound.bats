@@ -1316,8 +1316,8 @@ go_output() {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-send
-    [[ "$output" != *"only committed work is sent"* ]]
-    [[ "$output" == *"go separately"* ]]
+    [[ "$output" != *"The host has uncommitted changes"* ]]
+    [[ "$output" == *"can be sent with dr-data push"* ]]
     [[ "$output" == *"dr-data push"* ]]
 }
 
@@ -1326,7 +1326,7 @@ go_output() {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-send
-    [[ "$output" == *"Only committed work goes"* ]]
+    [[ "$output" == *"The host has uncommitted changes"* ]]
     [[ "$output" == *"source.py"* ]]
     [[ "$output" != *"big.bin"* ]]
 }
