@@ -1,12 +1,6 @@
 #!/usr/bin/env bats
-# DRAUGR_ENV: any environment for the session of the agent.
-#
-# The general fallback. It is validated, and not passed through, for this
-# reason. An agent IGNORES an environment variable that it does not know, and
-# does not refuse it. Thus a typo in a name gives a session that looks correct,
-# but works as if the value was never written. That is the failure that this key
-# must prevent, from the other side. Thus most tests here are about what gets
-# refused, and when.
+# Test DRAUGR_ENV parsing, validation, and export into an agent session.
+# Test that an invalid entry prevents Draugr from exporting a partial set.
 
 load helper
 
@@ -25,7 +19,7 @@ teardown() { dr_test_teardown; }
 
 # --- parsing ------------------------------------------------------------------
 
-@test "dr_env_pairs: empty is silent, not an error" {
+@test "dr_env_pairs: an empty setting returns success without output" {
     DRAUGR_ENV=
     run dr_env_pairs
     [ "$status" -eq 0 ]
@@ -49,7 +43,7 @@ teardown() { dr_test_teardown; }
     [ "${lines[2]}" = "C=3" ]
 }
 
-@test "dr_env_pairs: a value may contain = and be empty" {
+@test "dr_env_pairs: accepts an empty value and a value containing =" {
     DRAUGR_ENV="URL=http://x/?a=b EMPTY="
     run dr_env_pairs
     [ "${lines[0]}" = "URL=http://x/?a=b" ]
@@ -100,7 +94,7 @@ teardown() { dr_test_teardown; }
     [ "$status" -ne 0 ]
 }
 
-@test "dr_env_pairs: a bad entry refuses the whole set, not just itself" {
+@test "dr_env_pairs: an invalid entry rejects the whole set" {
     # A half-applied environment is worse than none. The session starts with a
     # part of your request, and nothing tells you which part.
     DRAUGR_ENV="GOOD=1 NOEQUALS GOOD2=2"
@@ -124,7 +118,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" != *"export "* ]]
 }
 
-@test "dr_attach_rc: a value with shell metacharacters round-trips" {
+@test "dr_attach_rc: preserves a value with shell metacharacters" {
     # Quoted with %q here, and read back by a bash there. Without quotes, the
     # semicolon ends the export, and runs the rest as a command.
     DRAUGR_ENV='X=a;rm_-rf_/'
@@ -135,8 +129,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr_attach_rc: DRAUGR_ENV comes after the model variables" {
-    # Thus an explicit value wins. A fallback that the tool can silently
-    # override is not a fallback.
+    # The explicit user value overrides the model default.
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_ENV="ZZZ=1"
     run dr_attach_rc claude
@@ -147,8 +140,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr_attach_rc: a collision with a model variable is reported" {
-    # It still wins. But two values and a hidden winner can cost an afternoon,
-    # so the output says it aloud.
+    # Report the override so the operator can tell which value applies.
     DRAUGR_MODEL="qwen3.8:27b"
     DRAUGR_ENV="ANTHROPIC_BASE_URL=http://elsewhere:1234"
     run dr_attach_rc claude
@@ -215,8 +207,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr_attach_rc: a module that fails writes no rcfile at all" {
-    # Not even its first lines. A session with half of its setup looks
-    # correct, and nothing on the screen says which half is missing.
+    # An error during setup must stop Draugr from writing a partial startup file.
     dr_agent_session_env() { return 1; }
     run dr_attach_rc claude
     [ "$status" -ne 0 ]

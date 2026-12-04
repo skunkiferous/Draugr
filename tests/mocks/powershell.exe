@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# A stand-in for powershell.exe, so that the forge commands can be tested off
-# Windows.
+# Stand in for powershell.exe in Forge tests outside Windows.
 #
-# dr-forge reaches the Windows side ONLY through powershell.exe. A test showed
-# this limit, and the full bridge rests on it (lib/forge/common.sh). Thus this
-# one file can test all of it. Nothing here interprets PowerShell. It answers as
-# the real tool does, and records the request. The tests decode that themselves.
+# dr-forge reaches Windows through powershell.exe. This mock records the
+# arguments and returns a test response for each script and mode.
+# The tests read the recorded arguments.
 #
 #   DR_MOCK_LOG         file to append the argv to, with the prefix "powershell ", so that
 #                       the calls() helper finds it beside the sbx and ssh lines
@@ -16,8 +14,7 @@
 #   DR_MOCK_GUEST_RC    the exit code of a guest.ps1 call. It acts as the code of the GUEST.
 #                       dr-forge exec must never make up that code
 #
-# The default probe answer is a HEALTHY forge, on purpose. A test then changes
-# only the fact that it needs, and does not repeat fifteen keys to change one.
+# Report a healthy Forge by default. A test can override the fields it needs.
 set -euo pipefail
 
 if [ -n "${DR_MOCK_LOG:-}" ]; then
@@ -119,10 +116,8 @@ EOF
         #   DR_MOCK_SNAP_FACTS  a file of key=value lines to answer with
         #   DR_MOCK_SNAP_RC     what the ACTING modes exit with (default 0)
         #
-        # THE READ AND THE ACT NEED SEPARATE CODES. base and rollback describe,
-        # then act. That is two calls to this file, and the failures to test are
-        # in the second call. With one code, the description fails, and the act
-        # never runs.
+        # base and rollback read the snapshot state before they change it.
+        # Let the read succeed when a test needs the second call to fail.
         if [ -n "${DR_MOCK_SNAP_FACTS:-}" ] && [ -f "$DR_MOCK_SNAP_FACTS" ]; then
             cat "$DR_MOCK_SNAP_FACTS"
         else
@@ -165,9 +160,8 @@ EOF
         #   DR_MOCK_VM_RC         what any other mode exits with (default 0)
         printf 'mock vm.ps1: %s\n' "${mode:-no mode}"
         _rc_var="DR_MOCK_VM_RC_$(printf '%s' "$mode" | tr '[:lower:]' '[:upper:]')"
-        # The indirect read has a wrapper. Under `set -u`, a name that is not
-        # set is an error. But "this mode has no override" is the normal case,
-        # not a fault.
+        # Supply a default exit code when the mode has no override.
+        # Under set -u, an unset variable would otherwise stop the mock.
         if [ -n "${!_rc_var:-}" ]; then exit "${!_rc_var}"; fi
         exit "${DR_MOCK_VM_RC:-0}"
         ;;

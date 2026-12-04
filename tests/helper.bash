@@ -81,19 +81,13 @@ dr_load_common() {
 
 # --- a terminal ---------------------------------------------------------------
 #
-# dr-go and dr-shell refuse to start without one, so a test of what they send
-# needs a pty. `script -qec "$*" /dev/null` was the way, and a mound has no
-# `script`: it lives in bsdextrautils, which the base image of sbx leaves out.
-# That cost 32 tests in a mound, on a tool that is not the thing they test.
+# dr-go and dr-shell need a terminal for interactive sessions. Use
+# tests/pty_run.py because Python runs in the mound, CI, and WSL. The
+# earlier `script -qec "$*" /dev/null` needs bsdextrautils, which the
+# sbx base image leaves out.
 #
-# tests/pty_run.py does the same with python3, which the mound, CI and WSL all
-# have, and which CI already installs by name. One mechanism in each place, so
-# no branch here runs in only one of them. Measured against the old way on the
-# host: the same output, the same mock log, and both suites still green.
-#
-# The status of the command comes back, and a `DR_MOCK_STATE=running dr_pty ...`
-# prefix reaches the command, because bash exports an assignment that prefixes a
-# function call for the length of that call.
+# dr_pty returns the child status. Bash exports a prefix such as
+# DR_MOCK_STATE=running for the duration of a function call.
 dr_pty() {
     python3 "$DR_ROOT/tests/pty_run.py" "$*"
 }
@@ -118,19 +112,9 @@ dr_pty() {
 # somebody, which must not get test files.
 DR_WIN_ROOT_CANDIDATES=(/mnt/c/Temp /mnt/c)
 
-# Makes the root that the search did not find, inside a sandbox only.
-#
-# A mound has no /mnt at all. The drives of Windows are at /c in there, and each
-# mound command still demands /mnt/<letter>/. Thus the search finds nothing, and
-# about a hundred tests skip in the one place where an agent is most likely to
-# run them. A microVM is disposable, and its agent answers `sudo -n` with no
-# password, so the suite makes the same directory that the CI workflow makes,
-# for the same reason. The search then finds it, so this runs once per mound.
-#
-# Only inside a sandbox. On a real machine a test run must not create /mnt,
-# however much permission it holds. $1 is the path, and only the test of this
-# function passes one. shellcheck reads this file alone, and thus cannot see
-# that caller, which is tests/harness.bats.
+# Create a test root when the search finds no writable Windows-drive path.
+# Only create it inside a sandbox. The root user creates it, and the agent
+# writes the test fixtures there. tests/harness.bats passes a path as $1.
 # shellcheck disable=SC2120
 dr_win_root_make() {
     local target=${1:-/mnt/c/Temp}
@@ -171,15 +155,10 @@ dr_win_root() {
 
 # --- a stand-in for the git repository of the mound -------------------------
 #
-# dr-sync and the related commands talk to ssh://<name>.sbx/<mound path>. A test
-# has no sandbox. Thus we use the own url.<base>.insteadOf rewrite of git to
-# point that URL at a local clone. git then does a real fetch over the
-# filesystem. Thus the code under test has no change: no test-only branch, no
-# backdoor variable. The fetch, the ref names, and the commit count are all
-# real.
-#
-# Prints the path of the stand-in repo. Commits there look to Draugr exactly
-# like the commits of the agent.
+# dr-sync and related commands use ssh://<name>.sbx/<mound path>.
+# Set Git's url.<base>.insteadOf in the test repo to fetch from a local
+# clone. The test uses the real fetch operation, ref names, and commit count.
+# Print the local clone's path so that the test can make agent commits.
 dr_fake_mound() {
     local repo=$1 name=$2 url mound fake
 
@@ -198,19 +177,10 @@ dr_fake_mound() {
     printf '%s' "$fake"
 }
 
-# dr_mound_answers: let the mound answer the FIRST question that dr-rm and
-# dr-up --recreate ask, and print nothing.
-#
-# Both ask three questions before they destroy anything: unfetched commits,
-# unexported memory, and hosts that you opened by hand. An unknown answer to
-# any of them is now a refusal, because unknown is not the same as nothing.
-# Thus a test about the second or the third question must answer the first, or
-# it stops at a refusal it is not about, and the assertion fails for the wrong
-# reason.
-#
-# The sandbox name is derived, not spelled, in a subshell, so that the
-# derivation stays in one place. A spelled name silently stops matching when
-# the derivation changes, and then the stand-in is simply never used.
+# Give dr-rm and dr-up --recreate a repository to query for agent commits.
+# Those commands also check for unexported memory and hosts opened by hand.
+# Tests for those later guards need the commit query to succeed first.
+# Use dr_sandbox_name to derive the same name as the commands.
 dr_mound_answers() {
     local repo=${1:-$REPO} name
     name=$(. "$DR_ROOT/lib/common.sh" && dr_sandbox_name "$repo") || return 1
@@ -291,12 +261,9 @@ dr_mound_commit() {
 # Prints the repo path. Call it as:
 #   repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
 #
-# The scratch directory gets its name from $DR_TMP, and is not made with mktemp.
-# Thus dr_test_teardown can find it again by name. A variable cannot give it
-# back. Each caller uses a command substitution, which is a subshell, so an
-# `export` here dies with it. The directory then stays on a real drive that
-# nothing else cleans. That left 5311 directories in C:\Temp before somebody saw
-# it. That is the reason to derive the name, and not to pass it.
+# Name the scratch directory from $DR_TMP so teardown can find it.
+# Callers run this function inside command substitution. They receive
+# the printed path but cannot receive an exported variable from it.
 dr_make_win_repo() {
     local root name=${1:-testrepo} dir
     root=$(dr_win_root) || return 1

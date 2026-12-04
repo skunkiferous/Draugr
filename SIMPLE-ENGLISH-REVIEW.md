@@ -109,6 +109,13 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   These guides still need the other sections reviewed. The headings and
   fenced examples match. All 34 documentation and repository tests passed.
 
+- Reviewed the default agent module and the tests for agent selection,
+  session environment, and the test harness. Also reviewed the test helper,
+  AppSandbox mock, and PowerShell mock. The eight-suite run passed 379
+  tests and skipped 15 Windows-only tests. A follow-up passed 51 tests
+  and skipped the same 15 Windows-only tests. ShellCheck and all four
+  repository lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -180,7 +187,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 - [ ] `lib/agents/claude.sh`
 - [ ] `lib/agents/codex.sh`
-- [ ] `lib/agents/default.sh`
+- [x] `lib/agents/default.sh`
 - [ ] `lib/common.sh`
 - [ ] `lib/plugins/codex.sh`
 
@@ -258,8 +265,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 ## Tests, fixtures, and lint scripts
 
-- [ ] `tests/agents.bats`
-- [ ] `tests/appsandbox_mock.py`
+- [x] `tests/agents.bats`
+- [x] `tests/appsandbox_mock.py`
 - [ ] `tests/archive.bats`
 - [ ] `tests/attach.bats`
 - [ ] `tests/codex.bats`
@@ -270,7 +277,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/diag.bats`
 - [ ] `tests/docs.bats`
 - [ ] `tests/doctor.bats`
-- [ ] `tests/env.bats`
+- [x] `tests/env.bats`
 - [x] `tests/executable-paths.sh`
 - [x] `tests/exposure.bats`
 - [ ] `tests/forge-api.bats`
@@ -278,8 +285,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/forge-ps.bats`
 - [ ] `tests/forge.bats`
 - [x] `tests/guards.bats`
-- [ ] `tests/harness.bats`
-- [ ] `tests/helper.bash`
+- [x] `tests/harness.bats`
+- [x] `tests/helper.bash`
 - [ ] `tests/incoming.bats`
 - [ ] `tests/kits.bats`
 - [ ] `tests/layer.bats`
@@ -293,7 +300,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `tests/mocks/ip`
 - [x] `tests/mocks/netsh.exe`
 - [x] `tests/mocks/pgrep`
-- [ ] `tests/mocks/powershell.exe`
+- [x] `tests/mocks/powershell.exe`
 - [ ] `tests/mocks/sbx`
 - [x] `tests/mocks/ss`
 - [x] `tests/mocks/ssh`

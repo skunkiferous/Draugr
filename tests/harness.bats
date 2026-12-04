@@ -1,26 +1,19 @@
 #!/usr/bin/env bats
-# The test harness itself, and the one part of it that only a mound exercises.
+# Test the helpers that run commands in a terminal and set up test paths.
 #
-# Each mound command refuses a repo that is not under /mnt/<letter>/, so a test
-# of one needs a repo on such a path. A mound has no /mnt at all. The drives of
-# Windows are at /c in there, so the search in dr_win_root finds nothing, and
-# the whole mound half of the suite skips in the one place where an agent is
-# most likely to run it. dr_win_root_make is what removes that.
-#
-# These tests drive it from the outside, because this machine never reaches it:
-# /mnt/c/Temp exists here, and the search answers first. Without them, the code
-# that makes the mound half of the suite real is itself untested.
+# Mound command tests need a repository under /mnt/<letter>/. A mound
+# exposes the Windows C: drive at /c. Without a fixture under /mnt,
+# the tests skip. dr_win_root_make creates the fixture in the mound.
+# These tests force that path even on a host where /mnt/c/Temp exists.
 
 load helper
 
 setup() { dr_test_setup; }
 teardown() { dr_test_teardown; }
 
-# Elevation without elevating. dr_win_root_make runs `sudo -n <command>`, and a
-# function of that name shadows the binary for the rest of this shell. The
-# callers use a command substitution, which is a subshell, and a subshell sees
-# the function too. Thus the real mkdir and the real chmod run, as this user,
-# inside $DR_TMP. The shift drops the -n.
+# Replace sudo with a function that runs the command as the test user.
+# Command substitution inherits the function in its subshell. Remove -n
+# and run mkdir or chmod on the fixture inside $DR_TMP.
 fake_sudo() { sudo() { shift; "$@"; }; }
 
 # --- the checkout that supplies the test commands -------------------------
@@ -33,7 +26,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
 #
 # tests/helper.bash puts "$DR_ROOT/tests/mocks:$DR_ROOT/bin" first on PATH.
 # This test makes sure that the helper keeps using this checkout.
-@test "harness: the dr-* that PATH finds is the one in the tree under test" {
+@test "harness: PATH points to the checkout under test" {
     local cmd found bad=()
     # Test three commands to catch a PATH that uses both checkouts.
     for cmd in dr-doctor dr-up dr-layer; do
@@ -50,11 +43,9 @@ fake_sudo() { sudo() { shift; "$@"; }; }
 
     if [ ${#bad[@]} -gt 0 ]; then
         printf 'the tree under test is %s\n' "$DR_ROOT" >&2
-        printf 'but:\n' >&2
+        printf 'PATH found these commands in another checkout:\n' >&2
         printf '  %s\n' "${bad[@]}" >&2
-        printf 'A second checkout is ahead of it on PATH. Every bare dr-* in\n' >&2
-        printf 'this run measures that one, and every $DR_ROOT guard measures\n' >&2
-        printf 'this one. Fix the PATH line at the top of tests/helper.bash.\n' >&2
+        printf 'Put the test checkout first on PATH in tests/helper.bash.\n' >&2
         return 1
     fi
 }
@@ -67,7 +58,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [[ "$output" == *three* ]]
 }
 
-@test "harness: dr_pty answers with the status of the command" {
+@test "harness: dr_pty returns the command exit status" {
     # One attach test asserts an exact 7, which is the status that the far side
     # of the ssh gave. A helper that loses it leaves that test unable to fail.
     run dr_pty 'exit 7'
@@ -82,30 +73,29 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [[ "$output" == *"on stderr"* ]]
 }
 
-@test "harness: dr_pty reports a death by signal as a shell does" {
+@test "harness: dr_pty returns 128 plus the signal number" {
     # 128 plus the signal, which is what a caller comparing statuses expects.
     # A signal reported as 0 is a session that died and looks like a success.
     run dr_pty 'kill -TERM $$'
     [ "$status" -eq 143 ]
 }
 
-@test "harness: pty_run.py on its own says how to call it" {
+@test "harness: pty_run.py prints usage without a command" {
     run python3 "$DR_ROOT/tests/pty_run.py"
     [ "$status" -eq 2 ]
     [[ "$output" == *usage* ]]
 }
 
-@test "harness: outside a sandbox it makes nothing, whatever sudo allows" {
+@test "harness: dr_win_root_make leaves the path alone outside a sandbox" {
     fake_sudo
     unset IS_SANDBOX
     run dr_win_root_make "$DR_TMP/mnt/c/Temp"
     [ "$status" -ne 0 ]
-    # The whole point of the guard. A test run on a real machine must never
-    # create /mnt, however much permission it happens to hold.
+    # Keep a test on the host from creating an /mnt fixture.
     [ ! -d "$DR_TMP/mnt" ]
 }
 
-@test "harness: in a sandbox it makes the root, writable, and prints it" {
+@test "harness: dr_win_root_make creates and prints a writable sandbox fixture" {
     fake_sudo
     export IS_SANDBOX=1
     run dr_win_root_make "$DR_TMP/mnt/c/Temp"
@@ -115,7 +105,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [ -w "$output" ]
 }
 
-@test "harness: elevation that fails prints no root, so the caller still skips" {
+@test "harness: a failed sudo call returns no root path" {
     # A mound answers `sudo -n` without a password. Any other place can refuse,
     # and a refusal must read as "no root", not as a path that is not there.
     sudo() { return 1; }
@@ -125,10 +115,9 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [ -z "$output" ]
 }
 
-@test "harness: a sudo that does nothing leaves no root, and says so" {
-    # The half-made case. An elevation that answers 0 and creates nothing must
-    # not read as a root, or a hundred tests run against a path that is not
-    # there, and every failure then names the wrong thing.
+@test "harness: a successful sudo call without a directory returns no root path" {
+    # A successful sudo call can leave the directory absent. Check the
+    # directory itself before returning it to the caller.
     sudo() { return 0; }
     export IS_SANDBOX=1
     run dr_win_root_make "$DR_TMP/mnt/c/Temp"
@@ -136,7 +125,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [ -z "$output" ]
 }
 
-@test "harness: it asks for the mode as well as the directory" {
+@test "harness: dr_win_root_make creates the directory and sets its mode" {
     # Assert on the argv, as the rest of the suite does with the sbx mock. root
     # makes the directory and the tests write in it as the agent, so the mode is
     # half of the job. The host cannot observe it any other way: the fake sudo
@@ -160,7 +149,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [ "$output" = "$DR_TMP/made" ]
 }
 
-@test "harness: a root that the search finds is used, and nothing is made" {
+@test "harness: dr_win_root reuses a writable directory" {
     # The maker is the last resort. A machine that already has a writable root
     # must keep using it, or every run of the suite calls sudo for nothing.
     mkdir -p "$DR_TMP/found"
@@ -171,7 +160,7 @@ fake_sudo() { sudo() { shift; "$@"; }; }
     [ "$output" = "$DR_TMP/found" ]
 }
 
-@test "harness: an explicit override replaces the search, and can be nothing" {
+@test "harness: an invalid explicit root disables the fallback" {
     # The documented contract of DRAUGR_TEST_WINROOT. Tests of the skip path
     # point it at a directory that is not there, and the fallback must not
     # quietly rescue them.

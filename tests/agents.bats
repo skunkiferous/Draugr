@@ -1,11 +1,9 @@
 #!/usr/bin/env bats
-# The agent modules: lib/agents/<agent>.sh, and how one gets chosen.
+# Test which agent module Draugr loads and the functions each module provides.
 #
-# The first test here is the most important. A second module that is sourced
-# defines again only its own functions. If a module misses one, the answer of
-# the PREVIOUS agent stays. dr-mem then copies the memory of Claude into a Codex
-# mound, and nothing on the screen says so. lib/agents/default.sh is the
-# specification. Each other module must define all that it defines.
+# If a module omits a function defined by lib/agents/default.sh, Bash can
+# keep the version from the previous module. Then dr-mem can use the Claude
+# Code layout for a Codex mound. Test each module in its own shell.
 
 load helper
 
@@ -46,7 +44,7 @@ modules() {
     fi
 }
 
-@test "agents: the interface is not empty, so the test above can fail" {
+@test "agents: the function search finds the module interface" {
     # A sed that silently matches nothing makes each module pass.
     [ "$(interface | wc -l)" -ge 5 ]
 }
@@ -74,7 +72,7 @@ modules() {
     [ "$output" = "Claude Code" ]
 }
 
-@test "agents: loading a second module replaces the first one's answers" {
+@test "agents: loading a second module uses the second agent layout" {
     DRAUGR_AGENT=claude dr_agent_load
     run dr_agent_mem_dir /mnt/c/src/myproject
     [ "$output" = "/home/agent/.claude/projects/-c-src-myproject/memory" ]
@@ -100,7 +98,7 @@ modules() {
 # The key says "resume the last session". Each agent spells that differently,
 # and the spelling lives in the module, not in the key.
 
-@test "agent continue: each module gives the words of its own agent" {
+@test "agent continue: each module returns the resume arguments for its agent" {
     dr_load_common
 
     DRAUGR_AGENT=claude dr_agent_load
@@ -117,14 +115,14 @@ modules() {
     [ "${lines[0]}" = resume ]
     [ "${lines[1]}" = --last ]
 
-    # An agent that nobody measured guesses nothing. A guess arrives as an
-    # unknown flag, or as a PROMPT, and the session then starts on that text.
+    # Return no resume arguments for an unsupported agent. A guessed argument
+    # can become the first prompt or an invalid flag.
     DRAUGR_AGENT=gemini dr_agent_load
     run dr_agent_continue_args
     [ -z "$output" ]
 }
 
-@test "agent continue: the key is a boolean, and the flag itself is a mistake" {
+@test "agent continue: accepts a boolean and rejects a resume flag" {
     dr_load_common
     DRAUGR_AGENT_CONTINUE=true dr_agent_continue_valid
     DRAUGR_AGENT_CONTINUE=on dr_agent_continue_valid
@@ -166,7 +164,7 @@ modules() {
 
 # dr-mem goes through dr_context, which requires a repo under /mnt/<drive>.
 # Thus these need a real Windows path, not the plain temp dir of dr_make_repo.
-@test "dr-mem: refuses rather than copying into a place nobody reads" {
+@test "dr-mem status: reports an unsupported agent" {
     local repo
     repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
     cd "$repo"
@@ -178,7 +176,7 @@ modules() {
     [[ "$output" == *claude* ]]
 }
 
-@test "dr-mem check: an unknown agent means nothing to lose, not a failure" {
+@test "dr-mem check: returns success for an unsupported agent" {
     local repo
     repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
     cd "$repo"
@@ -215,7 +213,7 @@ modules() {
     [[ "$output" == *"-g openai --oauth"* ]]
 }
 
-@test "signin: an unmeasured agent gets advice that cannot be wrong" {
+@test "signin: the default advice omits the OAuth flag" {
     # No --oauth for an agent with no tests. sbx supports it for some services,
     # and refuses it for others. Thus a guess brings the bug back.
     DRAUGR_AGENT=gemini dr_agent_load
@@ -225,9 +223,9 @@ modules() {
     [[ "$output" == *"sbx secret set"* ]]
 }
 
-@test "signin: every module says something, and dr-doctor can use it" {
-    # dr-doctor gives the output to mapfile, and expands it into soft(). Thus an
-    # empty answer prints a heading with no advice under it.
+@test "signin: each module supplies advice for dr-doctor" {
+    # dr-doctor reads each line with mapfile and passes it to soft().
+    # Each module must give the report something to print under its heading.
     local a
     for a in claude codex gemini; do
         DRAUGR_AGENT=$a dr_agent_load

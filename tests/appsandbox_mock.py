@@ -1,33 +1,25 @@
 #!/usr/bin/env python3
-"""A stand-in for the AppSandbox daemon, so that the forge PowerShell can RUN, not only be read.
+"""Stand in for the AppSandbox daemon when testing Forge PowerShell scripts.
 
-==> tests/forge-api.bats STARTS IT. Do not run it by hand. <==
+Let tests/forge-api.bats start this server. Do not start it by hand.
 
-WHY THIS EXISTS. Most of the forge suite greps the scripts for strings: 64 assertions of the
-form "this file contains this call". Those catch a changed verb, but not broken logic.
-`dr-forge rollback` can discard the wrong branch, and each of them still passes. The scripts
-reach AppSandbox only through about ten HTTP endpoints. Thus a server for those is enough to
-really execute them.
+The server handles the HTTP routes that the scripts use. It logs each
+authenticated request as "METHOD /path". Tests can check the order of
+requests such as /shutdown before /stop and branch removal before restart.
 
-WHAT IT RECORDS. It appends each authenticated request to the log as "METHOD /path". Thus a
-test can assert the ORDER of the calls of a script: that `stop` asks `/shutdown` before
-`/stop`, or that `rollback` deletes the old branch before it starts the new one. The API forces
-that order, and a grep cannot see it.
+The server models these API responses:
+  - A request to snapshot a running VM returns 409.
+  - /shutdown requests a clean stop. With --ignore-shutdown, it leaves the
+    VM running so the caller can exercise the timeout and /stop fallback.
+  - An unknown VM returns 404. A bad bearer token returns 401.
 
-WHAT IT MODELS, ON PURPOSE. The refusals that shape the callers:
-  - a snapshot of a running VM is 409, as with the real daemon
-  - `/shutdown` is a clean stop and `/stop` is the plug. A test can make the clean one do
-    nothing (--ignore-shutdown), to exercise the grace period and the fallback
-  - an unknown VM is 404, and a bad bearer token is 401
-
-It is NOT a simulator. It has no timing, no state machine except running/stopped, and it does
-not reproduce the snapshot bug. The callers are written for the behavior of the bug. The test
-checks the caller, and does not act out the defect of the daemon.
+The server tracks whether each VM runs or stops. It leaves timing and
+snapshot defects to the callers and their test fixtures.
 
     python3 tests/appsandbox_mock.py --port N --state FILE [--log FILE] [--ignore-shutdown]
 
-The state file is JSON. The mock reads it at startup, and writes it again after each change,
-so that a test can assert on it later:
+The mock reads the JSON state file at startup. It updates that file
+after each change so tests can inspect the result.
 
     {"token": "...", "vms": {"test": {"running": false, "diskDirectory": "C:\\\\ForgeLayers",
      "ramMb": 8192, "snapshots": [], "current": {"snapIndex": -1, "branchIndex": -1}}}}
@@ -41,8 +33,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 ARGS = None
 STATE = None
 LOCK = threading.Lock()
-# How many times the one-VM route has been asked. --fail-vm-get-after counts
-# with it. See the note on that option in main().
+# Count requests to the route for one VM. --fail-vm-get-after uses this count.
 VM_GETS = 0
 
 
@@ -86,8 +77,7 @@ class Handler(BaseHTTPRequestHandler):
         return v
 
     # --- routing ----------------------------------------------------------------------
-    # Matched longest first, by hand, not with a framework. Ten routes do not need a
-    # dependency, and the exact shapes are the purpose of the file.
+    # Match the most specific routes first. Use the same paths as AppSandbox.
     def do_GET(self):
         if not self.authed():
             return
@@ -149,9 +139,8 @@ class Handler(BaseHTTPRequestHandler):
                 if v is None:
                     return
                 if verb == "start":
-                    # A START CREATES A BRANCH. No other call does it. Thus rollback must
-                    # discard the old branch before it can make a new one. This mock lets a
-                    # test see that order.
+                    # Starting a VM creates a branch. Rollback must discard the
+                    # old branch before the next start. The log shows that order.
                     if body.get("branchName") is not None:
                         si = int(body.get("snapIndex", -1))
                         snap = next((s for s in v.get("snapshots", []) if s["index"] == si), None)
@@ -164,8 +153,8 @@ class Handler(BaseHTTPRequestHandler):
                         v["current"] = {"snapIndex": si, "branchIndex": bi}
                     v["running"] = True
                 elif verb == "shutdown":
-                    # Clean stop. --ignore-shutdown accepts it and does nothing. Thus a test
-                    # reaches the grace period, and the next action of the caller.
+                    # With --ignore-shutdown, accept the request and leave the
+                    # VM running. The caller can then reach its timeout.
                     if not ARGS.ignore_shutdown:
                         v["running"] = False
                 elif verb == "stop":
@@ -182,8 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                 v = self.vm(m.group(1))
                 if v is None:
                     return
-                # THE VM MUST BE STOPPED, and 409 is the answer of the real daemon. The caller
-                # stops it first. This catches a caller that forgets.
+                # AppSandbox returns 409 if the caller tries to snapshot a running VM.
                 if v["running"]:
                     return self.reply(409, {"errorCode": "vm_running"})
                 snaps = v.setdefault("snapshots", [])
@@ -229,19 +217,15 @@ def main():
     p.add_argument("--state", required=True)
     p.add_argument("--log")
     p.add_argument("--ignore-shutdown", action="store_true")
-    # THE TWO WAYS A LIVE DAEMON STOPS ANSWERING ABOUT A VM. Both exist because
-    # the scripts used to read them as answers: a failed query became "it does
-    # not run", and after a delete it became "it is gone". A 500 is what the
-    # real daemon sends when its core returns a failure, and it is the honest
-    # shape of "the call arrived and there is no answer in it".
+    # AppSandbox returns 500 when it cannot read the VM state. Test that
+    # callers report the failure instead of treating the VM as stopped or gone.
     #
-    # --fail-vm-get-after N: the Nth and every later GET /v1/vms/<name> answers
-    # 500. The count, not a path, because a script must get a real answer first
-    # (it refuses an unknown VM at startup) and the interesting failure is the
-    # NEXT read: the one that waits for a stop, or proves a delete.
+    # --fail-vm-get-after N returns 500 on the Nth single-VM request and each
+    # later request. Earlier requests can succeed so a script reaches its
+    # wait for a stop or its check after deletion.
     p.add_argument("--fail-vm-get-after", type=int, default=0)
-    # --fail-vm-list: GET /v1/vms answers 500, always. daemon.ps1 knows a VM
-    # only from that list, so this is its whole view going dark.
+    # --fail-vm-list makes every GET /v1/vms request return 500.
+    # daemon.ps1 uses that list to read the VM state.
     p.add_argument("--fail-vm-list", action="store_true")
     ARGS = p.parse_args()
     with open(ARGS.state, encoding="utf-8") as fh:

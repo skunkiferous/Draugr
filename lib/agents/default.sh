@@ -1,15 +1,13 @@
 # shellcheck shell=bash
 #
-# lib/agents/default.sh: the module for an agent whose file layout nobody tested.
+# Default module for an agent without a dedicated adapter.
 #
-# sbx has ten agents. Draugr learned where two of them keep their memory. The
-# other eight get this file. It says that it does not know, and it does not
-# guess. All functions that do not depend on the agent work the same for all
-# agents: attach, kits, dr-sync, dr-send, dr-data, and the clone.
+# This module reports unsupported features when Draugr lacks the agent's
+# file layout or arguments. Attach, kits, dr-sync, dr-send, dr-data, and
+# clone mode still work.
 #
-# This file is also the specification of the module interface. Each file in
-# this directory defines all of these functions. If a file does not,
-# tests/agents.bats fails.
+# Each agent module must provide these functions. tests/agents.bats checks
+# each module against the definitions in this file.
 #
 #   dr_agent_mem_supported        0 when the memory layout of this agent is known
 #   dr_agent_mem_label            the name of the agent, for use in a sentence
@@ -78,37 +76,28 @@
 #                                 DRAUGR_AGENT_CONTINUE. Nothing when Draugr
 #                                 does not know them
 #
-# pack, unpack, and list are the important part of the contract. They are three
-# views of one thing: the PACKED TREE. What pack writes is what the store holds,
-# what unpack reads, and what list names. If the three disagree about a
-# layout, a test finds it. dr-mem does the transfer in both directions, and
-# never learns what is in it.
+# pack, unpack, and list use the same directory layout. pack writes it,
+# unpack reads it, and list names its files. dr-mem transfers the directory
+# in both directions. Each module handles its own layout.
 #
 # A module can define more functions than these. See lib/agents/codex.sh. It
 # has a feature flag and a database, and Claude Code has neither.
 
-# The most important function. dr-mem calls it before it moves anything. A copy
-# of a directory to a place that the agent never reads is worse than a refusal.
-# It looks as if it worked, but the agent still forgot everything.
+# dr-mem checks support before it transfers context. A guessed directory
+# can make an import appear to work while the agent reads nothing.
 dr_agent_mem_supported() { return 1; }
 
 # $DRAUGR_AGENT is the correct label here. Draugr knows its name and nothing else.
 dr_agent_mem_label() { printf '%s' "${DRAUGR_AGENT:-the agent}"; }
 
-# Both path answers are "unknown". They are a failure, not a path. The code
-# creates and fills a path that it gets, and the agent never reads it.
+# The default supplies no memory path. It can report the mound home
+# directory if a caller needs a place to look.
 dr_agent_mem_dir()    { return 1; }
 dr_agent_mem_survey() { printf '%s' "$DR_MOUND_HOME"; }
 
-# Nothing to find, nothing to list, and nothing to move. These functions exist
-# for a caller that gets here in spite of dr_agent_mem_supported. That caller
-# then gets an empty answer, not "command not found" three calls deep.
-#
-# THESE ARE NOT PROBE ANSWERS, so the three-answer rule in docs/HACKING.md does
-# not apply to them: nothing here asks a question that can fail to be
-# answered. The state is known, and it is "this agent has no memory support".
-# `pack` is 1 rather than 2 for that reason, and `import_ready` can be 0
-# because `unpack` below refuses regardless, so no import follows a 0.
+# The default implements the entire interface for callers that reach it.
+# The agent lacks memory support, so pack and unpack return 1.
+# import_ready can return 0 because unpack blocks the import.
 dr_agent_mem_present() { return 1; }
 dr_agent_mem_list()    { return 0; }
 dr_agent_mem_pack()    { return 1; }
@@ -135,39 +124,24 @@ dr_agent_secret() { return 1; }
 
 # dr_agent_signin: how to set that secret, one hint on each line.
 #
-# The two general hints. For an agent that nobody tested, Draugr can say no
-# more. With no arguments, `sbx secret set` asks for the scope and the service.
-# Thus it is the one form that cannot be wrong here.
-#
-# It is a different question from dr_agent_secret, because the ANSWER differs
-# more than the service name. sbx runs the OAuth flow for some services. For
-# others, it refuses, and tells you to sign in inside the sandbox.
+# With no arguments, sbx secret set prompts for the scope and service.
+# Agent modules can give more specific instructions where sbx supports
+# an OAuth flow or where sign-in must happen inside the sandbox.
 dr_agent_signin() {
     printf 'Sign in:  sbx secret set -g %s\n' "$1"
     printf 'Or let sbx prompt for scope and service:  sbx secret set\n'
 }
 
-# Plugins, and why an agent that nobody tested gets nothing and not a guess.
-#
-# Draugr cannot find the format of a plugin library from the name of an agent.
-# The format is a directory layout, a CLI with its own verbs, and an
-# environment variable that changes the location of both. The format of Claude
-# Code was tested and is in claude.sh. All other agents refuse. Thus dr-plugin
-# says "not measured", and does not build a directory that the agent never reads.
-#
-# This is more important here than for memory. If dr-mem copies to the wrong
-# place, the agent loses what it learned. If dr-plugin builds the wrong format,
-# it puts third-party CODE in a directory that each mound on the machine mounts.
+# To build a plugin library, Draugr needs the agent's directory layout,
+# commands, and environment variables. A dedicated module supplies these
+# details. The default makes dr-plugin stop before it publishes plugin files.
 dr_agent_plugin_supported() { return 1; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }
 dr_agent_plugin_cli()       { return 1; }
 
-# Each agent reads different variables to find its endpoint, and its name does
-# not tell which. Thus an agent that nobody tested says so. This one is more
-# important than the others. An agent that ignores DRAUGR_MODEL continues to
-# use its cloud, while you think that the work stays local. Thus dr_model_check
-# changes a failure here into a refusal.
+# dr_model_check stops before attach if this module cannot configure the model.
+# Without that check, an unsupported agent can keep using its cloud model.
 dr_agent_model_supported() { return 1; }
 dr_agent_model_env()       { return 1; }
 
@@ -196,21 +170,12 @@ dr_agent_mem_host_hint() {
         "$(dr_agent_mem_label)"
 }
 
-# The session that an argument like --continue needs.
-#
-# Draugr knows nothing about where this agent keeps its sessions. Thus there is
-# no argument to drop, and nothing to look for. "unknown" is not "none". A
-# caller that reads it as "none" throws away a correct argument. The session
-# that the argument was to continue is then out of reach.
+# The default cannot locate the agent's sessions. Return "unknown" so that
+# the caller keeps the operator's arguments, including any resume argument.
 dr_agent_session_flags()   { return 0; }
 dr_agent_session_present() { printf 'unknown\n'; }
 
-# The words for DRAUGR_AGENT_CONTINUE, and why an agent that nobody measured
-# gets none.
-#
-# A guess here is worse than silence. The spelling is not in the name of the
-# agent: --continue is Claude Code, `resume --last` is a Codex SUBCOMMAND, and
-# -c means --config to Codex. A wrong guess reaches the agent as a flag that it
-# does not know, or as a PROMPT, and then the session starts on that text.
-# dr-doctor reports the key as inert for this agent instead.
+# Return no arguments if Draugr cannot resume sessions for this agent.
+# A guessed argument can become the first prompt or an invalid flag.
+# dr-doctor reports that DRAUGR_AGENT_CONTINUE has no effect for this agent.
 dr_agent_continue_args() { return 0; }
