@@ -18,4 +18,4 @@ capabilities:
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
             build-essential clang lld libclang-rt-dev cmake ninja-build pkg-config
           user: "0"
-          description: Install native compilers and build tools
+          description: Install compilers and build tools

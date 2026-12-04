@@ -29,7 +29,11 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   Verified that the fenced examples in the setup guide match the previous version. The MIT license and SSH markers keep their standard wording.
 - The full baseline run at the starting revision reported 1,707 passed, 1 failed, and 96 Windows-only skips.
   The failure was `trust survives the case the path was typed in` in `tests/paths.bats`.
-  Next batch starts with the shipped project and kit examples, the Forge disk guide, and the VS Code notes.
+- Reviewed the project and kit examples, the Forge disk guide, and the VS Code notes.
+  Compared the fenced commands with the previous version and fixed an incoming link to the disk guide.
+  Only that link has been reviewed in `docs/FORGE.md`. The 211 targeted Bats tests passed.
+  Also fixed a ShellCheck warning in the installation message for a path already in `~/.bashrc`.
+  Next batch starts with the gateway, Ollama proxy, and shipped skills.
 
 ## Documentation and release notes
 
@@ -40,12 +44,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `docs/CONFIG.md`
 - [ ] `docs/DEPENDENCIES.md`
 - [ ] `docs/DESIGN.md`
-- [ ] `docs/FORGE-DISKS.md`
+- [x] `docs/FORGE-DISKS.md`
 - [ ] `docs/FORGE.md`
 - [ ] `docs/HACKING.md`
 - [ ] `docs/SECURITY.md`
 - [x] `docs/SETUP.md`
-- [ ] `docs/TODO-host-vscode.md`
+- [x] `docs/TODO-host-vscode.md`
 - [ ] `docs/TROUBLESHOOTING.md`
 - [ ] `docs/WORKFLOW.md`
 
@@ -155,21 +159,21 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 ## Templates and shipped skills
 
-- [ ] `share/config.example`
-- [ ] `share/cpp-kit.example/README.md`
-- [ ] `share/cpp-kit.example/spec.yaml`
+- [x] `share/config.example`
+- [x] `share/cpp-kit.example/README.md`
+- [x] `share/cpp-kit.example/spec.yaml`
 - [ ] `share/gateway.example/README.md.in`
-- [ ] `share/gateway.example/draugr.conf.in`
+- [x] `share/gateway.example/draugr.conf.in`
 - [ ] `share/gateway.example/hooks/post-up`
 - [ ] `share/gateway.example/kit/spec.yaml`
 - [ ] `share/gateway.example/kits/base/spec.yaml`
 - [ ] `share/gateway.example/kits/unreal/spec.yaml`
-- [ ] `share/kit-v3.example/spec.yaml`
-- [ ] `share/kit.example/spec.yaml`
+- [x] `share/kit-v3.example/spec.yaml`
+- [x] `share/kit.example/spec.yaml`
 - [ ] `share/ollama-proxy/README.md`
 - [ ] `share/ollama-proxy/nginx.conf.template`
 - [ ] `share/ollama-proxy/ollama-proxy`
-- [ ] `share/project.example`
+- [x] `share/project.example`
 - [ ] `share/skills/draugr-handoff/SKILL.md`
 - [ ] `share/skills/draugr-kit/SKILL.md`
 - [ ] `share/skills/draugr-recreate/SKILL.md`

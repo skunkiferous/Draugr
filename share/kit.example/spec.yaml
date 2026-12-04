@@ -1,99 +1,72 @@
-# .draugr/kit/spec.yaml: what this project needs IN the mound. Commit it.
-#
-# This is a standard sbx kit, not a Draugr invention. It works with plain
+# This kit defines what the project needs inside the mound. Commit it.
+# You can use it with sbx directly.
 #   sbx run claude --kit .draugr/kit
-# To share it with other repositories, pack it and push it to a registry:
+# To share it with another repository, pack it and push it to a registry.
 #   sbx kit pack .draugr/kit && sbx kit push ...
 #
 # Full schema: https://docs.docker.com/ai/sandboxes/customize/kits/
 # Worked examples: https://github.com/docker/sbx-kits-contrib
 #
-# Make sure that it is correct before a failure tells you:  dr-kit validate
-# See the rules that really apply, defaults included:  dr-policy
-# A changed kit recreates the container. Thus dr-up reports the drift, and does
-# not do it without your knowledge.
-
-# v2 spellings in all places. v1 still validates, but each field below moved,
-# and v1 now gives a deprecation warning at each check. A warning that you
-# learn to ignore is worse than no warning. Tested with sbx 0.37.1.
+# Run dr-kit validate to test the kit. Use dr-policy to see the rules in force.
+# dr-up reports changes that need a rebuild before it replaces the mound.
+# sbx 0.37.1 accepts this v2 format and reports a warning for v1.
 schemaVersion: "2"
 kind: mixin
-# `name` is the one field with rules. sbx requires lowercase alphanumeric with
-# hyphens, so it is a slug of the project name, not the name itself.
-# displayName and description below are free text, and keep the original spelling.
+# Use lowercase letters, digits, and hyphens in name.
+# displayName and description preserve the project's spelling.
 name: @SLUG@
 displayName: @NAME@ development environment
 description: Network rules and setup for the @NAME@ project.
 
-# No `requires: agent:` here, on purpose. It is optional. A kit that names an
-# agent CANNOT be composed with another kit. sbx refuses it. Thus a change of
-# DRAUGR_AGENT then needs an edit of this file. Almost nothing below is specific
-# to an agent. Network rules, install commands, and ports belong to the project.
-# If you need one kit for each agent, put it in a directory with the name of the
-# agent at the end: .draugr/kit.codex/. If that agent is configured, Draugr
-# prefers it to this one.
-
+# Setting requires: agent: prevents sbx from composing the kit with others.
+# If only Codex can use a kit, place it in .draugr/kit.codex/. Draugr prefers
+# that kit when you select Codex.
 caps:
   network:
-    # ADDED TO the machine-wide defaults. It does not replace them. sbx ships a
-    # local policy of ~190 allow rules for package managers, OS packages, the
-    # usual code hosts, and the AI service endpoints. Thus npm, pip, and
-    # github.com already work with nothing listed here.
-    #
-    # Default-deny still applies. sbx refuses each host that matches no rule.
-    # To test a specific host:  dr-policy --check <host>
+    # These rules add to the machine defaults. sbx ships about 190 allows
+    # for common package managers, OS packages, code hosts, and AI services.
+    # sbx refuses a host when no rule allows it. To test one host, run
+    # dr-policy --check <host>.
     allow: []
       # - internal-registry.example.com
       # - files.example.org
 
-    # deny wins over allow. Use it to cut a hole in a wildcard, or to close
-    # something that the machine-wide defaults allow.
+    # deny takes priority over allow. Use it to exclude a host from a
+    # wildcard or from the machine defaults.
     #deny:
     #  - telemetry.example.com
 
-# Ports this project always serves. Top-level in v2, NOT under network:.
-# For a temporary port, use dr-ports. An edit of the kit recreates the container.
+# Put permanent publications at the top level. Use dr-ports for a
+# temporary port. Changing this kit needs a rebuild.
 #publishedPorts:
 #  - container: 5173
 #    protocol: tcp
 #    name: dev-server
 
-# Each variable REPLACES the value of the image, and does not extend it. That
-# makes PATH dangerous here. An absolute PATH that looks standard drops all that
-# the image added, also the directory of the agent binary. The next dr-go then
-# ends in "command not found" before the agent starts. If a program needs a
-# specific interpreter, name it in the program (.venv/bin/python3). Do not use
-# PATH here.
+# Each value replaces the one from the image. Overriding PATH can hide
+# the agent executable and stop dr-go with "command not found".
+# If a program needs a specific interpreter, use its full path, such as
+# .venv/bin/python3.
 #environment:
 #  variables:
 #    NODE_ENV: development
 
 commands:
-  # Runs when the sandbox is created, and BEFORE your repository is in
-  # the workspace. At that moment, the working directory is EMPTY, and the repo
-  # is read-only at /run/sandbox/source. Thus a command that reads a project
-  # file fails, also if it looks correct. Tests on sbx 0.37.1 showed this, in
-  # clone mode and in mount mode. Here, `uv pip install -r requirements.txt`
-  # gives only `error: File not found`.
+  # Install commands run before sbx puts your repository in the workspace.
+  # The initial directory is empty. Read project files from
+  # /run/sandbox/source and write results outside the workspace.
+  # For example, uv pip install -r requirements.txt fails with
+  # `error: File not found` if it runs from the empty directory.
   #
-  # apt-get install can stay here with no change. A command that reads the
-  # project must name the read-only copy. It must put its result in a place
-  # that the agent session does not overwrite later. The workspace is not
-  # that place.
+  # Make each command safe to run again. dr-kit apply uses sbx kit add,
+  # which rebuilds the container and reruns the install commands of all
+  # kits. Repeated appends, counters, and fixed clone paths can fail.
   #
-  # A failure here reaches sbx as a bare `500 ... failed to run sandbox
-  # container`. dr-up prints the real record of sandboxd below it.
+  # If sbx reports `500 ... failed to run sandbox container`, read the
+  # sandboxd log entry that dr-up prints with it.
   #
-  # MAKE EACH COMMAND IDEMPOTENT (safe to run twice). It does not run only once.
-  # `sbx kit add`, and thus `dr-kit apply`, recreates the container. Then it
-  # runs the install commands of EACH kit in the composition again, not only of
-  # the kit that you add. A test counted the runs. Thus a command that adds to a
-  # file, increments a counter, or clones into a fixed path does that again for
-  # each kit that you add later. apt-get and uv are safe. `>>` is not.
-  #
-  # These commands run as ROOT if they have no `user:`. Startup commands run as
-  # agent (uid 1000). Thus a startup command that writes to a file that install
-  # made gets "permission denied". Nothing reports it.
+  # Install commands run as root when user: is absent. Startup commands run
+  # as agent (UID 1000). Give the agent permission to write its files.
   install: []
     # - command: "uv venv /home/agent/.venv"
     #   user: "1000"
@@ -102,8 +75,8 @@ commands:
     #   user: "1000"
     #   description: Install dependencies, from the read-only copy of the repo
 
-  # Runs at each start, so it must be idempotent (safe to run twice). Here,
-  # `command` must be a LIST. Unlike install, startup refuses a plain string.
+  # Startup runs at each start. Make it safe to run again.
+  # Use a list for command. Only install also accepts a string.
   #startup:
   #  - command: ["sh", "-c", "nohup npm run dev >/tmp/dev.log 2>&1 &"]
   #    user: "1000"

@@ -1,7 +1,7 @@
 # C and C++ mound kit
 
 A mixin adds tools to a mound kit. This v3 mixin installs GCC, Clang, LLD, Make, CMake, Ninja, and pkg-config.
-It also installs the Clang sanitizer runtimes (`libclang-rt-dev`), so that Clang can link AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer builds. GCC brings its own sanitizer runtimes.
+It also installs `libclang-rt-dev`, which supplies the runtimes for Clang's AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer. GCC supplies its own sanitizer runtimes.
 The mound uses Docker Hardened Debian 13 (trixie) on x86_64 with glibc 2.41.
 The mixin allows access to the two hosts that supply the Debian packages during installation.
 The base image's apt repositories determine the package versions.
@@ -24,7 +24,7 @@ dr-up
 If the mound already exists, append the mixin. Then run `dr-kit apply`.
 See [Draugr kit configuration](../../docs/CONFIG.md#draugr_kit).
 
-For a portable CMake project, run these inside the mound:
+For a portable CMake project, run these commands inside the mound.
 
 ```bash
 CC=gcc CXX=g++ cmake -S . -B build/gcc -G Ninja
@@ -124,8 +124,7 @@ For standalone code, you can compile selected source files with `clang --driver-
 Pass the project's Windows defines, include paths, and language flags.
 If the code uses Windows or MSVC headers, supply the matching Windows SDK and MSVC headers separately.
 Read Microsoft's terms before you copy those files to Linux.
-This command reports Clang diagnostics for the Windows target. It does not check MSVC diagnostics,
-Unreal's Win64 build rules, or linking. A Windows build checks those.
+This command reports Clang diagnostics for the Windows target. Use a Windows build to test MSVC diagnostics, Unreal's Win64 build rules, and linking.
 [Clang command-line reference](https://clang.llvm.org/docs/UsersManual.html#clang-cl)
 [Microsoft license terms](https://visualstudio.microsoft.com/license-terms/)
 

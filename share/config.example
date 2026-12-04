@@ -1,43 +1,36 @@
-# ~/.config/draugr/config: the user-home configuration of Draugr.
+# ~/.config/draugr/config applies to all of your projects.
 #
-# Plain shell. KEY=value, and comments with #. Each dr-* command sources it. Thus
-# you can compute values:  DRAUGR_WIN_PUBLISH="$(cat ~/.ports)"
+# Draugr reads this file as shell code. Use KEY=value for settings.
+# You can compute a value, for example DRAUGR_WIN_PUBLISH="$(cat ~/.ports)".
 #
-# Precedence, lowest to highest:
-#   built-in defaults -> THIS FILE -> <repo>/.draugr.conf -> <repo>/.draugr.local.conf
+# Each source overrides the ones before it.
+#   built-in defaults -> this file -> <repo>/.draugr.conf -> <repo>/.draugr.local.conf
 #     -> DRAUGR_* in the environment -> command-line flags
 #
-# All below is commented out, and shows the built-in default. Uncomment only the
-# values that you want to change. After that, `dr-config` tells you the source
-# of each value.
+# Uncomment only the settings you want to use. Run dr-config to see where
+# each value came from.
 
 # --- Which agent, and the size of the mound ---------------------------------
 
 # claude | codex | copilot | cursor | docker-agent | droid | gemini | kiro |
 # opencode | shell
 #
-# All except MEMORY works the same for all of them. Draugr knows where two of
-# them keep their memory (see lib/agents/). For the rest, dr-mem refuses. It does
-# not copy into a directory that the agent never reads.
+# Draugr supports memory transfer for Claude Code and Codex. See lib/agents/.
+# dr-mem reports an error for other agents.
 #DRAUGR_AGENT=claude
 
-# Arguments for the agent at each dr-go, as if you typed
-#   dr-go -- <these>
-# Empty is the current behavior: the agent starts with nothing extra. The usual
-# reason to set it is to resume by default, and not start new each time:
+# dr-go splits this value on spaces and passes the arguments to the agent.
+# Leave it empty to start the agent without extra arguments. Use the syntax
+# of the selected agent. For example, to resume:
 #
 #   DRAUGR_AGENT_ARGS="--continue"        # Claude Code
 #   DRAUGR_AGENT_ARGS="resume --last"     # Codex
 #
-# These are flags of the AGENT, not of Draugr. Thus they depend on DRAUGR_AGENT,
-# and neither of those means something to `shell`. Draugr does not interpret
-# them. It splits the value on spaces, and gives it to the agent.
-#
-# Codex on a ChatGPT plan usually needs a model named here. sbx sets the provider
-# in the config.toml of the mound, but no model. Thus codex uses its own default.
-# On a ChatGPT account, you often do not have the right to use that default. Then
-# EACH prompt fails with "... is not supported when using Codex with a ChatGPT
-# account". It looks like a login problem, but it is not. See docs/CONFIG.md.
+# If Codex uses a ChatGPT account, you may need to select a model. sbx sets
+# the provider in config.toml. Codex picks its default model unless you name
+# one. If your account cannot use that model, each prompt fails with
+# "... is not supported when using Codex with a ChatGPT account".
+# See docs/CONFIG.md.
 #DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"
 # Native Codex reasoning stays in its own arguments, for a model your account offers.
 #DRAUGR_AGENT_ARGS_CODEX='resume --last --model gpt-6.1-sol -c model_reasoning_effort="xhigh"'
@@ -46,55 +39,40 @@
 # To pass nothing for one run:  dr-go --bare
 #DRAUGR_AGENT_ARGS=
 
-# "Resume the last session", for whatever agent this project runs. Empty is off.
+# Set true to resume the last session. Leave it empty to disable it.
+# Draugr uses --continue for Claude Code and resume --last for Codex.
+# For another agent, put its resume flag in DRAUGR_AGENT_ARGS_<AGENT>.
+# dr-doctor reports when Draugr cannot choose a resume command.
 #
-# The key above holds the flags of the AGENT, so a --continue in it is the
-# spelling of Claude Code, and a codex mound fails at each attach on it. This key
-# holds the intention, and Draugr writes the words of the configured agent:
-# --continue for claude, and the `resume --last` subcommand for codex. For an
-# agent whose words Draugr has not measured, it writes nothing and dr-doctor says
-# so. Put the own flag of such an agent in DRAUGR_AGENT_ARGS_<AGENT> instead.
-#
-# It is a true/false key. DRAUGR_AGENT_CONTINUE="--continue" is a refusal.
-# The command line replaces it, as it replaces the key above: dr-go --bare, or
-# dr-go -- <other args>.
+# Use a true or false value here. To override this setting for one run,
+# use dr-go --bare or dr-go -- <other args>.
 #DRAUGR_AGENT_CONTINUE=true
 
-# One for each agent. If you run more than one agent, use these in THIS file. The
-# key above holds the flags of the agent. Thus a machine-wide value goes to each
-# agent, also to the agents that do not know it. "--settings" belongs to Claude
-# Code, and makes a codex mound fail at each attach. The per-agent key wins if
-# that agent is the configured one:
+# Use agent-specific settings for flags that only one agent understands.
 #
 #   DRAUGR_AGENT_ARGS_CLAUDE    DRAUGR_AGENT_ARGS_CODEX     DRAUGR_AGENT_ARGS_COPILOT
 #   DRAUGR_AGENT_ARGS_CURSOR    DRAUGR_AGENT_ARGS_DROID     DRAUGR_AGENT_ARGS_GEMINI
 #   DRAUGR_AGENT_ARGS_KIRO      DRAUGR_AGENT_ARGS_OPENCODE  DRAUGR_AGENT_ARGS_SHELL
 #   DRAUGR_AGENT_ARGS_DOCKER_AGENT     (the hyphen becomes an underscore)
 #
-# It REPLACES the generic key, and does not add to it. .draugr/kit.<agent>/ uses
-# the same rule. A conditional here cannot do this job. Draugr sources this file
-# BEFORE the file of the project. Thus, while it runs, $DRAUGR_AGENT is still
-# the default, whatever the project says later.
-#
-# An empty string means "nothing for this agent", on purpose, and wins over a
-# generic value. If it is unset, the key above applies.
+# An agent-specific value replaces the generic value. An empty value
+# clears it. Draugr reads the project settings after this file, so a
+# conditional on DRAUGR_AGENT here sees only the default agent.
+# .draugr/kit.<agent>/ also takes priority over the shared kit.
 #DRAUGR_AGENT_ARGS_CLAUDE="--continue"
 #DRAUGR_AGENT_ARGS_CODEX="resume --last"
 
-# ssh | sbx: how dr-go and dr-shell get a terminal in the mound.
-#
-# Ctrl-Z works only with ssh. It suspends the agent, and gives you a shell IN the
-# mound. fg goes back, with the session as you left it. sbx.exe is a Windows
-# binary that WSL runs over interop. Through it, Ctrl-Z suspends the relay, and
-# the session dies with "inspect exec: context deadline exceeded".
-#
-# Set sbx only if a future sbx breaks its ssh proxy, or to compare the two.
+# Choose ssh or sbx for the terminal that dr-go and dr-shell open.
+# With ssh, Ctrl-Z suspends the agent and opens a shell in the mound.
+# Run fg to return to the agent. With sbx, Ctrl-Z suspends the Windows
+# relay and the session ends with "inspect exec: context deadline exceeded".
+# Use sbx as a fallback if the SSH proxy breaks.
 #DRAUGR_ATTACH=ssh
 
-# Sandbox name. Empty gives draugr-<repo-folder-name>, in lower case. That is
-# correct, unless two projects have the same folder name. Keep it lower case:
-# sbx cannot add a kit to a mound whose name has a capital letter, and it has
-# no rename, so the name decides that for the life of the mound.
+# The default is draugr-<repo-folder-name> in lowercase. Set a unique
+# name if two projects have the same folder name. Use lowercase because
+# sbx cannot add a kit to a mound with uppercase letters in its name.
+# sbx cannot rename a mound.
 #DRAUGR_SANDBOX=
 
 # Empty means the defaults of sbx: 50% of host RAM, up to 32 GiB, and all CPUs.
@@ -104,26 +82,23 @@
 # Container image. Empty means the agent's stock image.
 #DRAUGR_TEMPLATE=
 
-# false bind-mounts your working tree READ-WRITE, and gives the agent no private
-# clone. That removes the full purpose of Draugr, so it asks for confirmation each
-# time. No configuration key silences that.
+# false gives the agent direct write access to your working tree.
+# Draugr asks you to confirm each time you use this mode.
 #DRAUGR_CLONE=true
 
 # --- What the agent is allowed to reach -------------------------------------
 #
-# Network rules and setup commands are NOT Draugr configuration. They are in an
-# sbx kit. That is a first-party declarative format that already does this job,
-# and goes with the repo. dr-init writes a starter kit.
-#
-#   https://docs.docker.com/ai/sandboxes/customize/kits/
-#
+# Put network rules and setup commands in an sbx kit in the repository.
+# dr-init writes a starter kit.
+# https://docs.docker.com/ai/sandboxes/customize/kits/
+
 # Path to the kit, relative to the repo root, or an absolute path, git ref, or
 # OCI reference. Empty disables all kit loading.
 #DRAUGR_KIT=.draugr/kit
 
-# A LIST. sbx merges kits, and does not choose one. Thus a shared kit ADDS to the
-# kit of the project. Draugr looks for each entry as an absolute path, then in
-# the repo, then in the kit store below. Last, it is an OCI/git reference.
+# List kits in the order you want sbx to merge them. Draugr checks for an
+# absolute path, then looks in the repository and the kit store. It treats
+# anything it cannot find there as an OCI or Git reference.
 #DRAUGR_KIT=".draugr/kit lua"
 
 # Your library of named kits, shared by all repositories. To put one there, run
@@ -138,29 +113,25 @@
 # resolves names when it loads the configuration. A missing binding stops
 # commands that need it. See "Names for host values" in docs/CONFIG.md.
 
-# Published to Windows loopback. Applied at creation. In a session, use dr-ports.
-# A name fills the Windows side of the pair, as in  DRAUGR_WIN_PUBLISH="@web:5173"
-# WINDOWS:MOUND pairs. The published port is on the WINDOWS loopback, so a
-# browser there reaches it and curl inside WSL does not. sbx fixes these when it
-# CREATES the mound, so a change wants dr-up --recreate, or dr-ports for one
-# session.
+# Publish ports on Windows loopback. Use WINDOWS:MOUND pairs.
+# A name supplies the Windows port, as in DRAUGR_WIN_PUBLISH="@web:5173".
+# A Windows browser can reach the port. WSL loopback is separate.
+# sbx sets these ports at creation. Use dr-ports for the current mound.
 #DRAUGR_WIN_PUBLISH="5173:5173 8080:8080"
 
-# The other direction, and it has TWO keys because there are two machines. The
-# names say which: WIN is Windows, WSL is the Linux machine Draugr runs in. A
-# port number opens access to whatever uses that port there, so in shared
-# configuration name the service instead, as in DRAUGR_WSL_REACH="@model".
-
-# Ports on WINDOWS that the mound may connect to, at Windows 127.0.0.1. The
-# mound reaches those through its own proxy, as host.docker.internal: an HTTP
-# client finds the proxy by itself, and a raw-TCP client such as ssh needs
-# socat. This is the route to a forge VM, whose ssh forward is pinned on 18022.
+# WIN means Windows. WSL means the Linux system that runs Draugr.
+# Each port grants access to the service on that machine. In shared
+# configuration, use a name such as DRAUGR_WSL_REACH="@model".
+#
+# List ports on Windows loopback that the mound may reach. Connect to
+# host.docker.internal through the sandbox proxy. HTTP clients can use
+# the proxy directly. TCP clients such as SSH need socat.
+# The Forge VM uses the fixed SSH port 18022.
 #DRAUGR_WIN_REACH="18022"
 
-# Ports on the WSL machine that the mound may connect to, as bare port numbers.
-# Applied again at each dr-up, because that address changes at every boot and
-# nothing can pin it. The service must listen on 0.0.0.0: inside the mound,
-# 127.0.0.1 is the mound. See dr-reach.
+# List WSL ports that the mound may reach. Bind each service to 0.0.0.0.
+# WSL's IP address can change on each boot. dr-up refreshes the rules.
+# Inside the mound, 127.0.0.1 refers to the mound. See dr-reach.
 #DRAUGR_WSL_REACH="11434"
 
 # Extra workspaces. Append :ro for read-only. You almost always want that. A
@@ -170,11 +141,9 @@
 
 # --- The own model of the agent ---------------------------------------------
 
-# Run the AGENT on a model that you host, not on the cloud of its vendor. Empty is
-# the default, and changes nothing. This is NOT the same as DRAUGR_WSL_REACH
-# above. That lets your code call a local service. This changes what the agent
-# is. Before you trust it to keep code in, read docs/SECURITY.md. The mound can
-# still reach the same network as before.
+# Choose a model that you host for the agent. Leave this empty to use
+# the agent vendor's service. The mound keeps its existing network access.
+# For the security implications, see docs/SECURITY.md.
 #DRAUGR_MODEL="qwen3.8:27b"
 # Or, for a smaller qwen3.8:27b:
 #DRAUGR_MODEL="qwen3.8-27b-128k"
@@ -185,11 +154,11 @@
 # EOF
 # ollama create qwen3.8-27b-128k -f /tmp/Modelfile
 
-# Where that model is served: a bare port on one of your own machines, or a full
-# URL. A bare port must also be in DRAUGR_WSL_REACH or in DRAUGR_WIN_REACH,
-# whichever machine serves it. If not, dr-go refuses to start. The
-# default is the query-only proxy in share/ollama-proxy, not 11434 of Ollama.
-# That port serves DELETE /api/delete through the same door as inference.
+# Use a full URL or a bare port number. A bare port must also appear in
+# DRAUGR_WSL_REACH or DRAUGR_WIN_REACH, depending on which machine serves it.
+# dr-go stops if it cannot find that port in either setting.
+# Use the query-only proxy in share/ollama-proxy. Ollama's port 11434
+# accepts DELETE /api/delete as well as inference requests.
 #DRAUGR_MODEL_URL="11435"
 
 # Codex uses the main model and warns if a different fast tier is requested.
@@ -199,38 +168,33 @@
 
 # --- Environment for the agent ----------------------------------------------
 
-# Space-separated NAME=value pairs, exported into the session of the agent. Use
-# it for each value that has no key of its own. The pair below limits where
-# Claude Code compacts. That is important on a local model whose real window is
-# much smaller than the advertised one.
-#
-# Values cannot contain spaces, because spaces separate entries. dr-go tests the
-# entries, and refuses a malformed one. Without that, the agent silently ignores
-# it, and a typo here can cost you an afternoon.
+# Give the agent extra environment variables as NAME=value pairs.
+# Spaces separate entries, so a value cannot contain a space.
+# dr-go rejects malformed entries. This example limits the point at which
+# Claude Code compacts a session when a local model has less context.
 #DRAUGR_ENV="CLAUDE_CODE_DISABLE_1M_CONTEXT=1 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=25"
 # Or, with a smaller qwen3.8:27b:
 #DRAUGR_ENV="CLAUDE_CODE_DISABLE_1M_CONTEXT=1 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=56"
 
 # --- Data files that are not ready to commit --------------------------------
 #
-# Repo-relative globs, synced with rsync beside git, not through it. Paths that
-# match these are not part of the DRAUGR_REQUIRE_CLEAN test.
+# List patterns relative to the repository. Draugr copies matching files
+# through rsync and skips them in the DRAUGR_REQUIRE_CLEAN check.
 #DRAUGR_DATA="tmp/** *.parquet scratch/raw/"
 
-# auto | manual | off.  push is host -> sandbox, before the agent starts.
-# pull is sandbox -> host, when you detach. Never both at once. No merge
-# algorithm exists for a parquet file, so each transfer declares a winner.
+# Choose auto, manual, or off. Push copies to the mound before the agent
+# starts. Pull copies to the host after you detach. Each transfer uses the
+# source copy of the file. Draugr does not merge data files.
 #DRAUGR_DATA_PUSH=auto
 #DRAUGR_DATA_PULL=manual
 
-# Copy deletions too (rsync --delete). Off by default. If not, a push after you
-# clean a directory deletes the generated output of the agent.
+# Enable rsync --delete to copy deletions as well. A push after you clean
+# a directory can then remove files that the agent generated.
 #DRAUGR_DATA_DELETE=false
 
-# /mnt/c is mode 777 under WSL. This sets the mode on the way in. It cannot work
-# on the way OUT. DrvFs ignores chmod, so a pulled file on a Windows drive is
-# always executable. In its place, dr-data flags names that look runnable (see
-# docs/SECURITY.md).
+# Set the permissions of files copied into the mound. WSL's DrvFs can
+# ignore chmod on Windows drives and report mode 777 on files copied out.
+# dr-data flags file names that look runnable. See docs/SECURITY.md.
 #DRAUGR_DATA_CHMOD=D755,F644
 
 # The limit for each file of `dr-data diff`, in bytes. For a bigger text file,
@@ -240,11 +204,10 @@
 
 # --- What arrives from a mound ----------------------------------------------
 #
-# The ceiling on a data pull, a memory export and a Codex plugin build: all
-# three write host files with bytes the agent produced. Empty or 0 turns a
-# check off. The size takes K, M, G and T; a bare number is bytes. The bytes
-# are already in the staging directory when this is applied, so it is a limit
-# on what gets PUBLISHED, not a disk quota (docs/CONFIG.md says more).
+# Limit what a data pull, memory export, or Codex plugin build writes to
+# the host. An empty value or 0 disables the check. Size accepts K, M, G,
+# T, or a number of bytes. Draugr checks the limit after staging the files,
+# so staging can use more disk space. See docs/CONFIG.md.
 #DRAUGR_INCOMING_MAX_FILES=100000
 #DRAUGR_INCOMING_MAX_SIZE=8G
 
@@ -261,31 +224,28 @@
 # Name of the git remote that points to the sandbox. Draugr never touches origin.
 #DRAUGR_REMOTE=draugr
 
-# The clone has only committed history. Uncommitted work is not there, and the
-# agent silently builds on old code. This catches that.
+# The mound clones committed history. This check catches uncommitted
+# host changes before the agent starts from older code.
 #DRAUGR_REQUIRE_CLEAN=true
 
-# Run dr-sync automatically when you detach. This makes the loss of the mound
-# safe. It is not only a convenience. Keep it on, unless you run dr-sync
-# yourself.
+# Fetch the mound's commits when you detach. If you turn this off,
+# run dr-sync yourself to save the commits on the host.
 #DRAUGR_AUTO_SYNC=true
 
-# Stop the mound when you leave the agent, after the sync. Off, because people
-# expect a running mound. Also, a stop kills all that the kit serves through
-# publishedPorts or startup commands. An idle mound holds about 1.4 GB. A restart
-# costs about four seconds. Turn it on for projects that serve nothing.
+# Stop the mound after you leave the agent and the sync completes.
+# This also stops services that use published ports or startup commands.
+# A measured idle mound held about 1.4 GB and restarted in four seconds.
 #DRAUGR_STOP_ON_EXIT=false
 
-# What to do if you point Draugr at a directory that is not a git repository.
-# Clone mode needs one, and clone mode keeps your files read-only for the agent.
-# Thus the default is to refuse, and not silently do something weaker.
+# Choose what happens in a directory that has no Git repository.
+# Clone mode requires a repository to keep the agent's work separate.
 #
-#   fail              refuse, and name these alternatives
-#   create-add-all    commit what is there. A normal repo after that
-#   create-data-only  track nothing (.gitignore of "*"). Files go through
-#                     DRAUGR_DATA. For folders of documents or data.
+#   fail              stop and show the available options
+#   create-add-all    create a repository and commit the existing files
+#   create-data-only  create a repository that ignores all files, then
+#                     copy files through DRAUGR_DATA
 #
-# Only dr-init and dr-up create one.
+# Only dr-init and dr-up can create the repository.
 #DRAUGR_ON_MISSING_REPO=fail
 
 # --- Memory -----------------------------------------------------------------
@@ -293,43 +253,36 @@
 # auto | manual | off
 #DRAUGR_MEM_SYNC=auto
 
-# How much of the conversation travels with the memory: off | newest | all.
-# A transcript is much bigger than the memory, and `newest` is what --continue
-# reads. `all` grows the store, and WSL does not give the space back.
+# Choose which transcripts to copy with memory: off, newest, or all.
+# --continue reads the newest transcript. Transcripts can be large,
+# and WSL may not release the disk space after you remove them.
 #DRAUGR_MEM_TRANSCRIPTS=newest
 
-# The store is <project key>/<agent>/ under this. The memories of two agents for
-# one project are different things, with different shapes.
+# Draugr stores each agent's memory in <project key>/<agent>/ here.
 #DRAUGR_MEM_STORE="$HOME/.local/share/draugr/memory"
 
 # --- Plugins ----------------------------------------------------------------
 #
-# The plugin library that dr-plugin manages, and that each mound reads. Empty by
-# default, so the feature is off until you set it. Unlike the memory store, this
-# MUST be on a Windows drive. A mound must point at it, and an sbx workspace is
-# a Windows path.
-#
-# A plugin is code that runs, so it never goes on your host. dr-plugin builds the
-# library in a throwaway mound, and your host only stores the result. See
-# docs/CLAUDE_PLUGINS.md.
+# Set a Windows path for the plugin library. sbx needs a Windows path
+# to mount it. Leave this empty to disable plugins.
+# dr-plugin builds the library in a temporary mound so plugin code runs
+# there. The host stores the result. See docs/CLAUDE_PLUGINS.md.
 #DRAUGR_PLUGIN_STORE="/mnt/c/Code/claude-plugins"
 # For Codex, use the independent codex/ publication under that store. Mount its
 # parent read-only and add generated plugin kits. Claude variables below do not
 # apply. See docs/AGENT-SUPPORT.md for the complete Codex setup.
 
-# The line above makes dr-plugin work. For the plugins to reach your mounds, you
-# need three more values. They are machine-wide, not for each project. Run
-# `dr-plugin` with no arguments, and it prints the exact lines:
+# Run dr-plugin with no arguments to get the machine-wide settings that
+# let Claude Code use the library in its mounds.
 #
-#   DRAUGR_MOUNTS               the library, mounted read-only
+#   DRAUGR_MOUNTS               the read-only library mount
 #   DRAUGR_ENV                  the seed path the agent reads at startup
-#   DRAUGR_AGENT_ARGS_CLAUDE    the settings file with the on/off switches
+#   DRAUGR_AGENT_ARGS_CLAUDE    the settings file that enables plugins
 
 # --- Safety rails -----------------------------------------------------------
 #
-# .gitignore hides files from git, not from the filesystem. An untracked .env is
-# not in the clone of the agent, but the agent can read it through the read-only
-# mount. This finds those before the agent can.
+# Git ignores an untracked .env file, but the agent can still read it
+# from the read-only host mount. This scan looks for those files.
 #DRAUGR_SCAN=true
 #DRAUGR_SCAN_PATTERNS=".env *.pem *.key id_rsa id_ed25519 credentials.json secrets.*"
 
@@ -338,25 +291,24 @@
 
 # --- The forge (optional, and off) ------------------------------------------
 #
-# A Windows 11 VM for Unreal Engine work, controlled through AppSandbox. Only the
-# name of the VM here turns it on. While it is empty, dr-forge refuses to act. If
-# you do not know what this is, you do not want it. See docs/FORGE.md.
+# Name the Windows 11 VM that AppSandbox runs for this project.
+# Leave it empty to disable Forge commands. See docs/FORGE.md.
 #DRAUGR_FORGE=layer-3-myproject
 
-# The Defender state that you DECLARE for the guest, separated by SEMICOLONS (a
-# Windows path has spaces, and no semicolons). dr-forge init reads the state of
-# the guest, compares it with this, and reports. Draugr never changes Defender:
-# CONFIG.md says why, and how to make the change yourself. Empty declares nothing.
+# List the expected Defender exclusions in the guest. Use semicolons
+# between paths so the paths can contain spaces. dr-forge init compares
+# this list with the guest's settings. See docs/CONFIG.md for how to
+# change Defender. Leave the key empty to skip the comparison.
 #DRAUGR_FORGE_NOSCAN="C:\UE_4.27;D:\work\MyGame"
 #
-# A single "*" declares that real-time protection is OFF in the guest, and
-# declares no path. Before you turn it off, read the CONFIG.md section.
+# A single "*" means you expect real-time protection to be off in the
+# guest. Read the DRAUGR_FORGE_NOSCAN section in docs/CONFIG.md first.
 #DRAUGR_FORGE_NOSCAN="*"
 
-# Where dr-layer keeps the disk layers of the forge. Empty by default: C:\ForgeLayers.
-# It must be your FASTEST disk, not your biggest. Reads walk the chain, so the frozen
-# parents (Windows, Visual Studio, the engine) get the most reads. Layer stores on more
-# than one drive are normal. --root overrides this for one command.
+# dr-layer stores the Forge disks here. The default is C:\ForgeLayers.
+# Choose a fast drive because reads can go through several parents, such
+# as Windows, Visual Studio, and the engine. --root overrides this path
+# for one command.
 #DRAUGR_FORGE_LAYERS="D:\ForgeLayers" 
 
 # In a trusted gateway's .draugr.conf or .draugr.local.conf, list the mounts
@@ -366,22 +318,18 @@
 
 # --- Run-state dependencies -------------------------------------------------
 #
-# Other repositories whose mounds must RUN before this one is useful. One dr-up
-# here starts them first, in order, and claims them. The last project to leave
-# lets them stop. If empty, none of this exists.
-#
-# To require a repository runs its configuration and its hooks, as you. Thus
-# Draugr refuses an untrusted one, and does not guess. See docs/DEPENDENCIES.md.
+# List repositories with mounds that this project needs. dr-up starts
+# them in order and claims them. The last project to leave lets them stop.
+# Their configuration and hooks run as you. Draugr requires you to approve
+# each repository's configuration. See docs/DEPENDENCIES.md.
 #DRAUGR_REQUIRES="$HOME/code/draugr-gateway"
 
-# The next two describe the type of resource of the mound of THIS repo. The
-# projects that require it read them from here, not the other way.
-#
-# true means one project at a time. Others are refused by name. Correct for a
-# gateway in front of one desktop. Wrong for a database that queues its callers.
+# Projects that depend on this mound read these settings from this repo.
+# Set true to give one project access at a time, for example a gateway
+# with one desktop. Draugr names the project that holds access.
 #DRAUGR_EXCLUSIVE=false
 
-# How long this mound stays up after its last user leaves, if it runs as the
-# dependency of somebody. Late on purpose. A dr-up --recreate must not cost the
-# minutes that a forge VM needs to boot. 30s, 10m, 1h, or off.
+# Keep this dependency running for a while after its last user leaves.
+# This can avoid a slow Forge VM boot during dr-up --recreate. Use a
+# duration such as 30s, 10m, or 1h, or set it to off.
 #DRAUGR_LINGER=10m

@@ -1048,7 +1048,7 @@ you do. The children get a new fork. That is the cost.
 >
 > **Scale the timings before you trust them.** 100 MB copied in 0.1 s and merged in 1.0 s, on one
 > volume. A real engine layer is 100+ GB, and we measured a cross-volume copy of that at
-> [~11 minutes](FORGE-DISKS.md#making-the-wait-cheap-rather-than-short). The merge time follows the
+> [~11 minutes](FORGE-DISKS.md#plan-the-time-for-a-disk-copy). The merge time follows the
 > size of the **child**, not of the parent. Thus an updates layer of a few tens of GB takes minutes,
 > not seconds. That is still much less than a new install of Windows, Visual Studio and an engine.
 

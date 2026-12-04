@@ -75,7 +75,7 @@ path)
 
     # Match the entire line as text so that repeated runs add it once.
     if grep -qxF "$line" "$HOME/.bashrc" 2>/dev/null; then
-        printf '~/.bashrc already adds Draugr to PATH.\n'
+        printf 'Draugr is already on PATH in ~/.bashrc.\n'
     else
         printf '\n# Draugr\n%s\n' "$line" >> "$HOME/.bashrc"
         printf 'Added this line to ~/.bashrc\n  %s\n\nRun exec bash to reload it.\n' "$line"

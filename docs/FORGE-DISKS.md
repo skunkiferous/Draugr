@@ -1,29 +1,19 @@
-# Forge VM disks: copying one, and turning one into a VM
+# Forge VM disks
 
-The value of the forge VM is not the VM. It is the disk: an installed toolchain (an engine, a
-compiler, a warm cache), and two weeks of settings that nobody wants to make again. The snapshots of
-AppSandbox do **not** protect that state. A snapshot is built as a child of the *first* baseline, and
-the VM moves onto an empty branch. Thus the work stays behind on the old branch. The bug, its
-analysis and the upstream fix are in [FORGE.md](FORGE.md#it-has-a-bug-that-decides-the-design).
+The Forge disk holds the installed toolchain, caches, and guest settings. The AppSandbox snapshot
+bug leaves new work on the old branch. A new snapshot uses the first baseline and starts an empty
+branch from it. [AppSandbox snapshot analysis](FORGE.md#it-has-a-bug-that-decides-the-design)
 
-Thus you must protect the disk by hand. This page gives the two operations that do it:
-
-1. **Flatten** the current disk chain of the VM into one standalone VHDX. That is an image that
-   depends on nothing, and that you can archive on a different volume.
-2. **Register** such a disk as a VM: as a new VM beside the original, or by a change of the path of
-   the existing VM.
-
-Both run on the host, in an elevated PowerShell. No mound is involved, and no Draugr command wraps
-them yet. We expect `dr-forge` to get `base` and `restore` verbs around exactly this.
+To preserve the current disk, flatten its chain into one VHDX file. A flat file contains the
+data from all its parent disks. You can archive that file on a different volume or use a copy
+to register a VM. These manual procedures run in an elevated PowerShell on the Windows host.
 
 ---
-
 ## How AppSandbox stores a VM
 
-A VM is a block in `%ProgramData%\AppSandbox\vms.cfg`. The application reads it at startup, and
-rewrites it on each change. There is **no import in the UI or the API**. A disk becomes a VM when
-you write the block.
-
+AppSandbox records each VM in a block in `%ProgramData%\AppSandbox\vms.cfg`. It reads the file at
+startup and rewrites it when the configuration changes. To import a disk, add its block by hand.
+The UI and API have no import command.
 ```ini
 [VM]
 Name=Forge
@@ -42,57 +32,51 @@ SshPort=57349
 InstallComplete=1
 ```
 
-AppSandbox uses `VhdxPath` exactly as written, so a disk on any volume works. `ImagePath` is the
-install ISO, and is important only for a reinstall. `InstallComplete=1` stops AppSandbox from an
-offer to install Windows on top.
+AppSandbox accepts the path in `VhdxPath`, including a disk on another volume. It uses
+`ImagePath` for the install ISO. Set `InstallComplete=1` to skip the Windows install prompt.
 
-### The VM's folder is derived from the disk path, not from its name
+### The VM folder comes from the disk path
 
-`get_vm_disk_root` (`src/backend_win/asb_core.c`) takes `VhdxPath`, and removes the filename. It
-also removes a trailing `\snapshots` when the file name is `branch_*` or `snapshot_*`. All the files
-of the VM are in the folder that results:
+`get_vm_disk_root` in `src/backend_win/asb_core.c` removes the file name from `VhdxPath`.
+For a `branch_*` or `snapshot_*` file, it also removes the trailing `\snapshots` directory.
 
-| | |
+| File | Location |
 |---|---|
-| `vm_state.json` | beside the **disk file itself**: `{"installComplete":1}` |
-| `snapshots\tree.dat` | the snapshot tree, in the derived folder |
-| `snapshots\*.vhdx` | the chain |
-| `language.json`, `display_settings.json` | UI state of the VM |
+| `vm_state.json` | Beside the disk file. It holds `{"installComplete":1}`. |
+| `snapshots\tree.dat` | The snapshot tree in the VM folder. |
+| `snapshots\*.vhdx` | The chain in the VM folder. |
+| `language.json`, `display_settings.json` | The VM's UI files in the VM folder. |
 
-> **A deletion of a VM deletes that folder, with all its contents.** `asb_vm_delete` calls
-> `remove_dir_recursive` on it, with a guard only against a drive root. Thus a VM that points at
-> `D:\Archive\base.vhdx` puts all of `D:\Archive\` at risk. **Never point a VM at a folder that you
-> keep as insurance.**
+> Keep each archive outside the folder of any VM that points to it. When you delete a VM,
+> `asb_vm_delete` calls `remove_dir_recursive` on its folder. It only guards against a drive
+> root. A VM at `D:\Archive\base.vhdx` can therefore lose all of `D:\Archive\` when you delete it.
 
-### What the chain actually looks like
+### Disk chain observed after the snapshot bug
 
-Measured on a real forge VM, after the snapshot bug happened three times:
+The project measured this chain after the snapshot bug occurred three times.
 
 | file | size | what it holds |
 |---|---|---|
 | `disk.vhdx` | 65.5 GB | the original base |
-| `snapshots\snapshot_<a>.vhdx` | **0 bytes** | a "snapshot", empty |
-| `snapshots\snapshot_<b>.vhdx` | **0 bytes** | the same |
-| `snapshots\snapshot_<c>.vhdx` | **0 bytes** | the same |
-| `snapshots\branch_<x>.vhdx` | 67.4 GB | **all of it**: the installed tools and the work |
+| `snapshots\snapshot_<a>.vhdx` | 0 bytes | a "snapshot", empty |
+| `snapshots\snapshot_<b>.vhdx` | 0 bytes | the same |
+| `snapshots\snapshot_<c>.vhdx` | 0 bytes | the same |
+| `snapshots\branch_<x>.vhdx` | 67.4 GB | the installed tools and the work |
 
-Three snapshots that hold nothing, beside one branch that holds all, show the bug. Read `tree.dat`
-to see which branch is which. `vms.cfg` says which one the VM boots.
+Use `tree.dat` to identify each branch. Read `VhdxPath` in `vms.cfg` to see which branch
+the VM boots.
 
 ---
-
 ## 1. Flatten the current disk into a standalone base
 
-`Convert-VHD` reads a differencing disk *and its parents*, and writes one merged file. It does not
-change the source chain. Thus you can safely run it on a VM that you will continue to use.
+`Convert-VHD` reads a differencing disk and its parents. A differencing disk stores changes
+to its parent. The command writes one file and leaves the source chain intact.
 
-**Conditions.** The VM must be **stopped**, because a running VM locks its disk. The shell must be
-**elevated**. If not, each Hyper-V cmdlet refuses with *"You do not have the required permission"*,
-also while `vmms` runs. Select a destination on a **different volume** from the VM, because a copy
-beside the original protects against nothing.
+Stop the VM before you copy it. A running VM locks the source disk. Open an elevated
+PowerShell. If Hyper-V lacks elevation, it reports "You do not have the required permission"
+even when `vmms` runs. Write the archive to a separate volume from the source.
 
-**Practice it first.** Ten seconds here can prevent a surprise half an hour into a 100 GB copy:
-
+To practice, use a disposable directory at `D:\vhdtest`. The last command removes it.
 ```powershell
 New-VHD -Path D:\vhdtest\parent.vhdx -SizeBytes 1GB -Dynamic
 New-VHD -Path D:\vhdtest\child.vhdx -ParentPath D:\vhdtest\parent.vhdx -Differencing
@@ -101,8 +85,7 @@ Get-VHD D:\vhdtest\flat.vhdx | Select-Object VhdType,ParentPath   # ParentPath m
 Remove-Item D:\vhdtest -Recurse
 ```
 
-**Then the real one**, with the path that `vms.cfg` gives as `VhdxPath`:
-
+For the real copy, get the source path from `VhdxPath` in `vms.cfg`.
 ```powershell
 New-Item -ItemType Directory D:\AppSandbox-archive -Force
 Convert-VHD -Path 'C:\ProgramData\AppSandbox\Forge\snapshots\branch_<guid>.vhdx' `
@@ -111,36 +94,27 @@ Get-VHD 'D:\AppSandbox-archive\forge-base-<date>.vhdx' |
     Select-Object VhdType,ParentPath,FileSize
 ```
 
-An empty `ParentPath` is the proof. The file stands alone, and a later restore of the VM needs only
-this one file. The destination grows to about the *used* blocks of the full chain.
+Make sure that `ParentPath` is empty. The standalone file contains the used blocks from the
+whole chain. You can use that file alone to restore the VM.
 
-**Plan by throughput, and do not trust the percentage.** Measured on one machine: a 65.5 GB base
-under a 69.8 GB branch became a **107.7 GiB** standalone disk. The write window of the destination
-file was **10 m 48 s**, about 170 MB/s, NVMe to NVMe. The progress number does not predict. The same
-operation showed 23 % during a run that felt much longer than eleven minutes. Compute the wait from
-the sequential write speed of the volumes, and start it when you do not need the VM. Refer to [how
-often this has to be repeated](#how-often-this-has-to-be-repeated) for why even a slow copy is
-acceptable.
+In one test, a 65.5 GB base under a 69.8 GB branch produced a 107.7 GiB disk.
+It took 10 minutes and 48 seconds, about 170 MB/s between NVMe volumes. The progress percentage
+lagged the write. Use volume throughput to plan the wait.
 
-Keep the old chain until the new disk boots. A file that never started is a hope, not a backup.
+Keep the old chain until the VM boots from the new disk.
 
 ---
-
 ## 2. Turn a disk into a VM
 
-Give the VM its **own** folder, with its **own** copy of the disk. The archive stays in a place
-where no VM points:
-
+Copy the disk into the new VM's own folder. Keep the archive in a place that no VM uses.
 ```text
 D:\AppSandbox-archive\forge-base-<date>.vhdx   <- yours; nothing points here
 D:\AppSandbox\Forge-Flat\disk.vhdx             <- a copy; AppSandbox owns this folder
 D:\AppSandbox\Forge-Flat\vm_state.json         <- {"installComplete":1}
 ```
 
-Then, with **AppSandbox fully closed**, add a block to `vms.cfg`. AppSandbox rewrites `vms.cfg`, and
-overwrites your edit if it runs. Copy the settings of the VM that the disk came from, and change
-three things:
-
+Close AppSandbox and its daemon before you edit `vms.cfg`. AppSandbox can overwrite changes
+while it runs. Copy the original VM block.
 ```ini
 [VM]
 Name=Forge-Flat
@@ -159,39 +133,29 @@ SshPort=57350
 InstallComplete=1
 ```
 
-- **`Name`** must be new.
-- **`VhdxPath`** points at the copy, never at the archive.
-- **`SshPort`** must be different from that of each other VM, so that two VMs never collide on the
-  host port.
+- Give `Name` a new value.
+- Set `VhdxPath` to the new VM's copy.
+- Give `SshPort` a port that the other VMs do not use.
 
-`GpuMode`, `GpuName` and `NetworkMode` must match the original. If not, the clone acts differently
-from the VM that it came from. `NetworkMode=0` gives the forge VM no adapter, and the
-[gateway](FORGE.md#network-no-adapter-and-egress-through-a-gateway) is its only way out. Save the
-file as UTF-8, and start AppSandbox. The VM is then in the list. A `snapshots\` folder shows beside
-the disk on the first load.
+Keep the original `GpuMode`, `GpuName`, and `NetworkMode` values. `NetworkMode=0` leaves the
+Forge VM without a network adapter. It uses the gateway for network access.
+[Forge network](FORGE.md#network-no-adapter-and-egress-through-a-gateway)
+
+Save `vms.cfg` as UTF-8. Start AppSandbox and make sure that the new VM appears in the list.
+AppSandbox creates a `snapshots\` directory beside the disk on the first load.
 
 ### Or repoint the VM you already have
 
-Smaller, and sufficient when you do not want a second VM: change `VhdxPath` on the existing block to
-the flat disk, with a `vm_state.json` beside it. The VM keeps its name, its SSH port, and all that is
-built around them. It now runs on a disk with **no chain**, so the snapshot bug has nothing to
-orphan. Its old folder is no longer the folder of the VM, so a deletion can no longer reach it.
+To reuse a VM, change `VhdxPath` in its existing block. Place `vm_state.json` beside the flat
+disk. The VM keeps its name and SSH port. It boots from a standalone disk, so the snapshot
+bug cannot orphan work in a parent chain. Later VM deletion removes the new folder.
 
 ---
-
----
-
 ## How often this has to be repeated
 
-Almost never, if you keep the disk honest. That is a design decision, not a hope. What belongs in
-the image is its own question, with the answer in
-[FORGE.md](FORGE.md#what-the-base-image-must-contain).
-
-A copy of the full image costs a write of the full image. There is no incremental version of
-`Convert-VHD`, and a differencing child still merges its parents. Thus each new flatten pays for the
-full image again. The only two controls are **the size of the image** and **how seldom you must
-make it again**. What you allow on the disk controls both:
-
+Create a new base when you install something that the last archive lacks.
+`Convert-VHD` merges the entire chain on each run. Its cost depends on the size of the disk.
+[What belongs on the base image](FORGE.md#what-the-base-image-must-contain)
 | what the guest holds | protected by | on the disk? |
 |---|---|---|
 | the engine, the compiler, the toolchain, MSYS2, the screen server | **this flatten**: you must *install* them, not copy them | yes, and that is the full purpose |
@@ -200,54 +164,39 @@ make it again**. What you allow on the disk controls both:
 | Fab / vault assets | **the vault**, mounted read-only over SMB | no |
 | derived data, shader and DDC caches | nothing: you can build them again | yes, but disposable |
 
-Thus the flat base becomes old only when something that you had to *install* changes: an engine
-upgrade, a new Visual Studio workload, a Windows servicing update to keep. That is a few events in a
-year, and each one is already a planned act. Then a new flatten is worth its cost. At all other
-times, the disk holds nothing that git and the vault do not already hold.
+Make a new flat base after an engine upgrade, a new Visual Studio workload, or a Windows
+update that you want to keep. Keep project files in Git and shared assets in the vault.
+Use the archive for changes that you would have to install again by hand.
 
-**Flatten again at milestones, never on a schedule.** The test is one question: *if I lost this
-disk now, what must I install again by hand?* If the answer is "nothing new since the last base",
-there is nothing to copy.
+### Plan the time for a disk copy
 
-### Making the wait cheap rather than short
+- Run the conversion in an elevated shell while the VM is stopped. Read `Get-VHD` after it finishes.
+- To duplicate an existing flat archive, use `robocopy /j` or `Copy-Item`. These copy one file.
+- To keep using the flat disk, repoint the VM. The next flatten then reads one file.
+  [Repoint the VM](#or-repoint-the-vm-you-already-have)
 
-You cannot make it short. But it can stop using your attention:
-
-- **It needs no human.** The conditions are a stopped VM and an elevated shell, not a person at the
-  screen. Start it and leave. Afterwards, read only the output of `Get-VHD`.
-- **A second copy of a flat disk is only a file copy**: `robocopy /j` or `Copy-Item`, with no chain
-  to merge. A copy of an existing archive is much cheaper than a new one.
-- **Run the VM on the flat disk** ([repoint it](#or-repoint-the-vm-you-already-have)). Then the
-  chain stops growing under it, and the next flatten reads one file, not a base and a large branch.
-- In theory, the own changed-block tracking of Hyper-V can make this incremental. But AppSandbox
-  does not expose its VMs to a backup stack. If you control Hyper-V behind the back of AppSandbox,
-  you can lose the disk that this page exists to protect. *Not proven, and not recommended.*
+AppSandbox does not expose its VMs to Hyper-V backup tools. The project did not test incremental
+backup through Hyper-V changed-block tracking. Managing an AppSandbox disk directly through Hyper-V
+can damage it.
 
 ## Rules that keep this safe
 
-- **The archive folder is never the folder of a VM.** A deletion removes the folder and all its
-  contents.
-- **One disk for each VM.** Two blocks that point at one VHDX means two VMs that boot the same disk.
-- **Edit `vms.cfg` only while AppSandbox is closed**, also the headless daemon.
-- **Mount a chain with `-NoDriveLetter`, onto a directory.** A differencing child gets the partition
-  table of its parent. Thus parent and child have the *same* volume identity. Windows remembers the
-  letter of the parent, and tries to use it again for the child. That gives `E:\ is not accessible.
-  The parameter is incorrect.`, an Explorer window frozen on a changed volume, and a letter that
-  `Get-Partition` reports but no provider can open (*measured*). `Mount-VHD -NoDriveLetter` with
-  `Add-PartitionAccessPath -AccessPath <empty dir>` avoids drive letters fully.
-- **Keep the previous chain until the new disk boots**, then free the space.
-- **Flatten again after work that you had to *install*.** The base is a point in time. A refresh is
-  the same `Convert-VHD` again, at the same cost. Thus keep all else off the disk, and the refresh
-  stays rare ([how often](#how-often-this-has-to-be-repeated)).
+- Keep each archive outside the folder of any VM. Deleting a VM removes its folder and all its contents.
+- Give each VM its own VHDX. Two blocks can otherwise boot the same disk.
+- Close AppSandbox and its daemon before you edit `vms.cfg`.
+- Mount a chain with `Mount-VHD -NoDriveLetter`. Use `Add-PartitionAccessPath -AccessPath <empty dir>`
+  to reach the files. A parent and its differencing child share a volume identity, so Windows can
+  try to reuse the parent's drive letter. In a test, Explorer froze and reported
+  `E:\ is not accessible. The parameter is incorrect.`
+- Keep the previous chain until the VM boots from the new disk.
 
-## Not this: registering the disk as a template
+## Registering the disk as a template
 
-`vms.cfg` also accepts `[Template]` blocks with their own `VhdxPath`. A VM created from a template is
-a differencing child of it. By its structure, it is the ideal "base that can only be read". But the
-template path is built for **sysprepped** images. The template unattend generator boots audit mode,
-and runs `sysprep /generalize /oobe /shutdown`. Instances get a post-sysprep mini-setup unattend.
-Nobody tested it on a normal, configured disk. Prove it on a test VM in an isolated data root before
-anyone uses it, not on the important disk.
+AppSandbox accepts `[Template]` blocks with a `VhdxPath`. A VM created from one uses a
+differencing disk. This workflow expects an image prepared with Sysprep. AppSandbox boots
+it in audit mode and runs `sysprep /generalize /oobe /shutdown`. Its descendants then run
+Windows mini-setup. The project did not test this with an existing configured disk.
+If you test it, use a disposable VM in a separate data directory.
 
 ## Measured
 

@@ -1,19 +1,18 @@
-# TODO: tidy the HOST VS Code
+# VS Code cleanup on the Windows host
 
-Personal housekeeping, **not part of Draugr**. Nothing here affects the forge, the gateway or any
-VM. It is about the VS Code on this workstation.
+These notes apply to VS Code on this Windows workstation.
 
-Results measured from `code --list-extensions`, `%USERPROFILE%\.vscode\extensions` and
-`%APPDATA%\Code\User\settings.json`. **64 extensions installed, 70 directories on disk.**
+The workstation had 64 installed extensions and 70 extension directories. The inventory came from
+`code --list-extensions`, `%USERPROFILE%\.vscode\extensions`, and `%APPDATA%\Code\User\settings.json`.
 
-Useful commands:
+Use these commands to list and remove extensions.
 
 ```
 code --list-extensions --show-versions
 code --uninstall-extension <publisher.name>
 ```
 
-Configuration file: `C:\Users\<you>\AppData\Roaming\Code\User\settings.json`
+Edit `C:\Users\<you>\AppData\Roaming\Code\User\settings.json` to change the user configuration.
 
 ---
 
@@ -24,99 +23,88 @@ Configuration file: `C:\Users\<you>\AppData\Roaming\Code\User\settings.json`
 "python.analysis.extraPaths":     ["C:\\UE4\\UnrealProjects\\CPPTest\\Intermediate\\PythonStub"]
 ```
 
-- [ ] `C:\UE4\UnrealProjects\CPPTest\` **does not exist**. These exist now: `AA_53_CPP`,
+- [ ] `C:\UE4\UnrealProjects\CPPTest\` no longer exists. The inventory found `AA_53_CPP`,
       `AS_53_CPP_LOC`, `DAW_Plugin`, `SurvivalGame`, `ThirdPartySounds`.
-- [ ] None of those has an `Intermediate\PythonStub` either. The stub shows only after you enable
-      the Python plugin in the UE editor for that project.
-- [ ] Thus this value now does nothing. Delete it, or point `python.analysis.extraPaths` at a live
+- [ ] None of those has an `Intermediate\PythonStub` either. The UE editor creates the stub after you enable the Python plugin for that project.
+- [ ] Delete the old path or point `python.analysis.extraPaths` at a live
       project after its stub exists.
 - [ ] Remove `python.autoComplete.extraPaths` in all cases. That is the legacy Jedi value, which
       `python.analysis.extraPaths` replaces under Pylance.
 
-*(Keep the habit. Pylance pointed at the stub gives completion for the `unreal` module. It is the
-most useful Python value for UE work.)*
+Pylance uses the stub to complete names from the `unreal` module.
 
-## 2. Two Lua language servers are fighting
+## 2. Duplicate Lua language servers
 
-- [ ] `sumneko.lua@3.19.1` **and** `tangzx.emmylua@0.9.41` are both installed.
-- [ ] Both are full language servers. Thus Lua files get duplicate completions and duplicate
-      diagnostics.
+- [ ] `sumneko.lua@3.19.1` and `tangzx.emmylua@0.9.41` are both installed.
+- [ ] The two language servers can return completions and diagnostics for the same file.
 - [ ] `settings.json` already selects one for formatting:
-      `"[lua]": { "editor.defaultFormatter": "tangzx.emmylua" }`. Thus EmmyLua is probably the one
-      to keep. Decide on purpose, and uninstall the other.
-- [ ] `pdesaulniers.vscode-teal@0.11.0` is a separate thing (Teal is typed Lua), not a conflict.
-      Keep it if you still use Teal.
+      `"[lua]": { "editor.defaultFormatter": "tangzx.emmylua" }`. Keep the language server you use. Uninstall the other.
+- [ ] `pdesaulniers.vscode-teal@0.11.0` handles Teal, a typed form of Lua. Keep it if you still use Teal.
 
-## 3. Codeium is gone but its leftovers are not
+## 3. Codeium files and configuration
 
-- [ ] Not in `code --list-extensions`, but `codeium.codeium-1.48.2` is still on disk.
-- [ ] Five dead keys in `settings.json`: `codeium.enableConfig`, `codeium.snoozeTime`,
+- [ ] `code --list-extensions` omits Codeium. The directory `codeium.codeium-1.48.2` remains.
+- [ ] Remove these five unused keys from `settings.json` `codeium.enableConfig`, `codeium.snoozeTime`,
       `codeium.disableTabJump`, `codeium.detectProxy`, `codeium.languageServerStartupTimeout`.
 
 ## 4. Stale duplicate versions on disk
 
-70 directories for 64 extensions. VS Code usually removes the old version, but here it did not:
+The inventory found 70 directories for 64 extensions. The following extensions each had two versions.
 
-- [ ] `anthropic.claude-code`: 2.1.288 **and** 2.1.289
-- [ ] `openai.chatgpt`: 26.930.31730 **and** 26.930.41038
-- [ ] `openai.codex-audio`: 26.930.31730 **and** 26.930.41038
-- [ ] `ms-toolsai.jupyter`: 2025.6.0 **and** 2025.9.1
+- [ ] `anthropic.claude-code`: 2.1.288 and 2.1.289
+- [ ] `openai.chatgpt`: 26.930.31730 and 26.930.41038
+- [ ] `openai.codex-audio`: 26.930.31730 and 26.930.41038
+- [ ] `ms-toolsai.jupyter`: 2025.6.0 and 2025.9.1
 
-While VS Code is closed, you can safely delete the older directory of each pair.
+Close VS Code before you delete the older directory of each pair.
 
 ## 5. Five overlapping CSV/TSV tools
 
 - [ ] `ctenbrinke.vscode-tsv`, `mechatroner.rainbow-csv`, `janisdd.vscode-edit-csv`,
       `grapecity.gc-excelviewer`, `ms-toolsai.datawrangler`.
-- [ ] Only one of them has values set: `csv-edit.*` (that is `janisdd`), with header, quote and
-      escape options. The others are possibly unused.
-- [ ] Related: `"files.associations": { "*.mod": "csv" }` is a convention on purpose. Keep it.
+- [ ] Only `janisdd` has configuration values here. Its `csv-edit.*` keys control headers, quotes, and escapes.
+- [ ] Keep the `"files.associations": { "*.mod": "csv" }` configuration.
 
 ## 6. Six AI assistants installed at once
 
 - [ ] `anthropic.claude-code`, `saoudrizwan.claude-dev` (Cline), `openai.chatgpt`,
       `openai.codex-audio`, `doublebot.doublebot`, `lastmile-ai.vscode-aiconfig`.
 - [ ] `"chat.disableAIFeatures": true` is already set, so the built-in one is off.
-- [ ] Decide which ones you really use. Each one is a background process and a completion provider
-      that competes for the same keystrokes.
+- [ ] Keep the assistants you use. Each one runs a background process and can offer completions.
 
-## 7. Language stacks — only if unused
+## 7. Unused language extensions
 
-If you use these, there is no problem. They are listed because they are heavy if you do not:
+Remove these extensions if your projects do not use them.
 
 - [ ] Java (5): `redhat.java`, `vscjava.vscode-java-pack`, `vscjava.vscode-gradle`,
       `vscjava.vscode-java-debug`, `vscjava.vscode-java-dependency`
 - [ ] .NET/C# (3): `ms-dotnettools.csharp`, `ms-dotnettools.csdevkit`,
-      `ms-dotnettools.vscode-dotnet-runtime`. **Keep `csharp` if you ever edit UnrealBuildTool**,
-      which is C#.
-- [ ] `ms-vscode.cmake-tools`: UE builds with UnrealBuildTool, not CMake. Keep it only if a
-      different project needs it.
+      `ms-dotnettools.vscode-dotnet-runtime`. Keep `csharp` if you edit UnrealBuildTool, which uses C#.
+- [ ] `ms-vscode.cmake-tools`: Unreal Engine uses UnrealBuildTool. Keep CMake Tools if another project needs it.
 
-## 8. One security setting worth a conscious decision
+## 8. Workspace trust
 
 - [ ] `"security.workspace.trust.untrustedFiles": "open"` opens files from untrusted folders with no
-      trust prompt. Probably somebody set it once to stop a prompt. With all the care for sandboxes
-      in other places, decide this on purpose. Do not keep it only because somebody clicked a prompt
-      away.
+      trust prompt. Review whether you want that behavior.
 
 ---
 
-## For reference: what went into the forge VMs
+## Extensions installed in the Forge base VM
 
-The VM core is very small, on purpose: four extensions.
+The base VM uses four extensions.
 
 | extension | for |
 |---|---|
-| `ms-vscode.cpptools` | C/C++ (the bare extension, **not** the pack, which brings in CMake Tools) |
+| `ms-vscode.cpptools` | C/C++ without the CMake Tools dependency of the pack |
 | `ms-python.python` | Python. Pylance and debugpy come as dependencies |
 | `tangzx.emmylua` | Lua (matching the formatter choice of the host) |
 | `mechatroner.rainbow-csv` | TSV colors, alignment, RBQL |
 
 Add `janisdd.vscode-edit-csv` if you want the TSV *table editor*.
 
-Left out on purpose: `hazelight.unreal-angelscript` (for each project, not the base), the C++
-extension pack, GitHub Copilot (the kit denies `**.githubcopilot.com`), GitLens.
+Install `hazelight.unreal-angelscript` per project. The base omits the C++ extension pack,
+GitHub Copilot, and GitLens. The kit denies `**.githubcopilot.com`.
 
-No JSON extension. The built-in `json-language-features` of VS Code and the `jq` that is already in
-the guest cover it. The kit denies `json.schemastore.org`. Thus set
+Use the built-in `json-language-features` and the guest's `jq` for JSON. The kit denies
+`json.schemastore.org`. Set
 `"json.schemaDownload.enable": false` in the VM, so that it stops its retries and errors.
