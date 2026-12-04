@@ -120,119 +120,104 @@ statement is true only today.
 
 ## What the read-only mount actually contains — including `.git`
 
-`/run/sandbox/source` is your **full working directory**, not a filtered view of it. That includes
-`.git`. Tested from inside a mound: the directory is there, with `refs/`, `objects/` and the reflog.
+In clone mode, the agent can read the working directory at
+`/run/sandbox/source`. This includes the `.git` directory. A test inside
+a mound found the refs, objects, and reflog on the source mount.
 
-Three results, none of them clear:
+- A secret that you committed and later removed can stay in the object
+  store. The agent can read it through the source mount.
+- A Git clone omits `refs/stash`. The source mount retains it.
+  `git --git-dir=/run/sandbox/source/.git stash show -p` read the stashed
+  contents in a test.
+- A stash can remove a file from the working tree. `dr-scan` then stops
+  reporting that file, even though the agent can still read the stash.
+  `dr-scan` reports the number of stashes.
 
-- **Your full history is readable**, not only the current checkout. A secret that you committed and
-  removed later is still in the object store, and still readable.
-- **Stashes are readable.** A stash is a normal commit. `git clone` does *not* copy `refs/stash`, so
-  stashed work is really absent from the clone of the agent. But the mount is not the clone, and
-  `git --git-dir=/run/sandbox/source/.git stash show -p` recovers the full contents. Measured both
-  ways.
-- **A stash hides a file from `dr-scan`.** The scan lists files that git does not track. A stash
-  removes the file from the working tree, so the scan stops its report. But the agent can still read
-  it exactly as before.
-
-That last one is important, because a stash is the clear step when `DRAUGR_REQUIRE_CLEAN` refuses a
-session. It does not hide something from the agent. `dr-scan` now reports the number of stashes and
-says so. It does not go silent, and seem to say that all is clear.
-
-**If you need something fully out of reach, move it out of the repository directory.** No git
-operation hides anything inside it from the agent: commit, stash, ignore, or delete before gc.
+If `DRAUGR_REQUIRE_CLEAN` stops a session, commit work you want the agent
+to see. If the agent must have no access to a file, keep it outside the
+repository and out of its Git history. Moving a tracked file out of the
+working tree leaves any committed copy in Git.
 
 ## Can the agent weaken Draugr's own configuration?
 
-The agent works in a clone. Nothing that it writes reaches your host until you `dr-merge` it, and
-`dr-diff` shows what you accept. That is the main defense, and it is a human one.
+In clone mode, use `dr-diff` to review the agent's Git changes before
+you accept them with `dr-merge`. Data and context transfers have their
+own review steps.
 
-Behind it, `.draugr.conf` has a second defense: **trust is for the content**. Draugr records the
-hash of each project configuration that you accept. Thus a configuration that arrives changed, from
-a merge, a pull or anything else, is refused until you run `dr-trust`. Tested: a `.draugr.conf` with
-`DRAUGR_SCAN=false` and `DRAUGR_CLONE=false` added is not sourced. Both keys fall back to their
-built-in defaults, not to the weaker values.
+Draugr records a hash for each project configuration file you approve.
+If the file changes, Draugr skips it until you review the new contents
+and run `dr-trust`. In a test, Draugr skipped a changed `.draugr.conf`
+that set `DRAUGR_SCAN=false` and `DRAUGR_CLONE=false`. Both values
+came from the built-in defaults.
 
-**One of those two fallbacks used to cut the wrong way, and that is worth stating plainly.**
-`DRAUGR_SCAN` falls back to `true`, which is the stronger value. `DRAUGR_CLONE` falls back to `true`
-as well. Because the bind-mount prompt was *asked of the key*, "fall back to clone" meant
-"ask nothing". In bind mode the agent can write `.draugr.conf`, so it was able to remove its own
-warning by editing the file it was never trusted to edit. `.draugr/create.applied` was no better: it lives in
-the repository too. The prompt now asks **sandboxd** about the mound that exists, which is the one
-party in this picture that a mound cannot write to. See
-[Things Draugr refuses to do](#things-draugr-refuses-to-do).
+The old writable mount prompt used `DRAUGR_CLONE` to decide whether
+to ask. If a mound could write the project configuration, the agent could
+change that key or invalidate the file's trust record. Either way, the
+prompt could go away while the mound still held the writable mount.
+The agent could also change `.draugr/create.applied` in the same checkout.
 
-`.draugr/hooks/*` gets the same test. A hook is a script that runs on the host, as you, with the
-merged configuration in its environment. That is more dangerous than the configuration file beside
-it. An agent that wrote `.draugr/hooks/pre-up`, and got it merged, ran code on your machine at the
-next `dr-up`. That gap was real until we measured and closed it. That is why the test exists.
+Draugr now asks sandboxd about the actual mount. If it cannot establish
+the mode, it still prompts before attach.
+[Things Draugr refuses to do](#things-draugr-refuses-to-do)
 
-Two things still rest only on review:
+Draugr uses the same hash check for `.draugr/hooks/*`. A hook runs on
+the host as you, with the merged configuration in its environment.
+Before the check existed, a merged `.draugr/hooks/pre-up` could run
+code on the host the next time you ran `dr-up`.
 
-- **The kit** (`.draugr/kit/`) has no trust test. It cannot run anything on your host, because it
-  sets up the inside of the mound. But it declares the network allowlist. Thus a merged change can
-  widen what the agent can reach. `dr-up` warns when the kit is different from the kit of the build
-  of the mound, and an explicit command applies it: `dr-kit apply` for a kit added to the list,
-  `dr-up --recreate` for one that changed. The second is important here. `sbx kit add` keeps the old
-  rules in force beside the new ones *(measured)*. Thus a kit edit that narrows the allowlist applies
-  only on a rebuild. `dr-kit apply` refuses an edited kit for exactly that reason.
-- **`.draugr.local.conf`** is in .gitignore, so it cannot travel through a merge. Put there anything
-  that you do not want a repository to influence.
+Review changes to `.draugr/kit/` before you use them. A kit can change
+the network policy of the mound. `dr-up` reports a changed kit.
+Use `dr-kit apply` for kits added to the list. Use `dr-up --recreate`
+for a kit you edited, because sbx keeps the old rules when it adds a kit.
 
-The general rule: Draugr does not *run* anything from your repository that you did not accept by
-hash. But it cannot tell a good value from a bad one. Read what you merge.
+Put host-specific values in `.draugr.local.conf`. Git ignores that file
+after `dr-init`. Keep reviewing the changes you merge because a valid
+configuration value can grant access that the project does not need.
 
 ### Where the trust record itself can live
 
-Everything above rests on one file: `~/.config/draugr/trusted`. A line in it tells Draugr to source
-a `.draugr.conf` without asking, and to source a file is to run it. Thus **whatever can write that
-file decides what Draugr runs**. The `chmod 600` that is supposed to prevent that is not
-enforced everywhere. Measured on a Windows 11 host with WSL 2:
+The default trust record is `~/.config/draugr/trusted`. A line in it
+allows Draugr to run a configuration file as shell code.
+Anyone who can write this record can change what Draugr runs.
 
-| where the file sits | what `chmod 600` achieves there |
+Tests on Windows 11 with WSL 2 found these results.
+
+| File location | Result of `chmod 600` |
 |---|---|
-| the WSL home (ext4), **the default** | mode 600, enforced. Windows cannot even read an ACL on that path |
-| a Windows drive (`/mnt/c/…`) | **nothing.** It reports 777 before and after. A directory stays 777 after `chmod 700`. A file chmodded 644 is still executable |
+| The default WSL home on ext4 | Linux enforced mode 600. Windows could not read an ACL at that path. |
+| A Windows drive at `/mnt/c/…` | Files kept mode 777. Directories also kept mode 777 after `chmod 700`. A file with `chmod 644` stayed executable. |
 
-The second row is not a weaker mode, it is an inert one: the mount is 9p with no `metadata` option,
-so the file keeps what NTFS hands down from its parent folder instead. What that inherits was
-measured too, for a new file in each place Draugr can be pointed at:
+The Windows drive in the test used 9p without the `metadata` option.
+New files inherited NTFS permissions from the parent folder.
 
-| parent folder | who can read it | who can write it |
+| Parent folder | Who can read a new file | Who can write it |
 |---|---|---|
-| `%LOCALAPPDATA%`, `%USERPROFILE%` | you, Administrators, SYSTEM | the same |
-| `%ProgramData%` | **every local user** | you, Administrators, SYSTEM |
-| `C:\Temp` | every local user | **any authenticated account** |
+| `%LOCALAPPDATA%`, `%USERPROFILE%` | You, Administrators, and SYSTEM | You, Administrators, and SYSTEM |
+| `%ProgramData%` | Every local user | You, Administrators, and SYSTEM |
+| `C:\Temp` | Every local user | Any authenticated account |
 
-And with `options = "metadata"` in `/etc/wsl.conf` the mode does report 600, and still keeps
-nobody out, because a Linux mode binds Linux processes while every Windows process reads the NTFS
-permissions. That is why Draugr judges this by the **path** and not only by the mode.
+With `options = "metadata"` in `/etc/wsl.conf`, a file can report mode
+600 on a Windows drive. Linux processes follow that mode. Windows
+processes follow the NTFS permissions. Draugr checks both the path and
+the Linux mode.
 
-**Thus keep trusted state on a Linux file system.** The default already does, `DRAUGR_CONFIG_HOME` is
-the only thing that moves it, and both `dr-trust` and `dr-doctor` say so when it has been moved
-somewhere a mode means nothing. `dr-setup` says the same about `~/.ssh/config` and the forge key.
-There, ssh refuses such a key anyway, which is a second guard on the same fact.
+Keep the trust record on a Linux filesystem. Unset `DRAUGR_CONFIG_HOME`
+to use the default, or set it to a directory in your WSL home.
+`dr-trust` and `dr-doctor` report unprotected trust files.
+`dr-setup` checks `~/.ssh/config` and the Forge key. SSH also refuses
+a private key if other accounts can read it.
 
-**Draugr will not tighten a Windows permission for you, and that is a decision rather than an
-omission.** "Validate the ACL" reads two ways, and repairing one is the reading this project
-declined. On Windows a permission that gets in the way is something the owner of the machine resets so
-that they can carry on. This is a fair instinct on your own PC, and a poor foundation for a
-guarantee. Nor is there anything to repair that you had not chosen: this state is on a Windows drive
-only because `DRAUGR_CONFIG_HOME` was pointed at one, and silently rewriting the permissions of a
-file somebody moved on purpose is both fragile and surprising. Thus the cure Draugr names is a
-**location**, never an ACL, and `tests/repo.bats` keeps every shell surface free of `icacls` so that
-the convenient version of this does not get written later by mistake.
+Draugr asks you to move the trust record from a Windows drive.
+`tests/repo.bats` keeps `icacls` out of the shell commands.
+The Forge PowerShell scripts set the Windows ACL that SSH requires for
+its private key. They also set an ACL on password files needed for VNC
+and the SMB vault.
+[Forge guide](FORGE.md)
 
-The forge is the one part of Draugr that sets a Windows permission at all, and neither case is a
-claim of this kind. `ssh` **refuses** a private key that other accounts can read, so the forge key
-gets the ACL that ssh needs in order to work. A plaintext password that the guest needs (VNC, and
-the SMB share) gets the same treatment for want of anything better, and `docs/FORGE.md` records that
-trade-off where it is made. Neither of them is a protection Draugr claims for itself.
-
-**Your repository is a different question, and it is fine where it is.** It must be on a Windows
-drive, because `sbx` mounts Windows paths. The configuration in it is not trusted by its mode but
-**by the hash of its content**, which is a guarantee no file system can weaken: a `.draugr.conf`
-that anybody edits stops being trusted, wherever it lives.
+The project repository must stay on a Windows drive because sbx mounts
+Windows paths. Draugr checks the hash of project configuration files
+wherever the repository lives. When a file changes, review it before
+you run `dr-trust` again.
 
 ## The data channel has no commit to read
 

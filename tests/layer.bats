@@ -1158,7 +1158,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q 'the first package sync failed on its second pass' "$ms"
     # The first pass can legitimately end non-zero, because it can update
     # pacman itself and stop. That is why there are two passes.
-    grep -q 'That is what the second pass is for' "$ms"
+    grep -Fq 'Starting pass 2.' "$ms"
 }
 
 # A TEST BELOW THE REBOOT THAT MAKES ITS ANSWER TRUE. The order is the defect,

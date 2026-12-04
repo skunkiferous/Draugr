@@ -185,6 +185,18 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   The next Forge batch can start with the banner and supervisor checks in
   probe.ps1, then continue with the log messages in tunnel.ps1.
 
+- Reviewed the safety guide sections on the source mount, shared project
+  configuration, and trust record permissions. Resume docs/SECURITY.md
+  at "The data channel has no commit to read". The 34 documentation and
+  repository tests passed.
+- Reviewed the MSYS2 installer wording and updated the retry message
+  assertion in tests/layer.bats. All 148 targeted tests passed.
+- The full run after the Forge command and viewer changes reported 1,707
+  passes, 96 Windows-only skips, and the same baseline failure in
+  tests/paths.bats. Linux treats MixedCase and mixedcase as different paths
+  in this fixture. The remaining Forge installer and guide edits had their
+  own targeted runs.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -274,7 +286,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `lib/forge/guest/install-automation.ps1`
 - [x] `lib/forge/guest/install-base-tools.ps1`
 - [ ] `lib/forge/guest/install-guest-base.ps1`
-- [ ] `lib/forge/guest/install-msys2.ps1`
+- [x] `lib/forge/guest/install-msys2.ps1`
 - [x] `lib/forge/guest/install-netfx3.ps1`
 - [x] `lib/forge/guest/install-screen-server.ps1`
 - [x] `lib/forge/guest/install-shot.ps1`
