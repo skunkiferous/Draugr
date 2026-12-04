@@ -1,31 +1,30 @@
 # The forge: a Windows VM your agent can build and test in
 
-> ### Optional. Most people using Draugr will never want this.
-> The forge is an extra feature: a Windows VM with GPU acceleration on your own machine. With it, an
-> agent in a mound can build and test Windows software. If you do not set `DRAUGR_FORGE`, none of
-> this exists. No command runs it, no test mentions it, and you install nothing. Refer to
-> [Optional by construction](#optional-by-construction) for how Draugr enforces that.
+A forge is a Windows virtual machine (VM) with GPU acceleration.
+An agent in a Linux mound can use it to build and test Windows software.
+To enable the feature, set `DRAUGR_FORGE` to the VM name.
+[Optional by construction](#optional-by-construction)
 
-> ### Status: partly built, and the built part is measured.
-> `dr-forge status`, `doctor`, `up`, `down`, `screen`, `exec` and `push`/`pull` exist, and ran on a
-> live forge. `dr-setup --forge` writes the route that WSL needs to reach one. `dr-forge init`
-> applies what a new VM needs, and `dr-forge rm` removes one. `base` and `rollback` exist, and were
-> tested live. `dr-forge gateway` makes the gateway mound. `dr-layer` has the six disk verbs.
-> `provision` builds a base from an ISO with each component in it: MSYS2, the tool set, the
-> automation and screen servers, the vault mount, VS Code, and `.NET 3.5` when `--netfx` names the
-> cab that only a human can make. **Nobody ran all of `provision` end to end yet.** Nothing after
-> the egress proof ran at all. Each stage lists what is tested.
-> Claims have one of three labels, as in the rest of these docs: *measured* (run on this machine,
-> with the result quoted), *read* (from source code or documentation, not run), and *unmeasured*.
-> The network half is measured end to end. [FORGE-DISKS.md](FORGE-DISKS.md) tells how to protect
-> the disk of the VM by hand while the snapshot bug exists.
+Live tests covered `dr-forge status`, `doctor`, `up`, `down`, `screen`,
+`exec`, `push`, and `pull`. They also covered `base` and `rollback`.
+`dr-setup --forge` writes the SSH configuration that WSL needs.
+`dr-forge init` sets up a new VM. `dr-forge rm` removes a VM.
+`dr-forge gateway` creates the project for the gateway mound.
+`dr-layer` manages the virtual disk layers.
 
-An agent in a mound can write Windows C++, and reason about software that it can never run. The
-mound is Linux, and the target is Windows. The forge fills that gap. The work can be a game, or
-something that you do not want to host yourself, such as an unknown mod from GitHub. For that, a VM
-that you can throw away is the full purpose.
+`dr-layer provision` can build a Windows base from an ISO.
+It sets up MSYS2, the base tools, the automation and screen servers,
+the vault mount, and VS Code.
+To install .NET Framework 3.5, supply the CAB file with `--netfx`.
+Live tests covered individual steps and the full network path.
+The original provision tests stopped at the network test.
+A complete provision run still needs a live test.
 
----
+Sections marked *measured* describe tests and their results.
+Sections marked *read* use source code or documentation.
+Sections marked *unmeasured* describe work that still needs a test.
+For the manual disk backup procedure, see the disk guide.
+[Forge disk layers](FORGE-DISKS.md)
 
 ## Optional by construction
 

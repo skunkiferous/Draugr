@@ -78,31 +78,29 @@ and the reporting actions of `dr-dep`, `dr-mem`, `dr-ports`, and
 
 ## Which machine do you mean?
 
-Draugr runs in WSL, on a Windows PC, and drives sandboxes that are neither. Four machines are in
-play, and a sentence about networking is useless unless it says which one. This document names them,
-and so does every message Draugr prints.
+Draugr runs in WSL on a Windows PC. The PC also runs the sandboxes.
+Use these names to identify which machine runs a command or listens on a port.
 
-| name | what it is | `localhost` there means |
+| Name | What it is | What `localhost` means there |
 |---|---|---|
-| **Windows** | the PC itself. `127.0.0.1` there is the Windows loopback | Windows |
-| **WSL** | the Linux machine Draugr itself runs in. Its address changes at every boot, and nothing can pin it | the WSL machine |
-| **the mound** | the `sbx` sandbox the agent works in | the mound |
-| **the forge** | an optional AppSandbox Windows guest, reached only through the pinned port `18022` | the guest |
+| Windows | The host PC | The Windows loopback at `127.0.0.1` |
+| WSL | The Linux environment where Draugr runs. Its address changes after each boot. | WSL |
+| The mound | The sbx sandbox where the agent works | The sandbox |
+| The forge | An optional Windows guest that AppSandbox runs. SSH uses port `18022`. | The guest |
 
-Three facts that are easy to get backwards, each measured:
+- Inside a mound, `host.docker.internal` identifies the Windows host. Draugr writes
+  the WSL address into the mound separately. There, `ip -4 route get` reports
+  the mound's network.
+- Inside a mound, `gateway.docker.internal` is the sbx proxy. The mound uses that
+  proxy to reach Windows services. The Forge gateway mound serves the Forge VM.
+- A port that you publish listens on Windows loopback. From WSL, `127.0.0.1`
+  points to WSL, so a request to that address misses the Windows port.
 
-- **`host.docker.internal`, inside a mound, is Windows** — the mound's own gateway. It is *not* the
-  WSL machine. That is why Draugr has to write the WSL address into the mound: the mound cannot work
-  it out, and `ip -4 route get` in there answers with the mound's own network.
-- **`gateway.docker.internal`, inside a mound, is the mound's own proxy.** Despite the name it has
-  nothing to do with Draugr's forge *gateway mound*. A mound reaches a Windows service through it.
-- **A published port is on the Windows loopback.** `curl` from inside WSL does not reach it, because
-  WSL's `127.0.0.1` is the WSL machine.
-
-The three port keys are named after the machine they mean: [`DRAUGR_WIN_PUBLISH`](#draugr_win_publish),
-[`DRAUGR_WIN_REACH`](#draugr_win_reach) and [`DRAUGR_WSL_REACH`](#draugr_wsl_reach). They replaced
-`DRAUGR_PORTS` and `DRAUGR_HOST_PORTS`, where "host" meant two different machines in two different
-keys. A configuration that still names either is refused, and the refusal says which key to use.
+Use [`DRAUGR_WIN_PUBLISH`](#draugr_win_publish) to publish a mound port on Windows.
+Use [`DRAUGR_WIN_REACH`](#draugr_win_reach) to give a mound access to Windows ports.
+Use [`DRAUGR_WSL_REACH`](#draugr_wsl_reach) to give it access to WSL ports.
+These keys replace `DRAUGR_PORTS` and `DRAUGR_HOST_PORTS`. If Draugr finds a retired key,
+it stops and names the replacement.
 
 ## Names for host values
 

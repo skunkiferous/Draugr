@@ -801,13 +801,9 @@ none of those fields can contain a tab. Use `@tsv` only when the data cannot con
 
 ## When you add a pattern, document it here
 
-This file is necessary, not decoration. The README tells reviewers to read it before any script. If
-you add something structural (a new layer, a new lifecycle hook, a new way for commands to talk to
-each other), add a short section here, in the same style: what it is, why, and the one result that
-is not clear.
-
-The test for whether it belongs here: *is a reader of a single script confused, because the answer
-is in a different file?* If yes, it goes here.
+When you add a shared pattern, explain it here in the same change.
+Describe what it does, why it exists, and what a reader would miss
+if they only read one of the files that use it.
 
 ---
 

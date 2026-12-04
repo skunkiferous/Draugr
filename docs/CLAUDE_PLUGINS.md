@@ -1,19 +1,22 @@
 # Claude Code plugins
 
-The detailed measurements below use sbx 0.37.1. Current sbx built-in agents use v3
-kits; `dr-plugin kit` selects that format for current installations. Older generated
-kits and project mixins need a reviewed migration before composing with v3 agents.
-See [agent support and compatibility](AGENT-SUPPORT.md).
+The tests in this guide used sbx 0.37.1 and Claude Code 2.1.246.
+Current built-in sbx agents use v3 kits. `dr-plugin kit` selects that
+format for current installations. Review and update older generated kits
+and project mixins before you combine them with v3 agents.
+[Agent support and compatibility](AGENT-SUPPORT.md)
 
-A Claude Code *plugin* is a directory with a `.claude-plugin/plugin.json` manifest. It can hold
-`skills/`, `commands/`, `agents/`, `hooks/`, `.mcp.json`, `.lsp.json` and `bin/`. A *marketplace*
-is a repository with a `.claude-plugin/marketplace.json`, which lists one or more plugins. Normal
-use has two steps: register the marketplace, then install a plugin from it.
+A Claude Code plugin is a directory with a `.claude-plugin/plugin.json`
+manifest. It can contain `skills/`, `commands/`, `agents/`, `hooks/`,
+`.mcp.json`, `.lsp.json`, and `bin/`.
+A marketplace is a repository with a `.claude-plugin/marketplace.json`
+file that lists plugins. Register the marketplace before you install a
+plugin from it.
 
-> **Measured** with sbx 0.37.1 and Claude Code 2.1.246, in a mound whose old plugin state was moved
-> away first. Thus no result came from an earlier test. [What a seed actually
-> saves](#what-a-seed-actually-saves) tells what the seed does and does not do. It does less than
-> an earlier draft of this page said: it gives the marketplaces, not the installs.
+The tests started with an empty plugin library in the mound. A seed is
+a prepared copy of the plugin library. Claude Code reads it on startup
+to register marketplaces. Each mound still needs its own plugin installs.
+[What a seed actually saves](#what-a-seed-actually-saves)
 
 ## The short version: `dr-plugin`
 

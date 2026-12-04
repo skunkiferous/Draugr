@@ -101,6 +101,14 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   migration wording edits, all 24 migration tests passed. The troubleshooting
   guide now describes when the agent can read a stash.
 
+- Reviewed the 0.12.0 release notes. Resume the changelog at 0.11.0.
+  Reviewed the opening of the Claude Code plugin guide, the machine names
+  in the configuration reference, the Forge introduction, the section on
+  documenting shared patterns in the contributor guide, and the safety
+  model introduction and first two risks through the skills opt-out heading.
+  These guides still need the other sections reviewed. The headings and
+  fenced examples match. All 34 documentation and repository tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`

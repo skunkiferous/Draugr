@@ -1,22 +1,23 @@
 # Safety model
 
-What the agent can and cannot reach, and how we found each claim. The original measurements below
-use Docker Sandboxes `v0.37.1` on Windows 11 + WSL2. They are version-specific. On **0.53.0**, a
-new mound has a read-only shared skills mount, measured for both a claude and a codex mound. The
-source mount remains read-only.
-The writable-store claims below describe the older baseline. See [current agent evidence](AGENT-SUPPORT.md#compatibility-and-evidence).
+The version of Docker Sandboxes determines what an agent can read and write.
+The original tests in this guide used sbx `v0.37.1` on Windows 11 with WSL2.
+Tests on sbx `0.53.0` found a read-only skills mount in new Claude Code and Codex
+mounds. The source mount also stayed read-only.
+[Current agent evidence](AGENT-SUPPORT.md#compatibility-and-evidence)
 
-Codex context transfer selects approved state before host staging or upload and refuses a global
-host home. It excludes authentication, native configuration, logs, and plugin connection data.
-Imports require a quiet target and preserve feature consent. Plugin publications contain inert
-package files. Their private runtime data and hook trust remain in each consumer mound. These
-controls do not make imported instructions or third-party plugins trustworthy, so review them.
+Codex context transfer selects supported state before it copies files to the host
+or uploads them. It refuses to use the global Codex home directory as a source.
+It leaves out credentials, Codex configuration, logs, and plugin connection data.
+Import requires a target that is idle. It preserves the user's approval settings.
 
-Draugr rests on one idea: the possible damage is so small that "let it run" is the *responsible*
-choice. That is worth something only if the boundary is where you think it is. Thus the two places
-where it is **not** where people expect are named below as traps.
+Draugr publishes plugin package files. Each mound keeps its own plugin runtime
+data and hook approvals. Review imported instructions and third-party plugins
+before you use them.
 
 ## The short version
+
+This table reports the tests on sbx `v0.37.1` in clone mode.
 
 | | |
 |---|---|
@@ -43,64 +44,57 @@ The kernel enforces the read-only guarantee. It is not a convention. A write to
 
 ## Trap 1 — what the agent can read
 
-**`.gitignore` hides files from git, not from the filesystem.**
+Git can ignore a file that the agent can still read. The source mount exposes
+the working tree, including untracked files such as `.env`, `secrets.env`,
+and `credentials.json`. The agent can read these files and send them to
+hosts that the network policy permits. The source mount only permits reads.
 
-The agent can fully read an untracked `.env`, `secrets.env` or `credentials.json` in your project
-folder, through the read-only mount. It is not in the clone of the agent. The agent cannot change
-it, but it can read it. Thus it can send it to all hosts that the network policy allows.
+In a test, a process in the mound read all of an ignored `secrets.env`.
+Its output included `AWS_SECRET_KEY=hunter2`.
 
-Tested directly: we read a `secrets.env` from .gitignore in full from inside the mound, and
-`AWS_SECRET_KEY=hunter2` printed in the clear.
+`dr-scan` matches `DRAUGR_SCAN_PATTERNS` against the last part of each
+untracked path. By default, `DRAUGR_SCAN_FAIL=block` stops `dr-go` on a match.
+`git ls-files --others` lists both ignored and other untracked files.
+Adding `--exclude-standard` omits ignored files. Adding
+`--ignored --exclude-standard` omits untracked files that Git does not ignore.
 
-That is why `dr-scan` exists, and why `DRAUGR_SCAN_FAIL=block` is the default. It matches
-`DRAUGR_SCAN_PATTERNS` against the basename of each file that git does not track, **ignored or
-not**. That is the full purpose. Bare `git ls-files --others` is on purpose. `--exclude-standard`
-removes the ignored files from the list. `--ignored --exclude-standard` lists only the ignored ones.
-In both cases, half the danger is not reported.
+The scan covers only untracked files. A committed credential stays outside
+the scan. This matters when `DRAUGR_ON_MISSING_REPO=create-add-all` makes the
+first commit. Previously, any existing `.gitignore` prevented Draugr from
+adding its credential rules. In one test, a file with only `*.log` let
+`git add -A` stage `private.key`.
 
-**The scan reports untracked files, so a credential that is COMMITTED is invisible to it forever.**
-That makes the first commit of a repository Draugr creates (`DRAUGR_ON_MISSING_REPO=create-add-all`)
-the one moment where this matters most. The credential rules used to be written only when the
-directory had no `.gitignore` at all. One pre-existing ignore file, a single `*.log`, skipped them,
-and `git add -A` then committed the `private.key` beside it. The rules are now appended to an
-existing file in a marked block, and the **index** is checked before the commit with the same
-predicate: a credential-shaped name is unstaged, named, added to the block, and left on disk
-untracked, where this scan reports it.
+Draugr now appends a marked block of rules to an existing `.gitignore`.
+Before the first commit, it checks the index for names that match the same
+credential patterns. It reports each match, removes it from the index,
+and adds a rule to the block. The file stays on disk for `dr-scan` to report.
 
-Do not keep real credentials in a directory that you give to an agent. `dr-scan` is a backstop, not
-a permission.
+Keep credentials outside a directory that you give to an agent.
 
 ## Trap 2 — the skills store is a writable door out
 
-`~/.claude/skills` is mounted **read-write** from the host. It is at
-`…\DockerSandboxes\sandboxes\state\agent-skills\`, and is shared on purpose, so that skills stay
-after `sbx rm`, and each sandbox can use them. Tested: a file written inside the mound showed on
-the host at once.
+Older sbx versions mount `~/.claude/skills` read-write from the host.
+The store is at `…\DockerSandboxes\sandboxes\state\agent-skills\`.
+The shared store keeps skills after `sbx rm`. In a test, a file written
+inside a mound appeared on the host immediately.
 
-**sbx 0.53 closes this door, but only for a mound that it builds.** A write to the store fails in a
-new mound, measured in a claude mound at `~/.claude/skills` and in a codex mound at
-`~/.agents/skills`. The mode is fixed when the mound is created, so an upgrade alone changes
-nothing: a mound built by an older sbx keeps the writable store, and the rest of this section
-describes it. Recreate a mound to close the door for that mound.
+In tests on sbx 0.53, writes to the shared store failed in new Claude Code
+and Codex mounds. The mount paths were `~/.claude/skills` and
+`~/.agents/skills`. sbx sets the mount mode when it creates a mound.
+If you upgrade sbx, recreate an older mound to get the read-only mount.
 
-That is a useful feature with a real result. It is the one path by which a sandbox can put bytes on
-your machine. It is **shared by all your mounds**, and it **lives longer than the sandbox that wrote
-it**. Skills are instructions loaded into the context of the agent. Thus a sandbox can leave
-something behind, and a later, unrelated sandbox reads and follows it.
+With a writable store, a mound can change instructions that a later mound
+loads. `dr-skills accept` records the contents of the store.
+`dr-skills diff` reports new or changed entries since that record.
+`dr-scan` lists the store on each `dr-go`.
 
-Nothing here is broken. `sbx skills` works as designed. But "the sandbox cannot write to the host"
-is too strong, and this is the exception. `dr-skills accept` records the contents. `dr-skills diff`
-reports all new or changed entries since then. `dr-scan` lists the store on each `dr-go`. All three
-also count **hidden** directories, and that is necessary. Measured with Claude Code 2.1.221: a store
-entry named `.hidden-probe` shows in the own list of available skills of Claude, exactly as a
-visible one does. Claude does *not* read anything one level deeper. Thus the limit is the depth, not
-the dot. A review that skips dot-directories does not see exactly the place where somebody can put
-one.
+These commands include hidden directories. Claude Code 2.1.221 listed
+a test skill named `.hidden-probe` alongside visible entries.
+In the same test, Claude Code did not read an entry nested one level deeper.
 
-There is **one** store, not one for each agent. `sbx skills import --help` describes five host
-directories, one for each agent, merged into a single store with a single namespace. Only the mount
-path changes by agent. Thus a skill that a codex mound leaves behind is in reach of your claude
-mounds, and the reverse.
+`sbx skills import --help` describes five agent directories on the host
+that sbx merges into one store. Each agent has its own mount path.
+The same shared entries can reach both Claude Code and Codex mounds.
 
 ### The opt-out works, but it is hidden
 

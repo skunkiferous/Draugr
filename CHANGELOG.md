@@ -225,115 +225,82 @@ failures and caught each one when the fix was removed.
 
 ### Added
 
-- **`DRAUGR_AGENT_CONTINUE=true` resumes the last session, whatever the agent calls that.**
-  `DRAUGR_AGENT_ARGS` holds the own flags of the agent, so a `--continue` in it is the spelling of
-  Claude Code and a codex mound fails at every attach on it. One value in `~/.config/draugr/config`
-  could not serve two agents. The new key holds the *intention*, and `lib/agents/<agent>.sh` holds
-  the spelling: `--continue` for claude, and the `resume --last` subcommand for codex, which goes in
-  front of `DRAUGR_AGENT_ARGS` because a subcommand after a flag is not accepted. Arguments that
-  already begin with those words are not given them twice.
+- `DRAUGR_AGENT_CONTINUE=true` resumes the last session. The agent module supplies
+  `--continue` for Claude Code or `resume --last` for Codex. The Codex subcommand
+  goes before `DRAUGR_AGENT_ARGS`. Draugr adds these arguments once.
 
-  For every other agent Draugr writes nothing and guesses nothing: a wrong guess reaches the agent
-  as an unknown flag, or as a prompt the session then starts on. `dr-doctor` reports the key as
-  inert for that agent and names `DRAUGR_AGENT_ARGS_<AGENT>` to write its own flag in. It is a
-  true/false key, and `DRAUGR_AGENT_CONTINUE="--continue"` is a refusal rather than a quiet "no",
-  because that value names the thing you want. The command line replaces the key exactly as it
-  replaces `DRAUGR_AGENT_ARGS`, so `dr-go --bare` and `dr-go -- …` both still mean "not today", and
-  a mound with no session to continue drops the argument for that one run as before.
+  If Draugr does not know how to resume this agent, `dr-doctor` reports that the key
+  has no effect. Set `DRAUGR_AGENT_ARGS_<AGENT>` to supply the agent's own arguments.
+  `DRAUGR_AGENT_CONTINUE` accepts a Boolean, so `DRAUGR_AGENT_CONTINUE="--continue"`
+  makes Draugr stop. Both `dr-go --bare` and `dr-go -- …` override the key.
+  If the mound has no session to resume, Draugr drops the resume argument for that run.
 
-- **`dr-doctor` says when the last start of the mound failed.** After a hard reset, the startup
-  recovery of sandboxd opens the block images of a sandbox that still has a runtime record, and then
-  cannot open them again to boot the VM. Every start returns `500 Internal Server Error: failed to
-  start runtime`, and the cure is `sbx daemon stop`, after which any sbx command starts a new,
-  detached daemon. Nothing in the state shows this: the daemon answers, `sbx ls` is correct, and the
-  mound really is stopped, so only an actual start fails. `dr-up` already diagnoses it at the moment
-  of the failure. `dr-doctor` now says it beforehand.
+- `dr-doctor` reports when a stopped mound last failed to start. After a hard reset,
+  the sandboxd startup recovery can open the block images of a sandbox with a runtime
+  record. A later start can then fail with `500 Internal Server Error: failed to
+  start runtime`. `sbx ls` can still report the mound as stopped. Run `sbx daemon stop`
+  to release the images. The next sbx command starts a new daemon.
 
-  Its line `mound last start` reads the last start of this mound out of the daemon log of sbx, where
-  one entry carries the name of the sandbox, the status and the cause together. It warns only when
-  that start failed **and nothing since says otherwise** — a later start of the same mound that
-  worked, or a later start of the daemon, which is what the cure produces. A wedge you have already
-  cured is therefore silent. It reports only for a stopped mound, and it never starts one to find
-  out, for the reason `dr-status` does not either.
+  The `mound last start` line reads the last start from the sandboxd log. A log entry
+  gives the sandbox name, status, and cause. A later successful start of the mound or a
+  later daemon start clears the warning. `dr-doctor` reads the log without starting the mound.
 
 ### Fixed
 
-- **A copy inside Codex never reached the Windows clipboard.** `sbx` gives each mound a clipboard
-  bridge through `WAYLAND_DISPLAY`, and Codex copies into it. The bridge accepts, so Codex reports
-  a copy, but `sbx` sends nothing on while `clipboard.textCopy` is off, which is its default. A
-  drag-select or Ctrl+Insert in Codex looked like a copy and left the clipboard as it was. Codex
-  sessions now start with `WAYLAND_DISPLAY=none`: Codex finds no bridge, falls back to OSC 52, and
-  Windows Terminal makes the copy. Codex calls it unconfirmed, because a terminal never answers.
-  Tested on `sbx` 0.53.0 with Codex 0.171.0. The value comes from a new function of the agent
-  modules, `dr_agent_session_env`, whose lines go into the attach rcfile before those of
-  `DRAUGR_MODEL` and `DRAUGR_ENV`. Thus `DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"` gives the bridge
-  back to a host that turned `clipboard.textCopy` on, and `dr-go` says that it replaced the value.
-  `DRAUGR_ATTACH=sbx` now takes the rcfile path for Codex too, because plain `sbx run` has no
-  rcfile and would drop the variable without a word. See
-  [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard).
+- Codex copies now reach the Windows clipboard through OSC 52. By default, sbx accepts
+  copies through its Wayland bridge but leaves the Windows clipboard unchanged because
+  `clipboard.textCopy` is off. Draugr starts Codex with `WAYLAND_DISPLAY=none`.
+  Codex then uses OSC 52, which asks Windows Terminal to copy the text.
+  Codex reports the copy as unconfirmed because the terminal sends no reply.
 
-- **`dr-merge` opened a text editor, on some merges and not others.** git asks for a commit message
-  whenever a merge writes a commit, and a fast-forward writes none, which is why the editor appeared
-  only sometimes. `dr-merge` is one verb with one job, and the message it asked you to write was the
-  message git had already composed. It now passes `--no-edit`. `dr-merge --edit` still opens the
-  editor: that flag already went through to `git merge`, and the default is no longer added on top
-  of it.
+  The test used sbx 0.53.0 with Codex 0.171.0. The `dr_agent_session_env` function supplies
+  the default to the shell startup file. The settings from `DRAUGR_MODEL` and
+  `DRAUGR_ENV` follow it. On a host where `clipboard.textCopy` is on, set
+  `DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"` to use the bridge. `dr-go` reports the override.
+  `DRAUGR_ATTACH=sbx` now uses the startup file for Codex so it receives the setting.
+  [Clipboard troubleshooting](docs/TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard)
 
-- **`dr-status` asked for a merge that had already happened.** It printed `3 commit(s) delivered, not
-  merged. Use dr-send --merge.`; you ran that command, it succeeded, and the screen did not change.
-  It could not change. `dr-send --merge` merges `host/<branch>` **inside the mound** and wrote
-  nothing in the host repository, so neither the count nor the state moved, and `dr-sync` repeated
-  the same advice. This is the loop that `refs/draugr/sent/<branch>` was added to break, one step
-  later, and the same user reported it a second time.
+- `dr-merge` now passes `--no-edit` by default. When Git writes a merge commit,
+  it uses the proposed message without opening an editor. Run `dr-merge --edit`
+  to edit the message.
 
-  `dr-send --merge` now records the merge in `refs/draugr/merged/<branch>`, and the send state has a
-  third answer, `merged`. `dr-status` prints `delivered and merged into the mound. dr-sync refreshes
-  this view.` — naming the one command that moves `<remote>/<branch>` — and `dr-sync` says the same
-  rather than asking for another merge.
+- `dr-status` and `dr-sync` report a merge into the mound after `dr-send --merge`.
+  Previously they continued to ask for a merge because `dr-send --merge` updates
+  `host/<branch>` inside the mound. It leaves the host branch and its tracking refs in place.
 
-  `<remote>/<branch>` deliberately does not move. It is the only ref in the repository that reaches
-  the fetched work of the agent, so moving it can leave those commits unreachable at the next `gc`.
-  For the same reason `dr-send --merge` does not run `dr-sync` for you: that fetch can bring back
-  commits you have not looked at, which is your choice and not a side effect of a send.
+  `dr-send --merge` records the merge in `refs/draugr/merged/<branch>`.
+  The send state gains the value `merged`. `dr-status` prints
+  `delivered and merged into the mound. dr-sync refreshes this view.`
+  `dr-sync` updates the host view when run.
 
-  The recorded commit is compared with the delivered one for **equality**, not ancestry, so a later
-  `dr-send` asks for a merge again instead of counting as merged for ever.
+  The host ref `<remote>/<branch>` keeps the commits fetched from the agent reachable.
+  `dr-send --merge` leaves that ref in place and leaves the next fetch to the operator.
+  Draugr compares the recorded commit with the delivered commit. A later delivery
+  calls for a new merge if it changes that commit.
 
 ### Security
 
-Four findings from a review of the changes above, in the order they are worth reading.
+- `dr-doctor` advises a daemon restart only if the log shows that the daemon holds
+  the mound's disk images open. `sbx daemon stop` stops all running mounds on the
+  machine. `dr-doctor` and `dr-up` use `dr_sbx_disk_held` to identify this error.
+  For other failures, `dr-doctor` points to `dr-up` for the full error and advice.
 
-- **`dr-doctor` advised a daemon restart for any failed start.** `sbx daemon stop` stops every
-  running mound on the machine, and only one start failure is evidence that stopping it will help:
-  the daemon holding the disk images of a mound open. The advice now follows the error. The one
-  signature that earns it lives in `dr_sbx_disk_held`, and `dr-up` tests the same text with the same
-  function, so the two commands cannot come to disagree about one error. Every other refused start
-  is still reported, and points at `dr-up`, which prints the whole error and the remedy that fits
-  it.
+- `dr-doctor` and `dr-up` filter recorded sandboxd errors through `dr_text_printable`.
+  The filter stops control characters from moving the terminal cursor or adding
+  lines that look like Draugr output. `dr_sbx_last_start_failed` reports one line,
+  so it also replaces embedded newlines with `?`. The disk error signature uses ASCII.
 
-- **Log text from sandboxd reached the terminal unfiltered.** `dr-doctor` quoted the recorded start
-  error, and `dr-up` printed the recorded log, both as the daemon wrote them. A control character
-  there can move the cursor or add a line that reads as Draugr's own report, and truncating the
-  quote does not remove one. Both now pass the text through `dr_text_printable`, which `dr-archive`
-  already used for the same reason. The answer of `dr_sbx_last_start_failed` is one line, so an
-  embedded newline becomes `?` as well. The signature above is ASCII, so the filter cannot hide it.
+- The merge receipt records the commit that the mound reports on `host/<branch>`
+  after the merge. Previously the receipt used the host branch after the fetch.
+  If that branch moved in the meantime, `dr-status` could report a commit that
+  never reached the mound. If the mound gives no answer, Draugr records no receipt.
+  If the two refs differ, `dr_send_state` reports `unmerged` and asks for another `dr-send`.
 
-- **The merge receipt could name a commit the mound never received.** `dr-send` writes the sent mark
-  from your branch on the host, *after* the mound has fetched, so a branch that moves in that window
-  leaves the mark ahead of what the mound got. The receipt was copied from that mark, and
-  `dr-status` would then report work as merged that is not in the mound. The receipt now records the
-  commit the mound reports on `host/<branch>`, asked of the mound after the merge, and a question
-  that gets no answer records nothing. `dr_send_state` compares the two refs for equality, so the
-  same race now answers `unmerged` and asks for another `dr-send`, which is true.
-
-- **The clipboard channel is now in the safety model.** `docs/SECURITY.md` describes it: `sbx` has a
-  Wayland clipboard bridge whose settings are off by default, Draugr sets `WAYLAND_DISPLAY=none` for
-  Codex so that a copy falls back to OSC 52, and the host terminal performs that copy. This opens
-  nothing that `sbx` had closed — the bridge setting never governed the terminal, and an attach
-  connects the agent's own pty to your terminal, so any process in any mound can emit that sequence
-  whatever Draugr sets. What follows is still worth knowing: a mound can put text in your clipboard
-  that you paste somewhere later, the control is the terminal's own, and the read direction has not
-  been measured here.
+- The safety guide describes clipboard writes from a mound. A process attached to
+  your terminal can use OSC 52 to put text in the clipboard. The terminal controls
+  whether it accepts the sequence. The sbx Wayland bridge setting applies to the
+  bridge. The review did not measure clipboard reads.
+  [Safety model](docs/SECURITY.md)
 
 ## [0.11.0] — 2026-11-28
 
