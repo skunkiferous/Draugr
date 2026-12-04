@@ -1,24 +1,11 @@
-# write-manifest.ps1: what this guest really has, written where everybody can
-# find it.
+# Record the tools, services, and configuration on this Forge VM.
+# Run this script in the guest when you need a current report.
 #
-# Run it IN THE GUEST, at any time. Except for the two files that it writes, it
-# is read-only. Thus it is also the fastest answer to "what is on this VM?", for
-# a person who opens it, and for the agent, which parses the JSON, and does not
-# probe fifteen things itself.
+# Read versions from the installed programs, service states from Windows,
+# and configuration from the registry. Run the script again after a change.
 #
-# IT INSPECTS, AND DOES NOT TRUST. It reports nothing only because an installer
-# said that it installed something. Each line comes from the running system:
-# versions from a run of the binary, services from their state, values from the
-# registry. A manifest from claims at install time drifts at the first manual
-# change, and then it lies with confidence. This one can be old, but it cannot
-# be wrong. Run it again, and it is current.
-#
-# Two files, with the same content, because there are two readers:
-#   manifest.json  the agent parses this
-#   MANIFEST.txt   a person opens this
-#
-# C:\Draugr, not a place under ProgramData, for the same reason that TEMP moves
-# to C:\temp. You remember to look at a path that you can see.
+# The agent reads C:\Draugr\manifest.json.
+# Open C:\Draugr\MANIFEST.txt to read the same report as text.
 #
 #   powershell -ExecutionPolicy Bypass -File .\write-manifest.ps1
 #   powershell -ExecutionPolicy Bypass -File .\write-manifest.ps1 -Print
@@ -39,11 +26,8 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 
-# Get-Reg, never R. `R` is the built-in alias for Invoke-History, and in the
-# resolution order of PowerShell, an alias wins over a function. A helper called
-# R silently becomes a different command. It also always returns exactly one
-# value. With no value, the arguments of the caller move, and the next format
-# string becomes a hidden error.
+# Use Get-Reg because PowerShell resolves the alias R to Invoke-History.
+# Return one value so the caller's format arguments stay in order.
 function Get-Reg([string]$p, [string]$n) {
     $v = (Get-ItemProperty -Path $p -Name $n -EA SilentlyContinue).$n
     if ($null -eq $v -or "$v" -eq '') { return $null }
@@ -57,11 +41,9 @@ function Invoke-Msys([string]$cmd) {
     # must be around the WHOLE pipeline, or it applies only to its last stage.
     & $bash -lc "( $cmd ) < /dev/null" 2>$null
 }
-# A sum of Length over a directory tree counts each ENTRY. Thus it counts a
-# hard-linked file once for each link, and the answer is too large. That is good
-# for trees without hard links (uv, AutoHotkey), but wrong for MSYS2, which has
-# 162 of them. A test showed this: Get-ChildItem says 1027 MB, `du -sm` says 487
-# MB, `du --count-links` says 1069 MB. The disk holds only 487.
+# Summing Length counts a file once for each hard link. In the MSYS2 test
+# there were 162 links. Get-ChildItem reported 1027 MB. du -sm measured
+# 487 MB on disk, while du --count-links reported 1069 MB.
 function Get-Mb([string]$p) {
     if (-not (Test-Path $p)) { return 0 }
     [math]::Round((Get-ChildItem $p -Recurse -File -Force -EA SilentlyContinue |
@@ -88,14 +70,9 @@ foreach ($line in (Invoke-Msys 'pacman -Q 2>/dev/null')) {
     $p = "$line".Trim() -split '\s+'
     if ($p.Count -ge 2) { $pkgCount++; $pkgList += "$($p[0]) $($p[1])" }
 }
-# Only the mirrorlists that pacman.conf Includes. A glob of mirrorlist.* also
-# finds .orig and .pacnew copies that pacman never reads. Then it reports a
-# guest pinned to one host as pinned to 31. A test showed this, and
-# install-msys2.ps1 documents the same trap.
-#
-# Read in PowerShell, not through a shell pipeline. An awk/xargs version of this
-# returned nothing, because the quotes must survive PowerShell, bash -lc, and
-# awk, one after the other. Get-Content has no such problem.
+# Read the mirrorlists named by Include in pacman.conf. A mirrorlist.*
+# glob also finds .orig and .pacnew files that pacman ignores.
+# Use Get-Content to keep the quoted paths intact.
 $mirrors = @()
 $pacConf = Join-Path $Msys 'etc\pacman.conf'
 foreach ($l in (Get-Content $pacConf -EA SilentlyContinue)) {
@@ -130,25 +107,13 @@ $listening = @(Get-NetTCPConnection -State Listen -EA SilentlyContinue |
 schtasks /query /tn 'windows-mcp-server' 2>$null | Out-Null
 $mcpTask = $(if ($LASTEXITCODE -eq 0) { 'registered' } else { 'absent' })
 
-# A default route alone is not a way out. Since install-windows-online.ps1, this
-# guest HAS one, on purpose. Windows judges an interface online only if it can
-# see a route through it. Thus the route points to an address with a manually
-# written permanent neighbor, and nothing behind it.
+# install-windows-online.ps1 can add a default route that lets Windows
+# run its connectivity probes. The next hop uses a permanent neighbor
+# entry. It does not forward guest traffic.
 #
-# A TEST on a guest with that configuration: a direct connection to 1.1.1.1
-# still returns 000, after 21.07 s of attempts to reach that gateway. A guest
-# without the configuration fails in 0 ms. The route changes the time of the
-# failure, not the failure.
-#
-# Thus this reports the route, and does not count it. It judges the one
-# important thing: is the next hop that fiction, or something that can really
-# forward? A gateway that exists answers ARP, and its neighbor becomes
-# Reachable. The fiction stays Permanent, because nothing ever resolved it.
-# Somebody wrote it there by hand.
-#
-# Before this, the manifest of a correctly built guest said "default route
-# present: True (must be False)". People must believe this file, and it gave a
-# false alarm.
+# The report distinguishes that entry from a route with a live next hop.
+# In a test, a direct connection returned 000 after 21.07 s with the
+# entry. Without it, the same request failed immediately.
 $dr = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -EA SilentlyContinue | Select-Object -First 1
 $routeVia = $null
 $routeNeighbour = $null
@@ -310,9 +275,7 @@ Add-Line "          UIA MCP server on port $($m.services.mcpPort), login task $(
 Add-Line "          LanmanServer $($m.services.lanmanServer), search indexer $($m.services.searchIndexer)"
 Add-Line ''
 Add-Line 'SETTINGS  (these exist for the agent, not for a person)'
-# An unset registry value shows as an empty column. That looks like "zero", not
-# like "never configured", and for most of these, the two have opposite
-# meanings.
+# Show a label for unset registry values so readers can tell them from zero.
 foreach ($k in $m.settings.Keys) {
     $v = $m.settings[$k]
     if ($null -eq $v -or "$v" -eq '') { $v = '(not set)' }
@@ -326,5 +289,5 @@ Add-Line 'To refresh, run guest\write-manifest.ps1 again. It reads the machine. 
 Add-Line 'trust that an installer told the truth.'
 
 [IO.File]::WriteAllText((Join-Path $Dir 'MANIFEST.txt'), $t.ToString())
-Write-Host "manifest written: $Dir\manifest.json and $Dir\MANIFEST.txt"
+Write-Host "Wrote $Dir\manifest.json and $Dir\MANIFEST.txt"
 if ($Print) { Write-Host ''; Write-Host $t.ToString() }

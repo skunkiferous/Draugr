@@ -1,23 +1,12 @@
-# install-vscode.ps1: Visual Studio Code in the forge guest, from the vault or
-# from the internet.
+# Install Visual Studio Code in the Forge guest from the vault or the internet.
 #
-# WHY IT IS IN THE BASE, AND THE EXTENSION IS NOT. Each Windows VM wants the VS
-# Code editor, so it belongs next to MSYS2 and AutoHotkey. The "Unreal
-# Angelscript" extension does not. Only a VM that works on an Angelscript engine
-# needs it, and there it is one line: `code --install-extension
-# Hazelight.unreal-angelscript`. In the base, it puts a choice for one project
-# into a frozen layer.
+# The Windows base image includes VS Code. Install an extension in the VM
+# that needs it. For Unreal Angelscript, run these words as one command:
+# code --install-extension Hazelight.unreal-angelscript
 #
-# WHY THE VAULT COPY IS IMPORTANT. The installer is 233 MB, and the only route
-# out of the guest is the proxy through the ssh tunnel. That is not fast and not
-# free. With a copy in the vault, a rebuild is a file copy, not a download. The
-# same reason as for the Visual Studio layouts.
-#
-# UNC, NOT V:. This script runs through ssh, in session 0, and a mapped drive
-# belongs to a logon session. Thus V: does not exist here, for each setup of the
-# desktop (see mount-vault.ps1 next to this one for the full trap). The code
-# reaches the share by its UNC path, with the same credential as mount-vault.
-# That credential DOES NOT depend on the session.
+# A vault copy saves a 233 MB download through the SSH proxy on each rebuild.
+# This script runs over SSH in session 0. Drive V: belongs to a logon session,
+# so use the vault UNC path and the credential from mount-vault.ps1.
 #
 #   powershell -ExecutionPolicy Bypass -File .\install-vscode.ps1
 #   powershell -ExecutionPolicy Bypass -File .\install-vscode.ps1 -VerifyOnly
@@ -25,8 +14,7 @@
 param(
     # MEASURED on the copy in D:\VaultHolder\installers: 244,372,864 bytes,
     # ProductVersion 1.140.0, Authenticode Valid, CN=Microsoft Corporation.
-    # Change -Version and -Sha256 together, or not at all. Half a pin is worse
-    # than none, because it still looks like one.
+    # If you change the expected installer, update -Version and -Sha256 together.
     [string]$Version  = '1.140.0',
     [string]$Sha256   = 'f2580caea258d6d6be9342717973eff4624d5e05439e77daab2dcecf68c8b2f1',
     [string]$Share    = '\\127.0.0.1\vault',
@@ -52,7 +40,7 @@ $have = Get-InstalledVersion
 if ($have) {
     Write-Host "VS Code $have already installed: $codeExe"
     if (-not $VerifyOnly -and $have -ne $Version) {
-        Write-Host "  (the pin says $Version. The installed one does not change. To change it, give -Installer)"
+        Write-Host "  The expected version is $Version. To change the installed version, use -Installer."
     }
 }
 
@@ -62,7 +50,7 @@ if ($VerifyOnly) {
     $v = Get-InstalledVersion
     Write-Host ("  code        {0}" -f $(if ($v) { "$v  ($codeExe)" } else { 'NOT INSTALLED' }))
     $cmd = Get-Command code -ErrorAction SilentlyContinue
-    Write-Host ("  on PATH     {0}" -f $(if ($cmd) { $cmd.Source } else { 'no. `code` does not resolve' }))
+    Write-Host ("  on PATH     {0}" -f $(if ($cmd) { $cmd.Source } else { 'code is missing from this session''s PATH' }))
     if (-not $v) { exit 1 }
     exit 0
 }
@@ -94,9 +82,8 @@ if (-not $have) {
             $cand = Join-Path (Join-Path $Share $SubDir) $name
             if (Test-Path $cand) {
                 Write-Host "copying $name from the vault..."
-                # COPIED, then hashed locally. A hash through the share and then
-                # a copy sends 233 MB through the tunnel twice. An installer
-                # that runs directly from a UNC path has its own problems.
+                # Copy the installer, then hash the local file. Hashing it
+                # over the share would transfer the same bytes twice.
                 Copy-Item $cand $local -Force
                 $source = "the vault ($cand)"
                 break
@@ -104,20 +91,18 @@ if (-not $have) {
         }
 
         if (-not $source) {
-            Write-Host "not in the vault. Downloading $Version from code.visualstudio.com..."
-            Write-Host '  (233 MB through the proxy. With a copy in the vault, this is a file copy.)'
+            Write-Host "The vault has no installer. Downloading $Version from code.visualstudio.com."
+            Write-Host '  Download size is 233 MB through the proxy. A vault copy avoids this download.'
             Invoke-WebRequest -UseBasicParsing $url -OutFile $local
             $source = 'code.visualstudio.com'
         }
     }
 
     # --- the pin, then the signature -------------------------------------------------
-    # They answer different questions. The pin says "this exact build". The
-    # signature says "and Microsoft signed it". Neither replaces the other.
+    # Match the installer to the expected hash. Then check its signature.
     $got = (Get-FileHash $local -Algorithm SHA256).Hash.ToLower()
     if ($got -ne $Sha256.ToLower()) {
-        # Deleted, not left in TEMP, for the reason in install-msys2.ps1. A
-        # refused installer on the disk is one careless double-click from a run.
+        # Remove the failed installer from TEMP so nobody can run it by mistake.
         Remove-Item $local -Force -EA SilentlyContinue
         throw ("VS Code installer hash mismatch. NOTHING was installed, and the file was deleted." +
                "`n  from     $source" +
@@ -126,17 +111,16 @@ if (-not $have) {
                "`n  The vendor made the build again (then change -Version and" +
                " -Sha256 together), or this is not the file that it claims to be.")
     }
-    Write-Host "  the sha256 is the same as the pin ($([math]::Round((Get-Item $local).Length/1MB,1)) MB, from $source)"
+    Write-Host "  SHA-256 matches the expected value ($([math]::Round((Get-Item $local).Length/1MB,1)) MB, from $source)"
 
     $sig = Get-AuthenticodeSignature $local
     if ($sig.Status -ne 'Valid') { throw "the signature of the installer is '$($sig.Status)', not Valid: $local" }
     Write-Host "  signed by: $($sig.SignerCertificate.Subject -replace ',.*','')"
 
     # --- install ---------------------------------------------------------------------
-    # Start-Process -Wait, and not for style. The setup binary is GUI-subsystem,
-    # so a bare call returns at once with $LASTEXITCODE 0, whatever happens
-    # next. vs_setup.exe had exactly that trap (docs/FORGE.md, the Visual Studio
-    # section).
+    # Use Start-Process -Wait for a GUI installer. A direct call can return
+    # $LASTEXITCODE 0 before the installer finishes. See the Visual Studio
+    # section in docs/FORGE.md for the same result with vs_setup.exe.
     #
     # !runcode:  do not start the editor at the end. Nobody is at the screen.
     # addtopath: `code` on PATH. That is the only way that an agent uses it.
@@ -155,10 +139,8 @@ $v = Get-InstalledVersion
 if ($v) { Write-Host "  code        $v  ($codeExe)" }
 else    { Write-Host '  code        MISSING' -ForegroundColor Red; $bad += 'code' }
 
-# The installer edits the MACHINE PATH, and this running process cannot see
-# that. Thus the code asks the registry, not $env:PATH. "Not on PATH" here, only
-# because of process inheritance, is a false alarm, exactly of the kind that
-# this project often finds.
+# The installer updates the machine PATH in the registry. Read it there
+# because this process still uses the PATH that it inherited at startup.
 $binDir = 'C:\Program Files\Microsoft VS Code\bin'
 $onPath = ([Environment]::GetEnvironmentVariable('Path','Machine') -split ';') |
           Where-Object { $_.TrimEnd('\') -ieq $binDir }
@@ -167,8 +149,7 @@ Write-Host ("  on PATH     {0}" -f $(if ($onPath) { "$binDir (new processes)" }
 if (-not $onPath) { $bad += 'PATH' }
 
 Write-Host ''
-Write-Host 'The "Unreal Angelscript" extension is NOT installed here, on purpose. It belongs'
-Write-Host 'in the VM that uses it, not in a frozen base:'
+Write-Host 'If a VM needs the "Unreal Angelscript" extension, run this in that VM:'
 Write-Host '  code --install-extension Hazelight.unreal-angelscript'
 Write-Host ''
 if ($bad.Count) { Write-Host "INCOMPLETE: $($bad -join ', ')" -ForegroundColor Red; exit 1 }

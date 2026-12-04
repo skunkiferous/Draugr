@@ -155,6 +155,14 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - Reviewed comments and test descriptions in the host binding and
   migration suites. All 73 tests passed.
 
+- Reviewed the guest tool, VS Code, desktop capture, and manifest scripts.
+  Updated the PATH comment assertions in tests/layer.bats. That test file
+  still needs a prose review. The installer run passed all 383 tests. The
+  follow-up run after the desktop and manifest edits passed all 316 tests.
+- Reviewed the agent sign-in instructions and the session resume and attach
+  settings in docs/CONFIG.md. The guide now sends Claude Code users to sign
+  in inside the mound. Other sections still need review.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -242,21 +250,21 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `lib/forge/guest/cleanup.ps1`
 - [x] `lib/forge/guest/harden-sshd.ps1`
 - [ ] `lib/forge/guest/install-automation.ps1`
-- [ ] `lib/forge/guest/install-base-tools.ps1`
+- [x] `lib/forge/guest/install-base-tools.ps1`
 - [ ] `lib/forge/guest/install-guest-base.ps1`
 - [ ] `lib/forge/guest/install-msys2.ps1`
 - [x] `lib/forge/guest/install-netfx3.ps1`
 - [x] `lib/forge/guest/install-screen-server.ps1`
-- [ ] `lib/forge/guest/install-shot.ps1`
+- [x] `lib/forge/guest/install-shot.ps1`
 - [x] `lib/forge/guest/install-tunnel-key.ps1`
-- [ ] `lib/forge/guest/install-vscode.ps1`
+- [x] `lib/forge/guest/install-vscode.ps1`
 - [ ] `lib/forge/guest/install-windows-online.ps1`
 - [x] `lib/forge/guest/mount-vault.ps1`
 - [x] `lib/forge/guest/preflight.ps1`
 - [ ] `lib/forge/guest/reduce-churn.ps1`
 - [x] `lib/forge/guest/revoke-key.ps1`
 - [x] `lib/forge/guest/set-computer-name.ps1`
-- [ ] `lib/forge/guest/write-manifest.ps1`
+- [x] `lib/forge/guest/write-manifest.ps1`
 - [x] `lib/forge/guestexec.ps1`
 - [x] `lib/forge/hostkey.ps1`
 - [ ] `lib/forge/init.ps1`

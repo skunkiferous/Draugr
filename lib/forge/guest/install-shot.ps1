@@ -1,32 +1,17 @@
-# install-shot.ps1: let an agent take a picture of the desktop of the guest,
-# from a shell.
+# Install a desktop capture command in the Forge guest.
+# lib/forge/init.ps1 runs this script in the guest. You can also run it there.
 #
-# ==> lib/forge/init.ps1 RUNS IT, IN THE GUEST. You can also run it yourself. <==
-#
-# THE PROBLEM IS THE SESSION. An agent connects to this machine through ssh, and
-# arrives in SESSION 0. Session 0 has its own window station and no desktop.
-# Thus a capture there is not a dark screenshot. There is nothing to take a
-# picture of. The desktop that a person sees through VNC is session 1, and only
-# a process that runs THERE can capture it. The answer is a scheduled task with
-# an interactive principal. Session 0 can START it, but it RUNS in session 1:
+# SSH commands run in session 0, which cannot capture the interactive
+# desktop. The VNC viewer shows session 1. A scheduled task runs the
+# capture on that desktop. A command in session 0 can start the task.
 #
 #   agent (session 0)  ->  draugr-shot.cmd  ->  schtasks /run  ->  capture.ps1 (session 1)
 #                                                                        |
 #                       C:\Draugr\shot.png  <----------------------------+
 #
-# WHY A LAYER-0 COMPONENT, AND NOT AN OPTIONAL ONE. The test of docs/FORGE.md is
-# *does a Windows VM for a different purpose want this?*. An agent that cannot
-# see the screen is the general case, not only the Unreal case. Nothing here is
-# for one engine.
-#
-# WHY NOT ONLY THE MCP SERVER, which has a Screenshot tool and is already in
-# session 1. Because that needs an MCP client, a bearer token, and a working
-# server. You most want to look at the desktop while one of those is broken.
-# This path needs only a shell. Thus it still works on a bad day. The two
-# complete each other. They do not compete.
-#
-# THE TASK HAS NO TRIGGER. It runs only on request, so it costs nothing at
-# logon, and it cannot take a picture of the desktop unless somebody asks.
+# The Windows base image includes the capture command. It only needs a
+# shell, so it can still run if the MCP server is unavailable.
+# The task has no trigger and takes a picture only when a caller starts it.
 #
 #   powershell -ExecutionPolicy Bypass -File .\install-shot.ps1
 #   powershell -ExecutionPolicy Bypass -File .\install-shot.ps1 -VerifyOnly
@@ -36,16 +21,13 @@
 #   draugr-shot                    writes C:\Draugr\shot.png and prints the path
 #   draugr-shot D:\other\path.png  to another place
 #
-# IT ENDS WITH DRAUGR_CHANGED=0 or =1. With that, init knows "installed it" from
-# "it was already there". That is why this copy differs from the copy of the
-# gateway. A summary that cannot tell those apart is the one defect that an
-# idempotent script must not have.
+# init reads DRAUGR_CHANGED=0 or DRAUGR_CHANGED=1 to tell whether this
+# run changed the installation.
 param(
     [string]$Dir = 'C:\ProgramData\draugr-shot',
     [string]$Out = 'C:\Draugr\shot.png',
-    # Made smaller on the way out. The reader is a model with a pixel budget,
-    # not a person with a monitor. 1920 keeps the window text readable. 0 turns
-    # off the scaling.
+    # Limit the image width to 1920 pixels so the model can read the text.
+    # Set 0 to keep the original width.
     [int]$MaxWidth = 1920,
     [string]$TaskName = 'draugr-shot',
     [switch]$VerifyOnly
@@ -179,9 +161,8 @@ $full.Dispose()
 Move-Item -LiteralPath $tmp -Destination $Out -Force
 '@
 
-# COMPARED BEFORE THE WRITE, so that a second run that changes nothing can say
-# so. Set-Content rewrites an identical file, and then each init reports the
-# camera as installed again. That is how a summary starts to lie.
+# Compare the file before writing. init then reports a change only when
+# the capture script needs an update.
 $changed = $false
 if ((-not (Test-Path $capture)) -or ((Get-Content $capture -Raw) -ne ($captureBody + "`r`n"))) {
     Set-Content -Path $capture -Value $captureBody -Encoding UTF8
@@ -201,7 +182,7 @@ if ((-not (Test-Path $capture)) -or ((Get-Content $capture -Raw) -ne ($captureBo
 $triggerBody = @"
 @echo off
 setlocal
-rem draugr-shot: take a picture of the desktop of the guest, from each session, also ssh.
+rem draugr-shot: take a picture of the guest desktop, including from SSH.
 rem Draugr made this with lib/forge/guest/install-shot.ps1. Do not edit it.
 set "OUT=%~1"
 if "%OUT%"=="" set "OUT=$Out"
@@ -217,8 +198,8 @@ if exist "%OUT%" goto done
 set /a N+=1
 if %N% GEQ 20 (
     echo draugr-shot: timed out while waiting for "%OUT%".
-    echo   The task runs in the INTERACTIVE session. If nobody is logged on at the
-    echo   console, there is no desktop to take a picture of, and it makes nothing.
+    echo   The task captures the interactive desktop. Sign in at the guest console
+    echo   before you run draugr-shot.
     exit /b 3
 )
 ping -n 2 127.0.0.1 >nul
@@ -261,7 +242,7 @@ if (-not (Get-TaskStatus $TaskName)) {
         -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal `
         -Settings $settings -Force | Out-Null
-    Write-Host "registered the task '$TaskName' (no trigger. It runs only on request)"
+    Write-Host "registered the task '$TaskName'. It runs only when a caller starts it."
     $changed = $true
 } else {
     Write-Host "task '$TaskName' already registered"

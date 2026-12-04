@@ -1,22 +1,17 @@
-# install-base-tools.ps1: the Unix toolchain of the default base image.
+# Install the Unix tools in the default Forge base image.
 #
-# Run this IN THE GUEST, after MSYS2 exists and the tunnel is up. All comes from
-# the pinned MSYS2 repository that the `base` kit already allows. Thus the
-# install needs no policy change (Draugr docs/FORGE.md, "The default base").
+# Run this in the guest after you install MSYS2 and start the tunnel.
+# The base kit allows the pinned MSYS2 repository. Put tools for a
+# specific engine, account, or project in a separate layer.
 #
-# The list is short, on purpose: tools that an agent or a person wants in almost
-# each session, and the ones that this design named. Tools for one engine, one
-# account, or one project belong in a layer, not here.
+# Redirect stdin from /dev/null. If pacman prompts over SSH, the request
+# can hang even with --noconfirm. Closing stdin lets the command fail.
 #
-# Two things that tests found the hard way:
-#   - **stdin must be closed.** Through ssh, there is no terminal. Each pacman question that
-#     --noconfirm does not cover then blocks forever, with no output, no CPU, and nothing in
-#     the log but the command line. `< /dev/null` makes that hang an error that you can read.
-#   - **The native packages of MSYS2 are UCRT64 now.** Thus the prefix is
-#     `mingw-w64-ucrt-x86_64-`, not `mingw-w64-x86_64-`, and the binaries go to /ucrt64/bin.
-#     The old names report "target not found".
+# The native packages use the mingw-w64-ucrt-x86_64- prefix and install
+# binaries in /ucrt64/bin. The older mingw-w64-x86_64- prefix returns
+# "target not found".
 #
-# Measured cost: MSYS2 grew from 439 MB to 487 MB, so 48 MB for the whole set.
+# This set increased MSYS2 from 439 MB to 487 MB in the test.
 #
 #   powershell -ExecutionPolicy Bypass -File .\install-base-tools.ps1            # install and verify
 #   powershell -ExecutionPolicy Bypass -File .\install-base-tools.ps1 -VerifyOnly
@@ -49,60 +44,25 @@ $ucrtPkgs = @(
 $bash = Join-Path $Msys 'usr\bin\bash.exe'
 if (-not (Test-Path $bash)) { throw "no MSYS2 bash at $bash" }
 
-# Always `< /dev/null`. See the header. `du`, not Get-ChildItem -Recurse, which
-# takes minutes on an MSYS2 tree and tells nothing more. The redirect puts the
-# whole command in a subshell, on purpose. "< /dev/null" at the end of a
-# PIPELINE applies only to its LAST stage. Thus with `foo | head -1`, head reads
-# /dev/null, and the code reports each tool as missing. The first version gave
-# exactly that false result.
-
-# Add-ToMachinePath: put a directory on the MACHINE PATH, once, JUST BEFORE
-# System32.
+# Redirect stdin for the entire Bash command. If the redirect follows
+# a pipeline, it applies only to the last stage. That can hide a result
+# and make the verification report programs as missing.
 #
-# Not at the end and not at the start, but at an exact position. MSYS2 ships
-# find.exe and sort.exe that hide the Windows ones. That is the PURPOSE, because
-# people want the GNU versions. It also ships link.exe, which hides the linker
-# of MSVC. That one can cause damage.
+# Add MSYS2 to the machine PATH just before System32. That gives the
+# GNU find.exe and sort.exe priority over the Windows versions.
+# Entries that already precede System32, including OpenSSH, keep priority.
+# If System32 is absent, insert MSYS2 at the start.
 #
-# A TEST SHOWED THIS, and it is why the start of PATH is safe. With
-# C:\msys64\usr\bin FIRST, and then a run of vcvars64.bat, `where link` answers
-#   C:\...\MSVC\14.38.33130\bin\Hostx64\x64\link.exe      <- MSVC, first
-#   C:\msys64\usr\bin\link.exe
-# because vcvars PUTS the toolchain directory at the START. UnrealBuildTool is
-# safe in both cases, because it resolves the toolchain with an absolute path.
-# The other case is a bare `link` outside a developer prompt, and there nothing
-# expects MSVC.
+# vcvars64.bat puts the MSVC linker before the MSYS2 link.exe.
+# UnrealBuildTool uses the absolute linker path. MSYS2 curl.exe can hide
+# the Windows curl.exe. In a test, the MSYS2 call lost the braces in
+# -w '%{http_code}'. Use C:\Windows\System32\curl.exe in preflight.ps1.
 #
-# IT ALSO HIDES curl.exe, and that cost a broken test. A TEST SHOWED THIS. With
-# this directory on PATH, a bare `curl.exe` in the guest is the CYGWIN build.
-# Cygwin removes the braces from `-w '%{http_code}'` before curl sees them. Thus
-# preflight.ps1 compared the literal string '%http_code' with '000', and always
-# reported egress OK. It now names C:\Windows\System32\curl.exe with an absolute
-# path. This block implies that rule for each other script: if the OUTPUT FORMAT
-# matters, name the binary.
+# The machine PATH precedes the user PATH, including
+# %USERPROFILE%\.local\bin. MSYS2 does not ship python.exe here.
 #
-# BUT NOT AT THE VERY START, because MSYS2 also ships ssh.exe, scp.exe, and
-# ssh-keygen.exe. A TEST SHOWED THIS. At the start, `ssh` resolved to
-# C:\msys64\usr\bin\ssh.exe, not to the Windows OpenSSH client. The MSYS2 client
-# reads key paths, HOME, and known_hosts with POSIX semantics. All else in this
-# project (the host tunnel, the own sshd of the guest, each script here) is
-# Windows OpenSSH. One ssh that works differently from the others inside the
-# guest is a trap for later.
-#
-# Thus: insert directly BEFORE the System32 entry. MSYS2 still wins over Windows
-# for find and sort. All entries that are on purpose before System32 still win,
-# and the OpenSSH directory is there. If System32 is not on PATH, something is
-# already very wrong, and the start of PATH is the safe fallback.
-#
-# Windows builds PATH as MACHINE, then USER. Thus all that this adds also comes
-# before the entries of the user, also %USERPROFILE%\.local\bin. MSYS2 ships no
-# python.exe, so it cannot hide the interpreter that install-automation.ps1 puts
-# there.
-#
-# THE SAME AS THE COPY IN install-automation.ps1, ON PURPOSE. Each guest script
-# here goes into the guest alone, and runs alone. A shared helper file makes
-# "copy one file, run it" false, and both need this one. If you change one,
-# change both.
+# If you change this function, update the copy in install-automation.ps1.
+# Each guest script runs on its own.
 function Add-ToMachinePath([string]$Dir, [string]$Before = "$env:SystemRoot\system32") {
     $cur = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $parts = @($cur -split ';' | Where-Object { $_ })
@@ -122,15 +82,9 @@ function Add-ToMachinePath([string]$Dir, [string]$Before = "$env:SystemRoot\syst
     return $true
 }
 
-# THE STATUS, AS WELL AS THE OUTPUT. This returned only the lines, so every
-# caller judged a package install or a tool by the TEXT it printed. $script:rc
-# holds the exit status of the last call, and is read directly after one.
-#
-# A pipeline inside $cmd hides the status of its first stage, which is how
-# `git --version | head -1` reports 0 for a git that does not exist. Thus the
-# verification below does not rely on this status for those. It asks
-# `command -v` as a separate question. The status is for the plain commands:
-# pacman, and nothing else here.
+# Save the status as well as output. A pipeline reports its last stage,
+# so git --version | head -1 can return 0 even if git is missing.
+# Check for tools with command -v. Use $script:rc for pacman.
 $script:rc = 0
 function Invoke-Msys([string]$cmd) {
     $out = & $bash -lc "( $cmd ) < /dev/null" 2>&1
@@ -149,11 +103,8 @@ if (-not $VerifyOnly) {
         $rc = $script:rc
         $out | Where-Object { $_ -match 'error|warning:|target not found' } |
             ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
-        # THE STATUS DECIDES, NOT THE WORDS ABOVE. "done" was printed whatever
-        # pacman answered, and the yellow lines were a courtesy. A sync that
-        # downloaded nothing, a mirror that refused, and 124 from `timeout` all
-        # ended in a green "done", and then the verification below was the only
-        # thing between that and a base image with no tools in it.
+        # Stop on a failed pacman exit, including a timeout. The text
+        # above can contain warnings even when the install succeeds.
         if ($rc -ne 0) {
             $why = if ($rc -eq 124) { 'it ran into the 600 s timeout' } else { "pacman exited $rc" }
             throw ("the $($set.n) packages were not installed: $why. The lines above are what " +
@@ -165,10 +116,7 @@ if (-not $VerifyOnly) {
     Write-Host "MSYS2 after : $(Get-MsysMb) MB"
 }
 
-# --- and make them REACHABLE ----------------------------------------------------------
-# 387 installed executables with none of them on PATH are almost as useless as
-# no install. A TEST SHOWED THIS. A finished base image had git, make, rsync,
-# perl, bash, curl, tar, and unzip, and not one of them resolved as a command.
+# Add the tools to PATH after installation so new processes can find them.
 if (-not $VerifyOnly) {
     Write-Host ''
     Write-Host 'PATH'
@@ -192,21 +140,10 @@ $checks = [ordered]@{
     'rg' = '/ucrt64/bin/rg --version | head -1'
     'fd' = '/ucrt64/bin/fd --version'
 }
-# TWO QUESTIONS, NOT ONE.
-#
-# "Is the binary there?" is `command -v`, which answers with a marker that this
-# code prints itself. "Does it run?" is the version command.
-#
-# BEFORE, THE ONLY TEST WAS A NON-EMPTY FIRST LINE, and a tool that is not
-# installed prints one: `bash: line 1: git: command not found` is a non-empty
-# first line, and it was printed in the column where a version belongs, in the
-# green rows. A guest with no git at all passed.
-#
-# The marker, and not the exit status, because each version command here ends
-# in a pipe (`| head -1`, `| sed -n 2p`). A pipeline reports the status of its
-# LAST stage, so `git --version | head -1` answers 0 for a git that does not
-# exist. `command -v x >/dev/null 2>&1 && echo MARKER` cannot be fooled that
-# way: no marker, no binary.
+# Use command -v to find each executable. If it exists, run its version
+# command. A line of output alone can be an error such as
+# "bash: line 1: git: command not found". The version commands use pipes,
+# so their exit status can come from head or sed.
 $missing = @()
 foreach ($name in $checks.Keys) {
     # The first word of the version command is the binary, which is a plain

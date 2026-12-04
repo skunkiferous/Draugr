@@ -789,8 +789,8 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 
 # Forty identical lines in two files. Both must say so. If not, the next person
 # changes one.
-@test "stage 2b: the duplicated PATH helper says it has a twin" {
-    grep -q 'THE SAME AS THE COPY IN install-automation.ps1' \
+@test "stage 2b: both copies of the PATH helper match and reference each other" {
+    grep -Fq 'update the copy in install-automation.ps1' \
         "$DR_ROOT/lib/forge/guest/install-base-tools.ps1"
     grep -q 'THE SAME AS THE COPY IN install-base-tools.ps1' \
         "$DR_ROOT/lib/forge/guest/install-automation.ps1"
@@ -886,7 +886,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # The PATH decision in one script broke a test in another. The comment that
 # argues for the decision must name the binary that it cost.
 @test "live 2026-10-26: the PATH block names curl among what it shadows" {
-    grep -q 'IT ALSO HIDES curl.exe' "$DR_ROOT/lib/forge/guest/install-base-tools.ps1"
+    grep -Fq 'MSYS2 curl.exe can hide' "$DR_ROOT/lib/forge/guest/install-base-tools.ps1"
 }
 
 # A phase that prints what it WANTED, sees something else, and exits 0. That is

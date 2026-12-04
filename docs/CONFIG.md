@@ -200,10 +200,11 @@ DRAUGR_SANDBOX=draugr-myproject-codex
 DRAUGR_REMOTE=draugr-codex
 ```
 
-`sbx` holds the credentials on the host, not inside the mound. Its proxy authenticates for the
-agent. Thus nothing is fixed at creation, and a later sign-in needs no rebuild. Use
-`sbx secret set -g anthropic --oauth` for Claude, and `sbx secret set -g openai --oauth` for Codex.
-`dr-doctor` reports a missing one.
+sbx keeps credentials on the host and its proxy signs requests for the
+agent. You can sign in after creation. For Claude Code, sign in inside
+the mound. For Codex, run `sbx secret set -g openai --oauth` on Windows.
+`dr-doctor` reports a missing credential.
+[Agent support](AGENT-SUPPORT.md)
 
 ### `DRAUGR_AGENT_ARGS`
 Default empty. Arguments that Draugr gives to the agent after `--` on each `dr-go`. Use it for the
@@ -279,50 +280,44 @@ provider. `DRAUGR_MODEL` does that. No host `config.toml` or login is copied.
 > ```
 
 ### `DRAUGR_AGENT_CONTINUE`
-Default empty, which is off. Set it to `true`, and every `dr-go` resumes the last session of the
-agent:
+Default empty. To resume the last session on each `dr-go`, set this
+key to `true`.
 
 ```bash
 DRAUGR_AGENT_CONTINUE=true
 ```
 
-This key holds the *intention*. `DRAUGR_AGENT_ARGS` holds the own flags of the agent, written as
-that agent spells them, and every agent spells this one differently. Draugr writes the words of the
-configured agent:
+Draugr supplies the resume arguments for the configured agent.
 
-| `DRAUGR_AGENT` | what reaches the agent |
+| `DRAUGR_AGENT` | Resume arguments |
 |---|---|
 | `claude` | `--continue` |
 | `codex` | `resume --last` |
 
-The Codex form is a subcommand, so Draugr puts it in **front** of `DRAUGR_AGENT_ARGS`. Thus
-`DRAUGR_AGENT_ARGS_CODEX="--model gpt-6.1-sol"` becomes
-`codex resume --last --model gpt-6.1-sol`. If your arguments already begin with those words, Draugr
-does not write them a second time, because `codex resume --last resume --last` is a refusal.
+For Codex, the subcommand goes before the other arguments.
+With `DRAUGR_AGENT_ARGS_CODEX="--model gpt-6.1-sol"`, Draugr runs
+`codex resume --last --model gpt-6.1-sol`. If the arguments already
+start with `resume --last`, Draugr leaves them as written.
 
-For every other agent Draugr has no measured answer, and it does not guess one. A guess arrives at
-the agent as a flag it does not know, or as a *prompt*, and then the session starts on that text.
-`dr-doctor` reports the key as inert instead, and names the key to put the own flag of that agent
-in:
+If Draugr cannot resume sessions for an agent, `dr-doctor` reports it.
+Set `DRAUGR_AGENT_ARGS_<AGENT>` to supply that agent's own arguments.
 
 ```text
 ! agent continue   Draugr has no continue argument for gemini
 ```
 
-The command line **replaces** this key, exactly as it replaces `DRAUGR_AGENT_ARGS`. There is one
-rule for both, and no second way to say "not today":
+Command-line arguments override both `DRAUGR_AGENT_CONTINUE` and
+`DRAUGR_AGENT_ARGS` for one run.
 
-| | |
+| Command | Arguments for the agent |
 |---|---|
-| `dr-go --bare` | pass the agent nothing, this once |
-| `dr-go -- --model opus` | pass these instead, this once |
+| `dr-go --bare` | None |
+| `dr-go -- --model opus` | `--model opus` |
 
-It is a true/false key, and not the argument itself. `DRAUGR_AGENT_CONTINUE="--continue"` is a
-refusal and not a quiet "no". That value names the thing you want, and every other key that reads
-a true/false value would simply do nothing with it.
-
-A new mound has no session to continue. `dr-go` drops the argument for that one run, exactly as it
-drops a `--continue` that you typed, and the section above describes that.
+Set this key to `true` or `false`. A value like
+`DRAUGR_AGENT_CONTINUE="--continue"` makes `dr-go` stop.
+If the mound has no session to resume, `dr-go` drops the resume
+argument for that run.
 
 ### `DRAUGR_AGENT_ARGS_<AGENT>`
 Default **unset**. These are the only keys with no built-in value, on purpose. There is one for
@@ -363,40 +358,35 @@ generic value. `dr-config` shows which one won:
 DRAUGR_AGENT_ARGS   --continue   ~/.config/draugr/config (via DRAUGR_AGENT_ARGS_CLAUDE)
 ```
 ### `DRAUGR_ATTACH`
-Default `ssh`. How `dr-go` and `dr-shell` get a terminal inside the mound. The other value is `sbx`.
+Default `ssh`. This key selects how `dr-go` and `dr-shell` open a
+terminal in the mound.
 
-**Ctrl+Z works only with `ssh`**, and that is the full reason for this key.
-
-| | |
+| Value | What Ctrl+Z does |
 |---|---|
-| `ssh` | Ctrl+Z suspends the agent, and gives you a shell **in the mound**. `fg` goes back |
-| `sbx` | Ctrl+Z kills the session with `ERROR: inspect exec: context deadline exceeded` |
+| `ssh` | Suspends the agent and opens a shell inside the mound. Run `fg` to resume. |
+| `sbx` | Stops the Windows relay. The session can end with `ERROR: inspect exec: context deadline exceeded`. |
 
-`sbx run` and `sbx exec` reach the sandbox through `sbx.exe`, a *Windows* binary that WSL runs
-through interop. Your terminal belongs to WSL, but the process that reads it does not. Thus Ctrl+Z
-suspends the relay, and nothing inside the sandbox. The keystroke never arrives, the daemon stops
-hearing from its client, and a few seconds later the full session dies. Measured with
-`sbx 0.37.1`, in both modes.
+With `sbx`, WSL runs the Windows `sbx.exe` through interop. Ctrl+Z
+suspends that process before the keystroke reaches the agent. The
+daemon can then time out. The test used sbx 0.37.1 in both modes.
 
-ssh has no such gap. It is a native Linux client, with a real pty at the far end, and job control
-happens inside the sandbox, where it belongs. `dr-sync` and `dr-data` already use it as their
-transport. Thus the `*.sbx` block that `dr-setup` writes is the only setup that either mode needs.
+SSH gives the agent a terminal inside the mound, where job control runs.
+`dr-sync` and `dr-data` also use SSH. `dr-setup` writes the `*.sbx`
+entry in the WSL SSH configuration.
 
-Over ssh, the agent runs as a job of an interactive bash, started from `PROMPT_COMMAND`. Draugr
-writes the **rcfile** of that shell. That is the startup script named by `bash --rcfile`, in the
-place of the usual `~/.bashrc`. Draugr sends it into the mound at attach. It also carries all else
-that the agent needs in its environment. A start of the agent from the body of that file **hangs**,
-because job control is not on while bash runs its startup files. When the agent exits normally,
-the session ends, and `dr-go` returns its status, exactly as `sbx run` did. Only Ctrl+Z is
-different, by design:
+Over SSH, Draugr gives Bash a startup file with `bash --rcfile`.
+It sets the agent environment and starts the agent through `PROMPT_COMMAND`.
+Bash needs to enable job control before it starts the agent.
+When the agent exits normally, `dr-go` returns the agent's exit status.
 
 ```text
 Ctrl+Z   →  $? is 148 (128 + SIGTSTP)  →  stay, and you have the mound's shell
 exit     →  the agent's own status      →  leave
 ```
 
-Set `DRAUGR_ATTACH=sbx` if a later `sbx` changes its ssh proxy, or to compare behavior. You lose
-Ctrl+Z, and `dr-shell --root` uses `-u root` again, not `sudo`.
+If you select `DRAUGR_ATTACH=sbx`, use a separate `dr-shell` session
+when you need a shell in the mound. With this mode, `dr-shell --root`
+passes `-u root` to sbx.
 
 ### `DRAUGR_SANDBOX`
 Default `draugr-<repo folder name>`, in **lower case**. `sbx` rejects underscores and most
