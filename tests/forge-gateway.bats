@@ -167,7 +167,7 @@ EOF
         mkdir -p "$SMB_FIXTURE/$bad"
         run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/$bad"
         [ "$status" -ne 0 ] || { echo "accepted path: [$bad]"; return 1; }
-        [[ "$output" == *'cannot export path literally'* ]] || return 1
+        [[ "$output" == *'Samba cannot use this export path as written'* ]] || return 1
     done
     cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
     [ ! -e "$SMB_FIXTURE/reloads" ]
@@ -181,11 +181,11 @@ EOF
     ln -s TabuLua "$SMB_FIXTURE/link-to-tabulua"
     run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/link-to-tabulua"
     [ "$status" -ne 0 ]
-    [[ "$output" == *'is missing or is not a canonical mount path'* ]]
+    [[ "$output" == *'is missing or does not match the mounted path'* ]]
 
     run bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/absent"
     [ "$status" -ne 0 ]
-    [[ "$output" == *'is missing or is not a canonical mount path'* ]]
+    [[ "$output" == *'is missing or does not match the mounted path'* ]]
     cmp "$SMB_FIXTURE/smb.conf" "$SMB_FIXTURE/original"
     [ ! -e "$SMB_FIXTURE/reloads" ]
 }
@@ -199,7 +199,7 @@ EOF
     local conf="$SMB_FIXTURE/smb.conf"
     run env SMB_NO_DAEMON=1 bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$conf" "$SMB_FIXTURE/TabuLua"
     [ "$status" -eq 0 ]
-    [[ "$output" == *'smbd does not run'* ]]
+    [[ "$output" == *'Samba is stopped.'* ]]
     grep -Fx '[mount-tabulua]' "$conf"
     [ ! -e "$SMB_FIXTURE/reloads" ]
 
@@ -207,8 +207,8 @@ EOF
     conf="$SMB_FIXTURE/smb.conf"
     run env SMB_RELOAD_FAILS=1 bash "$DR_ROOT/lib/forge/gateway-shares.sh" "$conf" "$SMB_FIXTURE/TabuLua"
     [ "$status" -ne 0 ]
-    [[ "$output" == *'refused to reload'* ]]
-    [[ "$output" != *'applies when it starts'* ]]
+    [[ "$output" == *'failed to reload the share list'* ]]
+    [[ "$output" != *'will read the share list when it starts'* ]]
 }
 
 # --- generating -----------------------------------------------------------------------------

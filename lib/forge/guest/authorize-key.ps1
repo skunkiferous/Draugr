@@ -1,30 +1,26 @@
-# authorize-key.ps1: let a public key log in to this guest, idempotently (safe
-# to run twice).
+# authorize-key.ps1: manage SSH public keys that can sign in to this guest.
+# You can repeat an add for the same key.
 #
-# WHICH FILE, and why not ~/.ssh/authorized_keys: the default sshd_config of
-# Windows OpenSSH ends with
+# Windows OpenSSH uses this rule in its default sshd_config:
 #
 #     Match Group administrators
 #            AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
 #
-# Thus, for a member of Administrators (the forge user is one), sshd does NOT
-# read the file of the user. It ignores a key there, and the failure looks like
-# a wrong key, not like a key in the wrong place.
+# The Forge user belongs to Administrators. sshd reads this shared file
+# for that user and ignores ~/.ssh/authorized_keys.
 #
-# THE CODE COMPARES THE KEY BODY, not the whole line. The comment at the end of
-# a public key is free text. ssh-keygen, ssh-copy-id, and people all write it
-# differently. A comparison of lines adds the same key twice, with two comments.
-# With two entries for one key, a revocation looks like a success.
+# Compare the key body. Tools and users can give the same key different
+# comments. If the file contains two entries for the same key, removing one
+# entry still leaves the key authorized.
 #
-# THE ACL OF THE FILE IS NECESSARY. If others than Administrators and SYSTEM can
-# write administrators_authorized_keys, sshd ignores it, and says so only in its
-# own log. Replacing a file preserves its ACL. A new file gets the ACL explicitly.
+# The ACL controls who can write the file. If someone outside Administrators
+# or SYSTEM can write it, sshd ignores it and records the reason in its log.
+# Keep the ACL when replacing an existing file. Set it for a new file.
 #
 #   powershell -ExecutionPolicy Bypass -File .\authorize-key.ps1 -PubKeyFile C:\Windows\Temp\k.pub
 #
-# Through ssh, use -PubKeyFile. The remote command goes through the default
-# shell of the guest first, and a key pasted as an argument breaks at its
-# spaces.
+# When you run this through SSH, use -PubKeyFile. The guest shell can split
+# the spaces in a key passed as an argument.
 param(
     [string]$PubKey = '',
     [string]$PubKeyFile = '',
@@ -54,7 +50,7 @@ if (-not $List -and -not $RemoveComment) {
     $PubKey = $PubKey.Trim()
     $incoming = $publicKeyPattern.Match($PubKey)
     if (-not $incoming.Success -or $PubKey -match '[\r\n]') {
-        [Console]::Error.WriteLine('input does not look like a public key on one line')
+        [Console]::Error.WriteLine('Expected a public key on one line.')
         exit 1
     }
     $body = $incoming.Groups['body'].Value
@@ -119,8 +115,8 @@ function Set-KeyLines([string[]]$Lines, [bool]$Exists) {
     }
 }
 
-# SSH sessions can run these commands concurrently. Serialize each read and
-# update, and replace the completed file in one operation for sshd readers.
+# Hold the lock from the read through the update. Replace the whole file
+# in one operation so sshd always reads a complete file.
 $mutex = New-Object Threading.Mutex($false, 'Global\DraugrForgeAuthorizedKeys')
 $locked = $false
 try {
@@ -156,8 +152,7 @@ try {
             $matched.Add($line)
             continue
         }
-        # Keep the comment of the colliding entry. A refusal that cannot name
-        # the entry it found leaves the operator to guess which one it means.
+        # Save the comment so the error can name the conflicting entry.
         if ($bodyMatches) { $sameBody = $true; $sameBodyComment = $comment }
         $kept.Add($line)
     }
@@ -173,10 +168,8 @@ try {
         }
         if ($foundUnmanaged) { Write-Host "An unmanaged entry with comment '$(Format-KeyComment $plainMoundComment)' remains." }
     } elseif ($ReplaceComment -and $sameBody) {
-        # NAME THE ENTRY, AND THE WAY OUT. Adding a second comment for one key
-        # is refused because a revocation would then remove one entry and leave
-        # the other, and report success. Which command clears the old entry
-        # depends on whether Draugr wrote it.
+        # Reject a second entry for the same key. Name the entry and explain
+        # how to revoke it. The procedure depends on who added it.
         $cure = if ($sameBodyComment -cmatch $moundCommentPattern) {
                     "Revoke that one first:  dr-forge key rm $($Matches[1])"
                 } else {
@@ -186,19 +179,18 @@ try {
         throw ("this public key is already authorized under the comment " +
                "'$(Format-KeyComment $sameBodyComment)', not '$(Format-KeyComment $ReplaceComment)'. $cure")
     } elseif ($sameBody -or ($matched.Count -eq 1 -and $matched[0] -ceq $PubKey)) {
-        Write-Host 'already authorized. Nothing to do.'
+        Write-Host 'This key is already authorized.'
         Write-Host 'DRAUGR_CHANGED=0'
     } else {
         $kept.Add($PubKey)
         Set-KeyLines $kept.ToArray() $exists
-        if ($TunnelOptions) { Write-Host 'installed the tunnel key with its permitted forwards' }
+        if ($TunnelOptions) { Write-Host 'Installed the tunnel key with the allowed port forwards.' }
         elseif ($matched.Count) { Write-Host "replaced $($matched.Count) authorized key entries for '$(Format-KeyComment $ReplaceComment)'" }
         else { Write-Host "authorized $($incoming.Groups['type'].Value) $(Format-KeyComment $incoming.Groups['comment'].Value)" }
         Write-Host 'DRAUGR_CHANGED=1'
         $lines = $kept.ToArray()
     }
-    # After a removal too. A revocation whose output does not show what is left
-    # makes the operator run a second command to learn whether it worked.
+    # Show the current entries so the operator can review the result.
     Show-KeyComments $lines
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }

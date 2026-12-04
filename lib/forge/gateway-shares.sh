@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reconcile the read-only mount shares inside a Forge gateway. The host passes
-# only explicitly approved paths that are also declared :ro.
+# Update the SMB shares in a Forge gateway. The host passes paths that
+# the operator approved and configured as :ro mounts.
 set -euo pipefail
 
 config=$1
@@ -20,8 +20,8 @@ managed_shares() {
     ' "$1"
 }
 
-# Existing hooks can replace the whole config. Keep the prior definitions
-# across the hook and across retries of a failed reload.
+# A hook can replace the whole Samba configuration. Save the managed shares
+# before the hook runs. Keep them if Samba fails to reload the new file.
 remember_shares() {
     local old
     [ -f "$config" ] || return 0
@@ -43,8 +43,8 @@ if [ "${1:-}" = --remember ]; then
     exit 0
 fi
 
-# Doctor observes the config of a running Samba daemon. The share list on
-# disk does not test an authenticated SMB connection from the Forge.
+# Report configured shares when Samba runs. An authenticated SMB connection
+# from the Forge requires a separate test.
 if [ "${1:-}" = --status ]; then
     pgrep -x smbd >/dev/null || exit 0
     current=$(testparm -s "$config" 2>/dev/null) || fail 'cannot read the running gateway configuration'
@@ -81,13 +81,13 @@ apply_shares() {
     for path in "$@"; do
         path=${path%/}
         [ "$path" != "${vault%/}" ] || continue
-        # Paths containing Samba substitutions or line syntax cannot be carried
-        # verbatim in smb.conf. Require an actual read-only mount at this exact path.
+        # Reject characters that smb.conf can interpret as configuration syntax.
+        # Require a read-only mount at the exact approved path.
         case "$path" in
-            *'%'*|*\\*|*'#'*|*';'*|*[[:cntrl:]]*) fail "cannot export path literally: $path" ;;
+            *'%'*|*\\*|*'#'*|*';'*|*[[:cntrl:]]*) fail "Samba cannot use this export path as written: $path" ;;
         esac
         if [ "$(realpath -e -- "$path" 2>/dev/null)" != "$path" ]; then
-            fail "'$path' is missing or is not a canonical mount path. Run dr-up --recreate."
+            fail "'$path' is missing or does not match the mounted path. Run dr-up --recreate."
         fi
         options=$(findmnt -rn -o OPTIONS --mountpoint "$path") || fail \
             "'$path' is not mounted. Run dr-up --recreate."
@@ -95,8 +95,8 @@ apply_shares() {
             fail "'$path' is not mounted read-only. Check DRAUGR_MOUNTS and run dr-up --recreate."
         fi
 
-        # Samba names are case-insensitive. Use a reserved prefix and a slug of
-        # the final directory name, with a stable fallback for a non-ASCII name.
+        # Samba ignores case in share names. Use mount- followed by the last
+        # path component in lowercase ASCII. If that is empty, use a hash.
         slug=$(printf '%s' "${path##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')
         if [ -z "$slug" ]; then
             slug=$(printf '%s' "$path" | sha256sum)
@@ -136,24 +136,15 @@ else
     exit 0
 fi
 
-# Reload even when the hook just rewrote an identical config. The daemon can
-# still hold the previous share list in memory.
-#
-# A STOPPED DAEMON IS NOT A FAILURE OF THIS SCRIPT, and the two cases need
-# different words. With no smbd, the file on disk is already right and smbd
-# reads it when the hook next starts it, so this reports and succeeds. The
-# question is the one the hook itself asks: `pgrep -x smbd || smbd -D`.
-#
-# With a RUNNING smbd, a refused reload is the bug this feature exists to end:
-# the share is in the file, the live daemon still serves the old list, and the
-# Forge still cannot see the directory. Thus that failure is loud, and
-# "it applies at the next start" would be a false comfort for it.
+# A running Samba daemon can still hold an older share list. Reload it
+# even if the hook wrote the same file. If reload fails, report that Samba
+# can still serve the old shares. A stopped daemon reads the file at startup.
 if ! pgrep -x smbd >/dev/null; then
     rm -f -- "$previous"
-    printf 'gateway SMB shares: smbd does not run. The share list applies when it starts.\n' >&2
+    printf 'gateway SMB shares: Samba is stopped. It will read the share list when it starts.\n' >&2
     exit 0
 fi
-smbcontrol smbd reload-config || fail 'smbd runs but refused to reload the new share list'
+smbcontrol smbd reload-config || fail 'the running Samba daemon failed to reload the share list'
 if [ -f "$previous" ]; then
     declare -A closed=()
     while IFS=$'\t' read -r share path; do

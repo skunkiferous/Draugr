@@ -116,6 +116,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   and skipped the same 15 Windows-only tests. ShellCheck and all four
   repository lint checks passed.
 
+- Reviewed the Forge gateway SMB helper and guest SSH key management.
+  Updated output assertions in tests/forge.bats and tests/forge-gateway.bats.
+  Both test files still need their own prose review. The seven-suite run
+  passed 348 tests and skipped 96 checks that need Windows. The final
+  gateway checks use mocked Samba and SSH.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -197,9 +203,9 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `lib/forge/common.sh`
 - [ ] `lib/forge/daemon.ps1`
 - [x] `lib/forge/forward.ps1`
-- [ ] `lib/forge/gateway-shares.sh`
+- [x] `lib/forge/gateway-shares.sh`
 - [ ] `lib/forge/guest.ps1`
-- [ ] `lib/forge/guest/authorize-key.ps1`
+- [x] `lib/forge/guest/authorize-key.ps1`
 - [x] `lib/forge/guest/cleanup.ps1`
 - [x] `lib/forge/guest/harden-sshd.ps1`
 - [ ] `lib/forge/guest/install-automation.ps1`

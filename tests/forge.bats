@@ -1724,7 +1724,7 @@ rm_facts() {
 # that was never installed. Thus the shape is tested before the append.
 @test "live 2026-10-31: the admin key installer refuses something that is not a key" {
     local ak="$DR_ROOT/lib/forge/guest/authorize-key.ps1"
-    grep -q 'does not look like a public key' "$ak"
+    grep -Fq 'Expected a public key on one line.' "$ak"
     grep -q 'exit 1' "$ak"
 }
 
