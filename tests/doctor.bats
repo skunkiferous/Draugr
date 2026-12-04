@@ -1,18 +1,7 @@
 #!/usr/bin/env bats
-# dr-doctor: the report that answers "is this machine set up".
-#
-# These tests are about the shared skills store, and about the LEVEL of each
-# line. The store is machine-wide: one directory, mounted into each mound of
-# each project, for both agents, holding instructions that an agent loads and
-# mostly trusts. Two facts about it belong in this report, and they are not the
-# same kind of fact:
-#
-#   a change nobody reviewed     a warning. Every mound reads it
-#   a shipped skill not installed  a NOTE. Draugr never installs them unasked
-#
-# The second one is why `note` exists. With `soft`, the verdict says
-# "Ready, with 1 warning(s)" for ever on a machine whose owner declined an
-# optional feature, and that teaches people to ignore the colour.
+# Test what dr-doctor reports and which results count as problems.
+# A change in the shared skills store needs review and produces a warning.
+# A missing optional skill produces a note. --quiet hides the note.
 
 load helper
 
@@ -41,7 +30,7 @@ foreign_skill() {
     [[ "$output" != *"a change is not reviewed"* ]]
 }
 
-@test "dr-doctor: a change nobody reviewed is a warning, with both commands" {
+@test "dr-doctor: an unreviewed skills change warns and names both review commands" {
     foreign_skill
     run dr-doctor
     [[ "$output" == *"a change is not reviewed"* ]]
@@ -51,7 +40,7 @@ foreign_skill() {
     [[ "$output" == *"! skills store"* ]]
 }
 
-@test "dr-doctor: once accepted, the store is a tick and not a warning" {
+@test "dr-doctor: an accepted skills store reports success" {
     foreign_skill
     dr-skills accept -y >/dev/null 2>&1
     run dr-doctor
@@ -60,7 +49,7 @@ foreign_skill() {
     [[ "$output" != *"a change is not reviewed"* ]]
 }
 
-@test "dr-doctor: a shipped skill that is missing is a note, never a warning" {
+@test "dr-doctor: a missing shipped skill produces a note" {
     run dr-doctor
     [[ "$output" == *"draugr skills"* ]]
     [[ "$output" == *"0 of"* ]]
@@ -97,18 +86,11 @@ foreign_skill() {
 
 # --- the trust file, which decides what Draugr will run ---------------------------------
 #
-# A line in it tells Draugr to SOURCE a .draugr.conf, and to source a file is to
-# run it. So "who can write this file" is "who decides what Draugr runs". The
-# mode that is supposed to answer that is inert on a Windows drive (measured -
-# see the block in tests/config.bats), and the file is written so RARELY that a
-# warning at dr-trust time is read once, months before it matters. Hence a
-# standing row here.
-#
-# AND THE LEVEL IS A FAILURE, not a warning and not a note. The two softer
-# levels exist for a change nobody reviewed and for a feature you declined. This
-# is neither.
+# The trust record says which configuration files Draugr can run.
+# Report an unprotected record as a failure. tests/config.bats covers
+# the cases where a Windows drive does not enforce the Linux mode.
 
-@test "dr-doctor: a private trust file is one green row" {
+@test "dr-doctor: a private trust file reports success" {
     printf 'deadbeef  /nowhere/.draugr.conf\n' > "$DRAUGR_CONFIG_HOME/trusted"
     chmod 600 "$DRAUGR_CONFIG_HOME/trusted"
     run dr-doctor
@@ -129,7 +111,7 @@ foreign_skill() {
 
 # No trust file is the state of a fresh machine. Nothing is trusted, which is
 # the safe end of the scale, so it counts nothing.
-@test "dr-doctor: no trust file at all is a note, not a failure" {
+@test "dr-doctor: a missing trust file produces a note" {
     rm -f "$DRAUGR_CONFIG_HOME/trusted"
     run dr-doctor
     [[ "$output" == *"no trust record at"* ]]
@@ -154,7 +136,7 @@ foreign_skill() {
 # A process that can write the table can redirect @db to another port.
 # dr-doctor reports whether the host protects it, as it does for trusted.
 
-@test "dr-doctor: a private bindings table is one green row" {
+@test "dr-doctor: a private bindings table reports success" {
     printf 'port  db  5432\n' > "$DRAUGR_CONFIG_HOME/names"
     chmod 600 "$DRAUGR_CONFIG_HOME/names"
     run dr-doctor
@@ -170,7 +152,7 @@ foreign_skill() {
     [[ "$output" == *"which host port a mound can reach"* ]]
 }
 
-@test "dr-doctor: no bindings table at all is a note, not a failure" {
+@test "dr-doctor: a missing bindings table produces a note" {
     rm -f "$DRAUGR_CONFIG_HOME/names"
     run dr-doctor
     [[ "$output" == *"no bindings table at"* ]]
@@ -183,10 +165,9 @@ foreign_skill() {
     run dr-doctor
     [ "$(stat -c %a "$DRAUGR_CONFIG_HOME/names")" = 644 ]
 }
-# dr-doctor is the report half of hardening 3. The two reporters behind it are
-# tested in tests/hostport.bats. These tests are about the LEVEL, and about one
-# sentence that must never appear: on a host whose networking Draugr did not
-# establish, nobody is to be told that the bind stays off the LAN.
+# Test the report for the WSL networking mode. If Draugr cannot determine
+# the exposure, the report must not say that the bind stays off the LAN.
+# tests/reach.bats exercises the helpers directly.
 
 # wsl_profile <text>: that text as the .wslconfig of this machine, reached
 # through the USERPROFILE that dr-doctor resolves. It needs a /mnt/<letter>
@@ -242,7 +223,7 @@ networkingMode=mirrored
     [[ "$output" == *"is also on your LAN"* ]]
 }
 
-@test "dr-doctor: a mode Draugr will not vouch for is reported, not assumed" {
+@test "dr-doctor: reports when the WSL mode is unknown" {
     # The whole point of the batch: an unestablished answer must not arrive as
     # the reassuring one.
     wsl_profile '[wsl2]
@@ -278,7 +259,7 @@ networkingMode=mirrored
     [[ "$output" != *"not the LAN"* ]] || return 1
 }
 
-@test "dr-doctor: no portproxy rule is a green line" {
+@test "dr-doctor: no portproxy rules reports success" {
     wsl_profile '[wsl2]
 networkingMode=nat
 '
@@ -326,7 +307,7 @@ alias_log_line() {
         >> "$STATE/daemon.log"
 }
 
-@test "dr-doctor: a junction to the state of sbx is a green line" {
+@test "dr-doctor: a junction to the sbx state directory reports success" {
     alias_fixture || skip "no Windows spelling for the scratch path"
     ln -s "$STATE" "$ALIAS"
     run dr-doctor
@@ -390,7 +371,7 @@ alias_log_line() {
     [[ "$output" == *"rm $ALIAS"* ]]
 }
 
-@test "dr-doctor: a daemon log that names no alias is a note, never a tick" {
+@test "dr-doctor: a daemon log without an alias produces a note" {
     # Nothing was measured, so nothing is to look measured. A 2 is not a 0.
     STATE="$DR_TMP/sbxroot/sandboxes/state/sandboxd"
     mkdir -p "$STATE"
@@ -402,7 +383,7 @@ alias_log_line() {
     [[ "$output" != *"✗ sbx state alias"* ]] || return 1
 }
 
-@test "dr_sbx_state_alias: the LAST alias that the log names is the one checked" {
+@test "dr_sbx_state_alias: checks the last alias named in the log" {
     # A daemon restart can move the alias. The newest line is the daemon that
     # runs now. An older line names a path where nothing stands.
     alias_fixture || skip "no Windows spelling for the scratch path"
@@ -431,7 +412,7 @@ wedge_log() {
           route:"/sandbox/:name/start",status:500,error:$e}' > "$dir/daemon.log"
 }
 
-@test "dr-doctor: a wedged last start is a warning, with the daemon-stop cure" {
+@test "dr-doctor: warns about a held disk and names the daemon restart command" {
     export DR_MOCK_STATE=stopped
     wedge_log "code=500, message=failed to start runtime, internal=os error 32"
     run dr-doctor
@@ -457,7 +438,7 @@ wedge_log() {
     [[ "$output" != *"mound last start"* ]] || return 1
 }
 
-@test "dr-doctor: a wedged last start is a warning and not a fault" {
+@test "dr-doctor: a held disk counts as a warning" {
     # The level is the point. The evidence is a log entry, the mound can be
     # startable again by now, and only an attempted start settles it. A fault
     # would also make dr-doctor exit non-zero, which is what this reads.
@@ -486,7 +467,7 @@ wedge_log() {
     [[ "$output" == *"problem(s) to fix"* ]]
 }
 
-@test "dr-doctor: with no daemon log, the last-start line stays away" {
+@test "dr-doctor: omits the last-start line when the daemon log is missing" {
     # Answer 2 prints nothing. A line on every machine with no log would be
     # noise, and this must not read as a failure either.
     export DR_MOCK_STATE=stopped

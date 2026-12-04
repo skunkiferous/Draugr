@@ -1,13 +1,7 @@
 #!/usr/bin/env bats
-# Access to a service on the HOST from inside a mound, without a fixed address
-# that becomes wrong.
-#
-# The test is not about "can it add a policy rule". sbx does that. It is about
-# the records for an address that changes: a late resolve, a search for the
-# rules that this command wrote for addresses that the machine does not have
-# now, and no change to each rule from another source. A mistake in the last
-# part runs `policy rm` on the rule of somebody else. Thus most of these tests
-# are about what is NOT touched.
+# Test the rules that give a mound access to Windows and WSL services.
+# Draugr reads the current address, replaces rules it wrote for older
+# addresses, and preserves rules from other sources.
 
 load helper
 
@@ -38,7 +32,7 @@ load_helpers() {
     [ "$output" = "172.19.192.26" ]
 }
 
-@test "dr_host_ip: a route with no source address is a failure, not an empty answer" {
+@test "dr_host_ip: returns failure when the route has no source address" {
     # An empty string that looks like a success becomes ":8080", and goes to sbx
     # as a rule. That rule then matches nothing.
     export DR_MOCK_HOST_IP=
@@ -64,7 +58,7 @@ load_helpers() {
     [ -z "$output" ]
 }
 
-@test "dr_reach_rules: a kit's own rule is never returned" {
+@test "dr_reach_rules: ignores rules supplied by a kit" {
     # editable:false tells them apart, the same as in dr_policy_adhoc. A removal
     # of a kit rule here silently undoes what the kit composed.
     export DR_MOCK_KITHOST="172.19.192.26:11434"
@@ -99,7 +93,7 @@ load_helpers() {
     grep -q "policy allow network --sandbox $SANDBOX 172.19.192.26:11434" "$DR_MOCK_LOG"
 }
 
-@test "dr-reach: already open at the right address changes nothing" {
+@test "dr-reach: keeps the existing rule for the current address" {
     # This runs at each dr-up. A new rule each time changes the machine state
     # without need, and makes the output useless.
     export DR_MOCK_ADHOC="172.19.192.26:11434"
@@ -119,7 +113,7 @@ load_helpers() {
     grep -q "policy allow network --sandbox $SANDBOX 172.19.192.26:11434" "$DR_MOCK_LOG"
 }
 
-@test "dr-reach: the stale rule goes before the new one is added" {
+@test "dr-reach: removes the old rule before it adds the new one" {
     # After a reboot, the machine can get back an old address. A removal after
     # the add then deletes the new rule. The port stays closed, but the command
     # reports a success.
@@ -148,7 +142,7 @@ load_helpers() {
     grep -q "policy rm network --sandbox $SANDBOX --id rule-0" "$DR_MOCK_LOG"
 }
 
-@test "dr-reach --close: nothing to close is not an error" {
+@test "dr-reach --close: returns success if the port is already closed" {
     run dr-reach wsl --close 11434
     [ "$status" -eq 0 ]
     [[ "$output" == *"was not open"* ]]
@@ -184,7 +178,7 @@ load_helpers() {
 # The refresh path made the same claim: it counted a stale rule as replaced
 # before asking sbx to remove it, so "replaced 1 old rule(s)" appeared
 # while the old address was still allowed next to the new one.
-@test "dr-reach: an old rule that will not go stops the refresh" {
+@test "dr-reach: stops the refresh if removal of the old rule fails" {
     export DR_MOCK_ADHOC="10.0.0.5:11434"
     export DR_MOCK_FAIL_AT="policy rm"
     run dr-reach wsl 11434
@@ -213,7 +207,7 @@ load_helpers() {
     [[ "$output" == *"out of range"* ]]
 }
 
-@test "dr-reach: says so when this host has no address to offer" {
+@test "dr-reach: reports when WSL has no address for the rule" {
     export DR_MOCK_HOST_IP=
     run dr-reach wsl 11434
     [ "$status" -ne 0 ]
@@ -241,7 +235,7 @@ load_helpers() {
     [[ "$output" != *"loopback only"* ]]
 }
 
-@test "dr-reach: nothing listening yet is not worth a warning" {
+@test "dr-reach: prints no loopback warning if no service listens" {
     run dr-reach wsl 11434
     [ "$status" -eq 0 ]
     [[ "$output" != *"loopback only"* ]]
@@ -249,7 +243,7 @@ load_helpers() {
 
 # --- listing ----------------------------------------------------------------
 
-@test "dr-reach: with nothing open, says so and names the config key" {
+@test "dr-reach: reports no rules and names the configuration key" {
     run dr-reach wsl
     [ "$status" -eq 0 ]
     [[ "$output" == *"no wsl port"* ]]
@@ -309,19 +303,18 @@ load_helpers() {
 
 # --- tell the mound where this host is ---------------------------------------
 #
-# The mound cannot find this alone. It has no `ip` command, and
-# host.docker.internal is its own gateway. Thus dr-reach writes it in. These
-# tests assert the command line that Draugr built. That part must be correct.
-# The mock keeps no filesystem for this.
+# The mound sees its own addresses. dr-reach writes the WSL address
+# into the mound. The tests read the command arguments because this mock
+# does not create a filesystem for the mound.
 
-@test "dr-reach: tells the mound this host address" {
+@test "dr-reach: writes the WSL address into the mound" {
     run dr-reach wsl 11435
     [ "$status" -eq 0 ]
     grep -q "DRAUGR_HOST_ADDR=172.19.192.26" "$DR_MOCK_LOG"
     grep -q "HOME/.draugr/host.env" "$DR_MOCK_LOG"
 }
 
-@test "dr-reach: the file lists what is open, not what was asked for" {
+@test "dr-reach: writes the port rules currently in force" {
     # A second port that this run did not touch still belongs in the file. The
     # numbers are sorted, so that the content does not change between runs.
     export DR_MOCK_ADHOC="172.19.192.26:11435 172.19.192.26:5432"
@@ -412,7 +405,7 @@ networkingMode=bridged
     [ "$output" = "nat" ]
 }
 
-@test "dr_wsl_net_mode: consomme is 2, not a quiet 0" {
+@test "dr_wsl_net_mode: returns 2 for consomme" {
     # WSL falls back to consomme from a failed NAT, so it is probably confined.
     # "Probably" is not a thing to print about the LAN of somebody.
     load_helpers
@@ -482,7 +475,7 @@ networkingMode=nat
     [ "$output" = "default" ]
 }
 
-@test "dr_wsl_net_mode: a profile Draugr cannot resolve is 2, not nat" {
+@test "dr_wsl_net_mode: returns 2 if Draugr cannot find the user profile" {
     # This is the CI answer, and the answer on any host without cmd.exe.
     load_helpers
     eval '_dr_wslconfig() { return 1; }'
@@ -507,7 +500,7 @@ networkingMode=nat
     [[ "$output" == *"172.19.192.26"* ]]
 }
 
-@test "dr_wsl_portproxy: a netsh that fails is 2, not 'no rules'" {
+@test "dr_wsl_portproxy: returns 2 if netsh fails" {
     export DR_MOCK_PORTPROXY=broken
     load_helpers
     run dr_wsl_portproxy

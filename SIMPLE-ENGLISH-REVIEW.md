@@ -1,24 +1,30 @@
 # Simple English review plan
 
-Review base: `9b63634`. The checklist covers all 179 files tracked at that commit.
-Review documentation, comments, help, diagnostics, prompts, and other text that scripts show people.
-Use the Plain mode of Simple English 2.1.2. Include `CHANGELOG.md` and preserve release history.
-The two untracked security review reports are existing workspace artifacts outside the tracked repository.
+The review covers all 179 files tracked at commit `9b63634`.
+Use Plain mode from Simple English 2.1.2. Review documentation, comments,
+help, diagnostics, prompts, other text that scripts show, and `CHANGELOG.md`.
+The two security review reports in the working directory are untracked.
 
 ## Work and checkpoints
 
-1. Read each file for its intended audience and behavior. Use short sentences, clear actors, and precise terms.
-2. Keep commands, flags, identifiers, paths, examples, protocol text, and cited error output intact. Review
-   standard text such as `LICENSE` for scope and retain its published wording.
-3. For each changed message, search its callers, documentation, and tests for the original wording.
-   Update assertions that describe the changed output. Keep assertions that cover its behavior.
-4. Run relevant tests and lint checks before each checkpoint. Note Windows-only checks that require a Windows host.
-5. Mark a file reviewed after its prose and output have received a full pass. Record partial files by section or function.
-   Commit each batch with this plan so that the next session can resume from Git.
+1. Read each file for its intended audience and behavior. Use short sentences,
+   clear actors, and precise terms.
+2. Keep commands, flags, identifiers, paths, examples, protocol text, and
+   quoted errors intact. Keep the published license wording.
+3. When you change a message, search its callers, documentation, and tests
+   for the original wording. Update assertions that match the text.
+4. Run the tests and lint checks for the batch. Record checks that need Windows.
+5. Mark each file when you finish the review. For a file still in progress,
+   record the sections or functions that remain. Commit the batch and this
+   checklist together.
 
-To resume, read the latest checkpoint in this file and inspect the working tree for any changes since that commit.
-Use the first unchecked file in the next batch named in the checkpoint. Review any partial file from the stated section.
-Before the last checkpoint, make sure that every file is accounted for and run the full test suite and lint checks.
+To resume, read the latest checkpoint and run `git status --short`. Use the
+unchecked list to pick up the next batch. If a guide has partial edits,
+start at the section recorded in the checkpoints. Resume the release history
+under `0.10.0` Fixed.
+
+Before the last checkpoint, make sure that every file is accounted for.
+Run the full test suite and lint checks.
 
 ## Progress
 
@@ -197,6 +203,13 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   in this fixture. The remaining Forge installer and guide edits had their
   own targeted runs.
 
+- Reviewed the diagnostic and host port test descriptions. All 116
+  tests passed. The repository ShellCheck run and all four lint checks
+  also passed. Start the next command batch with dr-archive and dr-data
+  after their help and diagnostics checkpoint above. The release notes,
+  Forge and configuration guides, shared library, and remaining tests
+  have separate unchecked entries below.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -357,7 +370,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `tests/dep.bats`
 - [x] `tests/diag.bats`
 - [x] `tests/docs.bats`
-- [ ] `tests/doctor.bats`
+- [x] `tests/doctor.bats`
 - [x] `tests/env.bats`
 - [x] `tests/executable-paths.sh`
 - [x] `tests/exposure.bats`
@@ -392,7 +405,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/plugin.bats`
 - [ ] `tests/policy.bats`
 - [x] `tests/pty_run.py`
-- [ ] `tests/reach.bats`
+- [x] `tests/reach.bats`
 - [x] `tests/repo.bats`
 - [x] `tests/skills.bats`
 - [ ] `tests/sync.bats`
