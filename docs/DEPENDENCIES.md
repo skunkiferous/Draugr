@@ -1,43 +1,31 @@
 # Run-state dependencies: one `dr-up` starts what the mound needs
 
-**Status: implemented.** `dr-dep`, the three keys and the integrations below all exist. The tests
-are in `tests/dep.bats`. This page stays the design document: what we decided, and why.
-[The deviations](#what-shipped-differently) record where the code is different from the plan.
-Claims marked *(measured)* or *(read)* are evidence. Claims with no mark are still a judgement.
+`dr-up` starts the mounds a project needs before it starts the project's
+own mound. Draugr reuses running mounds. A dependency can stop after its
+last user releases it.
 
-The requirement in one line: **in a project, `dr-up` starts each mound that the mound of the
-project needs and that does not run yet, then the mound itself.** Nothing starts two times, nothing
-that runs restarts, and the last project to leave turns off the lights.
-
----
+This page records the design, test results, and changes made during
+implementation. The tests are in `tests/dep.bats`.
+[Changes during implementation](#what-shipped-differently)
 
 ## What this is, and what it is not
 
-This is a **run-state** dependency: the mound of repository A needs the mound of repository B to be
-*running*. It is none of the following. Other places decide those, and those decisions stay:
+A run-state dependency keeps one repository's mound running for another
+repository. Each repository still has its own mound. A mound is the
+Docker sandbox where an agent runs. A Forge is the Windows VM that
+AppSandbox runs. Forge uses this feature to start its gateway mound.
+[Single-repository design](DESIGN.md#deliberately-not-in-v1)
+[Forge design](FORGE.md)
 
-> **Two words, because both things are virtual machines.** A **mound** is the `sbx` microVM where an
-> agent lives. The **forge** is the Windows machine that AppSandbox runs, and `docs/FORGE.md` is
-> about it. Neither is "the VM" here. This mechanism is about mounds, and the forge is only its
-> first and most difficult consumer.
-
-- **Not multi-repo mounds.** Still one repository for each sandbox
-  ([DESIGN.md](DESIGN.md#deliberately-not-in-v1)). Two mounds that depend on each other are two
-  mounds.
-- **Not a build graph.** Nothing is compiled, nothing is cached, and there is no "out of date". The
-  only question is *is it up, and is it ready*.
-- **Not a service manager.** No supervision tree, no restart policy, no daemon that owns the
-  machine. Between commands, there is one short-lived process for each running dependency, and its
-  death causes no damage. Refer to [the warden](#counting-the-linger-and-the-warden).
-- **Not the forge.** The forge is the case that made this necessary, and it is the first consumer.
-  But nothing in this document knows what a forge is. The forge parts stay in `dr-forge`.
-
----
+The dependent project needs the other mound to be running and ready.
+The dependency's own `dr-up` checks readiness. A short-lived warden
+process keeps a dependency up while projects use it.
+[Warden and idle delay](#counting-the-linger-and-the-warden)
 
 ## The case that forced it
 
-From [FORGE.md](FORGE.md#run-state-dependencies-planned-separately): for work on a game in the
-forge, six links must be up before the agent can do anything.
+A Forge game project needs six steps before the agent can work.
+[Forge dependency design](FORGE.md#run-state-dependencies-planned-separately)
 
 | # | Link | Up when | Whose job |
 |---|---|---|---|
@@ -48,35 +36,24 @@ forge, six links must be up before the agent can do anything.
 | 5 | Preflight | the request of the guest through the proxy is neither `000` nor `500` | `dr-forge` |
 | 6 | The mound of the agent | as today | `dr-up`, as today |
 
-Only link 2 is a mound. That is the full reason why this plan is small. **Core learns one thing,
-"this repo needs the mound of that repo to run". All else that the forge needs stays in `dr-forge`,
-built on the same claim helper.**
-
----
+Draugr's shared dependency code handles the gateway mound.
+`dr-forge` handles the Windows VM, tunnel, and network check.
 
 ## Decided already
 
-These came from the user, and this page does not open them again.
-
-- **Elevation stays manual.** You start AppSandbox by hand once for each host boot, with
-  `--headless` if something must control it *(measured: the GUI serves no API)*. Draugr tests and
-  refuses. It never elevates, installs a Scheduled Task, or changes the host for a feature that most
-  people never enable.
-- **The mechanism belongs in core**, as a normal Draugr feature. The parts that are not mounds (the
-  forge VM, tunnel, preflight) are in `dr-forge`.
-- **The lock is available and optional, and the dependency declares it**, not the projects that use
-  it. Exclusivity belongs to the resource. A gateway in front of one desktop is exclusive. A database
-  that queues its callers is not. If each consumer declares it, one careless repository defeats it.
-  Default: shared.
-- **Draugr stops a dependency automatically, by count**, with a **linger**. Thus a
-  `dr-up --recreate`, a crash and a retry, or a terminal closed and opened again do not stop
-  something that takes minutes to come back.
-
----
+- Start AppSandbox by hand once per host boot. Use `--headless` when
+  Draugr needs the API. In a test, the GUI did not serve it. Draugr checks
+  the daemon. Elevation and host setup remain with the operator.
+- The dependency declares whether its access is exclusive. A gateway for
+  one desktop can require one project at a time. A database can stay
+  shared. Shared access is the default.
+- Draugr waits before it stops a dependency after its last claim ends.
+  A restart, crash, or quick retry can reclaim the dependency during
+  this delay, called the linger.
 
 ## The model
 
-Four nouns. All else follows from them.
+Draugr uses the following terms to describe who needs each dependency.
 
 | Noun | What it is |
 |---|---|
@@ -87,33 +64,31 @@ Four nouns. All else follows from them.
 
 ### Claims, and what makes one valid
 
-A claim is in `${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run/<resource-key>/`. There is one file
-for each claimant, named after a hash of the repository path of the claimant. It holds the path
-itself, the sandbox name of the claimant, and a timestamp.
+Draugr stores claims under
+`${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run/<resource-key>/`.
+Each claimant's file name is a hash of the repository path. The file
+holds the path, its sandbox name, and a timestamp.
 
-**Draugr does not trust a claim only because it exists.** It is valid only if the claimant is still
-real:
+A claim is valid while its mound runs or while the claim is still
+within its five-minute grace period.
 
 ```text
 valid(claim) = sandbox(claim) is running        # the ordinary case
              OR claim is younger than 5 minutes # the window between claiming and starting
 ```
 
-That makes the full mechanism repair itself. It is also why the key of a claim is the repository,
-not the process id. After a host reboot, each claim is old, because no sandbox runs. A crashed
-`dr-up` leaves a claim that becomes old. A mound that you stop by hand releases its claim by the
-stop. Nothing needs a clean-up, and no file alone is the authority.
-
-The five-minute grace exists for one real window. A consumer claims *before* its own mound runs,
-because the dependency must be up first. Without the grace, its claim is invalid while its own
-mound builds. During that minute, a second project can get past an exclusive lock.
+The grace period lets a consumer claim a dependency before its own mound
+starts. It also keeps another project out of an exclusive resource during
+that window. When a consumer stops, releases its claim, or fails to start,
+the claim can expire. Claims identify the repository, so a second
+terminal in the same project can use its existing claim.
 
 ### The lock is a claim that refuses company
 
-An exclusive resource is one whose `.draugr.conf` says `DRAUGR_EXCLUSIVE=true`. For those, the
-cleanup, the test for another holder and the write of the claim all happen under **one lock on
-that resource**: a directory that `mkdir` creates, because `mkdir` either creates it or fails, and
-two processes cannot both create the same one. It **refuses a second claimant by name**:
+Set `DRAUGR_EXCLUSIVE=true` in the dependency's `.draugr.conf` to allow
+one project at a time. Draugr uses `mkdir` as a lock. Under that lock, it
+checks for a valid holder and either records the claim or reports who
+holds it.
 
 ```text
 dr-up: draugr-gateway is exclusive, and /home/you/code/TabuLua uses it since 14:02
@@ -121,81 +96,48 @@ dr-up: draugr-gateway is exclusive, and /home/you/code/TabuLua uses it since 14:
   Stop the mound of that project, or release it there:  dr-dep release
 ```
 
-Five properties, all from the decision above:
+Draugr can take over an expired lock. It leaves a lock alone if it
+cannot read its age. It asks sbx for mound state before it takes the
+lock so the lock only covers filesystem operations. A second claimant
+can wait briefly for those operations. If another project has a valid
+exclusive claim, the second request stops and names the holder.
 
-- **Off unless you ask for it**, so a dependency on a database stays as simple as its name.
-- **It repairs itself.** Draugr takes over a lock whose holder is invalid, once. It does not wait
-  for a human to delete a file.
-- **Re-entrant for the same repository.** The first terminal in a project does not lock out a
-  second terminal in the same project. The claim is for each repository, not for each shell.
-- **One claimant decides at a time.** Two `dr-up`s started together cannot both read the directory
-  before either has written into it. The second reads it after the first wrote, so it gets the
-  refusal instead of a second copy of the resource.
-- **It informs, and it refuses, and does not wait for the resource.** A wait hides a queue. A
-  refusal names a holder. The one thing a claimant does wait for is the lock above, and only
-  because somebody else is a few filesystem operations from giving it back: `sbx` is asked before
-  the lock is taken, so nothing held under it waits on a daemon. A lock left behind by a process
-  that died is broken once it is old enough, and a lock whose age cannot even be read is left
-  alone. Breaking that one puts two claimants inside at once, which is the whole point.
-
-Draugr claims each resource **separately**. A forge project holds one claim on the gateway, and one
-on the forge VM, because their lifetimes are different. The gateway can serve while the forge is
-off. With one claim for both, the shorter-lived one depends on the longer-lived one.
+Draugr gives the gateway and the Forge separate claims. The gateway
+can remain up while its Forge VM is off.
 
 ### Counting, the linger, and the warden
 
-A shared resource counts its valid claims. When the count is zero, nothing happens *yet*. Zero
-starts the linger, and only its end stops anything. A new claim inside the window cancels it.
+The warden counts valid claims once a minute. When the count reaches
+zero, it starts the linger timer. A new claim cancels the timer.
+When the delay expires, the warden ends its keeper, stops the mound,
+and exits.
 
-The **warden** does the count. It is one bash process for each running dependency, started by the
-`dr-up` that started the dependency:
+A keeper holds an `sbx exec <name> sleep infinity` session. Tests on
+sbx 0.37.1 showed that a mound stopped about 30 seconds after its
+last session. Traffic through a published port did not count as a session.
 
-1. It makes sure that a **keeper** session exists. *(Measured, sbx 0.37.1)*: sbx stops a sandbox
-   30 s after its last session, and traffic through a published port is not a session. The keeper
-   is a detached `sbx exec <name> sleep infinity`, the same trick that
-   `draugr-gateway/.draugr/hooks/post-up` uses today. It starts from WSL, not through PowerShell.
-   Refer to [what shipped differently](#what-shipped-differently).
-2. Each 60 s, it counts valid claims. Not zero: nothing to do. Zero: note when zero started.
-3. When zero lasted `DRAUGR_LINGER`, it kills the keeper, stops the mound, and exits.
+Draugr starts a warden for a mound it starts as a dependency. A direct
+`dr-up` in the dependency's repository starts no warden. Such a project
+can keep its own session in a hook, as the Forge gateway does. The warden
+stops only its own keeper. `sbx stop` ends all remaining sessions.
 
-**Core keeps a dependency up, so a hook does not need to.** A mound where an agent attaches needs
-no keeper, because the session is the keeper. That is why this is a behavior of dependencies, not of
-`dr-up`. But it covers only a mound started *as* a dependency. A plain `dr-up` in the own repository
-of the dependency starts no warden. Thus a repository that you also start by hand keeps its own
-keeper. The `post-up` hook of `draugr-gateway` is exactly that case. Two keepers cost nothing and
-never fight. The warden kills only the keeper in its own `keeper.pid`, and the next `sbx stop` ends
-all sessions anyway.
-
-Two deaths are important, because both are safe in the same direction:
-
-- **The warden dies** (WSL shuts down when idle, or the terminal is killed). The keeper is a Windows
-  process and stays, so the dependency **stays up**. The next `dr-up` starts a new warden.
-- **The keeper dies** (a reboot, or a restart of `sbx daemon`). The dependency stops within 30 s,
-  and the next `dr-up` brings it back. *Measured: 65 s for the gateway, with the rules intact*.
-
-The failure is always "something stayed up that was safe to stop", never "something stopped while in
-use".
+The next `dr-up` can replace a failed warden or start a stopped dependency.
+The shipped keeper runs from WSL. An explicit `wsl --shutdown` can end
+it. [Changes during implementation](#what-shipped-differently)
 
 ### Bringing a dependency up is just `dr-up` in the other repository
 
-No new start protocol, no health-check key, no readiness language. Core runs `dr-up` in the
-repository of the dependency, and lets it do exactly what it does for a human:
-
-- It is **idempotent**: absent creates, stopped starts, running says so.
-- It runs the **`post-up` hook** of that repository, which already holds the readiness test of the
-  dependency. The hook of the gateway starts tinyproxy, then probes the full path before it returns
-  *(measured)*. A hook that fails makes the dependency fail, and thus the `dr-up` that needed it.
-
-Thus "ready" means "the own `dr-up` of that repository returned 0". Nothing else is defined, and
-nothing else needs to be.
-
----
+Draugr runs `dr-up` in the dependency's repository. That command creates
+an absent mound, starts a stopped one, or reuses a running one. It runs
+the dependency's `post-up` hook. The Forge gateway hook starts tinyproxy
+and checks its route, as a test confirmed. If the dependency's
+`dr-up` returns an error, the consumer's `dr-up` stops too.
 
 ## Config surface
 
-Two keys on the dependency, one on the consumer. Empty by default. Thus a repository that does not
-use the feature does not see it. The forge follows the same rule
-([FORGE.md](FORGE.md#optional-by-construction)).
+Set `DRAUGR_REQUIRES` in the consumer. Set `DRAUGR_EXCLUSIVE` and
+`DRAUGR_LINGER` in the dependency. An empty requirement list leaves
+the feature unused. [Optional Forge setup](FORGE.md#optional-by-construction)
 
 ```bash
 # In the CONSUMER's .draugr.conf - what this project needs running.
@@ -206,25 +148,17 @@ DRAUGR_EXCLUSIVE=false               # true = one claimant at a time, refused by
 DRAUGR_LINGER=10m                    # idle time before the last user's exit stops it; off = never
 ```
 
-- **Paths, not names.** `DRAUGR_REQUIRES=~/code/draugr-gateway` names a repository, because `dr-up`
-  can start only a repository. The resolution follows that of `DRAUGR_KIT`: absolute, relative to
-  `~`, or relative to this repository.
-- **`DRAUGR_LINGER` applies only to a mound that is up as a dependency.** A mound that you started
-  yourself is yours until you stop it. Nothing about the current behavior changes.
-- **`10m`, not `off`, as the default.** The purpose of the count is that a setup with one project
-  never needs a manual stop. Minutes, not seconds, because the resource for this design takes
-  minutes to boot.
-- **On purpose, these are not keys**: a start timeout, a retry count, a parallel-start switch, a
-  "wait for the lock" flag. Each one is a guess until a measurement asks for it. Refer to [open
-  questions](#open-questions).
+`DRAUGR_REQUIRES` names repositories. For example,
+`DRAUGR_REQUIRES=~/code/draugr-gateway` uses a path from your home directory.
+You can also use an absolute path or a path relative to the project.
 
----
+`DRAUGR_LINGER` applies to mounds that run as dependencies. The default
+of 10 minutes lets a slow dependency stay up during a quick restart.
+`off` disables the timed stop.
 
 ## `dr-dep`
 
-One more `dr-<one word>` command, with the same shape as all the others
-([HACKING.md](HACKING.md#the-shape-of-every-command)). `status` is the default, because it moves
-nothing.
+Run `dr-dep` or `dr-dep status` to see the project's claims.
 
 | Command | Mound? | What it does |
 |---|---|---|
@@ -235,8 +169,8 @@ nothing.
 | `dr-dep unclaim <key>` | no | its opposite |
 | `dr-dep warden <key>` | no | internal: the loop above, started detached by `dr-dep up` |
 
-`dr-dep claim` keeps the forge honest. The forge VM is claimed through the same code, with the same
-validity rule and the same refusal text. Thus "exclusive" means one thing on this machine, not two.
+`dr-forge` uses `dr-dep claim` to reserve a Forge VM. It follows
+the same rules for validity and exclusivity as a mound claim.
 
 ### What changes in the commands that exist
 
@@ -254,33 +188,20 @@ validity rule and the same refusal text. Thus "exclusive" means one thing on thi
 
 ## Security
 
-A dependency is **code execution**, and the plan must say so clearly.
+A dependency runs its project configuration and hooks on the host as
+you. This includes `.draugr.conf`, `pre-up`, `post-create`, and `post-up`.
 
-If you require a repository, Draugr sources its `.draugr.conf`, and runs its `pre-up`,
-`post-create` and `post-up` hooks, on your machine, as you. That is the same exposure as the one
-`dr-trust` exists for. Thus it is the same answer:
-
-- **The configuration and hooks of each dependency must be trusted**, by the existing mechanism,
-  before its `dr-up` runs. `dr_trust_check` already refuses to source a configuration that is not
-  trusted. But it refuses with *a warning, and continues with defaults*. A default `DRAUGR_SANDBOX`
-  is `draugr-<leaf>`, which silently claims and starts **the wrong mound**. Thus the dependency
-  path must test trust explicitly, and `dr_die` on it. It must not keep the warn-and-continue
-  behavior.
-- **The output of `dr-trust` names the dependency.** Thus "you will trust code in another repository,
-  because this one requires it" is visible at the time of the decision, not later.
-- **Draugr refuses a cycle**, and names the loop. One variable carries the chain of repositories down
-  the recursion, and Draugr tests it at each step.
-- **No claim is authority.** A claim file says who *wants* a resource. It never gives access to
-  anything. None of this changes the allowlist of the gateway, the policy of the mound, or the
-  tunnel of the forge. A claim cannot open a host or a port.
-- **House rule 7**, *"nothing is written outside the repo, `~/.config/draugr`, and
-  `$DRAUGR_MEM_STORE`"*, **changes with this plan**, to add
-  `${XDG_STATE_HOME:-$HOME/.local/state}/draugr`. Run-state is not configuration. You can delete it
-  freely, never back it up, and it means nothing on a different machine. In the configuration
-  directory, it makes `~/.config/draugr` unsafe to copy. The change goes into
-  [HACKING.md](HACKING.md#house-rules) in the same commit, as rule 8 requires.
-
----
+- Review and approve the dependency's files before starting it.
+  `dr-trust` identifies the dependency. A normal configuration read
+  can warn and use defaults. Dependency startup stops because those
+  defaults could select a different mound.
+- Draugr records which repositories it visits during startup. If it
+  finds the same repository in the chain, it reports the cycle and stops.
+- A claim records who needs a resource. It grants no access to hosts,
+  ports, or VM tunnels.
+- Run-state files stay in `${XDG_STATE_HOME:-$HOME/.local/state}/draugr`.
+  They belong to the current machine. Keep them out of configuration
+  backups. [House rules](HACKING.md#house-rules)
 
 ## Failure modes, and what each one does
 
@@ -296,14 +217,13 @@ If you require a repository, Draugr sources its `.draugr.conf`, and runs its `pr
 | The own 30 s timer of sbx stops the mound of a consumer | its claim becomes invalid at the next warden tick. The linger then runs normally |
 | Two `dr-up`s race for an exclusive resource | `mkdir` decides. Draugr refuses the loser by name |
 
-The rule behind the table: **the default is a refusal, and each refusal names the command that
-fixes it.** That is house rules 2 and 4.
-
----
+The commands stop on errors that prevent them from checking a resource.
+The message names the dependency and the next step when one is known.
 
 ## What the forge adds on top
 
-Nothing in core knows about VMs. Thus `dr-forge` keeps exactly the parts that are not mounds:
+The shared code handles mound startup and claims. `dr-forge` manages
+the rest of the Forge startup sequence.
 
 | Link | Where it lives |
 |---|---|
@@ -313,15 +233,12 @@ Nothing in core knows about VMs. Thus `dr-forge` keeps exactly the parts that ar
 | Tunnel (4) and preflight (5) | `dr-forge`, after the forge is online |
 | The mound of the agent (6) | `dr-up`, as today |
 
-Thus the part of the forge becomes smaller: test the daemon, claim the forge, start it, hold the
-tunnel, probe the guest. `DRAUGR_FORGE_STOP` and `DRAUGR_FORGE_LINGER` become thin wrappers over
-the core behavior, with no mechanism of their own.
-
----
+The original design planned `DRAUGR_FORGE_STOP` and
+`DRAUGR_FORGE_LINGER` as wrappers around the shared lifecycle.
 
 ## Order of work
 
-Each phase is useful alone, and testable before the next one starts.
+The following table records the original implementation order.
 
 | Phase | What ships | State |
 |---|---|---|
@@ -332,16 +249,10 @@ Each phase is useful alone, and testable before the next one starts.
 | 5 | `dr-stop`/`dr-rm`/`dr-status`/`dr-doctor` | **done**. `dr-ls` did not change: it lists what sbx knows, and a dependency is a mound as all others are |
 | 6 | `dr-forge` moves its forge claim onto `dr-dep claim` | waits for `dr-forge`, which does not exist yet |
 
-**Testing.** All through the existing `sbx` mock
-([HACKING.md](HACKING.md#pattern-mocking-sbx-and-ssh)). It needs one addition: a state for each
-sandbox, so that "running" and "stopped" can be different for two named mounds in one test. Two
-rules of the test strategy apply here, and you must follow them, not work around them. First, a
-test that passes for the wrong reason is worse than none. Thus the claim tests assert the *argv*
-and the file contents, not a call count. A call count is exactly the hole that hid the
-`dr-kit apply` bug. Second, no real sleep. The linger and the poll interval are injectable, and the
-tests drive the warden one tick at a time.
-
----
+The tests use an sbx mock with a separate state for each mound. Claim
+tests check the arguments and files written by the command. The grace,
+linger, and poll settings let tests run the warden one tick at a time.
+[Testing with mocks](HACKING.md#pattern-mocking-sbx-and-ssh)
 
 ## Acceptance criteria
 
@@ -364,68 +275,52 @@ tests drive the warden one tick at a time.
 
 ## What shipped differently
 
-Places where the build did not agree with the plan. Each one is a decision, not an oversight.
+- The warden starts the keeper in WSL with `setsid`. The original plan
+  started it from Windows through PowerShell. Starting in WSL lets
+  `wsl --shutdown` close the keeper with the warden.
+- The warden closes file descriptors above stdin, stdout, and stderr.
+  In a Bats run, it inherited descriptor 3 and kept the test runner
+  open after the tests had passed.
+  [Detached process pattern](HACKING.md#pattern-a-process-that-outlives-the-command-that-started-it)
+- The claim file stores the original resource key. A directory name can
+  replace a colon with an underscore, such as `vm:UE5-Test` becoming
+  `vm_UE5-Test`. `dr-doctor` needs the original key.
+- The warden writes its PID and a startup line before other work.
+  `dr-dep up` checks a second later that the warden is still running.
+  In an end-to-end test, it once died before writing a PID and the log
+  was empty. The retry worked. The cause was unknown.
 
-- **The keeper starts from WSL, not through PowerShell.** The plan copied the `post-up` hook of the
-  gateway. That hook starts a hidden `sbx.exe exec … sleep infinity` on the Windows side, so that
-  the session stays after a WSL restart. Core does not call `powershell.exe` in any place, and that
-  dependency for one detail was the larger cost. Thus the warden starts the keeper with `setsid`, and
-  owns it. The result is honest and small: `wsl --shutdown` now stops dependencies, and does not
-  leave them as orphans. That is closer to the meaning of "shut down WSL".
-- **A detached process must close what it got from its parent.** A redirect of stdin, stdout and
-  stderr is not sufficient. Under `bats`, the warden got the pipe of the test runner on fd 3, and
-  held the full run open after all tests passed. The warden now closes each descriptor above stdio.
-  [HACKING.md](HACKING.md#pattern-a-process-that-outlives-the-command-that-started-it) has the
-  pattern, because it also applies to the next long-lived helper.
-- **The claim records its own key.** Draugr cleans the directory name (`vm:UE5-Test` becomes
-  `vm_UE5-Test`), and that cannot be reversed. `dr-doctor` needs the original to tell a mound from
-  a resource that is not a mound. It is a field in the claim file, not a second lookup table.
-- **A warden that dies early now says so.** In the end-to-end run, the first detached warden died
-  before it wrote its pid file. It left an empty log and no evidence. The retry worked, and the
-  cause is still not known. Thus the warden writes its pid and a start line *first*, and `dr-dep up`
-  makes sure, a second later, that it is really there. A missing warden means no keeper, and sbx
-  then stops an idle mound after 30 s.
-
-**Not deviations, but important:** the grace period is five minutes, and the poll interval sixty
-seconds. `DR_DEP_GRACE` and `DR_DEP_POLL` override both, so that tests never sleep. The tests drive
-the warden one tick at a time with `--once`. That is how the linger is tested with no wall-clock
-time.
-
----
+The grace period is five minutes and the polling interval is one minute.
+Tests can override them with `DR_DEP_GRACE` and `DR_DEP_POLL` and
+run one warden tick with `--once`.
 
 ## Rejected alternatives
 
-- **A daemon that owns the dependencies.** It answers each question here cleanly, but it is the
-  wrong shape for a tool that is about scripts that you can read. The warden is a loop that can die
-  with no damage. A daemon is something to install, supervise and explain.
-- **Reference counts inside `sbx`.** That feature does not exist, and `sbx kit`/`sbx settings` are
-  already marked as standing risks ([DESIGN.md](DESIGN.md#standing-risks)). A lifecycle on an
-  undocumented surface adds a third risk.
-- **A direct read of the `.draugr.conf` of the dependency**, to learn its sandbox name. It is shell
-  code. To source it is the trust decision. A half parse of it with `grep` is a second, worse
-  configuration reader. `dr-config KEY` in that directory already answers, with the own trust test
-  of that repository.
-- **A claim for each process, not for each repository.** Then the lock is not re-entrant, and a
-  second terminal in the same project gets a refusal. Validity also becomes a pid test, which lies
-  after a reboot.
-- **A wait for an exclusive claim, in place of a refusal.** A queue with no visible position is
-  worse than a refusal that names a holder. We can add a wait later. We cannot remove it later.
-
----
+- **A separate dependency daemon.** The warden covers the lifecycle
+  without an extra service to install and supervise.
+- **Reference counts inside sbx.** sbx does not supply them. Depending
+  on a new undocumented command would add a compatibility risk.
+  [Current risks](DESIGN.md#standing-risks)
+- **Reading `.draugr.conf` to find the mound name.** The file is shell
+  code and requires trust. `dr-config KEY` can read it using the
+  dependency's existing trust check.
+- **A claim for each process.** It would block a second terminal in the
+  same project and rely on a process ID that can change after a reboot.
+- **A queue for an exclusive resource.** The command reports who holds
+  the resource so the operator can decide what to do.
 
 ## Open questions
 
-1. **Parallel start.** Links 2 and 3 are independent, and a cold gateway takes 60–90 s
-   *(measured)*. Sequential is simpler and predictable. Parallel is faster, and harder to report.
-   Measure the real cost before you select one.
-2. **A start timeout.** If the `dr-up` of a dependency hangs, the consumer hangs. Today the answer
-   is Ctrl-C. Nobody measured whether a timeout is better than a visible "still creating
-   draugr-gateway (90 s)".
-3. **A different linger for each kind of resource.** A forge that takes three minutes to boot and a
-   database that takes two seconds possibly want different defaults, and one key cannot say so.
-4. **A claim of its own for `dr-go`.** Then an attached session keeps a dependency alive, also when
-   the mound otherwise looks idle. Probably not necessary, because an attached session is a running
-   mound. But such problems show up only in use.
-5. **Claims between users or between machines.** Out of scope. The state directory is for one user,
-   and a second user on the same host does not see the claims of the first. It is named here, so
-   that it is a decision, not an oversight.
+1. **Parallel startup.** The original measurements put a cold gateway
+   at 60 to 90 seconds. Starting the VM and gateway in parallel may
+   save time. The reporting would need to explain failures in either.
+2. **Startup timeout.** If the dependency's `dr-up` hangs, the consumer
+   waits. Today the operator can press Ctrl-C. A timeout and a running
+   progress message remain options to test.
+3. **Linger by resource type.** A slow Forge and a database that starts
+   in seconds may need different defaults.
+4. **A claim for `dr-go`.** An attached session already keeps its
+   mound running. In-use measurements would show whether a separate
+   claim is needed.
+5. **Claims across users or machines.** Each user's state directory is
+   local to that account and machine.

@@ -61,7 +61,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   and AppSandbox configuration. Updated wording checks in `tests/forge-ps.bats` and
   `tests/layer.bats`. Both test files still need a full prose pass. The Forge run passed
   282 tests and skipped 96 Windows-only tests. A follow-up run passed 21 targeted checks.
-  All four repository lint checks passed. Next batch starts with the dependency guide.
+  All four repository lint checks passed.
+- Reviewed the dependency guide, the dr-dep command, and its test suite.
+  The guide keeps its headings, configuration examples, and recorded output.
+  The four-suite run passed 362 tests. The final dependency suite passed 52 tests.
+  ShellCheck and all four repository lint checks passed.
+  Next batch starts with the project configuration and initialization commands.
 
 ## Documentation and release notes
 
@@ -70,7 +75,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `docs/AGENT-SUPPORT.md`
 - [ ] `docs/CLAUDE_PLUGINS.md`
 - [ ] `docs/CONFIG.md`
-- [ ] `docs/DEPENDENCIES.md`
+- [x] `docs/DEPENDENCIES.md`
 - [x] `docs/DESIGN.md`
 - [x] `docs/FORGE-DISKS.md`
 - [ ] `docs/FORGE.md`
@@ -99,7 +104,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-config`
 - [ ] `bin/dr-cp`
 - [ ] `bin/dr-data`
-- [ ] `bin/dr-dep`
+- [x] `bin/dr-dep`
 - [x] `bin/dr-diff`
 - [ ] `bin/dr-doctor`
 - [ ] `bin/dr-forge`
@@ -220,7 +225,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/config.bats`
 - [ ] `tests/cp.bats`
 - [ ] `tests/data.bats`
-- [ ] `tests/dep.bats`
+- [x] `tests/dep.bats`
 - [ ] `tests/diag.bats`
 - [ ] `tests/docs.bats`
 - [ ] `tests/doctor.bats`

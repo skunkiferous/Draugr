@@ -1,13 +1,9 @@
 #!/usr/bin/env bats
-# Run-state dependencies: claims, the optional lock, and the counted stop.
+# Test when a dependency claim counts, who can claim an exclusive
+# resource, and when a dependency stops.
 #
-# The premise is one rule, and each test here comes from it. A claim counts only
-# while its claimant is real: the mound of that repository runs, or the claim is
-# younger than DR_DEP_GRACE. Nothing gets cleaned up. Thus a reboot, a crash,
-# and a dr-stop all release claims by the same mechanism.
-#
-# Most tests set the grace to 0. A grace that covers all makes each claim valid,
-# and then the suite passes for the wrong reason.
+# Most tests set DR_DEP_GRACE to 0 so a recent claim cannot hide a
+# failed check of the claimant's mound.
 
 load helper
 
@@ -16,8 +12,7 @@ setup() {
     REPO=$(dr_make_win_repo app) || skip "no writable path under /mnt/<drive> on this machine"
     GW=$(dr_make_win_repo gw) || skip "no writable path under /mnt/<drive> on this machine"
 
-    # The gateway repo is a dependency. Thus it needs its own configuration, and
-    # that configuration must be trusted. That is the purpose of dr_dep_trusted.
+    # Give the dependency its own configuration and approve it below.
     printf 'DRAUGR_SANDBOX=gwmound\nDRAUGR_AGENT=shell\n' > "$GW/.draugr.conf"
     printf 'DRAUGR_REQUIRES=%s\n' "$GW" > "$REPO/.draugr.conf"
     git -C "$GW" add -A && git -C "$GW" commit -qm conf
@@ -30,16 +25,13 @@ setup() {
     dr_fake_sbx_root
     dr_load_common
 
-    # Both configurations are accepted once, as a person does with dr-trust.
-    # Thus the tests exercise the mechanism, not the refusal.
+    # Approve both files so the tests can reach the dependency code.
     dr_trust_add "$REPO/.draugr.conf"
     dr_trust_add "$GW/.draugr.conf"
 }
 
-# Wardens stay after the command that starts them. That is their job. Thus a
-# test that starts one must stop it. If not, a suite run leaves one poll loop
-# for each test. By pid file, not by a pkill pattern. This kills only the ones
-# that THIS test started, and nothing that only looks like them.
+# Stop only the wardens this test started. Their PID files are in the
+# test directory. A process name match could affect parallel tests.
 teardown() {
     local pidfile pid
     for pidfile in "$DR_RUN_DIR"/*/warden.pid; do
@@ -79,13 +71,13 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
 
 # --- what makes a claim valid -------------------------------------------------
 
-@test "a claim whose sandbox is running counts" {
+@test "a running mound keeps its claim valid" {
     dr_dep_claim gwmound "$REPO" draugr-app false
     run dr_dep_claims gwmound
     [[ "$output" == *"$REPO"* ]]
 }
 
-@test "a claim whose sandbox is stopped does not count" {
+@test "a stopped mound loses its claim after the grace period" {
     dr_dep_claim gwmound "$REPO" draugr-app false
     export DR_MOCK_STATES="draugr-app=stopped"
     run dr_dep_claims gwmound
@@ -110,10 +102,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ ! -f "$(dr_dep_claim_file gwmound /other/repo)" ]
 }
 
-# UNKNOWN IS NOT "NOBODY RUNS". A failed `sbx ls` used to arrive as an empty
-# running list, so every claim past its grace time looked stale and this loop
-# deleted the claims of mounds that were running at that moment. The warden then
-# saw an unused resource and stopped it.
+# A failed sbx ls used to look like an empty list. Pruning would
+# remove valid claims and allow the warden to stop the dependency.
 @test "prune keeps every claim when it cannot tell which sandboxes run" {
     dr_dep_claim gwmound "$REPO" draugr-app false
     dr_dep_claim gwmound /other/repo other-mound false
@@ -125,7 +115,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ -f "$(dr_dep_claim_file gwmound /other/repo)" ]
 }
 
-@test "claims answers unknown, not an empty list, when liveness cannot be read" {
+@test "claims reports an error when sbx cannot list running mounds" {
     dr_dep_claim gwmound "$REPO" draugr-app false
     export DR_MOCK_FAIL=ls
     run dr_dep_claims gwmound
@@ -133,9 +123,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ -z "$output" ]
 }
 
-# An exclusive claim exists to refuse. Through a pipe into `head`, the status of
-# dr_dep_claims was replaced by the status of head, so an unknown liveness read as "no other
-# claim" and the lock was granted on top of a live one.
+# A pipe through head hid the status of dr_dep_claims. A failed
+# query then let another project take an exclusive claim.
 @test "an exclusive claim refuses while another holder cannot be ruled out" {
     dr_dep_claim gwmound /other/repo other-mound false
     export DR_MOCK_FAIL=ls
@@ -144,11 +133,10 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *"cannot be established"* ]]
 }
 
-# dr-forge asks this before stopping, deleting and rolling back a shared VM.
-# The claim has to exist first: with no claim directory at all, dr_dep_claims
-# answers a certain "nobody" without probing liveness, which is correct and
-# makes this test pass without reaching the code it is about.
-@test "dr_dep_report_others: an unknown liveness is reported, not passed over" {
+# dr-forge checks for other users before stopping, deleting, or
+# rolling back a shared VM. Create a claim so the test reaches the
+# liveness check.
+@test "dr_dep_report_others: reports when it cannot read the mound state" {
     dr_dep_claim gwmound /other/repo other-mound false
     export DR_MOCK_FAIL=ls
     run dr_dep_report_others gwmound "$REPO" VM
@@ -156,10 +144,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *"cannot tell whether another project uses this VM"* ]]
 }
 
-# A claim held by THIS repo is not "another project", so there is nothing to
-# report and nothing to ask. The probe succeeds here, so this exercises the
-# filter rather than the early return above.
-@test "dr_dep_report_others: a certain nobody is silent, so no question is asked" {
+# A successful lookup should exclude the current repository's own claim.
+@test "dr_dep_report_others: stays quiet when only this repo holds a claim" {
     dr_dep_claim gwmound "$REPO" draugr-app false
     run dr_dep_report_others gwmound "$REPO" VM
     [ "$status" -eq 1 ]
@@ -174,7 +160,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ -f "$(dr_dep_claim_file gwmound /other/repo)" ]
 }
 
-@test "the claim records the key as given, not as the directory spells it" {
+@test "the claim records the original resource key" {
     dr_dep_claim "vm:UE5-Test" "$REPO" draugr-app false
     run cat "$(dr_dep_claim_file "vm:UE5-Test" "$REPO")"
     [[ "$output" == *"key=vm:UE5-Test"* ]]
@@ -200,13 +186,13 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$output" == *exclusive* ]]
 }
 
-@test "an exclusive claim is re-entrant for the same repository" {
+@test "the same repository can renew an exclusive claim" {
     dr_dep_claim gwmound "$REPO" draugr-app true
     run dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$status" -eq 0 ]
 }
 
-@test "an exclusive lock whose holder is gone is taken over, not waited for" {
+@test "another project can take an exclusive claim after its holder stops" {
     dr_dep_claim gwmound /other/repo dead-mound true
     export DR_MOCK_STATES="dead-mound=stopped draugr-app=running"
     run dr_dep_claim gwmound "$REPO" draugr-app true
@@ -214,16 +200,9 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ "$(dr_dep_claims gwmound | grep -c .)" -eq 1 ]
 }
 
-# --- the lock on the claims ---------------------------------------------------
-#
-# A claim used to be read-then-write with nothing in between. Two dr-ups started
-# together both read the directory before either had written, both saw no owner,
-# and both took an exclusive resource. The prune, the test for a holder and the
-# write now happen under one lock.
-#
-# These tests are about the section being HELD, not about luck. Each puts a lock
-# in place by hand and makes the outcome depend on whether the claimant respects
-# it, so none of them depends on two processes interleaving a certain way.
+# Two concurrent starts used to read an empty claim directory before
+# either saved a claim. Use a held lock to test that pruning, reading
+# the holder, and writing the claim happen together.
 
 @test "a claimant waits for the lock, and sees the claim that appeared under it" {
     export DR_MOCK_NAMES="draugr-app other-mound"
@@ -232,9 +211,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
 
-    # The holder publishes its claim and only then gives the lock back. A
-    # claimant that walks past the lock writes its own claim before this
-    # happens, and then two of them hold an exclusive resource.
+    # Record another project's claim before giving up the lock. A
+    # caller that skips the lock can claim before this write.
     (
         sleep 1
         printf 'key=gwmound\nrepo=/other/repo\nsandbox=other-mound\nsince=earlier\nsince_epoch=%s\n' \
@@ -250,9 +228,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ ! -f "$(dr_dep_claim_file gwmound "$REPO")" ]
 }
 
-# A SHARED claim takes the lock too. Its write is what an exclusive claimant
-# tests against, so a write that skipped the lock can still land beside a
-# holder that had just checked and found nothing.
+# Shared claims also take the lock so they cannot race an exclusive claim.
 @test "a lock that is never given back refuses the claim, and names it" {
     local dir
     dir=$(dr_dep_dir gwmound)
@@ -276,16 +252,15 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ ! -d "$dir/.lock" ]
 }
 
-@test "a lock of unreadable age is left alone, not broken" {
+@test "a lock stays in place if its age cannot be read" {
     local dir
     dir=$(dr_dep_dir gwmound)
     mkdir -p "$dir/.lock"
     printf '999999\n' > "$dir/.lock/owner"
     touch -d "@$(( $(date +%s) - 1000 ))" "$dir/.lock"
-    # The lock is old enough to break. The only thing that keeps it is that its
-    # age cannot be read, and an age that cannot be read is not an age past the
-    # limit: breaking on it puts two claimants in the section at once.
-    # shellcheck disable=SC2317  # called from _dr_lock_age, not from here
+    # Make the age check fail even though the fixture is old enough.
+    # An unreadable age must leave the lock in place.
+    # shellcheck disable=SC2317  # _dr_lock_age calls this mock
     stat() { return 1; }
     DR_LOCK_WAIT=0 DR_LOCK_STALE=60 run dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$status" -ne 0 ]
@@ -303,11 +278,9 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ ! -d "$dir/.lock" ]
 }
 
-# One answer from sbx, used by the prune AND by the test for a holder. Two
-# calls meant two moments, and a mound can stop between them, so the prune kept a
-# claim that the test then read as stale. It is also what keeps the lock cheap,
-# because nothing held under it waits on a daemon.
-@test "a claim asks sbx once, and judges both of its steps with that answer" {
+# Pruning and the holder check use one view of the mound state.
+# Query sbx once, before taking the lock.
+@test "a claim queries sbx once" {
     : > "$DR_MOCK_LOG"
     dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$(calls ls | grep -c .)" -eq 1 ]
@@ -322,9 +295,8 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [ -d "$dir/.lock" ]
 }
 
-# The end-to-end form of the same rule, with two real processes. The mock sbx
-# holds each one at its `ls` until the test opens the gate, so both enter the
-# claim at the same moment instead of at whatever moment the scheduler picks.
+# The sbx mock holds both processes at ls. Release them together to
+# test that only one can claim the resource.
 @test "two claimants released together: exactly one takes the exclusive resource" {
     export DR_MOCK_NAMES="draugr-app other-mound"
     cat > "$DR_TMP/claimant" <<EOS
@@ -367,7 +339,7 @@ EOS
     [ -z "$(dr_dep_seconds '')" ]
 }
 
-@test "dr_dep_seconds: an unreadable duration is fatal, not a guess" {
+@test "dr_dep_seconds: an invalid duration reports an error" {
     run dr_dep_seconds "soon"
     [ "$status" -ne 0 ]
     [[ "$output" == *"30s, 10m, 1h"* ]]
@@ -387,7 +359,7 @@ EOS
     dr_trust_add "$REPO/.draugr.conf"
     run dr-dep
     [ "$status" -eq 0 ]
-    [[ "$output" == *"requires nothing"* ]]
+    [[ "$output" == *"has no mound dependencies"* ]]
 }
 
 @test "dr-dep up: brings the dependency up and claims it" {
@@ -413,7 +385,7 @@ EOS
     [[ "$output" == *"not a git repository"* ]]
 }
 
-@test "dr-dep up: refuses an untrusted dependency rather than guessing its name" {
+@test "dr-dep up: refuses an untrusted dependency" {
     printf 'DRAUGR_SANDBOX=gwmound\n# changed\n' > "$GW/.draugr.conf"
     run dr-dep up
     [ "$status" -ne 0 ]
@@ -430,7 +402,7 @@ EOS
     [ -f "$(dr_dep_claim_file gwmound /other/repo)" ]
 }
 
-@test "dr-dep claim: works on something that is not a mound at all" {
+@test "dr-dep claim: accepts a Forge VM key" {
     run dr-dep claim "vm:UE5-Test" --exclusive
     [ "$status" -eq 0 ]
     run dr-dep unclaim "vm:UE5-Test"
@@ -438,10 +410,7 @@ EOS
     [ -z "$(dr_dep_claims "vm:UE5-Test")" ]
 }
 
-# --- the warden ---------------------------------------------------------------
-#
-# One tick at a time, with --once. Thus nothing here sleeps, and no test depends
-# on wall-clock time.
+# Give the warden --once so each test runs one poll without sleeping.
 
 @test "warden: holds the mound while somebody is using it" {
     dr_dep_claim gwmound "$REPO" draugr-app false
@@ -450,17 +419,16 @@ EOS
     [ -z "$(calls stop)" ]
 }
 
-# The one outcome this loop must never produce: stopping a resource that another
-# project is using, because one query failed. Before, the failure arrived as an
-# empty claim list, which read as "nobody uses it" and started the idle clock.
+# If sbx cannot report liveness, the warden cannot assume the resource
+# is idle. Earlier versions stopped when this query failed.
 @test "warden: stops nothing while it cannot tell who uses the resource" {
     export DR_MOCK_FAIL=ls
     run dr-dep warden gwmound --sandbox gwmound --linger 0s --once
-    [[ "$output" == *"cannot tell who uses"* ]]
+    [[ "$output" == *"Cannot tell who uses"* ]]
     [ -z "$(calls stop)" ]
 }
 
-@test "warden: with nobody using it, the first tick starts the clock but stops nothing" {
+@test "warden: starts the idle timer on the first poll without a claim" {
     run dr-dep warden gwmound --sandbox gwmound --linger 10m --once
     [ "$status" -eq 0 ]
     [ -z "$(calls stop)" ]
@@ -527,7 +495,7 @@ EOS
     [ -z "$(dr_dep_claims gwmound)" ]
 }
 
-@test "dr-up: a cycle is refused rather than recursed into" {
+@test "dr-up: reports a dependency cycle" {
     printf 'DRAUGR_SANDBOX=gwmound\nDRAUGR_AGENT=shell\nDRAUGR_REQUIRES=%s\n' "$REPO" \
         > "$GW/.draugr.conf"
     dr_trust_add "$GW/.draugr.conf"
@@ -538,16 +506,15 @@ EOS
 
 # --- the own configuration of the dependency is the authority ---------------
 
-@test "a dependency is started under ITS name, even with ours in the environment" {
-    # dr_hook exports each DRAUGR_* before it runs a hook, and they stay
-    # exported for the rest of the process. Thus this is a real case.
+@test "a dependency uses its own name when the current project exports one" {
+    # A host hook can leave this project's DRAUGR_* settings exported.
     DRAUGR_SANDBOX=draugr-app run env DRAUGR_SANDBOX=draugr-app dr-dep up
     [ "$status" -eq 0 ]
     [ -n "$(dr_dep_claims gwmound)" ]
     [ -z "$(dr_dep_claims draugr-app)" ]
 }
 
-@test "dr-dep status: an untrusted dependency says so rather than reading as stopped" {
+@test "dr-dep status: reports an untrusted dependency" {
     printf 'DRAUGR_SANDBOX=gwmound\n# edited after it was trusted\n' > "$GW/.draugr.conf"
     run dr-dep
     [ "$status" -eq 0 ]

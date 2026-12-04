@@ -1,47 +1,38 @@
 #!/usr/bin/env bash
-# dr-dep: the mounds that this repo needs, and who else uses them.
+# dr-dep: start the mounds a project needs and show who uses them.
 #
-# DRAUGR_REQUIRES names other repositories. Their mounds must run before this
-# one is of use. The first case was a gateway, the only way out for the forge
-# VM. dr-up calls `dr-dep up` for you. The other actions show the state, release
-# claims early, and handle resources that are not mounds.
+# DRAUGR_REQUIRES lists other repositories. dr-up calls dr-dep up
+# to start their mounds first. Once the last claim ends, a dependency
+# can stop after its configured idle delay.
 #
-#   dr-dep                  what this repo requires, and who holds what
-#   dr-dep up               start the chain and claim it, without this mound
-#   dr-dep release          release the claims of this repo now (starts the linger)
-#   dr-dep claim KEY        claim something that is not a mound (the forge VM)
-#   dr-dep unclaim KEY      give it back
+#   dr-dep                  list this project's dependencies and their users
+#   dr-dep up               start and claim the dependencies
+#   dr-dep release          release this project's claims now
+#   dr-dep claim KEY        claim a resource such as the Forge VM
+#   dr-dep unclaim KEY      release that resource
 #
-# A claim is a file that tells which repository needs which resource. A claim
-# counts only while the mound of its repo runs, or while it is younger than the
-# grace period. Thus a reboot, a crash, or a dr-stop releases claims, and nobody
-# must clean up. See docs/DEPENDENCIES.md.
+# A claim stays valid while its project's mound runs or while the
+# claim is within the grace period. See docs/DEPENDENCIES.md.
 set -euo pipefail
 
 DR_PROG=dr-dep
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# status is the default, because it moves nothing, as in dr-mem. "warden" is not
-# in --help, on purpose. It is the loop that `up` starts, and it gets its
-# arguments from that call, not from a person.
+# Default to the status report. up calls the internal warden action.
 action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
     status|up|release|claim|unclaim|warden) shift || : ;;
-    *) dr_die "unknown action: $action" \
-              "One of: status, up, release, claim, unclaim" ;;
+    *) dr_die "Unknown action $action." \
+              "Use status, up, release, claim, or unclaim." ;;
 esac
 
-# A word without a dash is a resource key. Each other option is for one action.
-# --exclusive is for `claim`. --sandbox, --linger, and --once are for the
-# warden, which `up` starts. One parser reads all of them, as in dr-mem. A
-# refusal for each action is more code, and an ignored option causes little
-# confusion.
+# Read one resource key. claim uses --exclusive. The warden uses
+# --sandbox, --linger, and --once.
 exclusive_flag=
 key=
 sandbox=
@@ -55,25 +46,19 @@ while [ $# -gt 0 ]; do
         --once)      once=1 ;;
         -y|--yes)    DR_ASSUME_YES=1 ;;
         -h|--help)   dr_help "$0"; exit 0 ;;
-        -*) dr_die "unknown option: $1" "Try: dr-dep --help" ;;
+        -*) dr_die "Unknown option $1." "Run dr-dep --help" ;;
         *)  key=$1 ;;
     esac
     shift
 done
 
-# How often the warden looks, and how long it waits before it stops a resource
-# that nobody uses. Tests can change both, so they do not have to sleep.
+# Let tests set the polling interval. The default is one minute.
 DR_DEP_POLL=${DR_DEP_POLL:-60}
 
-# --- the warden -------------------------------------------------------------
-#
-# One process for each running dependency. It does two related jobs. It holds a
-# session, so that sbx does not stop an idle mound after 30 s (a test showed
-# this). It also counts valid claims, so that the last user stops the mound.
-# Thus the process that keeps a mound alive also knows that nobody wants it.
-#
-# If the warden dies, the result is safe. The mound continues to run, and the
-# next dr-up starts a new warden.
+# The warden counts valid claims and can stop an idle dependency.
+# A separate keeper holds a session because sbx stops an idle mound
+# about 30 seconds after the last session. setsid lets the keeper
+# survive if the warden dies. The next dr-up can replace the warden.
 
 # The keeper is a session, not a process that Draugr talks to. Thus it starts
 # detached, and Draugr keeps only its pid. If something kills the warden,
@@ -88,76 +73,60 @@ _dep_keeper_alive() {
 
 _dep_keeper_start() {
     local name=$1 pidfile=$2 sbx
-    # sbx.exe and not dr_sbx, because this one runs in the background, and its
-    # pid must be the pid that Draugr records.
-    sbx=$(dr_find_sbx) || dr_die "cannot find sbx.exe"
+    # Run sbx itself so the recorded PID belongs to the keeper.
+    sbx=$(dr_find_sbx) || dr_die "Cannot find sbx.exe."
     setsid "$sbx" exec "$name" sleep infinity </dev/null >/dev/null 2>&1 &
     printf '%s' "$!" > "$pidfile"
     dr_debug "keeper for $name is pid $!"
 }
 
 if [ "$action" = warden ]; then
-    [ -n "$key" ] || dr_die "dr-dep warden needs a resource key"
+    [ -n "$key" ] || dr_die "Give dr-dep warden a resource key."
     [ -n "$sandbox" ] || sandbox=$key
 
-    # Do this first, in this order. Only the pid file and the start line show a
-    # warden that dies early. One did, with no message, and an empty warden.log
-    # was the only sign.
+    # Save the PID and startup line first so a later failure leaves a record.
     dir=$(dr_dep_dir "$key")
     mkdir -p "$dir"
     printf '%s' "$$" > "$dir/warden.pid"
     printf '%s warden %s started for %s, linger %s\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$key" "${linger:-off}"
 
-    # Close each inherited descriptor above stdio. A process that lives longer
-    # than the command that started it must not keep the descriptors of that
-    # command open. If it holds one end of a pipe, the reader waits forever.
-    # Under bats, that is the whole test run. 255 is the copy of the script that
-    # bash keeps.
+    # Close parent file descriptors so the warden does not keep a pipe
+    # open after the parent exits. Keep 255 for Bash's script file.
     for _fd in /proc/self/fd/*; do
         case "${_fd##*/}" in 0|1|2|255) continue ;; esac
         eval "exec ${_fd##*/}>&-" 2>/dev/null || true
     done
 
-    # Empty means "off": keep the mound running, and never stop it. The keeper
-    # is still necessary then, so this is not an early exit.
+    # With no delay, keep the session open and skip the idle stop.
     linger_s=$(dr_dep_seconds "${linger:-}")
     idle_since=
 
     while true; do
         _dep_keeper_alive "$dir/keeper.pid" || _dep_keeper_start "$sandbox" "$dir/keeper.pid"
 
-        # Remove old claims here, not only count them. Then the directory is
-        # correct for the other readers: dr-dep status, dr-status, and
-        # dr-doctor.
-        # It deletes nothing when it cannot tell which sandboxes run, and says
-        # so itself. The tick goes on either way: the claim test below is what
-        # decides anything.
+        # Drop expired claims for future reports. If pruning fails,
+        # the claims query still decides whether the warden can stop.
         dr_dep_prune "$key" || true
 
-        # UNKNOWN IS NOT IDLE. Stopping a resource that another project is
-        # using, because one query failed, is the single outcome this loop must
-        # never produce. Before, dr_dep_claims turned that failure into an empty
-        # list, which read as "nobody uses it" and started the idle clock.
+        # A failed query cannot confirm that the resource is idle.
+        # Clear the timer so the warden leaves the resource running.
         if ! _claims=$(dr_dep_claims "$key"); then
-            dr_warn "cannot tell who uses $key. The idle clock did not run this tick."
+            dr_warn "Cannot tell who uses $key. Resetting the idle timer."
             idle_since=
         elif [ -n "$_claims" ]; then
             idle_since=
         else
-            # The first tick with no user starts the clock. Only a new claim
-            # resets it. Thus a dr-up --recreate in the window does not touch
-            # the dependency.
+            # Start the idle timer on the first tick with no claims.
+            # A new claim resets the timer.
             idle_since=${idle_since:-$(date +%s)}
             if [ -n "$linger_s" ] && [ $(( $(date +%s) - idle_since )) -ge "$linger_s" ]; then
-                dr_info "nobody used $key for ${linger}. Stopping it."
+                dr_info "Stopping $key after ${linger} without a claim."
                 kill "$(cat "$dir/keeper.pid" 2>/dev/null)" 2>/dev/null || true
                 rm -f "$dir/keeper.pid" "$dir/warden.pid"
-                # A failed stop is reported and carried out of the warden. It
-                # used to be discarded, and the warden exited 0, so the log
-                # said the resource was stopped while it kept running.
+                # Report a failed stop so the caller can see the mound may still run.
                 if ! dr_sbx stop "$sandbox" >/dev/null 2>&1; then
-                    dr_warn "could not stop $sandbox. It may still be running."
+                    dr_warn "Could not stop $sandbox. It may still be running."
                     exit 1
                 fi
                 exit 0
@@ -169,7 +138,8 @@ if [ "$action" = warden ]; then
     done
 fi
 
-# --- everything else needs to know which repository it is in ----------------
+# Reporting can show skipped configuration and continue. Actions that
+# change claims or stop resources require the project settings.
 
 # `status` reports and changes nothing, so it carries on when a configuration
 # layer was not read, with the detail printed. That is how you see that
@@ -178,58 +148,48 @@ fi
 [ "$action" = status ] && DR_CONFIG_REPORT_ONLY=1
 dr_context
 
-# _dep_start <repo>: start one dependency, claim it, and start a warden.
-#
-# The dr-up of that repository starts it, and that is the full protocol. It is
-# idempotent (safe to run twice). It runs the post-up hook of that repo, which
-# holds the readiness test of the dependency. Thus "ready" means "its dr-up
-# returned 0", and nothing more is necessary.
+# Claim the dependency, then run its dr-up. Its post-up hook can
+# check readiness. A successful dr-up means the dependency is ready.
 _dep_start() {
     local repo=$1 name exclusive lingering
 
-    # Do both tests before a claim or a start. A typo in a path is the most
-    # usual failure here, and it must cost nothing.
-    [ -d "$repo" ] || dr_die "required repository does not exist: $repo" \
-        "It is named in DRAUGR_REQUIRES (${DR_ORIGIN[DRAUGR_REQUIRES]:-built-in default})." \
-        "Fix the path, or remove it from that list."
+    # Check that the dependency points to a Git repository before claiming it.
+    [ -d "$repo" ] || dr_die "Cannot find the required repository at $repo." \
+        "DRAUGR_REQUIRES lists it (${DR_ORIGIN[DRAUGR_REQUIRES]:-built-in default})." \
+        "Fix the path or remove it from that setting."
     git -C "$repo" rev-parse --show-toplevel >/dev/null 2>&1 || dr_die \
-        "required path is not a git repository: $repo" \
-        "Draugr starts repositories, because dr-up starts a mound."
+        "The required path $repo is not a git repository." \
+        "Give the path to the Git repository for the mound to start."
 
-    # Trust comes before a read or a run. A required repository runs its
-    # configuration and its hooks on this machine, as you.
+    # Check approval before running the dependency configuration or hooks.
     dr_dep_trusted "$repo"
 
     name=$(dr_dep_config "$repo" DRAUGR_SANDBOX)
-    [ -n "$name" ] || dr_die "could not read DRAUGR_SANDBOX from $repo" \
-        "Look at it there with:  (cd $repo && dr-config DRAUGR_SANDBOX)"
+    [ -n "$name" ] || dr_die "Could not read DRAUGR_SANDBOX from $repo." \
+        "Run (cd $repo && dr-config DRAUGR_SANDBOX) to check it."
     exclusive=$(dr_dep_config "$repo" DRAUGR_EXCLUSIVE)
     lingering=$(dr_dep_config "$repo" DRAUGR_LINGER)
 
-    # The claim comes BEFORE the start. Thus an exclusive resource refuses the
-    # second project before it builds for a minute. The claim also exists while
-    # our own mound does not.
+    # Claim first so a second project cannot start an exclusive
+    # dependency before this claim is recorded.
     dr_dep_claim "$name" "$DR_REPO" "$DRAUGR_SANDBOX" "$exclusive"
 
-    # Without this test, a cycle is an infinite chain of dr-ups. The chain is in
-    # the environment, because each step is a different process.
+    # Pass the chain through the environment to detect a dependency cycle.
     case ":${DR_DEP_CHAIN:-}:" in
         *":$repo:"*) dr_die "dependency cycle: ${DR_DEP_CHAIN#:} -> $repo" \
                             "A repository cannot require itself, directly or through others." ;;
     esac
     export DR_DEP_CHAIN="${DR_DEP_CHAIN:-}:$repo"
 
-    # Its own configuration decides what it is. Thus our configuration leaves
-    # the environment first (see _DR_DEP_CLEAN_ENV). DR_DEP_CHAIN stays, because
-    # the child needs it for the cycle test.
+    # Remove this project's settings so the dependency uses its own.
+    # Keep DR_DEP_CHAIN for the child's cycle check.
     dr_info "starting $name ($repo)"
     ( cd "$repo" && env "${_DR_DEP_CLEAN_ENV[@]}" "$_dr_bin/dr-up" ) || dr_die \
-        "could not start $name, which this repo requires" \
-        "Its dr-up told the reason, above." \
-        "To start this mound without it:  dr-up --skip-deps"
+        "Could not start the required mound $name." \
+        "See its dr-up error above." \
+        "Run dr-up --skip-deps to start only this mound."
 
-    # One warden for each resource. Do not touch a live warden. It holds the
-    # keeper, and two wardens fight about the stop of the mound.
+    # Leave an existing warden in charge of the keeper and idle stop.
     local wpid
     wpid=$(cat "$(dr_dep_dir "$name")/warden.pid" 2>/dev/null) || wpid=
     if [ -z "$wpid" ] || ! kill -0 "$wpid" 2>/dev/null; then
@@ -239,41 +199,33 @@ _dep_start() {
             >>"$(dr_dep_dir "$name")/warden.log" 2>&1 &
         dr_debug "warden for $name is pid $!"
 
-        # Test it, do not assume it. Without the keeper of a warden, sbx stops
-        # an idle mound 30 s later. If the warden did not start, the dependency
-        # stops in half a minute. A line now is better than a mystery later.
+        # Check that the detached warden stayed up. Otherwise sbx
+        # can stop the dependency after its last session.
         sleep 1
         wpid=$(cat "$(dr_dep_dir "$name")/warden.pid" 2>/dev/null) || wpid=
         if [ -z "$wpid" ] || ! kill -0 "$wpid" 2>/dev/null; then
-            dr_warn "the warden for $name did not start. sbx can stop it in 30 s. Log: $(dr_dep_dir "$name")/warden.log"
+            dr_warn "The warden for $name did not start. sbx can stop the mound after 30 seconds. Check $(dr_dep_dir "$name")/warden.log."
         fi
     fi
 }
 
 case "$action" in
 
-# --- status -----------------------------------------------------------------
-#
-# It reports and changes nothing, also not the old claims that it finds. A
-# command that shows the state must not change the state.
+# Report current requirements and claims without pruning them.
 status)
     mapfile -t deps < <(dr_dep_requires "$DR_REPO")
     if [ ${#deps[@]} -eq 0 ]; then
-        dr_ok "$DR_REPO requires nothing (DRAUGR_REQUIRES is empty)"
+        dr_ok "$DR_REPO has no mound dependencies. DRAUGR_REQUIRES is empty."
         exit 0
     fi
 
-    # One line for each requirement: the name of the mound, its state in sbx,
-    # and its source. A missing path gets a clear message, because otherwise it
-    # looks like "stopped".
+    # Show each dependency's name, state, and repository path.
     for repo in "${deps[@]}"; do
         if [ ! -d "$repo" ]; then
             printf '%-28s %s\n' "${repo##*/}" "MISSING  $repo"
             continue
         fi
-        # Draugr does not source a configuration that is not trusted. Thus each
-        # value from it is a built-in default, also the name of the mound. Say
-        # it here. Otherwise it looks like "stopped".
+        # Name the unapproved file before built-in defaults can hide it.
         if [ -f "$repo/.draugr.conf" ] && ! dr_trust_is_trusted "$repo/.draugr.conf"; then
             printf '%-28s %s\n' "${repo##*/}" "UNTRUSTED  dr-trust $repo/.draugr.conf"
             continue
@@ -284,11 +236,8 @@ status)
         dr_is_true "$excl" && excl=" exclusive" || excl=
         printf '%-28s %-10s %s%s\n' "${name:-?}" "$state" "$repo" "$excl"
 
-        # Who uses it, with ours marked. Thus "it does not start" and "somebody
-        # else has it" are one question, not two.
-        # Captured, not read through a process substitution: through one, the
-        # status of dr_dep_claims is lost, and an unknown liveness prints no
-        # user at all, which reads exactly like "nobody uses it".
+        # Capture the result so a failed liveness check can report
+        # unknown users instead of showing an empty list.
         if _claims=$(dr_dep_claims "${name:-?}"); then
             while IFS=$'\t' read -r claim_repo _ claim_since; do
                 [ -n "$claim_repo" ] || continue
@@ -297,7 +246,7 @@ status)
                 printf '%s %s since %s\n' "$mark" "$claim_repo" "$claim_since"
             done <<< "$_claims"
         else
-            printf '%s\n' "  users unknown: sbx could not list the sandboxes"
+            printf '%s\n' "  sbx could not list the sandboxes, so the users are unknown."
         fi
     done
     ;;
@@ -306,23 +255,18 @@ status)
 up)
     mapfile -t deps < <(dr_dep_requires "$DR_REPO")
     if [ ${#deps[@]} -eq 0 ]; then
-        dr_ok "nothing to start"
+        dr_ok "No dependencies to start."
         exit 0
     fi
 
-    # In order, one at a time. Parallel is faster, but much harder to report.
-    # No test showed yet that the wait is a problem.
+    # Start dependencies in the order the project lists them.
     for repo in "${deps[@]}"; do
         _dep_start "$repo"
     done
-    dr_ok "${#deps[@]} dependency(ies) up and claimed"
+    dr_ok "Running and claimed dependencies: ${#deps[@]}"
     ;;
 
-# --- release ----------------------------------------------------------------
-#
-# Each resource, not only the ones in DRAUGR_REQUIRES. A claim lives longer than
-# the configuration line that made it. This is important only after somebody
-# deleted that line.
+# Remove this repository's claims even for dependencies it no longer lists.
 release)
     hash=$(_dr_hash_text "$DR_REPO")
     n=0
@@ -331,16 +275,12 @@ release)
         rm -f "$dir$hash.claim"
         n=$(( n + 1 ))
     done
-    dr_ok "released $n claim(s) held by $DR_REPO"
+    dr_ok "Released $n claim(s) held by $DR_REPO."
     ;;
 
-# --- claim / unclaim --------------------------------------------------------
-#
-# For resources that are not mounds. dr-forge claims the forge VM this way. Thus
-# "exclusive" has one meaning on this machine, not two, and `dr-dep status`
-# shows the forge next to the gateway.
+# Forge VM claims use the same exclusivity rules as mound claims.
 claim)
-    [ -n "$key" ] || dr_die "dr-dep claim needs a key" "For example:  dr-dep claim vm:UE5-Test"
+    [ -n "$key" ] || dr_die "Give dr-dep claim a resource key." "For example, run dr-dep claim vm:UE5-Test."
     excl=false
     [ -n "$exclusive_flag" ] && excl=true
     dr_dep_claim "$key" "$DR_REPO" "$DRAUGR_SANDBOX" "$excl"
@@ -348,9 +288,8 @@ claim)
     ;;
 
 unclaim)
-    # Do not stop a warden here. We do not own the resource. At its next tick,
-    # the warden that owns it sees that the claim is gone.
-    [ -n "$key" ] || dr_die "dr-dep unclaim needs a key"
+    # Let the resource's warden respond to the missing claim on its next tick.
+    [ -n "$key" ] || dr_die "Give dr-dep unclaim a resource key."
     dr_dep_unclaim "$key" "$DR_REPO"
     dr_ok "released $key"
     ;;
