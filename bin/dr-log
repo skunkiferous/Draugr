@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# dr-log: the work of the agent that you did not see yet.
+# dr-log: list the agent's commits that your branch does not contain.
 #
-# It is `git log` for HEAD..draugr/<branch>, so each git log option works:
-# `dr-log -p`, `dr-log --author=…`, `dr-log -3`. The default is --stat. The
-# first question about the work of an agent is usually about the changed files.
+# This runs git log for HEAD..draugr/<branch>. You can use any git log
+# option, including dr-log -p, dr-log --author=…, and dr-log -3.
 #
-#   dr-log             one line and a file summary for each commit
-#   dr-log -p          with the full patch
-#   dr-log --oneline   only the subjects
+#   dr-log             show each commit and a summary of its changed files
+#   dr-log -p          show the full patch for each commit
+#   dr-log --oneline   show one line for each commit
 set -euo pipefail
 
 DR_PROG=dr-log
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -26,11 +25,10 @@ dr_context
 dr_require_tracking_ref
 tracking=$(dr_tracking_ref)
 
-# If the caller asked for no format, add --stat. Thus `dr-log --oneline`
-# does not fight a default that nobody asked for.
+# Use --stat by default. If the caller passes arguments, use those.
 if [ $# -eq 0 ]; then
     set -- --stat
 fi
 
-# "$@" comes last, so that the options of the caller win over all above.
+# Pass the caller's arguments to git log.
 exec git -C "$DR_REPO" log "HEAD..$tracking" "$@"

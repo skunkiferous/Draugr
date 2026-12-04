@@ -1,30 +1,27 @@
 #!/usr/bin/env bash
-# dr-ports: publish a port from the running mound, without a rebuild.
+# dr-ports: publish a port from a running mound without a rebuild.
 #
-# sbx applies the ports of the kit at the creation of the sandbox, and a change
-# of the kit recreates the container. That cost is too high for "I only want to
-# look at the dev server for a minute". This command is for that case.
+# sbx applies the ports from the kit when it creates the mound. Use
+# dr-ports to publish a port for the current mound.
 #
-# Published ports go on the WINDOWS loopback, not on the loopback of WSL. Thus
-# connect to them from a Windows browser at 127.0.0.1:<port>. Inside WSL, that
-# address is the loopback of the WSL VM, and does not connect. The same NAT
-# boundary applies here that makes dr-sync use ssh.
+# Published ports listen on Windows loopback at 127.0.0.1. Open them from
+# Windows. WSL uses a separate loopback address.
 #
-#   dr-ports                 what is published now
-#   dr-ports 5173            publish 5173 to a temporary host port
-#   dr-ports 8080:80         publish container 80 as host 8080
-#   dr-ports --close 8080:80 unpublish it
+#   dr-ports                  list published ports
+#   dr-ports 5173             publish mound port 5173 to a temporary Windows port
+#   dr-ports 8080:80          publish mound port 80 to Windows port 8080
+#   dr-ports --close 8080:80  remove the publication
 set -euo pipefail
 
 DR_PROG=dr-ports
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# An argument without a dash is a port to open. --close takes a port to close.
+# Collect the ports to publish and the ports to remove.
 close=()
 open=()
 while [ $# -gt 0 ]; do
@@ -37,26 +34,24 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# No port named is a query, and the comment below says why that must change
-# nothing. Opening or closing one does change the boundary, on a key that a
-# skipped layer can have set.
+# Let a listing run even when a configuration file was skipped. Port
+# changes need the settings from that file.
 [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ] && DR_CONFIG_REPORT_ONLY=1
 dr_context
 
 dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
     "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
 
-# No arguments is a query. That is the usual case, and it must change nothing.
+# List the ports when the caller supplied none.
 if [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
     dr_sbx ports "$DRAUGR_SANDBOX"
-    printf '\n  %sThese are on the WINDOWS loopback. Open them in a Windows browser,%s\n' \
+    printf '\n  %sThese ports listen on Windows at 127.0.0.1.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %snot with curl from WSL.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sOpen them in a Windows browser.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     exit 0
 fi
 
-# sbx accepts --publish and --unpublish many times. Thus both lists go in one
-# call, and the whole change applies together.
+# Send all --publish and --unpublish flags in one sbx call.
 args=(ports "$DRAUGR_SANDBOX")
 for p in "${open[@]+"${open[@]}"}";  do args+=(--publish "$p"); done
 for p in "${close[@]+"${close[@]}"}"; do args+=(--unpublish "$p"); done
@@ -64,7 +59,7 @@ for p in "${close[@]+"${close[@]}"}"; do args+=(--unpublish "$p"); done
 dr_sbx "${args[@]}" || dr_die \
     "could not change published ports" \
     "Format:  [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" \
-    "See the published ports with:  dr-ports"
+    "Run dr-ports to list the published ports."
 
 dr_ok "ports updated"
-printf '  %sConnect to them from Windows at 127.0.0.1:<host port>%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+printf '  %sConnect from Windows at 127.0.0.1:<host port>.%s\n' "$_DR_DIM" "$_DR_OFF" >&2

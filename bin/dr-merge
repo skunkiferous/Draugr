@@ -1,26 +1,24 @@
 #!/usr/bin/env bash
-# dr-merge: accept the work of the agent onto your branch.
+# dr-merge: merge the agent's commits into your branch.
 #
-# Treat it as the branch of a colleague. This is an ordinary git merge of
-# draugr/<branch>. After it, all git commands still work: amend, rebase, reset.
-# Nothing is pushed. You publish with your own `git push`.
+# This runs git merge for draugr/<branch>. You can use standard Git
+# commands after the merge. Run git push when you are ready to publish.
 #
 #   dr-merge                 merge draugr/<branch>
-#   dr-merge --pick <sha>    cherry-pick one commit instead
-#   dr-merge --ff-only       refuse a change that needs a merge commit
-#   dr-merge --edit          write the merge commit message in an editor
+#   dr-merge --pick <sha>    cherry-pick one commit
+#   dr-merge --ff-only       require a fast-forward merge
+#   dr-merge --edit          open an editor for the merge commit message
 set -euo pipefail
 
 DR_PROG=dr-merge
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# Unknown arguments go to git merge. Thus --squash, --no-ff, and similar options
-# work, and dr-merge does not have to know them.
+# Pass Git merge options, such as --squash and --no-ff, through to Git.
 pick=
 git_args=()
 while [ $# -gt 0 ]; do
@@ -34,58 +32,47 @@ done
 
 dr_context
 
-# A merge into a dirty tree can lose uncommitted work. git refuses some of
-# these cases, but not all, and its message does not tell what to do.
+# Refuse to merge if the working tree has uncommitted changes.
 if ! dr_repo_is_clean "$DR_REPO"; then
     dr_error "your working tree has uncommitted changes"
     _dirty=$(dr_dirty_list "$DR_REPO")
     printf '%s\n' "$_dirty" >&2
 
-    # A change of only the mode is often the SAME change that the mound sends.
-    # Then there is nothing to keep, and the merge brings it. The message makes
-    # a dead end into one command.
+    # The agent can bring the same permission change in its commits.
+    # Explain how to unstage a change that affects permissions alone.
     if [[ "$_dirty" == *"no content change"* ]]; then
-        printf '  %sA change of only the mode is often the change that the mound sends.%s\n' \
+        printf '  %sThe agent can bring the same file permission change in its commits.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sUnstage it, and let the merge bring it:  git restore --staged <path>%s\n' \
+        printf '  %sRun git restore --staged <path> before you merge.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
 
-    dr_die "refusing to merge into it" \
-        "Commit or stash them first. A merge on top of uncommitted work is hard to undo."
+    dr_die "merge stopped because the working tree has uncommitted changes" \
+        "Commit or stash your changes before you merge."
 fi
 
 dr_require_tracking_ref
 tracking=$(dr_tracking_ref)
 
-# --pick takes one commit, not the whole branch. It is for an agent that did
-# three useful things, and one that you do not want.
+# Use cherry-pick when the user selected one commit.
 if [ -n "$pick" ]; then
     dr_info "cherry-picking $pick onto $(dr_repo_branch "$DR_REPO")"
     git -C "$DR_REPO" cherry-pick "$pick" || dr_die \
         "cherry-pick failed" \
-        "Resolve it, then:  git cherry-pick --continue" \
-        "Or stop it with:  git cherry-pick --abort"
+        "Run git cherry-pick --continue after you resolve the conflict." \
+        "Run git cherry-pick --abort to stop the cherry-pick."
     dr_ok "picked $pick"
     exit 0
 fi
 
-# Say clearly that there is nothing to do. Otherwise git prints "Already up to
-# date.", and you do not know whether dr-sync ran.
+# Say whether the tracking branch has any commits to merge.
 if [ "$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking")" -eq 0 ]; then
-    dr_ok "nothing to merge. $tracking has nothing that your branch does not have."
+    dr_ok "nothing to merge. Your branch already contains the commits from $tracking."
     exit 0
 fi
 
-# git opens an editor for the merge commit message whenever the merge writes a
-# commit. A fast-forward writes none, so the editor appeared only sometimes, and
-# that is why it looked random. dr-merge is one verb with one job, and the
-# message it would ask you to write is the default message. Thus --no-edit.
-#
-# dr-merge --edit still opens the editor. The passthrough above already carries
-# that flag to git, and this code only stops the default from being added on top
-# of it. --no-edit is matched too, so the flag is never passed two times.
-# --squash writes no commit, so the flag is inert there, and git accepts it.
+# Use the default merge message unless the caller gave --edit, -e, or
+# --no-edit. A fast-forward or --squash does not write a merge commit.
 _edit=
 for _a in ${git_args[@]+"${git_args[@]}"}; do
     case "$_a" in --edit|-e|--no-edit) _edit=1 ;; esac
@@ -95,8 +82,8 @@ done
 dr_info "merging $tracking into $(dr_repo_branch "$DR_REPO")"
 git -C "$DR_REPO" merge "${git_args[@]+"${git_args[@]}"}" "$tracking" || dr_die \
     "merge failed" \
-    "Resolve the conflicts, then:  git commit" \
-    "Or undo all of it with:  git merge --abort"
+    "Run git commit after you resolve the conflicts." \
+    "Run git merge --abort to stop the merge."
 
 dr_ok "merged"
-printf '  %sPublish it as usual:  git push%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+printf '  %sRun git push when you are ready to publish.%s\n' "$_DR_DIM" "$_DR_OFF" >&2

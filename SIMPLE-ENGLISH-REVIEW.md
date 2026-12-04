@@ -23,7 +23,9 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 ## Progress
 
 - Inventory recorded at `9b63634`. Begin with the shared CLI help, setup comments, and small user-facing commands.
-- Verification pending for the full review.
+- Reviewed 10 entry points. Updated the `dr-stop` output assertion in `tests/mound.bats`.
+  The targeted Bats run passed 47 tests. Bash syntax and all four repository lint checks passed.
+  Next batch starts with the install and repository configuration files, then the setup guide and SSH templates.
 
 ## Documentation and release notes
 
@@ -55,39 +57,39 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 
 ## Commands
 
-- [ ] `bin/dr`
+- [x] `bin/dr`
 - [ ] `bin/dr-archive`
-- [ ] `bin/dr-code`
+- [x] `bin/dr-code`
 - [ ] `bin/dr-config`
 - [ ] `bin/dr-cp`
 - [ ] `bin/dr-data`
 - [ ] `bin/dr-dep`
-- [ ] `bin/dr-diff`
+- [x] `bin/dr-diff`
 - [ ] `bin/dr-doctor`
 - [ ] `bin/dr-forge`
 - [ ] `bin/dr-go`
-- [ ] `bin/dr-hostport`
+- [x] `bin/dr-hostport`
 - [ ] `bin/dr-init`
 - [ ] `bin/dr-kit`
 - [ ] `bin/dr-layer`
-- [ ] `bin/dr-log`
-- [ ] `bin/dr-ls`
+- [x] `bin/dr-log`
+- [x] `bin/dr-ls`
 - [ ] `bin/dr-mem`
-- [ ] `bin/dr-merge`
+- [x] `bin/dr-merge`
 - [ ] `bin/dr-migrate`
 - [ ] `bin/dr-name`
 - [ ] `bin/dr-plugin`
 - [ ] `bin/dr-policy`
-- [ ] `bin/dr-ports`
+- [x] `bin/dr-ports`
 - [ ] `bin/dr-reach`
 - [ ] `bin/dr-rm`
 - [ ] `bin/dr-scan`
 - [ ] `bin/dr-send`
 - [ ] `bin/dr-setup`
-- [ ] `bin/dr-shell`
+- [x] `bin/dr-shell`
 - [ ] `bin/dr-skills`
 - [ ] `bin/dr-status`
-- [ ] `bin/dr-stop`
+- [x] `bin/dr-stop`
 - [ ] `bin/dr-sync`
 - [ ] `bin/dr-trust`
 - [ ] `bin/dr-up`

@@ -1128,7 +1128,7 @@ go_rc() {
 @test "dr-stop --all: nothing running is success, not an error" {
     DR_MOCK_STATE=stopped run dr-stop --all --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing is running"* ]]
+    [[ "$output" == *"no sandboxes are running"* ]]
     [ -z "$(grep "^stop " "$DR_MOCK_LOG" || true)" ]
 }
 

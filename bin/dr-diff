@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# dr-diff: review what the agent changed.
+# dr-diff: see what changed on the agent's branch.
 #
-# It uses the three-dot form, HEAD...draugr/<branch>. That diff starts where the
-# two branches split. If you also commit on the host, this is important. The
-# two-dot form then shows your commits inverted, like a revert by the agent.
-# The three-dot form shows only the work of the agent.
+# The three dots in HEAD...draugr/<branch> compare the branch with the
+# point where it split from yours. This shows the agent's changes even
+# when you made other commits on the host.
 #
-#   dr-diff                  the whole change
-#   dr-diff --stat           only a summary
-#   dr-diff -- src/foo.py    one path
+#   dr-diff                 show all changes
+#   dr-diff --stat          show a summary
+#   dr-diff -- src/foo.py   show changes to one path
 set -euo pipefail
 
 DR_PROG=dr-diff
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh

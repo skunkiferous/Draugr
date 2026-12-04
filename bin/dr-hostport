@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
-# dr-hostport: renamed. It is dr-reach now, and it needs the machine first.
+# dr-hostport: use dr-reach and name the machine first.
 #
-#   dr-reach wsl <port>    a port on the WSL machine, which is what this opened
-#   dr-reach win <port>    a port on WINDOWS, which this could never reach
+#   dr-reach wsl <port>    reach a port on the WSL machine
+#   dr-reach win <port>    reach a port on Windows 127.0.0.1
 #
-# WHY IT WAS RENAMED. Draugr runs in WSL, on Windows, and drives sandboxes that
-# are neither, so "host" named a different machine in every sentence. This
-# command opened the WSL machine's address. dr-ports publishes to the WINDOWS
-# loopback. Both called it the host. A service on Windows 127.0.0.1 was not
-# reachable through either, which is the gap dr-reach closes.
+# dr-hostport only opened ports on the WSL machine. dr-reach can reach
+# either machine. It uses the first argument to tell them apart.
 #
-# THIS STUB EXISTS SO THAT THE RENAME IS NOT A "command not found", which
-# teaches nothing. It goes in 0.14.0, together with DR_KEYS_RETIRED.
+# This command explains how to replace an old dr-hostport call.
 set -euo pipefail
 
 DR_PROG=dr-hostport
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -26,12 +22,9 @@ case "${1:-}" in
     -h|--help) dr_help "$0"; exit 0 ;;
 esac
 
-# It names the WSL form first, because that is what this command did. A reader
-# who wanted Windows all along finds that out on the second line, and that is
-# the more common case: the forge needs Windows, and no version of this command
-# could ever reach it.
-dr_die "dr-hostport is now dr-reach, and the machine is the first word." \
-    "  dr-reach wsl ${*:-<port>}    the WSL machine, which is what dr-hostport opened" \
-    "  dr-reach win ${*:-<port>}    Windows 127.0.0.1, which dr-hostport could not reach" \
-    "They are different machines, and a rule for one does not reach the other." \
-    "Which is which:  docs/CONFIG.md, \"Which machine do you mean?\""
+# Show the WSL form first because dr-hostport used that machine.
+dr_die "dr-hostport is now dr-reach. Put the machine name first." \
+    "  dr-reach wsl ${*:-<port>}    the WSL machine that dr-hostport used" \
+    "  dr-reach win ${*:-<port>}    Windows 127.0.0.1" \
+    "Each rule applies only to the machine you name." \
+    "See docs/CONFIG.md, \"Which machine do you mean?\""

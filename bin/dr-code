@@ -1,29 +1,26 @@
 #!/usr/bin/env bash
-# dr-code: open VS Code inside the mound, on the clone of the agent.
+# dr-code: open the mound in VS Code with Remote-SSH.
 #
-# It uses Remote-SSH, not a local window. The code of the agent is in the clone,
-# not in your tree. If you edit your tree while the agent edits its clone, you
-# get two versions, and you do not know which one is newer.
+# In clone mode, the window opens the agent's copy of the repository.
+# Editing the host copy at the same time leaves edits in two places.
 #
-# It uses the same *.sbx host block that dr-setup writes. If dr-shell works,
-# this works. At the first connection, VS Code installs its server into the
-# mound. That is slow once, and fast after that.
+# The command uses the SSH configuration that dr-setup writes. VS Code
+# installs its server in the mound on the first connection.
 #
 #   dr-code                open the clone
-#   dr-code src/lib        open a subdirectory of it
-#   dr-code --print        print the folder URI, and do not start VS Code
+#   dr-code src/lib        open a subdirectory
+#   dr-code --print        print the folder URI without starting VS Code
 set -euo pipefail
 
 DR_PROG=dr-code
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before locating ../lib.
+# install.sh links this command into ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# A word without a dash is a subdirectory to open. `code` does the same, so
-# people expect it.
+# Treat a positional argument as a subdirectory, as code does.
 print_only=
 subdir=
 while [ $# -gt 0 ]; do
@@ -40,20 +37,15 @@ dr_context
 
 # --- where in the mound to open ---------------------------------------------
 #
-# The clone is at the mound path of the repo. That is the Windows path without
-# /mnt: /mnt/c/src/p on the host is /c/src/p inside. The code adds a
-# subdirectory argument to that path, and does not resolve it on the host. It
-# names a path in the mound, and the host can have something different at that
-# place.
+# Find the project path inside the mound. For example, /mnt/c/src/p
+# becomes /c/src/p. Append the requested subdirectory on that side.
 target=$(dr_path_mound "$DR_REPO")
 if [ -n "$subdir" ]; then
     target="$target/${subdir#/}"
 fi
 
-# The remote URI format of VS Code. The authority is ssh-remote+<host>. The host
-# is the one that ssh already reaches: the <name>.sbx that dr-setup added for
-# WSL, or, for a project on the forge, the alias of the VM. It needs no
-# configuration. If the ssh block is missing, it fails the same way as dr-shell.
+# Build the Remote-SSH URI with the same hostname that SSH uses for
+# this mound or forge VM. The SSH configuration must already exist.
 uri="vscode-remote://ssh-remote+$(dr_sandbox_ssh_host)$target"
 
 if [ -n "$print_only" ]; then
@@ -61,35 +53,31 @@ if [ -n "$print_only" ]; then
     exit 0
 fi
 
-# The mound must exist before VS Code connects. Otherwise VS Code shows a
-# spinner and then a timeout, and does not tell what went wrong.
+# Report an absent mound before VS Code attempts the connection.
 if ! dr_sandbox_exists "$DRAUGR_SANDBOX"; then
     dr_die "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
 fi
 
-# The mound must also run. sbx exec starts a stopped sandbox, but an SSH
-# connection does not. A stopped mound refuses the connection.
+# Start the mound if needed. SSH cannot start it.
 if [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" != running ]; then
     dr_info "starting $DRAUGR_SANDBOX"
     "$_dr_bin/dr-up" >/dev/null || dr_die "could not start $DRAUGR_SANDBOX"
 fi
 
-# `code` on PATH is the WSL build or the Windows build. Both know --folder-uri,
-# and both give the folder to the same running VS Code.
+# Either code or code.exe accepts the --folder-uri argument.
 code=$(command -v code || command -v code.exe) || dr_die \
-    "cannot find the 'code' command" \
-    "Install VS Code, then run 'Shell Command: Install code command in PATH'." \
-    "Or open this URI by hand:  $uri"
+    "could not find the code command" \
+    "Install VS Code. Then run 'Shell Command: Install code command in PATH'." \
+    "You can also open $uri in VS Code."
 
 dr_info "opening $target in $DRAUGR_SANDBOX"
 "$code" --folder-uri "$uri" || dr_die \
     "VS Code did not open the mound" \
     "Is the Remote-SSH extension installed?" \
-    "Check the connection first with:  dr-shell"
+    "Run dr-shell to test the connection."
 
-# This text shows each time, not once. This command makes one mistake easy: two
-# windows and two repositories, and the agent changes only one of them.
-printf '  %sThat window edits the clone of the AGENT. Your tree is a different%s\n' \
+# Remind the reader that edits in the clone stay in that copy.
+printf '  %sThis window edits the copy inside the mound.%s\n' \
     "$_DR_DIM" "$_DR_OFF" >&2
-printf '  %srepository. dr-status shows which commits are where.%s\n' \
+printf '  %sRun dr-status to compare the clone with your working tree.%s\n' \
     "$_DR_DIM" "$_DR_OFF" >&2
