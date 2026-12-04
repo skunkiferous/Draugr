@@ -1,38 +1,28 @@
 #!/usr/bin/env bash
-# dr-policy: what this mound can really connect to, and a way to open a hole
-# now.
+# dr-policy: show the network rules for a mound and allow a host.
 #
-# The important word is *really*. Your kit is not all of it. sbx ships a local
-# policy for the whole machine, with about 190 allow rules. They cover package
-# managers, OS packages, the usual code hosts, and the AI service endpoints.
-# Thus npm, pip, and github.com work, but are in no kit that you wrote. A kit
-# that lists one domain gets that domain IN ADDITION to all of those.
+# sbx ships about 190 machine-wide allow rules. They cover package
+# managers, OS packages, code hosts, and AI services. A kit adds its
+# own rules to those defaults. sbx blocks destinations that no rule allows.
 #
-# Default-deny is still real. sbx refuses all that matches no rule. But "deny by
-# default" and "only what I listed" are different claims. This command shows you
-# which one you have.
+#   dr-policy                  list the rules in force for this mound
+#   dr-policy --denied         list blocked hosts from the proxy log
+#   dr-policy --check <host>   check whether a host is allowed and see the rule
+#   dr-policy --allow <host>   add a rule for the running mound
+#   dr-policy --defaults      list the machine-wide default rules
 #
-#   dr-policy                  all rules in force for this mound
-#   dr-policy --denied         what this mound tried to reach, and sbx refused
-#   dr-policy --check <host>   can it connect to this host, and through which rule?
-#   dr-policy --allow <host>   open it now, on the RUNNING mound
-#   dr-policy --defaults       show the rules for the machine that you did not write
-#
-# --denied and --allow are the two halves of a loop. Run the build, ask what was
-# refused, open the hosts that you accept, and let the build continue in the
-# same session. At the end, `dr-kit adopt` writes the kit once.
+# When a build fails, check --denied and allow the hosts it needs.
+# Retry in the same mound. Run dr-kit adopt to save the rules in the kit.
 set -euo pipefail
 
 DR_PROG=dr-policy
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# --check and --allow both take a host, so each one shifts to read it. All other
-# options are modes with no argument.
+# Read a host argument only for --check and --allow.
 action=list
 host=
 while [ $# -gt 0 ]; do
@@ -43,108 +33,93 @@ while [ $# -gt 0 ]; do
         --defaults) action=defaults ;;
         -y|--yes)   DR_ASSUME_YES=1 ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
-        *) dr_die "unknown option: $1" "Try: dr-policy --help" ;;
+        *) dr_die "Unknown option $1." "Run dr-policy --help" ;;
     esac
     shift
 done
 
-# Only --allow changes anything. The rest read the rules of the mound, and a
-# command you run to see the rules must work in the state you are looking at.
+# Let reporting commands show rules even with untrusted project settings.
 [ "$action" = allow ] || DR_CONFIG_REPORT_ONLY=1
 dr_context
 
 case "$action" in
 
-# The policy table names the source of each row. That is the purpose. You see
-# quickly which rules came from your kit, and which were already there.
+# Show the source of each rule so the user can see which came from the kit.
 list)
     dr_sbx policy ls
-    printf '\n  %sRows with the source "kit" are yours. The "local" row is the default set%s\n' \
+    printf '\n  %sThe kit source lists rules from your kit. The local source lists the machine defaults.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sfor the machine. See it with:  dr-policy --defaults%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sTest one host:  dr-policy --check <host>%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sRun dr-policy --defaults to see the defaults.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sRun dr-policy --check <host> to check one host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     ;;
 
-# What sbx really refused, from the log of the PROXY, not from the build output.
-# Only that gives a clear answer. A test with one blocked host showed this. curl
-# printed nothing, git named it exactly, and pip said "Could not find a version
-# that satisfies the requirement". A reader of build errors sees nothing for
-# one, gets the wrong idea from another, and is correct only by luck.
+# Use the proxy log to identify blocked hosts. In a test, curl printed
+# nothing, Git named the host, and pip reported a missing package.
 denied)
     mapfile -t _hosts < <(dr_policy_denied)
 
-    # "Nothing refused" and "the record is lost" look the same from here. Only
-    # one of them means that the build is good. Thus say both.
+    # An empty log can mean sbx restarted or recorded no blocked requests.
     if [ ${#_hosts[@]} -eq 0 ]; then
-        dr_ok "sbx refused nothing for $DRAUGR_SANDBOX"
-        printf '  %sThe build reached all that it needed, or it did not run.%s\n' \
+        dr_ok "The proxy log shows no blocked hosts for $DRAUGR_SANDBOX."
+        printf '  %sCheck whether the build ran before relying on this result.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sThe log is in the running daemon, so a restart clears it.%s\n' \
+        printf '  %sRestarting the daemon clears the log.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         exit 0
     fi
 
-    # The list first, plain, so that you can read or paste it. The advice after
-    # it.
+    # Write the host list to stdout so it can be copied or piped.
     printf '%s%d host(s) refused for %s%s\n' \
         "$_DR_BOLD" "${#_hosts[@]}" "$DRAUGR_SANDBOX" "$_DR_OFF"
     printf '  %s\n' "${_hosts[@]}"
 
-    # With the first host in it, the next command is ready to copy, not a
-    # template. That is the difference between advice and a command.
-    printf '\n  %sOpen the ones that this project really needs. It applies at once,%s\n' \
+    # Show a copyable command with the first host filled in.
+    printf '\n  %sAllow the hosts this project needs, then retry the build.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %son the running mound, so you can run the build again:%s\n' \
+    printf '  %sA new rule applies to the running mound immediately.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %s  dr-policy --allow %s%s\n' "$_DR_DIM" "${_hosts[0]}" "$_DR_OFF" >&2
-    printf '  %sWhen the build is clean, write them into the kit:  dr-kit adopt%s\n' \
+    printf '  %sWhen the build passes, run dr-kit adopt to save the rules.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     ;;
 
-# Its own verb, because the answer is often a surprise in both directions. It
-# names the rule that decides, not only yes or no.
+# Show the rule that determines access for this host.
 check)
     dr_sbx policy check network "$host" --sandbox "$DRAUGR_SANDBOX"
     ;;
 
-# The rules that nobody in this project wrote. Its own command, because you
-# cannot see them otherwise, and they are most of what sbx allows.
+# Read the defaults that sbx applies across the machine.
 defaults)
     dr_sbx policy inspect local-policy
-    printf '\n  %sNone of these came from your kit. They apply to each sandbox on%s\n' \
+    printf '\n  %sThese sbx defaults apply to each sandbox on this machine.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sthis machine. Make them narrower with sbx policy, or add a deny to your kit.%s\n' \
+    printf '  %sUse sbx policy or add a deny rule to narrow access.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     ;;
 
-# For one case, and with a clear warning, on purpose. A hole that you open here
-# is in the machine state, not in the repo. A teammate who clones the project
-# does not get it, and you forget that you opened it.
+# Add a rule to the running mound. The project kit remains separate.
 allow)
     dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
-        "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
+        "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."
 
-    # Before the question, because the cost is not the hole. The cost is that
-    # nobody else who clones this repo can see the hole.
-    dr_warn "this opens $host for $DRAUGR_SANDBOX outside the kit"
-    printf '  %sIt is machine state, not repo state. It does not go with the%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sproject, and a teammate does not get it. If the project really%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sneeds it, put it in the kit, and commit the kit.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    # Explain where the rule will apply before asking for confirmation.
+    dr_warn "This allows $host for the running mound $DRAUGR_SANDBOX."
+    printf '  %sThe rule stays on this machine for the life of this mound.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sTo share the rule with your team, add it to the project kit%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sand commit the kit.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     dr_confirm "Allow $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
-    # --sandbox limits the rule to this mound. Without it, the hole is for the
-    # whole machine. That is much more than the user just accepted.
+    # Limit the rule to the mound the user named.
     dr_sbx policy allow network "$host" --sandbox "$DRAUGR_SANDBOX" || dr_die \
-        "could not add the rule"
-    dr_ok "allowed $host for $DRAUGR_SANDBOX"
-    # The own kit of the project, not the first name in DRAUGR_KIT. A rule that
-    # this repo needs goes in the kit of this repo. In a library kit, each other
-    # project gets it with no message.
+        "Could not add the rule."
+    dr_ok "Allowed $host for $DRAUGR_SANDBOX."
+    # Use this project's own kit. Saving the rule in a shared kit
+    # would also allow the host for other projects.
     if _kit=$(dr_kit_repo_dir); then
-        printf '  %sWhen the build is clean, write it into the kit:  dr-kit adopt%s\n' \
+        printf '  %sWhen the build passes, run dr-kit adopt to save the rule.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     else
-        printf '  %sMove it into a kit, so that it stays after dr-rm:  dr-init%s\n' \
+        printf '  %sRun dr-init to create a kit where you can save the rule.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     ;;

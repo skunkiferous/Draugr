@@ -868,7 +868,7 @@ go_rc() {
     # the chain and still printed that phrase from dr_sandbox_exists, so the
     # assertion passed while the line it is about was gone. A mutation run
     # showed this.
-    [[ "$output" == *"so nothing was removed"* ]]
+    [[ "$output" == *"Could not check whether $SANDBOX exists"* ]]
     [ -z "$(calls rm)" ]
 }
 
@@ -981,7 +981,7 @@ go_rc() {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"The clone does not have them"* ]]
+    [[ "$output" == *"The mound clone does not include these changes"* ]]
 }
 
 @test "dr-status: dirty work with no mound describes the future clone" {
@@ -990,7 +990,7 @@ go_rc() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"1 uncommitted change(s). A new clone starts from committed work only."* ]]
     [[ "$output" == *"does not exist. dr-up creates it."* ]]
-    [[ "$output" != *"The clone does not have them"* ]]
+    [[ "$output" != *"The mound clone does not include these changes"* ]]
     [ -z "$(calls inspect)" ]
 }
 
@@ -999,13 +999,13 @@ go_rc() {
     DRAUGR_CLONE=true DR_MOCK_TREE=writable DR_MOCK_STATE=stopped run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"1 uncommitted change(s)."* ]]
-    [[ "$output" != *"The clone does not have them"* ]]
+    [[ "$output" != *"The mound clone does not include these changes"* ]]
     [[ "$output" == *"bind mount"* ]]
 
     DRAUGR_CLONE=false DR_MOCK_STATE=absent run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"1 uncommitted change(s)."* ]]
-    [[ "$output" != *"The clone does not have them"* ]]
+    [[ "$output" != *"The mound clone does not include these changes"* ]]
     [[ "$output" != *"A new clone starts"* ]]
 }
 
@@ -1281,13 +1281,13 @@ go_output() {
     [[ "$output" == *"dr-data push"* ]]
 }
 
-@test "dr-status: 'the clone will not have them' is only said of files it is true of" {
+@test "dr-status: only the source change is missing from the clone" {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     printf 'wip\n' > "$REPO/source.py"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=stopped run dr-status
     [[ "$output" == *"1 uncommitted change(s)"* ]]
-    [[ "$output" == *"The clone does not have them"* ]]
+    [[ "$output" == *"The mound clone does not include these changes"* ]]
     [[ "$output" == *"1 changed"* ]]
 }
 

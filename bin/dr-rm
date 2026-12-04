@@ -1,30 +1,25 @@
 #!/usr/bin/env bash
-# dr-rm: destroy the mound. The clone of the agent goes with it.
+# dr-rm: remove a mound and its clone.
 #
-# All that the agent committed, and you never fetched, is lost forever. That is
-# why this asks first. If you only want it to stop using memory, use dr-stop.
+# Removal can erase agent commits, memory, conversations, and network
+# rules that you have not saved. Use dr-stop to free memory and keep
+# the mound's files.
 #
-#   dr-rm              destroy the mound of this repo
-#   dr-rm <name>       destroy one by name
-#   dr-rm --yes        skip the question
-#   dr-rm --force      also skip the test for unfetched commits. This discards work.
+#   dr-rm              remove this project's mound
+#   dr-rm <name>       remove a mound by name
+#   dr-rm --yes        skip the prompt and run the checks
+#   dr-rm --force      skip the prompt and the checks for unsaved work
 set -euo pipefail
 
 DR_PROG=dr-rm
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# A word without a dash is a sandbox name. Use it to remove the mound of a repo
-# that you deleted. That is the usual reason for dr-rm with a name.
-#
-# --yes and --force are different, on purpose. --yes means "stop asking me", and
-# still refuses to destroy work that you did not fetch. --force means "I know
-# that there is unfetched work, and I want it gone". These are two decisions, so
-# an answer to one does not silently answer the other.
+# Use a name to remove a mound whose repository is gone. --yes skips
+# confirmation. --force also accepts the loss of unsaved work.
 name=
 force=
 while [ $# -gt 0 ]; do
@@ -32,21 +27,15 @@ while [ $# -gt 0 ]; do
         -y|--yes)   DR_ASSUME_YES=1 ;;
         -f|--force) force=1; DR_ASSUME_YES=1 ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
-        -*) dr_die "unknown option: $1" "Try: dr-rm --help" ;;
+        -*) dr_die "Unknown option $1." "Run dr-rm --help" ;;
         *) name=$1 ;;
     esac
     shift
 done
 
-# With a name, $repo stays empty, because a repo possibly does not exist. Then
-# the test for unsynced work below has nothing to compare with.
-#
-# The exception is the reason a name is usually given now: the own
-# mound of this repo, under the spelling that Draugr derived before it began lower-casing.
-# There, everything the tests need is here, and they are exactly what you want.
-# DRAUGR_SANDBOX is exported with it, because dr-sync and dr-mem are separate
-# processes that resolve the configuration again. Without that they ask
-# the mound of the new name, which does not exist, and report nothing to lose.
+# An explicit name can point to a mound with no repository to compare.
+# Keep the checks for this project's current or old mound name.
+# Export that name so dr-sync and dr-mem check the same mound.
 repo=
 if [ -z "$name" ]; then
     dr_context
@@ -60,56 +49,43 @@ elif _root=$(git rev-parse --show-toplevel 2>/dev/null) &&
     export DRAUGR_SANDBOX=$name
 fi
 
-# Two statements, not `[ "$(dr_sandbox_state "$name")" != absent ]`. A failed
-# probe dies inside the $( ), which ends only the subshell, and the empty output
-# then differs from "absent". So the mound "exists" and this command goes on to
-# destroy it. See dr_sandbox_exists for the full reason.
+# Check that the status command succeeded before comparing its output.
+# A failing command substitution can leave an empty value that differs
+# from absent.
 _state=$(dr_sandbox_state "$name") || dr_die \
-    "cannot tell whether $name exists, so nothing was removed" \
-    "The reason is above, from sbx itself."
-[ "$_state" != absent ] || dr_die "$name does not exist" "See the mounds that exist:  dr-ls"
+    "Could not check whether $name exists. No mound was removed." \
+    "See the sbx error above."
+[ "$_state" != absent ] || dr_die "$name does not exist" "Run dr-ls to see available mounds."
 
-# Ask the mound what it has, before the destruction. This costs a few seconds,
-# and starts a stopped sandbox. Only the mound can tell whether the agent
-# committed something that you never fetched. A local tracking ref tells only
-# the state at the last dr-sync. The cost is small, because the other risk is
-# lost work. With only a name, the code skips this, because without a repo there
-# is nothing to compare with.
+# Check the mound for commits the host has not fetched. This can start
+# a stopped mound. A host ref only shows what the last dr-sync fetched.
+# A name without a matching repository skips this comparison.
 if [ -z "$force" ] && [ -n "$repo" ] && [ -x "$_dr_bin/dr-sync" ]; then
     check=0
     "$_dr_bin/dr-sync" --check-only || check=$?
     case "$check" in
         0) ;;
         1) dr_die \
-               "$name has commits that you did not fetch" \
-               "Fetch them first with:  dr-sync" \
-               "Then run dr-rm again. To discard them:  dr-rm --force" ;;
-        # No connection to the mound. That is no proof of safety, and the
-        # question below cannot repair it. Before, this warned and asked
-        # anyway. The answer to that question was worth nothing: you were
-        # saying "destroy it" without the one fact that the question exists to
-        # give you. Thus refuse here. --force is how you say "destroy it
-        # without that fact", and it is a separate decision from --yes.
+               "$name has unfetched commits." \
+               "Run dr-sync to fetch them before removing the mound." \
+               "Use dr-rm --force if you want to delete them." ;;
+        # An unreachable mound can still hold commits. Require --force
+        # to remove it without checking.
         2) dr_die \
-               "could not connect to $name to look for unfetched commits" \
-               "Unknown is not the same as nothing. There can be work in there." \
-               "Try again when the mound answers, or destroy it anyway:  dr-rm --force" ;;
-        # Any other status is a dr-sync that this code does not understand.
-        # An unknown answer is still an unknown, so it ends the same way.
+               "Could not connect to $name to check for unfetched commits." \
+               "The mound may still hold unsaved work." \
+               "Retry when the mound responds, or run dr-rm --force to remove it anyway." ;;
+        # Treat other unexpected statuses as a failed check too.
         *) dr_die \
-               "dr-sync --check-only ended with status $check, which dr-rm does not know" \
-               "So nothing here can tell whether $name holds commits that you never fetched." \
-               "Destroy it anyway, and lose whatever is in there:  dr-rm --force" ;;
+               "dr-sync --check-only returned an unexpected status ($check)." \
+               "The check could not tell whether $name holds unfetched commits." \
+               "Use dr-rm --force to remove the mound and discard anything still there." ;;
     esac
 fi
 
-# The same question for the other thing that exists only in a mound. Commits
-# leave a trace in the reflog of the clone, until the clone is gone. The memory
-# of the agent is only in the disk image, and dr-rm deletes that.
-#
-# DRAUGR_MEM_SYNC=off skips it. That value means "I do not keep agent memory". A
-# refusal because of something that you do not want is only an obstacle. manual
-# still tests. It only turns off the automatic half.
+# The mound's disk holds any memory or transcript that has not been
+# exported. DRAUGR_MEM_SYNC=off skips this check. manual still checks
+# for changes even though it disables automatic transfers.
 if [ -z "$force" ] && [ -n "$repo" ] && [ "${DRAUGR_MEM_SYNC:-}" != off ] \
    && [ -x "$_dr_bin/dr-mem" ]; then
     mcheck=0
@@ -117,64 +93,53 @@ if [ -z "$force" ] && [ -n "$repo" ] && [ "${DRAUGR_MEM_SYNC:-}" != off ] \
     case "$mcheck" in
         0) ;;
         1) dr_die \
-               "$name has memory or a conversation that you did not export" \
-               "Export it first with:  dr-mem export" \
-               "Then run dr-rm again. To discard it:  dr-rm --force" ;;
+               "$name has unexported memory or conversations." \
+               "Run dr-mem export to save them before removing the mound." \
+               "Use dr-rm --force if you want to delete them." ;;
         2) dr_die \
-               "could not connect to $name to look for memory that is not exported" \
-               "Unknown is not the same as nothing. There can be memory in there." \
-               "Try again when the mound answers, or destroy it anyway:  dr-rm --force" ;;
+               "Could not connect to $name to check for unexported memory or conversations." \
+               "The mound may still hold memory or conversations." \
+               "Retry when the mound responds, or run dr-rm --force to remove it anyway." ;;
         *) dr_die \
-               "dr-mem check ended with status $mcheck, which dr-rm does not know" \
-               "So nothing here can tell whether $name holds memory that you never exported." \
-               "Destroy it anyway, and lose whatever is in there:  dr-rm --force" ;;
+               "dr-mem check returned an unexpected status ($mcheck)." \
+               "The check could not tell whether $name holds unexported memory or conversations." \
+               "Use dr-rm --force to remove the mound and discard anything still there." ;;
     esac
 fi
 
-# The third thing that exists only here. A host that you opened with
-# dr-policy --allow is a rule for this sandbox, and it dies with the sandbox (a
-# test showed this). After sbx rm, a lookup of the rule by id gives "policy or
-# rule not found". Thus the allow list that you found with the build dies with
-# the mound. No reflog and no export can bring it back.
+# sbx deletes temporary host rules with the mound. Check for hosts
+# missing from the kit, so an adopted rule does not block removal.
 #
-# Only the hosts that the kit does not declare. Thus a project that ran dr-kit
-# adopt never gets this question twice.
-#
-# Captured, and not `mapfile -t _opened < <(dr_policy_unadopted)`: mapfile
-# reports its OWN status, which is 0 for an input that ended early. A failed
-# query thus fills the array with nothing, and this guard finds
-# nothing to protect, at the last moment where the rules still exist.
+# Capture the result before splitting it. mapfile can report success
+# even when the policy command fails and returns no hosts.
 if [ -z "$force" ] && [ -n "$repo" ]; then
     _unadopted=$(dr_policy_unadopted) || dr_die \
-        "cannot tell which hosts are open for $name, so nothing was removed" \
-        "Those rules die with the mound, and this is the last moment to write them down." \
-        "Try again when sbx answers, or destroy them with the mound:  dr-rm --force"
+        "Could not check which hosts are open for $name. No mound was removed." \
+        "Removing the mound also deletes its temporary network rules." \
+        "Retry when sbx responds, or run dr-rm --force to remove the mound and rules."
     _opened=()
     while IFS= read -r _host; do
         [ -n "$_host" ] || continue
         _opened+=("$_host")
     done <<< "$_unadopted"
     if [ ${#_opened[@]} -gt 0 ]; then
-        dr_die "$name has ${#_opened[@]} host(s) that you opened, and that are not in the kit" \
+        dr_die "$name allows ${#_opened[@]} host(s) that the kit does not list." \
                "$(printf '%s ' "${_opened[@]}")" \
-               "Write them into the kit first with:  dr-kit adopt" \
-               "Then run dr-rm again. To discard them:  dr-rm --force"
+               "Run dr-kit adopt to save them before removing the mound." \
+               "Use dr-rm --force if you want to delete them."
     fi
 fi
 
-dr_confirm "Destroy $name and its clone? All commits that you did not fetch are lost." \
+dr_confirm "Remove $name and its clone? This deletes any work you have not saved to the host." \
     || dr_die "cancelled"
 
 dr_hook pre-rm "${repo:-$PWD}"
-# --force does two jobs here. It skips the question of sbx, because we already
-# asked in our own words. It also removes a sandbox that still has an open SSH
-# connection. Otherwise an old connection blocks the removal, for no reason.
-dr_sbx rm --force "$name" >/dev/null || dr_die "could not remove $name"
-dr_ok "removed $name"
+# Skip the sbx prompt because Draugr already asked. sbx also needs
+# --force to remove a mound with an open SSH connection.
+dr_sbx rm --force "$name" >/dev/null || dr_die "Could not remove $name."
+dr_ok "Removed $name."
 
-# The mound of the claims of this repo is gone, so the claims are old. Remove
-# them here. Do not wait until they expire, because nobody comes back to a
-# destroyed mound.
+# Release this project's dependency claims after its mound is gone.
 if [ -n "$repo" ] && [ -x "$_dr_bin/dr-dep" ]; then
-    "$_dr_bin/dr-dep" release >/dev/null || dr_warn "could not release claims. See:  dr-dep"
+    "$_dr_bin/dr-dep" release >/dev/null || dr_warn "Could not release dependency claims. Run dr-dep to check them."
 fi

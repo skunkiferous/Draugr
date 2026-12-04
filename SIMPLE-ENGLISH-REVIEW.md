@@ -42,7 +42,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   `tests/exposure.bats`, `tests/guards.bats`, and `tests/skills.bats`.
   The scan now describes potential credentials and the writable skills mount in older mounds.
   All 290 targeted tests passed. A final run of the 83 tests in the edited suites also passed.
-  All four repository lint checks passed. Next batch starts with network policy and mound removal.
+  ShellCheck and all four repository lint checks passed.
+- Reviewed the network policy, mound removal, and status commands. Updated assertions in
+  `tests/mem.bats`, `tests/mound.bats`, `tests/policy.bats`, and `tests/sync.bats`.
+  These four suites still need a full prose pass. The six-suite run passed all 422 tests,
+  and a focused run passed 58 tests. ShellCheck and all four repository lint checks passed.
+  Next batch starts with test helpers and the design notes.
 
 ## Documentation and release notes
 
@@ -96,16 +101,16 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-migrate`
 - [ ] `bin/dr-name`
 - [ ] `bin/dr-plugin`
-- [ ] `bin/dr-policy`
+- [x] `bin/dr-policy`
 - [x] `bin/dr-ports`
 - [ ] `bin/dr-reach`
-- [ ] `bin/dr-rm`
+- [x] `bin/dr-rm`
 - [x] `bin/dr-scan`
 - [ ] `bin/dr-send`
 - [x] `bin/dr-setup`
 - [x] `bin/dr-shell`
 - [x] `bin/dr-skills`
-- [ ] `bin/dr-status`
+- [x] `bin/dr-status`
 - [x] `bin/dr-stop`
 - [ ] `bin/dr-sync`
 - [x] `bin/dr-trust`

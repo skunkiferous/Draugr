@@ -246,7 +246,7 @@ teardown() { dr_test_teardown; }
     dr_mound_commit "$MOUND"
     run dr-rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"did not fetch"* ]]
+    [[ "$output" == *"has unfetched commits"* ]]
     [[ "$output" == *"dr-sync"* ]]
 }
 
@@ -262,7 +262,7 @@ teardown() { dr_test_teardown; }
     dr_mound_commit "$mound"
     run dr-rm draugr-MyApp --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"did not fetch"* ]]
+    [[ "$output" == *"has unfetched commits"* ]]
 }
 
 # A name that is no mound of this repo keeps the old behavior. There is
@@ -274,7 +274,7 @@ teardown() { dr_test_teardown; }
     # Not even the "could not connect" half of it: with no repo to compare
     # with, the question is never asked. This is what holds the exception above
     # to the one case it is for.
-    [[ "$output" != *"could not connect"* ]]
+    [[ "$output" != *"Could not connect"* ]]
 }
 
 @test "dr-rm: --force destroys them anyway" {
@@ -311,7 +311,7 @@ break_mound_url() {
     break_mound_url
     run dr-rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"could not connect"* ]]
+    [[ "$output" == *"Could not connect"* ]]
     # The refusal must name the way past it. A refusal with no way out is a
     # dead end on the command whose job is to destroy.
     [[ "$output" == *"--force"* ]]

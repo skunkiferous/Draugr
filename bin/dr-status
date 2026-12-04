@@ -1,20 +1,14 @@
 #!/usr/bin/env bash
-# dr-status: the current facts about this repo.
+# dr-status: show your repository, mound, and settings in one report.
 #
-# One screen: the mound, its state, the state of the host tree, the work to
-# review, and the decisions of the configuration.
-#
-# Nothing here starts a stopped mound. A value that needs a question to the
-# sandbox comes from local state. Or, if the mound already runs, the code asks
-# it. People run this command to decide what to do. Thus the command
-# itself must not do something.
+# See work that needs review and check what the agent can reach.
+# This command reads the last known state of a stopped mound.
 #
 #   dr-status
 set -euo pipefail
 
 DR_PROG=dr-status
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -22,7 +16,7 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
 case "${1:-}" in
     -h|--help) dr_help "$0"; exit 0 ;;
-    ?*) dr_die "unknown option: $1" "dr-status takes no arguments." ;;
+    ?*) dr_die "Unknown option $1." "dr-status takes no arguments." ;;
 esac
 
 dr_context
@@ -33,14 +27,11 @@ if [ "$state" != absent ]; then
     tree_state=$(dr_mound_tree_state "$DRAUGR_SANDBOX" "$DR_REPO")
 fi
 
-# A layout in two columns, so that the labels line up and the values are easy to
-# read.
+# Align labels and values in two columns.
 row() { printf '  %-14s %s\n' "$1" "$2"; }
 
-# dr-status is a report. All of it is content, so all of it goes to stdout.
-# dr_heading writes to stderr. That is correct for questions, but wrong here.
-# The two streams have separate buffers, and in a pipe the headings came out in
-# the wrong places.
+# Write headings and rows to stdout so their order stays the same
+# when the user pipes the report to another command.
 heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF"; }
 
 heading "repository"
@@ -48,21 +39,13 @@ row repo "$DR_REPO"
 row windows "$DR_REPO_WIN"
 row branch "$(dr_repo_branch "$DR_REPO")"
 
-# What the branch name cannot tell you: what you last did here. It is the first
-# thing you want after a month away, and the host revision is the one this
-# command can read (see dr_last_commit_line). A repo with no commit yet prints
-# no row at all, rather than an empty one.
+# Show the latest host commit when the repository has one.
 if _dr_last=$(dr_last_commit_line HEAD); then
     row "last commit" "$_dr_last"
 fi
 
-# People act on the dirty-tree line, so it tells the result, and does not only
-# count files.
-#
-# The code counts DRAUGR_DATA files separately. For those, "the clone does not
-# have them" is FALSE. They go through rsync, not git, and arrive before the
-# agent starts. One count for both told a repo of data that it had sixteen
-# problems, and the code already handled each one.
+# Count changes that block a clean-tree check separately from data files.
+# dr-data transfers the latter through rsync before the agent starts.
 if dr_repo_is_clean "$DR_REPO"; then
     row tree "${_DR_GREEN}clean${_DR_OFF}"
 else
@@ -73,7 +56,7 @@ else
     if [ "$blocking" -gt 0 ]; then
         tree_note=
         if [ "$tree_state" = clone ]; then
-            tree_note=" The clone does not have them."
+            tree_note=" The mound clone does not include these changes."
         elif [ "$state" = absent ] && dr_is_true "$DRAUGR_CLONE"; then
             tree_note=" A new clone starts from committed work only."
         fi
@@ -82,15 +65,13 @@ else
         row tree "${_DR_GREEN}clean${_DR_OFF} except data"
     fi
 
-    # Named with its transport. "Why does that not block me?" and "how does it
-    # get there?" have the same answer.
+    # Name the command that transfers the data.
     if [ "$((total - blocking))" -gt 0 ]; then
-        row data "$((total - blocking)) changed. dr-data push moves them ($DRAUGR_DATA_PUSH), not git."
+        row data "$((total - blocking)) changed. dr-data push copies them ($DRAUGR_DATA_PUSH)."
     fi
 fi
 
-# Each state names the command that changes it. Thus the status screen also
-# tells you the next command.
+# Show whether the mound exists and which command starts it.
 heading "mound"
 case "$state" in
     running) row state "${_DR_GREEN}running${_DR_OFF}" ;;
@@ -101,10 +82,7 @@ esac
 row name "$DRAUGR_SANDBOX"
 row agent "$DRAUGR_AGENT"
 
-# What dr-sync brought back last time. Only from local refs, on purpose. A
-# question to the mound starts a stopped one, and a status command must have no
-# side effects. Thus this is "at your last dr-sync". If it is empty, it
-# says so.
+# Use local refs from the last dr-sync. Querying the mound could start it.
 tracking=$(dr_tracking_ref)
 if git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" >/dev/null; then
     ahead=$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking")
@@ -114,27 +92,17 @@ if git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" >/dev/null; then
     else
         row unmerged "${_DR_GREEN}none${_DR_OFF} at your last dr-sync"
     fi
-    # Commits that the agent possibly works without, and the two reasons for it.
-    # From the tracking ref alone, the two look the same. dr-send puts them on
-    # host/<branch> inside the mound, and does not move the branch of the agent.
-    # Thus "not in draugr/main - dr-send" stayed the answer also after delivery,
-    # and the advice did nothing.
+    # The tracking ref does not show commits that dr-send delivered to
+    # host/<branch> in the mound. Check whether the mound merged them.
     if [ "$behind" -gt 0 ]; then
-        # With no mound, these commits are not lost, and dr-send cannot help. It
-        # delivers INTO a mound, so with no mound it refuses, and the count does
-        # not change. A user followed the advice twice, saw the same screen, and
-        # so found this. The tracking ref here is from a removed mound. A new
-        # mound clones from HEAD. Thus dr-up brings these in from the start, and
-        # no send is necessary.
-        # One call, three answers. See dr_send_state.
+        # With no mound, dr-up clones the current HEAD. A previous
+        # tracking ref can still be behind it.
         send_state=$(dr_send_state)
         if [ "$state" = absent ]; then
             row unsent "${_DR_DIM}$behind commit(s) not in $tracking. dr-up clones them into the new mound.${_DR_OFF}"
         elif [ "$send_state" = merged ]; then
-            # The merge happened inside the mound, and $tracking moves only on a
-            # dr-sync. Thus the count above is still right, and the one command
-            # that changes this row is dr-sync. Naming dr-send --merge here was
-            # the loop a user reported: they ran it, and the screen did not move.
+            # dr-sync refreshes the tracking ref on the host. The merge
+            # has already happened in the mound.
             row unsent "${_DR_DIM}$behind commit(s) delivered and merged into the mound. dr-sync refreshes this view.${_DR_OFF}"
         elif [ "$send_state" = unmerged ]; then
             row unsent "${_DR_DIM}$behind commit(s) delivered, not merged. Use dr-send --merge.${_DR_OFF}"
@@ -143,15 +111,11 @@ if git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" >/dev/null; then
         fi
     fi
 else
-    row unmerged "${_DR_DIM}never synced${_DR_OFF}. dr-sync fetches the commits of the agent."
+    row unmerged "${_DR_DIM}never synced${_DR_OFF}. Run dr-sync to fetch the agent's commits."
 fi
 
-# Branches other than the tracked one. dr-sync fetches each branch, but before,
-# this screen reported only the tracked one. Thus an agent on its own branch was
-# not visible here, and "unmerged: none" was false. Each line is "<ref>
-# <count>", so the code splits both halves before use. A branch name taken from
-# the whole line keeps the count in the suggested command, and a paste of that
-# command does not work.
+# List work on other branches too. Split the ref from its commit count
+# so the count stays out of the suggested command.
 mapfile -t other_branches < <(dr_other_branches)
 for entry in "${other_branches[@]+"${other_branches[@]}"}"; do
     ob_ref=${entry% *}
@@ -160,8 +124,7 @@ for entry in "${other_branches[@]+"${other_branches[@]}"}"; do
         "$ob_count commit(s) on $ob_ref - DRAUGR_BRANCH=${ob_ref#"$DRAUGR_REMOTE"/} dr-diff"
 done
 
-# Show the workspaces, because people easily forget an extra read-only mount. It
-# is the most usual answer to "why can the agent see that?".
+# List extra workspaces so the user can see what the agent can access.
 if [ "$state" != absent ]; then
     _list=$(dr_sbx ls --json 2>/dev/null)
     dr_sbx_json "$_list" | jq -r --arg n "$DRAUGR_SANDBOX" \
@@ -169,15 +132,12 @@ if [ "$state" != absent ]; then
         | while read -r w; do row workspace "$w"; done
 fi
 
-# Memory is the other thing that exists only in a mound. Thus it gets the same
-# treatment as unfetched commits: say whether dr-rm loses some. With
-# DRAUGR_MEM_SYNC=off, the code skips it, because that is the purpose of that
-# value. A section about something that you do not use is only noise.
+# Report memory that removal could erase. Omit the section when memory
+# sync is off.
 if [ "$DRAUGR_MEM_SYNC" != off ]; then
     heading "memory"
-    # In 0.2.0, the store got a level for each agent. The migration is here and
-    # in dr-mem. Thus the first command that you run after the upgrade moves it.
-    # Otherwise one command reports an empty store until you run the other.
+    # Migrate older stores on their first use by either dr-status or dr-mem.
+    # Since 0.2.0, each agent has its own directory.
     dr_mem_store_migrate "$DR_REPO"
     store_dir=$(dr_mem_store_dir "$DR_REPO")
     marker="$store_dir/.draugr-export"
@@ -192,9 +152,8 @@ if [ "$DRAUGR_MEM_SYNC" != off ]; then
         row store "${_DR_DIM}nothing exported yet${_DR_OFF}"
     fi
 
-    # Only for a mound that already runs. dr-mem check runs a command inside the
-    # mound, and that starts a stopped one. Stopped is not "no memory". Thus it
-    # tells which of the two, and does not imply that there is nothing to lose.
+    # dr-mem check can start a stopped mound. Leave its memory status
+    # unknown until the mound is already running.
     case "$state" in
     running)
         mcheck=0
@@ -205,18 +164,14 @@ if [ "$DRAUGR_MEM_SYNC" != off ]; then
             *) row mound "${_DR_DIM}could not be read${_DR_OFF}" ;;
         esac
         ;;
-    stopped) row mound "${_DR_DIM}not tested${_DR_OFF}. The test must start the mound." ;;
+    stopped) row mound "${_DR_DIM}not checked${_DR_OFF}. The mound is stopped." ;;
     esac
 fi
 
-# Only the keys that change what the agent can reach. dr-config shows the rest.
-# A status screen that nobody reads is worse than a short one.
+# List the settings that affect what the agent can reach.
 heading "configuration"
-# THE MOUND, NOT THE KEY. A status screen that reads DRAUGR_CLONE describes
-# the mound you get next, which is not the one you have: a mound built
-# with DRAUGR_CLONE=false keeps your tree read-write after the key is changed
-# back. So when there is a mound, sandboxd is asked about it, and the key is
-# reported beside the answer only when the two disagree.
+# Ask sandboxd how it mounted the existing mound. DRAUGR_CLONE
+# controls the next creation and may differ from the current mount.
 if [ "$state" = absent ]; then
     if dr_is_true "$DRAUGR_CLONE"; then
         row clone "${_DR_GREEN}true${_DR_OFF}. A new mound works on its own clone."
@@ -226,7 +181,7 @@ if [ "$state" = absent ]; then
 else
     case "$tree_state" in
         clone)
-            row clone "${_DR_GREEN}clone${_DR_OFF}. sbx has your tree read-only; the agent works on its own copy."
+            row clone "${_DR_GREEN}clone${_DR_OFF}. sbx mounts your tree read-only. The agent works on its own copy."
             dr_is_true "$DRAUGR_CLONE" || \
                 row '' "${_DR_DIM}DRAUGR_CLONE is false, which applies at the next dr-up --recreate.${_DR_OFF}"
             ;;
@@ -243,24 +198,19 @@ fi
 row kit "${DRAUGR_KIT:-${_DR_DIM}none${_DR_OFF}}"
 row remote "$DRAUGR_REMOTE"
 
-# A local model changes where each prompt goes, and this section is for that.
-# Only a set value shows, so that the screen stays short for all others. It
-# shows with its state. A model that does not answer looks the same as one that
-# answers, until the first prompt of the agent fails.
+# Show the model endpoint and whether it answers when a model is set.
 if [ -n "${DRAUGR_MODEL:-}" ]; then
     _surl=$(dr_model_url) || _surl=
     case ${_surl:+$(dr_model_probe "$_surl")} in
         proxy|alive) row model "$DRAUGR_MODEL at $_surl" ;;
-        bare)        row model "$DRAUGR_MODEL at $_surl ${_DR_YELLOW}(no proxy in front)${_DR_OFF}" ;;
-        stalled)     row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(proxy up, model server down)${_DR_OFF}" ;;
-        dead)        row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(no answer. dr-go refuses)${_DR_OFF}" ;;
+        bare)        row model "$DRAUGR_MODEL at $_surl ${_DR_YELLOW}(no proxy)${_DR_OFF}" ;;
+        stalled)     row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(proxy answered, model server did not)${_DR_OFF}" ;;
+        dead)        row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(no answer. dr-go will stop.)${_DR_OFF}" ;;
         *)           row model "$DRAUGR_MODEL at ${_surl:-$DRAUGR_MODEL_URL}" ;;
     esac
 fi
 
-# What this repo needs, and whether it runs. One row each, because the question
-# is always "can I start work?", not "what is the full state of the chain?".
-# dr-dep answers that, and tells who else holds what.
+# Show the state of each required mound. Use dr-dep for its claims.
 if [ -n "${DRAUGR_REQUIRES:-}" ]; then
     while read -r _dep; do
         [ -n "$_dep" ] || continue
@@ -273,16 +223,14 @@ if [ -n "${DRAUGR_REQUIRES:-}" ]; then
     done < <(dr_dep_requires "$DR_REPO")
 fi
 
-# The environment is text with no limit, and this screen is short on purpose.
-# Thus only the COUNT gets a row. "Something goes into the agent" is the
-# important fact, and dr-config prints the values. A bad value says so, and does
-# not report zero, because zero looks like "none set".
+# Show the number of variables. dr-config shows their values. If
+# parsing fails, report that so the count cannot look like zero.
 if [ -n "${DRAUGR_ENV:-}" ]; then
     if _envs=$(dr_env_pairs 2>/dev/null); then
-        row env "$(printf '%s\n' "$_envs" | grep -c .) variable(s). To see them: dr-config"
+        row env "$(printf '%s\n' "$_envs" | grep -c .) variable(s). Run dr-config to see them."
     else
-        row env "${_DR_RED}bad value. dr-go refuses.${_DR_OFF}"
+        row env "${_DR_RED}Invalid value. dr-go will stop.${_DR_OFF}"
     fi
 fi
 
-printf '\n  %sThe reason for each value:  dr-config --changed%s\n' "$_DR_DIM" "$_DR_OFF"
+printf '\n  %sRun dr-config --changed to see where settings came from.%s\n' "$_DR_DIM" "$_DR_OFF"

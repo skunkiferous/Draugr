@@ -173,7 +173,7 @@ make_kit_deny_only() {
     # same. Only one of them means that the build is good.
     run dr-policy --denied
     [ "$status" -eq 0 ]
-    [[ "$output" == *"a restart clears it"* ]]
+    [[ "$output" == *"Restarting the daemon clears the log"* ]]
 }
 
 # --- dr-kit adopt --------------------------------------------------------------
@@ -405,7 +405,7 @@ make_kit_deny_only() {
     # The words of the guard of dr-rm itself. "cannot tell" alone also comes out of
     # dr_sandbox_exists further down the chain, so it passes with this
     # guard deleted.
-    [[ "$output" == *"so nothing was removed"* ]]
+    [[ "$output" == *"Could not check which hosts are open"* ]]
     ! grep -q "^rm " "$DR_MOCK_LOG"
 }
 

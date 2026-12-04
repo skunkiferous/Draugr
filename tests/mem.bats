@@ -379,7 +379,7 @@ setup_mound() {
 
     run dr-rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"did not export"* ]]
+    [[ "$output" == *"has unexported memory or conversations"* ]]
     [[ "$output" == *"dr-mem export"* ]]
 }
 
@@ -404,7 +404,7 @@ setup_mound() {
 
     DRAUGR_MEM_SYNC=manual run dr-rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"did not export"* ]]
+    [[ "$output" == *"has unexported memory or conversations"* ]]
 }
 
 @test "mem sync off: dr-rm does not refuse over memory you said you do not keep" {
@@ -430,7 +430,7 @@ setup_mound() {
 
     DR_MOCK_FAIL=exec run dr-rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"look for memory"* ]]
+    [[ "$output" == *"check for unexported memory or conversations"* ]]
     [[ "$output" == *"--force"* ]]
     [ -z "$(grep '^rm ' "$DR_MOCK_LOG" || true)" ]
 }
