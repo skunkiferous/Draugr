@@ -84,7 +84,7 @@ write_table() {
     # Use the same privacy test as the trust file. Mode 600 can be
     # ineffective on a Windows drive.
     if ! dr_private_file "$DR_NAMES_FILE" 'the bindings table'; then
-        dr_warn '  So a binding here is not a decision only you can make. dr-doctor repeats this.'
+        dr_warn '  Other users can change these bindings. Run dr-doctor to check the file.'
     fi
 }
 
@@ -129,14 +129,14 @@ set)
 
     # Give a specific error if a value cannot round-trip through the table.
     dr_name_value_oneline "$value" || dr_die \
-        "that value does not come back as written: $(printf '%q' "$value")" \
+        "the bindings file cannot store this value: $(printf '%q' "$value")" \
         "A newline starts a second binding. A tab or carriage return changes the value." \
         "Remove those characters and any spaces at either end."
 
     # Use the same type test as dr_name_read so that a bad value fails here.
     dr_name_value_ok "$type" "$value" || case "$type" in
         port) dr_die "not a port: $value" "A port is 1 to 65535, with no leading zero." ;;
-        path) dr_die "not an absolute path: $value" "A binding has to mean the same thing from any directory." ;;
+        path) dr_die "not an absolute path: $value" "Use an absolute path so that the binding works from any directory." ;;
     esac
 
     # Use --force for a directory that a store will create on first use.
@@ -147,7 +147,7 @@ set)
 
     # Warn about keys that split paths with spaces into separate entries.
     case "$value" in
-        *[[:space:]]*) dr_warn "that path holds a space, so DRAUGR_MOUNTS and DRAUGR_REQUIRES cannot use it" ;;
+        *[[:space:]]*) dr_warn "DRAUGR_MOUNTS and DRAUGR_REQUIRES cannot use paths with spaces" ;;
     esac
 
     # Keep the previous value so that the success message can report it.
@@ -225,7 +225,7 @@ check)
     # A skipped configuration file can contain references we cannot see.
     # Return 2 if the result is incomplete. Keep 1 if we found a problem.
     if [ "$rc" -eq 0 ] && [ ${#DR_UNTRUSTED[@]} -gt 0 ]; then
-        dr_error "this check is incomplete: ${#DR_UNTRUSTED[@]} configuration file(s) were not read"
+        dr_error "this check is incomplete. Draugr skipped ${#DR_UNTRUSTED[@]} configuration file(s)"
         printf '    %s\n' "${DR_UNTRUSTED[@]}" >&2
         printf '  %sA skipped file can declare names that this command cannot see.\n' "$_DR_DIM" >&2
         printf '  Read the files above. To trust the first file after review, run\n' >&2
@@ -233,8 +233,7 @@ check)
         exit 2
     fi
 
-    # Explicit, not `[ $rc -eq 0 ] && dr_ok …`: with set -e, a false test there
-    # is the last command of the script, and the exit below never runs.
+    # Use an if statement to print success. Return the recorded status below.
     if [ "$rc" -eq 0 ]; then dr_ok "every name this repo uses is bound on this host"; fi
     exit "$rc"
     ;;
@@ -273,7 +272,7 @@ list)
     problems=$(dr_name_problems)
     if [ -n "$problems" ]; then
         printf '\n' >&2
-        dr_error "this configuration uses name(s) that are not bound here:"
+        dr_error "the configuration uses names with no binding on this host:"
         while IFS= read -r entry; do
             [ -n "$entry" ] || continue
             key=${entry%% *}; entry=${entry#* }

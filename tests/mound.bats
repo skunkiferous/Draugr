@@ -609,7 +609,7 @@ stale_tracking_ref() {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
-    [[ "$output" == *"clone holds only commits"* ]]
+    [[ "$output" == *"The agent starts from the committed history."* ]]
     ! attached
 }
 
@@ -669,7 +669,7 @@ stale_tracking_ref() {
     printf 'wip\n' > "$REPO/source.py"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
-    [[ "$output" == *"clone holds only commits"* ]]
+    [[ "$output" == *"The agent starts from the committed history."* ]]
 }
 
 @test "dr-go: the refusal names only what blocked, and counts what did not" {
@@ -1221,7 +1221,7 @@ go_output() {
 
     run go_output
     [[ "$output" == *"codex runs in"* ]]
-    [[ "$output" == *"exporting the memory again"* ]]
+    [[ "$output" == *"Retrying the memory export after stopping the agent"* ]]
     # This file does not source lib/common.sh, so the store is found, not named.
     [ -n "$(find "${XDG_DATA_HOME:-$HOME/.local/share}/draugr/memory" \
                -path '*/codex/memory/memories/MEMORY.md' 2>/dev/null)" ]
@@ -1242,8 +1242,8 @@ go_output() {
 
     run go_output
     [[ "$output" == *"dr-stop && dr-mem export"* ]]
-    [[ "$output" != *"auto memory export failed"* ]] || return 1
-    [[ "$output" != *"exporting the memory again"* ]] || return 1
+    [[ "$output" != *"Automatic memory export failed"* ]] || return 1
+    [[ "$output" != *"Retrying the memory export after stopping the agent"* ]] || return 1
     [ -z "$(calls stop)" ]
 }
 

@@ -397,7 +397,7 @@ names_repo() {
     mkdir -p "$DR_TMP/two words"
     run dr-name set path docs "$DR_TMP/two words"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"holds a space"* ]]
+    [[ "$output" == *"cannot use paths with spaces"* ]]
 }
 
 @test "dr-name: check answers 0, 1 and 2" {
@@ -460,7 +460,7 @@ DRAUGR_MOUNTS="@plugins:ro"
 @test "dr-name set: a newline in the value cannot write a second binding" {
     run dr-name set path two $'/tmp\nport db 5432'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not come back"* ]]
+    [[ "$output" == *"the bindings file cannot store this value"* ]]
     run dr-name get db
     [ "$status" -ne 0 ]
 }
@@ -550,7 +550,7 @@ DRAUGR_MOUNTS="@plugins:ro"
     # read strips trailing whitespace, so recording this path would change it.
     run dr-name set path ts "/tmp/x "
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not come back"* ]]
+    [[ "$output" == *"the bindings file cannot store this value"* ]]
 }
 
 @test "dr_name_value_oneline: leading and trailing whitespace are refused" {

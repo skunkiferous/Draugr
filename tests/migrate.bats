@@ -95,7 +95,7 @@ mig_repo() {
     cd "$DR_TMP" || return 1
     run dr-migrate --scan
     [ "$status" -eq 0 ]
-    [[ "$output" == *"not every project you have"* ]]
+    [[ "$output" == *"The search can miss projects."* ]]
 }
 
 # --- what it changes --------------------------------------------------------
@@ -155,7 +155,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
 
     run dr-migrate --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"as a VALUE"* ]]
+    [[ "$output" == *"refer to a retired key outside an assignment"* ]]
     [ "$(cat "$r/.draugr.conf")" = "$before" ]
 }
 
@@ -171,7 +171,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
 
     run dr-migrate --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"as a VALUE"* ]]
+    [[ "$output" == *"refer to a retired key outside an assignment"* ]]
     [ "$(cat "$r/.draugr.conf")" = "$before" ]
 }
 
@@ -190,7 +190,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     [ "$status" -eq 0 ]
     grep -qF 'DRAUGR_WSL_REACH="11435"' "$r/.draugr.conf"
     grep -qxF '# a bare port must also be in DRAUGR_HOST_PORTS above' "$r/.draugr.conf"
-    [[ "$output" == *"English comment"* ]]
+    [[ "$output" == *"mention a retired key in a comment"* ]]
 }
 
 @test "dr-migrate: a file with no retired key is left alone and says so" {
@@ -430,7 +430,7 @@ DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
     [ "$(git -C "$r" rev-parse HEAD)" = "$head" ]
     # The edit is there, uncommitted, and the reader is told to commit it.
     [ -n "$(git -C "$r" status --porcelain)" ]
-    [[ "$output" == *"commit these yourself"* ]]
+    [[ "$output" == *"Review and commit changes to shared .draugr.conf files."* ]]
 }
 
 @test "dr-migrate: the file keeps its own mode" {

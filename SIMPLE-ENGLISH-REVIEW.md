@@ -92,6 +92,15 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - Reviewed the troubleshooting guide. All 99 documentation and diagnostic tests passed.
   The existing fenced examples match. The clipboard workaround now uses a fenced example.
 
+- Reviewed dr-name and dr-migrate. Clarified the startup, dirty-tree, and
+  automatic transfer messages in dr-go, the setup and model diagnostics in
+  dr-doctor, and the help and gateway share messages in dr-up. Those three
+  commands still need their remaining comments and diagnostics reviewed.
+  Updated the assertions in tests/migrate.bats, tests/mound.bats, and
+  tests/names.bats. The nine-suite run passed all 442 tests. After the final
+  migration wording edits, all 24 migration tests passed. The troubleshooting
+  guide now describes when the agent can read a stash.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -141,8 +150,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `bin/dr-ls`
 - [ ] `bin/dr-mem`
 - [x] `bin/dr-merge`
-- [ ] `bin/dr-migrate`
-- [ ] `bin/dr-name`
+- [x] `bin/dr-migrate`
+- [x] `bin/dr-name`
 - [ ] `bin/dr-plugin`
 - [x] `bin/dr-policy`
 - [x] `bin/dr-ports`

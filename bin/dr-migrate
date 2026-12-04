@@ -7,19 +7,14 @@
 #   dr-migrate --yes         apply with no question, for an unattended run
 #   dr-migrate DIR...        also look at these repositories
 #
-# The refusal in dr_config_require_resolved tells one reader about one file. That
-# is right for a stranger with one project and wrong for a machine that already
-# has twenty, which is why this exists. It is scaffolding with a stated expiry:
-# it goes in 0.14.0, with the command stubs and DR_KEYS_RETIRED.
+# dr_config_require_resolved reports a retired key in one file. Use this
+# command to find and update retired keys across projects on this host.
 #
-# IT CHANGES ONLY THE NAME OF A KEY, on the line that assigns it. Values,
-# comments, order, spacing and line endings survive, because a configuration
-# file is yours and this is not a rewriter. A file where a retired key appears
-# anywhere other than at the start of an assignment is reported and left alone:
-# DRAUGR_HOST_PORTS="$DRAUGR_HOST_PORTS 5432" has a meaning this cannot keep.
+# The command renames keys on lines that assign them. It preserves values,
+# comments, order, spaces, and line endings. If a value refers to a retired key,
+# edit the file by hand. For example, review DRAUGR_HOST_PORTS="$DRAUGR_HOST_PORTS 5432".
 #
-# IT DOES NOT COMMIT. A .draugr.conf is committed and shared, and on the host
-# Draugr leaves the commit to you.
+# Review and commit changes to shared .draugr.conf files yourself.
 set -euo pipefail
 
 DR_PROG=dr-migrate
@@ -30,9 +25,7 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# Options, and no verbs. A one-shot command with three modes of the same
-# question needs no `dr-migrate scan` subcommand, and a flag is what the rest of
-# Draugr uses for "report, do not act".
+# Use flags to select scan, preview, or apply. Apply is the default.
 mode=apply
 dirs=()
 while [ $# -gt 0 ]; do
@@ -63,10 +56,8 @@ dr_load_config "$repo"
 
 # --- what to look at --------------------------------------------------------
 #
-# Draugr keeps no list of your projects, so this is best effort and says so.
-# Four places know something, and the trust record is by far the best of them:
-# it holds the canonical path of every configuration file you have ever
-# accepted, which is the closest thing to a registry that exists here.
+# Draugr keeps no list of projects. Look in the trust record and the
+# locations below. The trust record stores the full path of a trusted file.
 
 files=()
 seen_dir=()
@@ -91,10 +82,10 @@ want_repo() {
     want_file "$d/.draugr.local.conf"
 }
 
-# 1. the machine configuration, always.
+# 1. The machine configuration.
 want_file "$DR_CONFIG_USER/config"
 
-# 2. the repository you are standing in.
+# 2. The current repository.
 [ -z "$repo" ] || want_repo "$repo"
 
 # 3. every file in the trust record, and the repository around it. A trusted
@@ -124,7 +115,7 @@ if [ -n "${DRAUGR_MEM_STORE:-}" ] && [ -d "$DRAUGR_MEM_STORE" ]; then
     done < <(find "$DRAUGR_MEM_STORE" -maxdepth 4 -name .draugr-export 2>/dev/null)
 fi
 
-# 5. whatever you named on the command line.
+# 5. Repositories named on the command line.
 for d in ${dirs[@]+"${dirs[@]}"}; do
     [ -d "$d" ] || dr_die "not a directory: $d"
     want_repo "$(cd "$d" && pwd)"
@@ -132,24 +123,15 @@ done
 
 # --- what each file needs ---------------------------------------------------
 #
-# Three kinds of line mention a retired key, and only one of them can be
-# renamed mechanically.
+# Rename assignments, including examples in comments.
+#   DRAUGR_HOST_PORTS="11435"
 #
-#   an ASSIGNMENT, live or commented out:   DRAUGR_HOST_PORTS="11435"
-#       Renamed. A commented one is renamed too: nothing refuses for it and
-#       nothing reports it either, so a copied template keeps teaching a key
-#       that is read by nothing.
+# If another line of code uses the key, report the file and skip it.
+#   DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS"
+# A rename can change which service the line selects. The operator decides.
 #
-#   an EXPANSION, or a mention on a line of code:   "$DRAUGR_HOST_PORTS"
-#       The file is reported and NOT touched. Renaming one half of
-#       DRAUGR_MODEL_URL="$DRAUGR_HOST_PORTS" changes what the line means, and
-#       which half is right is not for this command to decide.
-#
-#   PROSE in a comment:   # a bare port must also be in DRAUGR_HOST_PORTS
-#       Left as written, and listed at the end. Most real configurations have
-#       one of these, from the shipped template, so refusing the file over it
-#       would refuse nearly every file. Rewriting English is not a rename, and a
-#       sentence that deliberately records the old name would become false.
+# If a comment mentions the key in prose, report the line and leave it alone.
+#   # a bare port must also be in DRAUGR_HOST_PORTS
 
 _re_assign() { printf '^[[:space:]]*#?[[:space:]]*(export[[:space:]]+)?%s=' "$1"; }
 _re_live()   { printf '^[[:space:]]*(export[[:space:]]+)?%s=' "$1"; }
@@ -204,9 +186,8 @@ total=$(( ${#live[@]} + ${#commented[@]} ))
 
 # --- report -----------------------------------------------------------------
 
-# show_file <file>: the lines that would change, each shown as it is now and as
-# it would be. The removed line comes first and dimmed, because this project
-# verifies a scripted edit by what it took out, not by what it put in.
+# show_file <file>: show the old line first, then its replacement.
+# Dim the old line so that the reader can tell the two apart.
 show_file() {
     local f=$1 key old new
     printf '  %s\n' "$f"
@@ -221,13 +202,10 @@ show_file() {
     done
 }
 
-# The count comes first, and so does its limit. A reader who believes this
-# found every project stops looking for the one it could not see.
-printf '%sLooked at %s configuration file(s) that Draugr can see.%s\n' \
+# Report the scope so the operator can scan projects beyond this search.
+printf '%sScanned %s configuration file(s).%s\n' \
     "$_DR_DIM" "${#files[@]}" "$_DR_OFF"
-printf '%sThat is what the trust record, the memory store and this directory know,%s\n' \
-    "$_DR_DIM" "$_DR_OFF"
-printf '%snot every project you have. For one it missed, run dr-migrate in it.%s\n\n' \
+printf '%sThe search can miss projects. To scan another project, run dr-migrate there.%s\n\n' \
     "$_DR_DIM" "$_DR_OFF"
 
 if [ "$total" -eq 0 ] && [ ${#manual[@]} -eq 0 ] && [ ${#prose[@]} -eq 0 ]; then
@@ -236,44 +214,34 @@ if [ "$total" -eq 0 ] && [ ${#manual[@]} -eq 0 ] && [ ${#prose[@]} -eq 0 ]; then
 fi
 
 if [ ${#live[@]} -gt 0 ]; then
-    printf '%s file(s) SET a retired key, so every command refuses there:\n' "${#live[@]}"
+    printf '%s file(s) assign a retired key. Draugr commands that use it can stop:\n' "${#live[@]}"
     for f in "${live[@]}"; do show_file "$f"; done
     printf '\n'
 fi
 
-# Not a warning. Nothing is broken in these files: a commented key sets
-# nothing, so nothing refuses. What is wrong is that the next person to
-# uncomment the line gets a key that is read by nothing.
+# List retired assignments in comments. Readers can copy those examples.
 if [ ${#commented[@]} -gt 0 ]; then
-    printf '%s file(s) name one only in a comment. Nothing refuses, and nothing\n' "${#commented[@]}"
-    printf 'reports it either, so the example teaches a key that is not read:\n'
+    printf '%s file(s) show a retired assignment in a comment:\n' "${#commented[@]}"
     for f in "${commented[@]}"; do show_file "$f"; done
     printf '\n'
 fi
 
-# A warning, because this one IS broken and this command cannot fix it: the key
-# sets nothing, so the value that reads it is empty, and only you know which of
-# the two new keys the line meant.
+# Ask the operator to resolve references that require a choice of new key.
 if [ ${#manual[@]} -gt 0 ]; then
-    dr_warn "${#manual[@]} file(s) use a retired key as a VALUE, and are yours to edit:"
+    dr_warn "${#manual[@]} file(s) refer to a retired key outside an assignment. Edit these files by hand:"
     for f in "${manual[@]}"; do
         printf '    %s\n' "$f"
         grep -nE "$(printf '%s' "${!DR_KEYS_RETIRED[*]}" | tr ' ' '|')" "$f" |
             sed "s/^/      /" || true
     done
-    printf '  %sA rename here would change what the line means, so nothing was touched.%s\n\n' \
+    printf '  %sA rename would change what the line means. Draugr skipped these files.%s\n\n' \
         "$_DR_DIM" "$_DR_OFF"
 fi
 
-# Dimmed, and last. These lines cost nothing and need no decision, so they come
-# after the two reports that do. They are printed at all because a reader who
-# greps their own configuration for the old name wants to know why it is still
-# there after a migration that said it was finished.
+# List references in comments so that readers know why the old name remains.
 if [ ${#prose[@]} -gt 0 ]; then
-    printf '%s%s file(s) also name a retired key in an English comment. Those lines are\n' \
-        "$_DR_DIM" "${#prose[@]}"
-    printf 'left as they are: rewriting a sentence is not renaming a key, and a sentence\n'
-    printf 'that records the old name on purpose would become false.%s\n' "$_DR_OFF"
+    printf '%s%s file(s) mention a retired key in a comment. Draugr kept the wording.%s\n' \
+        "$_DR_DIM" "${#prose[@]}" "$_DR_OFF"
     for f in "${prose[@]}"; do
         printf '  %s\n' "$f"
         for key in "${!DR_KEYS_RETIRED[@]}"; do
@@ -305,26 +273,12 @@ done
 
 dr_confirm "Rename the keys in those $total file(s)?" || dr_die 'nothing was written.'
 
-# A trusted file that this command edits loses its trust, and the next dr-up
-# refuses. Trust is re-added only for a file that WAS trusted and whose only
-# change is a key name, which is the only change this makes. The precedent is
-# dr-init, which trusts what Draugr itself wrote, because there is nothing new
-# for you to review. A file that was not trusted stays untrusted.
+# Renew trust only if the original contents were trusted. Read the file
+# once into a temporary copy. Check trust and rewrite using that same copy.
+# A second read could pick up an edit after the trust check.
 #
-# ONE READ, AND A HASH OF THE BYTES WRITTEN. This command is the only one that
-# edits a file and then accepts the result, so it is the only one where another
-# writer can be the author of what gets trusted. Reading the path at each step
-# gives that writer two openings: between the trust test and the read, where
-# their line would be copied into the result, and between the replacement and
-# the record, where their whole file would be hashed instead. The second is not
-# a narrow window -- the records are written after the batch, so for the first
-# file it lasts as long as the rest of the run.
-#
-# So the file is read ONCE, into a snapshot. The trust test asks about the
-# snapshot's bytes, the rewrite reads the snapshot, and the record names the
-# hash of the bytes this command wrote. The path is never re-read, and a writer
-# that changes it afterwards gets a file that is simply not trusted, which is
-# the correct outcome and the one the next dr-up reports.
+# Record the hash of the replacement that Draugr wrote. If another writer
+# changes the file, the trust record will not match those new contents.
 retrust=()
 retrust_hash=()
 edited=()
@@ -340,9 +294,8 @@ for f in ${live[@]+"${live[@]}"} ${commented[@]+"${commented[@]}"}; do
     dr_trust_holds "$f" "$(_dr_hash "$snap")" && was_trusted=1
 
     tmp=$(mktemp "${f%/*}/.tmp.XXXXXXXX") || dr_die "could not write beside $f"
-    # A read loop, not sed: only the key name changes, and the rest of the line
-    # -- spacing, quotes, a trailing \r, a comment after the value -- is copied
-    # byte for byte. The || [ -n "$line" ] keeps a last line with no newline.
+    # Copy each line with the original spacing, quotes, comments, and
+    # carriage return. Include a final line even if it ends without a newline.
     while IFS= read -r line || [ -n "$line" ]; do
         for key in "${!DR_KEYS_RETIRED[@]}"; do
             if printf '%s' "$line" | grep -qE "$(_re_assign "$key")"; then
@@ -373,4 +326,4 @@ printf '\n'
 dr_ok "renamed $changes line(s) in ${#edited[@]} file(s)."
 [ ${#retrust[@]} -eq 0 ] ||
     dr_info "re-trusted ${#retrust[@]} file(s) that were trusted before: only the key name changed."
-dr_info 'Draugr does not commit. A .draugr.conf is shared, so review and commit these yourself.'
+dr_info 'Review and commit changes to shared .draugr.conf files.'

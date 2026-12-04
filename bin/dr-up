@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# dr-up: make sure that the mound of this repo exists and runs. It does not
-# attach.
+# dr-up: create or start the mound for this repository.
 #
-# Idempotent (safe to run twice). Absent means create, stopped means start, and
-# running means say so and stop. Creation flags (ports, memory, template, kit)
-# apply only at the creation of the sandbox. sbx fixes them in the spec. If you
-# change one in the configuration and run dr-up again, the change does NOT apply
-# until you run dr-rm and create the mound again.
+# You can run dr-up again while the mound runs. It reuses the running mound.
+# sbx sets ports, memory, the template, and kits when it creates a mound.
+# To apply new creation settings, run dr-up --recreate.
 #
 #   dr-up              create or start it
 #   dr-up --recreate   remove it first, so that the creation flags apply again
@@ -23,12 +20,9 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# --print is a dry run, and --recreate is destructive. Thus they are separate
-# flags, on purpose, not one clever flag.
-#
-# --yes and --force are separate, for the same reason as in dr-rm. --yes means
-# "stop asking me", and still refuses to destroy work that exists only here.
-# --force means "I know that it is there, and I want it gone".
+# --print shows the sbx command. --recreate removes the mound and creates it
+# again. --yes skips prompts and keeps the checks for work that exists only
+# in the mound. --force also skips those checks.
 recreate=
 print=
 force=
@@ -623,20 +617,20 @@ for _side in win wsl; do
         || dr_warn "could not set the $_side ports. Try again with:  dr-reach $_side --only $_want"
 done
 
-# The hook provisions Samba and may replace smb.conf. Record the managed
-# shares before it runs so the reconciliation can revoke their connections.
+# The hook sets up Samba and can replace smb.conf. Save the list of managed
+# shares before the hook runs. Use it to close connections to removed shares.
 if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
    [ -f "$DRAUGR_ROOT/lib/forge/gateway-shares.sh" ] && dr_forge_available && dr_forge_publishes_proxy; then
     (
-        # Serialize the snapshot, hook and reconciliation for this gateway.
-        flock 9 || dr_die 'could not lock the Forge gateway for SMB reconciliation.'
+        # Hold the lock while reading shares, running the hook, and applying changes.
+        flock 9 || dr_die 'could not lock the Forge gateway to update SMB shares.'
         dr_forge_gateway_smb --remember || dr_die 'could not read the previous Forge gateway SMB shares.'
         dr_hook post-up "$DR_REPO"
 
         declare -A _ro_mounts=()
         while IFS= read -r _path; do _ro_mounts["${_path%/}"]=1; done < <(dr_forge_gateway_ro_mounts)
 
-        # Intersect the project's export approvals with the effective mounts.
+        # Export paths that the project approves and the gateway mounts read-only.
         _exports=()
         while IFS= read -r _path; do
             [ -n "$_path" ] || continue
@@ -646,7 +640,7 @@ if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
                 dr_warn "cannot export '$_path'. Add it as a Windows-drive :ro entry in DRAUGR_MOUNTS and run dr-up --recreate."
             fi
         done < <(dr_forge_gateway_exports "$DR_REPO")
-        dr_forge_gateway_smb "${_exports[@]}" || dr_die 'could not apply the Forge gateway SMB shares.'
+        dr_forge_gateway_smb "${_exports[@]}" || dr_die 'could not update the Forge gateway SMB shares.'
     ) 9< "$DR_REPO/.draugr"
 else
     dr_hook post-up "$DR_REPO"

@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# dr-go: the command that you type. Create or start the mound, then attach to
-# the agent.
+# dr-go: create or start the mound, then connect to the agent.
 #
-# All arguments after "--" go to the agent. Thus `dr-go -- --continue` continues
-# a Claude session. If you almost always want the same flags, put them in
-# DRAUGR_AGENT_ARGS. --bare then means "not today". When you leave the agent,
-# you come back here. The mound continues to run until you run dr-stop.
+# Arguments after "--" go to the agent. For example, `dr-go -- --continue`
+# resumes a Claude Code session. Set DRAUGR_AGENT_ARGS for flags you use often.
+# Use --bare to skip the configured arguments for one run.
 #
-# Those are the own flags of the agent. For "always resume the last session",
-# which every agent spells differently, use DRAUGR_AGENT_CONTINUE=true instead.
-# Then Draugr writes the argument of the configured agent.
+# To resume the last session with the configured agent, set
+# DRAUGR_AGENT_CONTINUE=true. Draugr supplies the arguments for that agent.
 #
-# Ctrl-Z suspends the agent, and gives you a shell INSIDE the mound. fg brings
-# you back to the session as it was. Ctrl-D leaves, as usual.
+# With SSH, Ctrl-Z suspends the agent and opens a shell inside the mound.
+# Run fg to resume the agent or press Ctrl-D to leave the shell.
 #
 #   dr-go                  go, with DRAUGR_AGENT_ARGS if you set any
 #   dr-go -- --continue    go, and continue the last session of the agent
@@ -44,7 +41,7 @@ while [ $# -gt 0 ]; do
         --bare)    args_given=1; agent_args=() ;;
         -h|--help) dr_help "$0"; exit 0 ;;
         --) shift; args_given=1; agent_args=("$@"); break ;;
-        *) dr_die "unknown option: $1" "Agent arguments go after --, for example dr-go -- --continue" ;;
+        *) dr_die "unknown option: $1" "Put agent arguments after --. For example, run dr-go -- --continue." ;;
     esac
     shift
 done
@@ -140,14 +137,10 @@ if dr_is_true "$DRAUGR_REQUIRE_CLEAN" && [ -z "$dirty" ] && dr_is_true "$DRAUGR_
             fi
         fi
 
-        # .GITIGNORE IS A CIRCLE, and that is why this block says more than
-        # "commit it". You add a pattern to .gitignore, so that other files stop
-        # to block. Then that change blocks. Thus .gitignore looks like a file
-        # to exempt, but it must not be. The clone ignores what the COMMITTED
-        # .gitignore ignores. An uncommitted rule changes nothing for the agent.
-        # DRAUGR_DATA files that rsync copied in under such a rule look
-        # untracked to the agent. The status prefix is three characters wide. A
-        # rename prints "old -> new".
+        # The clone reads the committed .gitignore. Files sent through rsync
+        # can appear untracked in the mound until you commit the ignore rule.
+        # The status prefix is three characters wide. A rename prints
+        # "old -> new".
         if dr_data_dirty_blockers "$DR_REPO" |
                sed 's/^...//; s/.* -> //' | grep -qxF .gitignore; then
             dr_info ".gitignore is one of them. Commit it. The clone ignores what the"
@@ -156,12 +149,10 @@ if dr_is_true "$DRAUGR_REQUIRE_CLEAN" && [ -z "$dirty" ] && dr_is_true "$DRAUGR_
             dr_info "It is untracked, so this test never sees it."
         fi
 
-        # Not "stash them". A stash is still in .git, and .git is inside the
-        # read-only mount. A stash hides the change from the clone of the agent
-        # AND from dr-scan, but the agent can still read it. A commit or a
-        # revert does what people think that a stash does here.
-        dr_die "the agent does not see them" \
-            "The sandbox gets a CLONE of this repo, and a clone holds only commits." \
+        # A stash stores changes in .git. The agent can read them through
+        # the source mount even though the clone and dr-scan miss them.
+        dr_die "uncommitted changes block this clone-mode session" \
+            "The agent starts from the committed history." \
             "Commit them, move them out of the repo, or run:  dr-go --dirty" \
             "Put data files that are not ready to commit in DRAUGR_DATA." \
             "(A stash also works, but the agent can read it at /run/sandbox/source.)"
@@ -456,11 +447,10 @@ rc=${rc:-0}
 dr_info "left $DRAUGR_SANDBOX"
 dr_hook post-attach "$DR_REPO"
 
-# Fetch the commits of the agent, while you still think about them. It only
-# fetches. Nothing merges, and your branch does not move. The worst case is a
-# few seconds, and a remote-tracking branch that you ignore.
+# Fetch the agent's commits into remote-tracking refs. The host branch stays
+# at its current commit until the operator merges.
 if dr_is_true "$DRAUGR_AUTO_SYNC" && [ -x "$_dr_bin/dr-sync" ]; then
-    "$_dr_bin/dr-sync" || dr_warn "auto-sync failed. Fetch yourself with:  dr-sync"
+    "$_dr_bin/dr-sync" || dr_warn "Automatic fetch failed. Retry with dr-sync."
 fi
 
 # Memory out, while the mound is surely still alive. This is the important half
@@ -481,15 +471,14 @@ if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ]; then
     case "$mem_rc" in
         0) ;;
         3) mem_after_stop=1 ;;
-        *) dr_warn "auto memory export failed. Try again with:  dr-mem export" ;;
+        *) dr_warn "Automatic memory export failed. Retry with dr-mem export." ;;
     esac
 fi
 
-# A pull overwrites host files with the files of the sandbox. Thus the
-# configuration must ask for it, and it is never the default. --yes, because you
-# get back a terminal, not a question that you expect.
+# A pull can overwrite host files. The operator opts in with
+# DRAUGR_DATA_PULL=auto. Pass --yes to run it without an extra prompt.
 if [ "$DRAUGR_DATA_PULL" = auto ] && [ -n "$DRAUGR_DATA" ] && [ -x "$_dr_bin/dr-data" ]; then
-    "$_dr_bin/dr-data" pull --yes || dr_warn "auto data pull failed. Try again with:  dr-data pull"
+    "$_dr_bin/dr-data" pull --yes || dr_warn "Automatic data pull failed. Retry with dr-data pull."
 fi
 
 # Last, because all the steps above need a live mound. The sync, the memory
@@ -512,9 +501,9 @@ if dr_is_true "$DRAUGR_STOP_ON_EXIT"; then
         # destroys it. Then stop again, because this key asks for a stopped
         # mound.
         if [ -n "$mem_after_stop" ]; then
-            dr_info "exporting the memory again, now that the stop ended the agent"
+            dr_info "Retrying the memory export after stopping the agent"
             "$_dr_bin/dr-mem" export --yes \
-                || dr_warn "auto memory export failed. Try again with:  dr-mem export"
+                || dr_warn "Automatic memory export failed. Retry with dr-mem export."
             dr_sbx stop "$DRAUGR_SANDBOX" >/dev/null 2>&1 \
                 || dr_warn "could not stop $DRAUGR_SANDBOX after the export. It still runs."
         fi

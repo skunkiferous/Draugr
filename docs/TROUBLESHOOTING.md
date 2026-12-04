@@ -58,8 +58,7 @@ checks settings on the Windows host.
 ### `<path> is not on a Windows drive`
 
 Move the repository under a Windows drive such as `/mnt/c/`. sbx needs
-a Windows path for the workspace. A `subst` drive for a WSL path
-still failed when sbx tried to start the container in clone mode.
+a Windows path for the workspace. A `subst` drive for a WSL path failed when sbx tried to start the container in clone mode.
 [Test details](DESIGN.md#repos-on-ext4-via-a-subst-drive)
 
 ### `jq: command not found`
@@ -74,8 +73,10 @@ Draugr uses `jq` to read `sbx ls --json`.
 
 ### `dr-go` refuses: uncommitted changes
 
-The mound starts from committed history. Commit or stash files that
-you are not ready to send. To start the agent anyway, run
+The clone starts from committed history. Commit the changes or move
+the files outside the repository. The agent can read stashed files
+through the source mount. To start the agent with the current changes
+on the host, run
 
 ```bash
 dr-go --dirty
@@ -85,7 +86,7 @@ Changed files that match `DRAUGR_DATA` do not block the clean-tree check.
 
 ### `dr-go` refuses: credential-shaped files
 
-The scan found an untracked name that may indicate credentials.
+The scan found an untracked file name that can indicate credentials.
 The agent can read ignored files through the source mount. Move the
 file outside the repository. Set `DRAUGR_SCAN_FAIL=warn` only if you
 want to continue after reviewing it.
