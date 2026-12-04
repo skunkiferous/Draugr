@@ -870,16 +870,14 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q 'if (\$rc -eq 127)' "$DR_ROOT/lib/forge/init.ps1"
 }
 
-# The egress proof reported OK for a proxy on port 9. Two things keep it honest.
-# The curl, whose output format the code depends on, has an absolute name. The
-# shape of the answer is tested before the code believes it.
+# A test against a closed port used to report success. Check that the
+# script picks Windows curl by path and validates its status code.
 @test "live 2026-10-26: the egress proof names its curl and checks the answer" {
     local pf="$DR_ROOT/lib/forge/guest/preflight.ps1"
     grep -q "Join-Path \$env:SystemRoot 'System32.curl.exe'" "$pf"
     grep -q -- '-notmatch' "$pf"
-    grep -q 'THE PROBE IS BROKEN' "$pf"
-    # And a broken probe is NOT reported as no egress. A different cause needs a
-    # different fix.
+    grep -q 'The network check failed before it could verify access' "$pf"
+    # Exit 3 tells the caller the check failed before it could check access.
     grep -q 'exit 3' "$pf"
     grep -q "Phase 'egress'" "$DR_ROOT/lib/forge/provision.ps1"
     grep -q 'UNPROVED' "$DR_ROOT/lib/forge/provision.ps1"

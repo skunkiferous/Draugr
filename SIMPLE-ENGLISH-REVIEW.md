@@ -51,7 +51,12 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   five test mocks, and the pseudo-terminal runner. The guides keep their headings and code blocks.
   Ran all four linters on the repo and on deliberate bad inputs. Verified that the runner keeps
   the child's output and status. Bats passed 156 tests for docs, repo, attach, and reach, then 71
-  tests for docs and agent support. Next batch starts with the smaller Forge guest scripts.
+  tests for docs and agent support.
+- Reviewed nine Forge guest scripts covering SSH, vault mapping, network checks, naming,
+  TightVNC, .NET Framework 3.5, and cleanup. Updated the preflight message assertion in
+  `tests/layer.bats`, which still needs a full prose pass. The Forge run passed 314 tests
+  and skipped 81 that need Windows. The follow-up filtered run also passed. All four
+  repository lint checks passed. Next batch starts with the smaller Forge host scripts.
 
 ## Documentation and release notes
 
@@ -137,23 +142,23 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `lib/forge/gateway-shares.sh`
 - [ ] `lib/forge/guest.ps1`
 - [ ] `lib/forge/guest/authorize-key.ps1`
-- [ ] `lib/forge/guest/cleanup.ps1`
-- [ ] `lib/forge/guest/harden-sshd.ps1`
+- [x] `lib/forge/guest/cleanup.ps1`
+- [x] `lib/forge/guest/harden-sshd.ps1`
 - [ ] `lib/forge/guest/install-automation.ps1`
 - [ ] `lib/forge/guest/install-base-tools.ps1`
 - [ ] `lib/forge/guest/install-guest-base.ps1`
 - [ ] `lib/forge/guest/install-msys2.ps1`
-- [ ] `lib/forge/guest/install-netfx3.ps1`
-- [ ] `lib/forge/guest/install-screen-server.ps1`
+- [x] `lib/forge/guest/install-netfx3.ps1`
+- [x] `lib/forge/guest/install-screen-server.ps1`
 - [ ] `lib/forge/guest/install-shot.ps1`
-- [ ] `lib/forge/guest/install-tunnel-key.ps1`
+- [x] `lib/forge/guest/install-tunnel-key.ps1`
 - [ ] `lib/forge/guest/install-vscode.ps1`
 - [ ] `lib/forge/guest/install-windows-online.ps1`
-- [ ] `lib/forge/guest/mount-vault.ps1`
-- [ ] `lib/forge/guest/preflight.ps1`
+- [x] `lib/forge/guest/mount-vault.ps1`
+- [x] `lib/forge/guest/preflight.ps1`
 - [ ] `lib/forge/guest/reduce-churn.ps1`
-- [ ] `lib/forge/guest/revoke-key.ps1`
-- [ ] `lib/forge/guest/set-computer-name.ps1`
+- [x] `lib/forge/guest/revoke-key.ps1`
+- [x] `lib/forge/guest/set-computer-name.ps1`
 - [ ] `lib/forge/guest/write-manifest.ps1`
 - [ ] `lib/forge/guestexec.ps1`
 - [ ] `lib/forge/hostkey.ps1`

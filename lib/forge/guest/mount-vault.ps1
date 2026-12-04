@@ -1,35 +1,22 @@
-# mount-vault.ps1: map the shares of the gateway inside the forge VM.
+# mount-vault.ps1: connect to the gateway shares from the Forge VM.
 #
-# Run this IN THE GUEST, once for each session. The shares arrive through the
-# same tunnel as the proxy. The host forwards the SMB port of the gateway mound
-# to 127.0.0.1:445 of this machine, and the own SMB client of Windows does the
-# rest. Nothing is installed in the guest for this.
+# The SSH tunnel forwards the gateway's SMB port to guest loopback.
+# Windows connects with its built-in SMB client.
 #
-#   \\127.0.0.1\vault     the Fab vault, read-only
-#   \\127.0.0.1\scratch   scratch, writable both ways
+#   \\127.0.0.1\vault     Fab assets, read-only
+#   \\127.0.0.1\scratch   scratch files, writable
 #
-# What each side enforces, and why both do, on purpose:
-#   - The mound bind-mounts the vault `ro`. Thus the KERNEL refuses a write there,
-#     whatever Samba or this script believes.
-#   - Samba also marks the share read-only. Thus a refusal is reported, and not
-#     attempted.
+# The mound mounts the vault read-only. The kernel blocks writes, and
+# Samba also marks the share read-only. A test listed 1,516 folders in
+# 0.6 seconds and copied an asset at 46.7 MB/s. A denied delete reported
+# an error. The earlier sshfs setup had reported success.
 #
-# A test, compared with the sshfs route that this replaced: a list of 1,516
-# asset folders took 0.6 s. An asset of 73.7 MB copied at 46.7 MB/s. And a
-# refused delete is REFUSED, not reported as a success. That was the reason for
-# the change.
-#
-# Once for each session, by design. Drive letters and stored credentials both
-# belong to a logon session. Each ssh command of an agent gets a new one
-# (session 0, where cmdkey also refuses to save anything). A map costs no
-# process and no wait. Thus a call at the start of a session is cheaper than to
-# keep something alive.
-#
-# Run this in the Windows logon that needs the shares. Use the desktop for
-# Explorer, or the current SSH logon for commands run by the agent.
+# Run this in the logon that needs the shares. Use the desktop for
+# Explorer or the current SSH logon for agent commands. A new SSH
+# logon needs a new SMB connection. cmdkey cannot save it in session 0.
 #
 #   powershell -ExecutionPolicy Bypass -File .\mount-vault.ps1              map V: (vault) and S: (scratch)
-#   powershell -ExecutionPolicy Bypass -File .\mount-vault.ps1 -Unmap       drop them
+#   powershell -ExecutionPolicy Bypass -File .\mount-vault.ps1 -Unmap       remove the mappings
 param([string]$VaultDrive = 'V',
       [string]$ScratchDrive = 'S',
       [string]$Server = '127.0.0.1',
@@ -42,60 +29,46 @@ $ErrorActionPreference = 'Stop'
 if ($Unmap) {
     foreach ($d in $VaultDrive, $ScratchDrive) {
         Get-PSDrive -Name $d -ErrorAction SilentlyContinue | Remove-PSDrive -Force -ErrorAction SilentlyContinue
-        # EAP RELAXED for this one call. When X: is not mapped, `net use X:
-        # /delete` writes "The network connection could not be found." to
-        # stderr. Under $ErrorActionPreference = 'Stop', native stderr
-        # redirected by 2>&1 becomes an ErrorRecord that stops the script. Thus
-        # an unmap of a drive that was never mapped stops before the code tries
-        # the second drive. Here, an unmap of a missing drive is the expected
-        # case, not a failure. The same trap as Invoke-Msys in install-msys2.ps1
-        # and Invoke-Native in lib/forge/provision.ps1.
+        # net use writes an error to stderr if the drive is absent.
+        # Let both deletions run even if a drive is already unmapped.
+        # PowerShell 5.1 can turn redirected native stderr into a
+        # terminating error while ErrorActionPreference is Stop.
         $old = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try { & net use "${d}:" /delete /y 2>&1 | Out-Null }
         finally { $ErrorActionPreference = $old }
     }
-    Write-Host "unmapped"
+    Write-Host "Unmap finished for this logon."
     return
 }
 
 if (-not (Test-Path $PassFile)) {
-    throw ("missing: $PassFile. The vault phase of a provisioning run puts it there. " +
-           "From the host: dr-layer provision <vm>, or lib/forge/vault-access.ps1 alone.")
+    throw ("Cannot find the SMB password file at $PassFile. " +
+           "Run dr-layer provision <vm> from the host, or run lib/forge/vault-access.ps1.")
 }
 
-# TWO WAYS THAT A SUCCESSFUL MOUNT IS STILL NOT VISIBLE WHERE YOU WANT IT. Tests
-# showed both, and both are silent. The code tests them here, and does not only
-# document them. At the time that you read the docs, you already lost the hour.
-#
-# 1. A mapped drive belongs to a LOGON SESSION. A drive mapped from an ssh
-# session never
-#    reaches the interactive desktop. These are different logons, not two tokens of one,
-#    so EnableLinkedConnections cannot help. A TEST SHOWED THIS: this script printed
-#    `V: -> \\127.0.0.1\vault` and `vault entries: 1516` through ssh, and `dir V:` on the
-#    desktop answered "A drive with the name 'V' does not exist".
+# Each logon has its own drive mappings. A successful map through SSH
+# did not make V: available in the desktop's Explorer in a test.
+# EnableLinkedConnections cannot share drives across logons.
 if ((Get-Process -Id $PID).SessionId -eq 0) {
     Write-Host ('Use the SMB shares from this SSH or service logon. ' +
         'For Explorer, run the mapper in the interactive desktop logon.')
 }
-# 2. Within one logon, it is for each ELEVATION TOKEN. Without
-# EnableLinkedConnections, a
-#    drive mapped from an elevated prompt is not visible to Explorer, or to each other
-#    program that is not elevated. This script can only run elevated, because only
-#    Administrators can read the password file. install-guest-base.ps1 sets the value
-#    (section 9b). A guest that is older than that needs it once, and a reboot.
+# Within one logon, a mapping made at one elevation level can be
+# invisible to the other. The password file requires administrator
+# access. install-guest-base.ps1 sets EnableLinkedConnections to share
+# mapped drives across elevation levels. Older guests may need it
+# set before a reboot.
 $elc = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' `
         -Name EnableLinkedConnections -ErrorAction SilentlyContinue).EnableLinkedConnections
 if ($elc -ne 1) {
-    Write-Warning ('EnableLinkedConnections is not set, so these drives are visible ' +
-        'ONLY at this elevation level, not in Explorer if you are elevated now. Set it ' +
-        'once, and reboot:' + "`n" +
+    Write-Warning ('EnableLinkedConnections is off. These drives are visible only at this elevation level. ' +
+        'To share them with Explorer in this logon, run the command below and restart Windows.' + "`n" +
         "    New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' " +
         "-Name EnableLinkedConnections -PropertyType DWord -Value 1 -Force")
 }
 
-# Read it here, and build the credential in the process. The password never goes
-# on a command line, where another process can read it from the process list.
+# Read the password into this process so it stays out of the command line.
 $secret = ConvertTo-SecureString (Get-Content $PassFile -Raw).Trim() -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($User, $secret)
 
@@ -105,24 +78,10 @@ foreach ($m in @(@{ d = $VaultDrive; share = 'vault' }, @{ d = $ScratchDrive; sh
         Write-Host "${drive}: already mapped"
         continue
     }
-    # -Persist MAKES THE DRIVE LIVE LONGER THAN THIS PROCESS. -Scope Global is
-    # global in this POWERSHELL, not in the logon session. Without -Persist, the
-    # mapping dies at the exit of the script. The documented way to run this,
-    # `powershell -ExecutionPolicy Bypass -File mount-vault.ps1`, is a CHILD
-    # process.
-    #
-    # A TEST SHOWED THIS. It printed `V: -> \\127.0.0.1\vault` and `vault
-    # entries: 1516`. That proved that the share, the password, and the tunnel
-    # all worked. Then `dir V:` in the calling shell answered "A drive with the
-    # name 'V' does not exist". It worked before only because it ran IN the own
-    # shell of the caller, where that process IS the session. -Persist calls
-    # WNetAddConnection2. That is a real Windows mapped drive, visible to
-    # Explorer, to other processes, and to an installer from any place.
-    #
-    # One result to know: a persisted drive belongs to the ELEVATION LEVEL that
-    # mapped it. If you map it elevated, an Explorer that is not elevated does
-    # not see it, and the reverse, unless EnableLinkedConnections is set. Map it
-    # where you want to use it.
+    # -Persist keeps the drive after this PowerShell process exits.
+    # -Scope Global alone only applies to this process. In a test, the
+    # script listed the vault, but the calling shell could not open V:.
+    # The persistent drive remains tied to this logon and its elevation.
     New-PSDrive -Name $drive -PSProvider FileSystem -Root "\\$Server\$($m.share)" `
         -Credential $cred -Scope Global -Persist -ErrorAction Stop | Out-Null
     Write-Host "${drive}: -> \\$Server\$($m.share)"
