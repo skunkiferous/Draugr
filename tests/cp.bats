@@ -1,21 +1,10 @@
 #!/usr/bin/env bats
-# dr-cp: the two paths that it gives to sbx, and the flag that it did not have.
+# Test path translation, flags, and copy verification in both directions.
 #
-# sbx.exe is a Windows binary that WSL runs over interop. Thus the HOST side of
-# a copy must use the Windows spelling. It did not, and thus an absolute
-# destination reached sbx as a path that nobody typed:
-#
-#   ERROR: extract to /mnt/c/Code/x: GetFileAttributesEx \mnt\c\Code: The system
-#          cannot find the path specified.
-#
-# No test caught it, because tests/mocks/sbx accepts both spellings. It must,
-# because it also acts as the mound side. Thus these tests assert on the argv
-# that Draugr BUILT, not on whether the mock accepted it.
-#
-# The second half pins the spelling that must NOT be translated. Interop already
-# resolves a relative destination against the Windows working directory. That is
-# why `dr-cp out.log .` in the README always worked. A translation of it fixes
-# an unusable spelling, but breaks the documented one.
+# sbx.exe needs Windows paths for absolute host paths. The mock accepts
+# both spellings because it also acts as a mound, so check the arguments
+# Draugr sends. WSL resolves relative host paths against the Windows
+# working directory. Leave them as typed.
 
 load helper
 
@@ -26,13 +15,9 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
-# A repo on a Windows drive, with a mound that exists. dr-cp calls dr_context
-# and dr_sandbox_exists, so both are necessary.
-#
-# DR_MOCK_MOUND stays UNSET, on purpose. With it, the mock stops its record and
-# does a real copy. That is the wrong tool for an assertion on argv. One test at
-# the end sets it. It makes sure that the arguments still describe a copy that
-# works, not only one that looks right.
+# Use a repository on a Windows drive and a running mock mound.
+# Leave DR_MOCK_MOUND unset when checking arguments. Setting it lets
+# the mock copy real files in the test directories.
 setup_mound() {
     REPO=$(dr_make_win_repo) || return 1
     cd "$REPO" || return 1
@@ -40,8 +25,7 @@ setup_mound() {
     return 0
 }
 
-# The argv of the last cp that the mock saw, joined with spaces, as the mock
-# records it.
+# Read the last logged copy command.
 cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
 # --- the host side, translated -----------------------------------------------
@@ -54,7 +38,7 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     want=$(dr_path_win "$REPO")
     [[ "$(cp_line)" == *"$want"* ]]
-    # The bug, as a test: the WSL spelling must not stay in the argv.
+    # Check that the absolute path uses the Windows spelling.
     [[ "$(cp_line)" != *"$REPO"* ]]
 }
 
@@ -76,8 +60,7 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
     run dr-cp --raw /home/agent/seed .
     [ "$status" -eq 0 ]
 
-    # Ends with a bare dot, and nothing became a drive letter. The README
-    # documents this spelling. It must stay after the translation above.
+    # The documented relative destination is a bare dot.
     [[ "$(cp_line)" == *" ." ]]
     [[ "$(cp_line)" != *':\'* ]]
 }
@@ -88,9 +71,9 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
     run dr-cp --raw /home/agent/seed /home/nobody/out
     [ "$status" -ne 0 ]
     [[ "$output" == *"not on a Windows drive"* ]]
-    # The path as typed, so that the message is about what the reader wrote.
+    # Keep the typed path in the error.
     [[ "$output" == *"/home/nobody/out"* ]]
-    # Refused before it reached sbx.
+    # A refused copy must stop before sbx receives it.
     [ -z "$(cp_line)" ]
 }
 
@@ -99,7 +82,7 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     run dr-cp --to "$REPO/absent.md" docs/
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no such file on the host"* ]]
+    [[ "$output" == *"Cannot find"* ]]
     [[ "$output" == *"$REPO/absent.md"* ]]
 }
 
@@ -118,8 +101,7 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     run dr-cp --raw /home/agent/seed .
     [ "$status" -eq 0 ]
-    # A silent dereference makes each symlink a copy of its target. That changes
-    # what came out of the mound. It stays opt-in.
+    # Following symlinks requires an explicit option.
     [[ "$(cp_line)" != *" -L "* ]]
 }
 
@@ -158,18 +140,14 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     run dr-cp --raw /home/agent/seed .
     [ "$status" -ne 0 ]
-    # Before, both real failures came with "check the path exists on the source
-    # side". That was wrong in each case, because the path existed both times.
+    # Check the hint for symlinks and the hint for a missing mound path.
     [[ "$output" == *"privilege"* ]]
     [[ "$output" == *"not found in container"* ]]
-    # And it says what that failure LEAVES: measured on sbx 0.53.0, extraction
-    # out of a mound stops at the link after writing part of the tree, and
-    # which part is not predictable.
-    [[ "$output" == *"PART of the tree is on your disk"* ]]
-    # It no longer offers -L as the way out. Measured: on a tree that holds a
-    # link, -L out of a mound answers 500 and copies nothing at all.
+    # An error out of the mound can leave files at the destination.
+    [[ "$output" == *"Check the destination for files that already arrived"* ]]
+    # The hint explains that -L can also fail.
     [[ "$output" != *"-L does help"* ]]
-    [[ "$output" == *"-L does not help"* ]]
+    [[ "$output" == *"can return HTTP 500"* ]]
 }
 
 # --- and one that really moves a file ----------------------------------------
@@ -177,9 +155,8 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 @test "dr-cp: the argv it builds describes a copy that works" {
     setup_mound || skip "no writable Windows drive path"
 
-    # With DR_MOCK_MOUND, the mock stops its record, and does the real copy. It
-    # translates the Windows spelling back, independently of dr_path_win. Thus a
-    # wrong translation fails here, and does not make two matching bugs.
+    # The mock converts the Windows path back independently and copies
+    # the fixture. A translation error would prevent the copy here.
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MOCK_MOUND/home/agent"
     printf 'from the mound\n' > "$DR_MOCK_MOUND/home/agent/out.log"
@@ -192,17 +169,9 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
 # --- a copy IN, and who owns the result -------------------------------------
 
-# sbx cp writes into the mound as root:root, but the agent is uid 1000. Thus
-# dr-cp runs chown after each --to. That chown ran as the AGENT, who cannot
-# chown a tree that root owns. Thus it always failed, and showed the warning for
-# the rare case. It left the unwritable tree that it must prevent:
-#
-#   dr-cp: copied, but could not chown /home/agent/rehydrate to the agent
-#   drwxr-xr-x 4 root root  /home/agent/rehydrate/seed
-#
-# -u root is the full fix, and its POSITION is half of it. sbx takes exec flags
-# before the sandbox name. If a later edit moves it after the name, the shell
-# accepts it, and sbx ignores it.
+# Files copied into a mound arrive owned by root. Draugr uses
+# sbx exec -u root to give them to the agent. sbx expects exec flags
+# before the sandbox name.
 @test "dr-cp: --to chowns the result to the agent, as root" {
     setup_mound || skip "no writable Windows drive path"
     printf 'notes\n' > "$REPO/notes.md"
@@ -215,29 +184,21 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$line" == "exec -u root "* ]]
 }
 
-# The other direction owns nothing in the mound, so it must not use root. sbx
-# cp writes the host side as the user who ran dr-cp, and that is correct.
+# A host copy runs as the host user and needs no change of ownership.
 @test "dr-cp: a copy OUT of the mound chowns nothing" {
     setup_mound || skip "no writable Windows drive path"
 
     run dr-cp --raw /home/agent/seed .
     [ "$status" -eq 0 ]
-    # Not "no exec at all" any more: a copy OUT asks the mound whether the tree
-    # holds a link, because such a copy FAILS after writing part of the tree
-    # here. What must not happen is a chown.
+    # A copy out can check for symlinks inside the mound. It still
+    # must leave ownership alone.
     ! grep -q 'chown' "$DR_MOCK_LOG" || return 1
     grep -q '^exec .*-type l' "$DR_MOCK_LOG"
 }
 
-# --- the copy that leaves a link out, measured on sbx 0.53.0 ----------------
-#
-# Measured in a disposable sandbox, with the link first in the walk, last in
-# the walk, and inside a subdirectory: a copy INTO the mound leaves the link
-# out, every other file arrives, and sbx exits 0. Out of the mound the same
-# tree FAILS with status 1 after writing an unpredictable part of it. So the
-# moment to say something is before the copy, and the two directions need
-# different sentences. These tests hold the host-tree half, where Draugr can
-# see the links itself without asking anybody.
+# An sbx 0.53.0 test showed that copying in can omit a link and return
+# success. Copying out can fail after writing some files. Each direction
+# needs its own warning.
 
 @test "dr-cp --to: a link in the host tree is named before the copy" {
     setup_mound || skip "no writable Windows drive path"
@@ -248,15 +209,11 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     run dr-cp --to tree/ /tmp/dest
     [ "$status" -eq 0 ]
-    [[ "$output" == *"holds a link"* ]]
-    # Measured on sbx 0.53.0, in a disposable sandbox, with the link first in
-    # the walk, last in the walk and inside a subdirectory: the link is left
-    # out and EVERY other file arrives, and sbx exits 0. The old text said the
-    # copy stops at the link and drops everything after it, which is what the
-    # OTHER direction does. There the status is 1, not 0.
-    [[ "$output" == *"leaves it out of the copy"* ]]
-    [[ "$output" == *"Everything else arrives"* ]]
-    [[ "$output" == *"-L does not help"* ]]
+    [[ "$output" == *"contains a symlink"* ]]
+    # Copying in skips links without stopping the rest of the copy.
+    [[ "$output" == *"sbx 0.53 skips it"* ]]
+    [[ "$output" == *"sbx copies the other entries and can still report success"* ]]
+    [[ "$output" == *"even with -L"* ]]
 }
 
 @test "dr-cp --to: a tree with no link says nothing about links" {
@@ -267,19 +224,10 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
 
     run dr-cp --to tree/ /tmp/dest
     [ "$status" -eq 0 ]
-    [[ "$output" != *"holds a link"* ]]
+    [[ "$output" != *"contains a symlink"* ]]
 }
 
-# --- --verify: the two sides, compared --------------------------------------
-#
-# Measured on sbx 0.53.0: a copy INTO the mound leaves a link out, keeps every
-# other file, and exits 0. The only trace is a line on stderr that dr-cp does
-# not read. --verify is Draugr asking both sides instead, and it is a flag
-# rather than the default because two listings are two more conversations with
-# the mound.
-#
-# These tests set DR_MOCK_MOUND, because a comparison of two trees needs two
-# trees. The argv tests above leave it unset on purpose.
+# Use real directories in the mock to compare the two trees.
 setup_real_mound() {
     setup_mound || return 1
     dr_mound_memory_dir "$REPO"          # sets DR_MOCK_MOUND
@@ -295,7 +243,7 @@ setup_real_mound() {
 
     run dr-cp --to --verify tree /tmp/dest
     [ "$status" -eq 0 ]
-    [[ "$output" == *"verified: 3 entr(ies) on both sides"* ]]
+    [[ "$output" == *"Verified matching entries on both sides (3)"* ]]
 }
 
 @test "dr-cp --verify: an entry that did not arrive is named, and fails" {
@@ -304,19 +252,16 @@ setup_real_mound() {
     printf 'a\n' > "$REPO/tree/a.txt"
     printf 'b\n' > "$REPO/tree/b.txt"
 
-    # The mock copies a link without trouble, so a link is the wrong way to
-    # reproduce what sbx does with one. DR_MOCK_CP_TRUNCATE is: a copy that
-    # exits 0 with one entry missing.
+    # Drop one file from a mock copy that still reports success.
     DR_MOCK_CP_TRUNCATE=b.txt run dr-cp --to --verify tree /tmp/dest
     [ "$status" -ne 0 ]
-    [[ "$output" == *"the copy is incomplete"* ]]
+    [[ "$output" == *"The copy is incomplete"* ]]
     [[ "$output" == *"missing"* ]]
     [[ "$output" == *"b.txt"* ]]
-    # The entry that DID arrive is still there, and the message says so.
-    # /tmp/dest did not exist, so the copy BECOMES /tmp/dest (measured), and
-    # the rule the --verify code resolves the destination with.
+    # The missing destination directory becomes the copy. A mismatch
+    # must leave the file that arrived in it.
     [ -f "$DR_MOCK_MOUND/tmp/dest/a.txt" ]
-    [[ "$output" == *"did arrive ARE at the destination"* ]]
+    [[ "$output" == *"Files that arrived remain at the destination"* ]]
 }
 
 @test "dr-cp --verify: an entry nobody asked for is named too" {
@@ -339,7 +284,7 @@ setup_real_mound() {
 
     run dr-cp --raw --verify /home/agent/out "$REPO/landing"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"verified: 3 entr(ies) on both sides"* ]]
+    [[ "$output" == *"Verified matching entries on both sides (3)"* ]]
     [ -f "$REPO/landing/out/a.log" ]
     [ -f "$REPO/landing/out/sub/b.log" ]
 }
@@ -353,20 +298,19 @@ setup_real_mound() {
 
     DR_MOCK_CP_TRUNCATE=gone.log run dr-cp --raw --verify /home/agent/out "$REPO/landing"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"the copy is incomplete"* ]]
+    [[ "$output" == *"The copy is incomplete"* ]]
     [[ "$output" == *"gone.log"* ]]
 }
 
 @test "dr-cp: without --verify neither side is listed" {
-    # The default path must not pay for the flag. Two listings are two `exec`
-    # calls, and this asserts that they do not happen.
+    # Listing the source and destination adds remote calls. Only
+    # --verify should request those listings.
     setup_real_mound || skip "no writable Windows drive path"
     mkdir -p "$REPO/tree"
     printf 'a\n' > "$REPO/tree/a.txt"
 
-    # -mindepth, because the listing script reaches the log of the mock as several
-    # lines: only its first one starts with "exec", and "find" is on a later
-    # one. Nothing else in dr-cp uses that flag.
+    # The mock logs scripts over several lines. Only the listing uses
+    # -mindepth, so it identifies that call.
     run dr-cp --to tree /tmp/dest
     [ "$status" -eq 0 ]
     [ "$(grep -c mindepth "$DR_MOCK_LOG" || true)" -eq 0 ]
@@ -377,13 +321,8 @@ setup_real_mound() {
     [ "$(grep -c mindepth "$DR_MOCK_LOG" || true)" -ge 1 ]
 }
 
-# --- and the warning of the other direction, which it never had ------------------
-#
-# Out of the mound a link does not make a partial copy, it makes a FAILED copy
-# with part of the tree already on the host. Draugr cannot see that tree from
-# here, so it asks, and the answer is a WORD. Any output read as "there is a
-# link" turns an unreachable mound, or a find that printed a diagnostic,
-# into a warning about something nobody saw.
+# A copy out can fail at a symlink after writing files to the host.
+# A remote search must confirm the link before the user sees the warning.
 @test "dr-cp: a link in the MOUND tree is named before the copy out" {
     setup_real_mound || skip "no writable Windows drive path"
     mkdir -p "$DR_MOCK_MOUND/home/agent/seed"
@@ -392,8 +331,8 @@ setup_real_mound() {
     mkdir -p "$REPO/landing"
 
     run dr-cp --raw /home/agent/seed "$REPO/landing"
-    [[ "$output" == *"holds a link, and Windows will not create it"* ]]
-    [[ "$output" == *"PART of the tree here"* ]]
+    [[ "$output" == *"contains a symlink that Windows may refuse to create"* ]]
+    [[ "$output" == *"some files on the host"* ]]
     [[ "$output" == *"500"* ]]
 }
 
@@ -405,5 +344,5 @@ setup_real_mound() {
 
     run dr-cp --raw /home/agent/seed "$REPO/landing"
     [ "$status" -eq 0 ]
-    [[ "$output" != *"holds a link"* ]]
+    [[ "$output" != *"contains a symlink"* ]]
 }

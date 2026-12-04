@@ -1,63 +1,54 @@
 # Configuration reference
 
-Each `DRAUGR_*` key, what it does, and what happens if you get it wrong.
-
-If a key exists in `lib/common.sh` but not in this file, `tests/docs.bats` fails. Thus this list
-cannot silently fall behind the code. But its *accuracy* can fall behind. If a statement here does
-not agree with a command, the command is right, and this file has a bug. Please report it.
+This reference lists the settings Draugr reads. The documentation tests
+check that every key in `lib/common.sh` appears here.
 
 ## Where settings come from
 
-Four files, all plain shell (`KEY=value`, `#` comments), sourced in order:
+Use shell syntax such as `KEY=value` and `#` for comments. Draugr reads
+the following files in order.
 
 | File | Scope | Commit it? |
 |---|---|---|
-| `~/.config/draugr/config` | each project on this machine | n/a |
-| `<repo>/.draugr.conf` | this project, shared with the team | **yes** |
-| `<repo>/.draugr.local.conf` | this project, only you | no: `dr-init` adds it to .gitignore |
+| `~/.config/draugr/config` | All projects on this machine | Keep it in your home directory. |
+| `<repo>/.draugr.conf` | This project and its team | Yes. |
+| `<repo>/.draugr.local.conf` | Your settings for this project | Git ignores it after `dr-init`. |
 
-The order, from lowest to highest:
+Each source overrides the ones before it.
 
 ```
 built-in defaults → user config → project config → project-local → DRAUGR_* env → flags
 ```
 
-`dr-config` prints the merged result, with the origin of each value. `dr-config --changed` shows
-only the values that are different from the defaults. Use it before you trust that a statement on
-this page applies to you.
+`dr-config` shows the final values and their sources. `dr-config --changed`
+shows values that came from a source other than the built-in defaults.
 
-> **Draugr executes a project configuration. It does not parse it.** To source a file from a cloned
-> repository runs its code. When you first accept a project configuration, Draugr records its hash.
-> It refuses to source a configuration that it does not know. If you edit your own, it asks once
-> again. Run `dr-trust` to accept.
+Draugr runs project configuration as shell code. Use `dr-trust` after
+reviewing it. Draugr records a hash and checks it before reading the file.
+If the file changes, review and approve the new version.
 
-**A refused configuration is the failure that looks like nothing happened.** Trust is for the
-*content*. Thus an edit of a file that you accepted removes the trust. From then on, the table
-shows built-in defaults, and that looks the same as a file that set nothing. Thus `dr-config` says
-so two times: once at the line, and again in red at the bottom, which is the part that you read.
+`dr-config` reports a skipped file before and after the table. The table
+uses values from other sources, which can include defaults.
 
 ```
 DRAUGR_STOP_ON_EXIT        false                              built-in default
 
-dr-config: 1 configuration file was NOT sourced, because it is not trusted:
+dr-config: Draugr skipped 1 configuration file because it is not trusted.
   /mnt/c/src/myproject/.draugr.conf
-  The table above shows no value from these files. If a setting is
-  not what you wrote, that is why. Read it, then run:  dr-trust
+  The table uses values from other sources.
+  Read it, then run dr-trust to approve the configuration.
 ```
 
-It is loud, but not fatal. Nothing failed, so the exit status stays `0`. `dr-config --files` gives
-the same answer as a table. `dr-trust` with no arguments offers each configuration and hook that
-you did not accept, all at once.
+The report still exits with status 0. To check files directly, run
+`dr-config --files`. To review project configuration and hooks, run
+`dr-trust` with no arguments.
 
-**And for the settings that decide what the mound can reach, "not read" is not an answer.** The
-table above shows no value *from that file*. But the run does not continue with nothing. It
-continues with the values of the layers below, and those are not the safe values. They belong to somebody
-else. Measured with a throwaway repo whose `.draugr.conf` asked for one mount, its own kit and
-`DRAUGR_EXCLUSIVE=true`, none of it trusted: what was in force was a *different* mount and a
-*different* kit from `~/.config/draugr/config`, and `false` from the built-in default. A different
-kit is a different set of network rules.
+Skipping a project file can change what the mound can reach. In a test,
+a skipped file requested its own mount, kit, and exclusive access.
+Draugr showed the mount and kit from the user settings and the default
+`false` for exclusive access. An alternate kit can grant different network access.
 
-Thus every command names them, with the value in force and where that value came from:
+Draugr shows the settings in force and their sources.
 
 ```
 dr-status: did not source /mnt/c/src/myproject/.draugr.conf, because it is not trusted
@@ -71,17 +62,17 @@ dr-status: 3 setting(s) that decide what the mound may reach are NOT what the pr
   what you asked for. The values above are the ones in force.
 ```
 
-and a command that is about to **act** on them stops there, naming `dr-trust`. The keys are the kit and
-the kit store, the clone mode, the mounts, the ports and host ports, `DRAUGR_ENV`, the model URL,
-`DRAUGR_EXCLUSIVE` and `DRAUGR_REQUIRES`, the three `DRAUGR_SCAN*` keys, `DRAUGR_DATA`,
-`DRAUGR_DATA_PUSH` and `DRAUGR_DATA_DELETE`, `DRAUGR_AGENT_ARGS` and `DRAUGR_FORGE_NOSCAN`.
+A command that acts on these settings stops and names `dr-trust`.
+This covers the kit and kit store, clone mode, mounts, ports and host
+ports, `DRAUGR_ENV`, model URL, `DRAUGR_EXCLUSIVE`, `DRAUGR_REQUIRES`,
+the three `DRAUGR_SCAN*` keys, `DRAUGR_DATA`, `DRAUGR_DATA_PUSH`,
+`DRAUGR_DATA_DELETE`, `DRAUGR_AGENT_ARGS`, and `DRAUGR_FORGE_NOSCAN`.
 
-Two kinds of command carry on instead. Those that only **report**: `dr-status`, `dr-log`,
-`dr-diff`, `dr-ls`, `dr-doctor`, and the query verbs of `dr-dep`, `dr-mem`, `dr-ports` and
-`dr-policy`. They carry on because a command you run to see the state has to work in the state you
-are looking at. And those that only **take away**: `dr-rm` and `dr-stop`, because refusing to remove a mound
-over an untrusted file leaves no way out but trusting it. `dr-up --recreate` is not one of
-those, since it builds a mound afterwards.
+Reporting commands continue so you can see which settings apply.
+These include `dr-status`, `dr-log`, `dr-diff`, `dr-ls`, `dr-doctor`,
+and the reporting actions of `dr-dep`, `dr-mem`, `dr-ports`, and
+`dr-policy`. `dr-rm` and `dr-stop` can still remove or stop a mound.
+`dr-up --recreate` checks the settings because it creates another mound.
 
 ---
 

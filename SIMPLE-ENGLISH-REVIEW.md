@@ -66,7 +66,17 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   The guide keeps its headings, configuration examples, and recorded output.
   The four-suite run passed 362 tests. The final dependency suite passed 52 tests.
   ShellCheck and all four repository lint checks passed.
-  Next batch starts with the project configuration and initialization commands.
+- The full suite at checkpoint `799ddf7` reported 1,707 passed, 1 failed, and
+  96 Windows-only skips. The only failure matched the starting revision. The Linux
+  fixture for `tests/paths.bats` uses a case-sensitive filesystem.
+- Reviewed the project configuration, initialization, and file copy commands, and
+  `tests/cp.bats`. Updated the output samples in the opening of `docs/CONFIG.md`
+  through "Where settings come from". Its later sections still need a pass.
+  Updated assertions in `tests/config.bats` and `tests/mound.bats`. Their other
+  comments and test names still need a pass. Bats passed 375 tests for configuration
+  and initialization and 44 tests for file copy and documentation.
+  ShellCheck and all four repository lint checks passed.
+  Next batch starts with the commit transfer commands.
 
 ## Documentation and release notes
 
@@ -101,8 +111,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `bin/dr`
 - [ ] `bin/dr-archive`
 - [x] `bin/dr-code`
-- [ ] `bin/dr-config`
-- [ ] `bin/dr-cp`
+- [x] `bin/dr-config`
+- [x] `bin/dr-cp`
 - [ ] `bin/dr-data`
 - [x] `bin/dr-dep`
 - [x] `bin/dr-diff`
@@ -110,7 +120,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `bin/dr-forge`
 - [ ] `bin/dr-go`
 - [x] `bin/dr-hostport`
-- [ ] `bin/dr-init`
+- [x] `bin/dr-init`
 - [ ] `bin/dr-kit`
 - [ ] `bin/dr-layer`
 - [x] `bin/dr-log`
@@ -223,7 +233,7 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `tests/attach.bats`
 - [ ] `tests/codex.bats`
 - [ ] `tests/config.bats`
-- [ ] `tests/cp.bats`
+- [x] `tests/cp.bats`
 - [ ] `tests/data.bats`
 - [x] `tests/dep.bats`
 - [ ] `tests/diag.bats`

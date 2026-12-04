@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
-# dr-init: set up this project for Draugr.
+# dr-init: set up the current project for Draugr.
 #
-# It writes .draugr.conf (commit it) and a starter sbx kit at .draugr/kit/
-# (commit that too). It adds the layer for each user to .gitignore, and trusts
-# the configuration that it wrote.
+# Commit the generated .draugr.conf and the starter kit. Draugr adds
+# machine-specific files to .gitignore and records the configuration's
+# trust hash.
 #
 #   dr-init                  set up the current repository
-#   dr-init --agent codex    select the agent now
-#   dr-init --force          overwrite files that already exist
+#   dr-init --agent codex    select Codex for this project
+#   dr-init --force          overwrite the project file and starter kit
 set -euo pipefail
 
 DR_PROG=dr-init
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# If --agent has no value, ${2:?msg} stops with that message.
+# Require an agent name after --agent.
 force=
 agent=
 while [ $# -gt 0 ]; do
@@ -26,26 +25,20 @@ while [ $# -gt 0 ]; do
         --force|-f) force=1 ;;
         --agent)    agent=${2:?--agent needs a value}; shift ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
-        *) dr_die "unknown option: $1" "Try: dr-init --help" ;;
+        *) dr_die "Unknown option $1." "Run dr-init --help" ;;
     esac
     shift
 done
 
-# dr-init and dr-up are the only two commands that can create a repository.
-# This one is the more natural place, because you came here to set up a project.
-# It obeys DRAUGR_ON_MISSING_REPO. If that is "fail" (the default), it refuses,
-# as before.
+# Use DRAUGR_ON_MISSING_REPO to decide whether to create a repository.
 dr_context_create
 repo=$DR_REPO
 [ -n "$agent" ] && DRAUGR_AGENT=$agent
 name=$(dr_sandbox_name "$repo")
 name=${name#draugr-}
 
-# The free-text fields of the kit keep YOUR spelling of the folder, and $name
-# no longer does: dr_sandbox_name lower-cases, so that sbx can name an image
-# after the mound. The legacy spelling is the right source for them. It keeps
-# the case, and it has already dropped the characters that would end a YAML
-# scalar early.
+# Keep the original case for display names. The kit identifier takes
+# the lowercase name from dr_sandbox_name.
 display=$(dr_sandbox_name_legacy "$repo")
 display=${display#draugr-}
 
@@ -54,13 +47,11 @@ wrote=0
 # --- .draugr.conf ----------------------------------------------------------
 conf="$repo/.draugr.conf"
 if [ -f "$conf" ] && [ -z "$force" ]; then
-    # In the create modes, "kept existing" is false. dr_repo_create wrote its
-    # own .draugr.conf a moment earlier. If the output calls that your file, it
-    # is a small lie, and such lies make people stop reading the output.
+    # Repository creation may have written this file earlier in the run.
     if [ -n "${DR_REPO_CREATED:-}" ]; then
-        dr_info "using the .draugr.conf that was just written for this directory"
+        dr_info "Using the .draugr.conf created with this repository."
     else
-        dr_info "kept existing .draugr.conf"
+        dr_info "Kept the existing .draugr.conf."
     fi
 else
     {
@@ -69,69 +60,40 @@ else
             printf '\nDRAUGR_AGENT=%s\n' "$agent"
         fi
     } > "$conf"
-    dr_ok "wrote .draugr.conf"
+    dr_ok "Wrote .draugr.conf."
     wrote=$((wrote + 1))
 fi
 
-# --- the kit ---------------------------------------------------------------
-# DRAUGR_KIT is a list, and dr-init writes the OWN kit of the project, the first
-# entry. With the whole value, it creates a directory named ".draugr/kit lua" as
-# soon as somebody adds a library kit to the list.
+# Create the project's kit at the first path in DRAUGR_KIT.
 read -ra _kit_entries <<< "${DRAUGR_KIT:-.draugr/kit}"
 kitentry=${_kit_entries[0]:-.draugr/kit}
 kitdir="$repo/$kitentry"
 case "$kitentry" in /*) kitdir=$kitentry ;; esac
 
 if [ -f "$kitdir/spec.yaml" ] && [ -z "$force" ]; then
-    dr_info "kept existing kit at ${kitdir#"$repo"/}"
+    dr_info "Kept the existing kit at ${kitdir#"$repo"/}."
 else
     mkdir -p "$kitdir"
-    # Two substitutions, from two spellings of the project name. @SLUG@ is for
-    # the `name:` field. sbx requires lowercase letters, digits, and hyphens
-    # there. @NAME@ is for the free-text fields, with your spelling.
-    #
-    # The agent is NOT in the kit. sbx cannot compose a kit that pins an agent
-    # with a different agent. If the current choice is in a committed file, a
-    # different agent needs an edit, not a configuration change.
+    # Use @SLUG@ for the kit identifier and @NAME@ for display text.
+    # The starter kit omits the agent so it can be composed with other kits.
     template="$DRAUGR_SHARE/kit.example/spec.yaml"
     if dr_sbx_v3; then template="$DRAUGR_SHARE/kit-v3.example/spec.yaml"; fi
     sed -e "s|@SLUG@|$(dr_kit_slug "$name")|g" \
         -e "s|@NAME@|$display|g" \
         "$template" > "$kitdir/spec.yaml"
-    dr_ok "wrote ${kitdir#"$repo"/}/spec.yaml"
+    dr_ok "Wrote ${kitdir#"$repo"/}/spec.yaml."
     wrote=$((wrote + 1))
 fi
 
-# --- gitignore the files of this checkout, not of the project ---------------
-#
-# You commit .draugr/kit/, because it holds the sandbox rules of the project.
-# You do not commit the four below. Without this step, each shows as an
-# untracked file. With DRAUGR_REQUIRE_CLEAN=true, that is not only untidy. It
-# blocks dr-go.
-#
-# The list is dr_checkout_ignores, in lib/common.sh, because the create-add-all
-# path there writes the same entries and the two lists had already drifted.
-# What is in it, and why:
-#
-#   .draugr.local.conf       configuration for one user, never shared
-#   .draugr/kit.applied      the kit of the mound of this checkout
-#   .draugr/create.applied   its configuration at creation: ports, mounts, memory
-#   .draugr/tmp/             nothing writes this any more, since staging moved
-#                            out of the repository entirely (see dr_stage). The
-#                            entry stays so that a leftover from an older Draugr
-#                            does not block dr-go with DRAUGR_REQUIRE_CLEAN=true.
-#   appsandbox.log           Draugr does not write it. A forge project gets it
-#                            by hand, from the host, so that an agent can read
-#                            it through the source mount. It is large, it churns,
-#                            and the name can mean nothing else. Before this it
-#                            was per-project work in every forge project.
+# The project kit belongs in Git. Ignore local settings, mound stamps,
+# and old staging files so they do not block the clean-tree check.
+# Forge projects can also keep a copy of the large appsandbox.log out of Git.
+# dr_checkout_ignores shares this list with repository creation.
 ignore="$repo/.gitignore"
 mapfile -t ignore_entries < <(dr_checkout_ignores)
 
-# Test one entry at a time, not all together. Thus a repo from an older Draugr
-# gets the entries that did not exist then. In data-only mode, there is nothing
-# to add. That .gitignore is one "*", which already covers these and all other
-# files. More lines below it only make people ask what they are for.
+# Add missing entries one at a time so this works on older checkouts.
+# A new data-only repository already ignores every file with *.
 missing=()
 if [ "${DR_REPO_CREATED:-}" != create-data-only ]; then
     for entry in "${ignore_entries[@]}"; do
@@ -140,59 +102,48 @@ if [ "${DR_REPO_CREATED:-}" != create-data-only ]; then
 fi
 
 if [ ${#missing[@]} -gt 0 ]; then
-    # BEFORE the append, find out whether the file ends in the middle of a line.
-    # A read and a write of the same file in one pipeline cause problems. $(...)
-    # removes the final newlines, so a non-empty result means that there is no
-    # final \n.
+    # Add a newline first if the current file does not end with one.
+    # Command substitution strips trailing newlines.
     terminator=
     if [ -s "$ignore" ] && [ -n "$(tail -c1 "$ignore")" ]; then
         terminator=$'\n'
     fi
     {
-        printf '%s\n# Draugr: files of this checkout, not of the project.\n' "$terminator"
+        printf '%s\n# Draugr files for this checkout\n' "$terminator"
         printf '%s\n' "${missing[@]}"
     } >> "$ignore"
-    dr_ok "gitignored ${missing[*]}"
+    dr_ok "Added ${missing[*]} to .gitignore."
     wrote=$((wrote + 1))
 fi
 
-# --- trust what we just wrote ----------------------------------------------
-# Draugr wrote this file, so the user has nothing to review yet. The question
-# exists to stop a *cloned* configuration that nobody read. Here, it is only a
-# show, and a show teaches people to click through real warnings.
+# Record the configuration hash before the next command reads it.
 dr_trust_add "$conf"
 
-# If this repository did not exist at the start of dr-init, all the changes
-# above are uncommitted. A commit here makes "dr-init leaves a clean tree" true
-# in the modes that create a repo. It does nothing in the usual case, where the
-# repo was always yours.
+# Commit the setup when this command created the repository. In an
+# existing repository the user reviews and commits the changes.
 dr_repo_commit_setup "$repo"
 
-# Tell clearly whether something changed. You can run dr-init again with no
-# damage, and you must see the difference without a diff of your repo.
+# Report whether this run changed any project files.
 printf '\n'
 if [ "$wrote" -eq 0 ]; then
-    dr_info "nothing to do. This project was already set up."
+    dr_info "This project is already set up."
 else
-    dr_ok "$display is ready"
+    dr_ok "Set up $display."
 fi
 
 cat >&2 <<EOF
 
   ${_DR_BOLD}Next${_DR_OFF}
-    1. Edit ${_DR_BOLD}${kitdir#"$repo"/}/spec.yaml${_DR_OFF}. List the domains that your build needs
-       in its network capability, and add the setup commands your build needs.
+    1. Edit ${_DR_BOLD}${kitdir#"$repo"/}/spec.yaml${_DR_OFF}. List the network hosts and setup commands that your build needs.
        Kit rules add to the network policy of the base agent.
-    2. Commit the new files. A teammate then gets the same mound with one command.
+    2. Commit the project files so teammates can create the same mound.
     3. ${_DR_BOLD}dr-go${_DR_OFF}
 
-  Look at the state with:  dr-doctor   dr-config
+  Run dr-doctor or dr-config to check the setup.
 EOF
 
-# TESTED, not assumed. In the modes that create the repository,
-# dr_repo_commit_setup above already committed all of this. If you tell somebody
-# to commit a clean tree, the reader learns to ignore the next instruction too.
+# Show the clean-tree warning only if this run left uncommitted changes.
 if ! dr_repo_is_clean "$repo"; then
-    dr_info "dr-go refuses while these are uncommitted. The mound gets a CLONE, and a"
-    dr_info "clone holds only commits."
+    dr_info "Commit these changes before running dr-go."
+    dr_info "The mound clones the committed files."
 fi

@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# dr-config: the merged configuration, with the origin of each value.
+# dr-config: show each setting's value and where it came from.
 #
-# "Why does it do that?" is one command away.
-#
-#   dr-config              each key, and where its value came from
-#   dr-config KEY          only the value of that key, bare (for scripts)
-#   dr-config --changed    only the keys that are not built-in defaults
-#   dr-config --files      the configuration files, and if they are trusted
+#   dr-config              show all settings and their sources
+#   dr-config KEY          print one value for a script
+#   dr-config --changed    show settings that come from outside the defaults
+#   dr-config --files      list the configuration files and their trust status
 set -euo pipefail
 
 DR_PROG=dr-config
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -20,58 +17,51 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 mode=all
 key=
 
-# An argument that is not an option is one setting to print bare.
+# A key by itself asks for one value without a label.
 while [ $# -gt 0 ]; do
     case "$1" in
         --changed) mode=changed ;;
         --files)   mode=files ;;
         -h|--help) dr_help "$0"; exit 0 ;;
-        -*) dr_die "unknown option: $1" "Try: dr-config --help" ;;
+        -*) dr_die "Unknown option $1." "Run dr-config --help" ;;
         *)  mode=one; key=$1 ;;
     esac
     shift
 done
 
-# `|| true`, because dr-config also works outside a repository. It then shows
-# the configuration of the machine. Without it, `set -e` stops the script.
+# Outside a Git repository, show only machine settings.
 repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
 dr_load_config "$repo"
 
 if [ "$mode" = one ]; then
-    # Is $key one of ours? "${DR_KEYS[*]}" joins the array into one string,
-    # with spaces between. Both strings get a space at each end. Thus only whole
-    # words match, and "AGENT" does not match inside "DRAUGR_AGENT".
+    # Match a complete key so that AGENT cannot match DRAUGR_AGENT.
     case " ${DR_KEYS[*]} " in
-        # ${!key-} is an indirect read: the value of the variable that $key
-        # NAMES. An unset variable gives an empty value, not an error. The
-        # DRAUGR_AGENT_ARGS_<AGENT> keys are unset until someone sets one. It
-        # prints bare, with no label, for scripts:  x=$(dr-config DRAUGR_AGENT)
+        # Read the variable named by key. If it is unset, print an
+        # empty value so scripts can still read it.
         *" $key "*) printf '%s\n' "${!key-}" ;;
-        *) dr_die "no such setting: $key" "To list all settings, run dr-config with no arguments." ;;
+        *) dr_die "Unknown setting $key." "To list all settings, run dr-config with no arguments." ;;
     esac
     exit 0
 fi
 
-# --files: which layers exist, and the trust state of each one. It tells why
-# Draugr ignores a .draugr.conf, so nobody must read the loader.
+# Show which files Draugr reads, which it skips, and which are absent.
 if [ "$mode" = files ]; then
     printf '%-46s %-9s %s\n' "FILE" "EXISTS" "TRUSTED"
 
-    # The three layers that dr_load_config sources, in the same order. Outside a
-    # repo, ${repo:+…} makes the project entries empty.
+    # List files in the order dr_load_config reads them.
+    # Skip project files when there is no repository.
     for f in "$DR_CONFIG_USER/config" \
              "${repo:+$repo/.draugr.conf}" \
              "${repo:+$repo/.draugr.local.conf}"
     do
         [ -n "$f" ] || continue
         if [ -f "$f" ]; then
-            # Trust applies to project files, not to your own configuration.
+            # Only project files need approval.
             case "$f" in
-                "$DR_CONFIG_USER"/*) t="n/a (yours)" ;;
-                # Red, because "no" means that Draugr ignores the whole file.
-                # It is the one important item in this table.
+                "$DR_CONFIG_USER"/*) t="personal file" ;;
+                # Make a skipped project file stand out.
                 *) if dr_trust_is_trusted "$f"; then t="yes"
-                   else t="${_DR_RED}NO: not sourced, run dr-trust${_DR_OFF}"; fi ;;
+                   else t="${_DR_RED}No. Read the file, then run dr-trust.${_DR_OFF}"; fi ;;
             esac
             printf '%-46s %-9s %b\n' "$f" "yes" "$t"
         else
@@ -79,32 +69,29 @@ if [ "$mode" = files ]; then
         fi
     done
 
-    # List the bindings table beside the configuration files so that
-    # users can find it. Draugr reads it as data and it sets no keys.
+    # List the name bindings file here so users can find it.
     if [ -f "$DR_NAMES_FILE" ]; then
-        printf '%-46s %-9s %s\n' "$DR_NAMES_FILE" "yes" "n/a (read, never sourced)"
+        printf '%-46s %-9s %s\n' "$DR_NAMES_FILE" "yes" "data file"
     else
         printf '%-46s %-9s %s\n' "$DR_NAMES_FILE" "-" "-"
     fi
     exit 0
 fi
 
-[ -n "$repo" ] || dr_warn "not in a git repository. Only the configuration of the machine shows."
+[ -n "$repo" ] || dr_warn "Outside a Git repository. The report shows only machine settings."
 
-# The default view: each setting, its value, and the layer that set it last.
+# List each setting with its final value and source.
 printf '%-26s %-34s %s\n' "SETTING" "VALUE" "FROM"
 for k in "${DR_KEYS[@]}"; do
     origin=${DR_ORIGIN[$k]:-built-in default}
 
-    # --changed hides each setting that has its built-in value.
+    # --changed checks where the value came from.
     [ "$mode" = changed ] && [ "$origin" = "built-in default" ] && continue
     value=${!k-}
     [ -z "$value" ] && value="${_DR_DIM}(unset)${_DR_OFF}"
 
-    # Shorten the two long paths, so they do not fill the column. A file under
-    # $HOME becomes ~/..., and a file in the repo becomes ./...
-    # The quotes in ${origin#"$HOME"} make the prefix a literal string. Without
-    # them, bash reads glob characters in the path as a pattern.
+    # Use ~/ for home paths and ./ for repository paths. Keep the
+    # quoted prefix literal so glob characters in the paths stay literal.
     case "$origin" in
         "$HOME"/*) origin="~${origin#"$HOME"}" ;;
         "$repo"/*) origin="./${origin#"$repo"/}" ;;
@@ -125,35 +112,29 @@ for k in "${DR_KEYS[@]}"; do
         esac
     done
 
-    # %b and not %s for the value. An empty value becomes a string with terminal
-    # escape codes, and %b reads them.
+    # %b lets printf interpret the color escape sequences.
     printf '%-26s %-34b %s%s%s%b\n' "$k" "$value" "$_DR_DIM" "$origin" "$_DR_OFF" \
         "${refs:+ via $refs}"
 done
 
-# The loader reports a refused file at the top, at the time of the refusal. In a
-# table of thirty rows, that is the wrong end for the line that tells why the
-# table is wrong. A person who runs dr-config wants to know why something is
-# wrong. Thus say it again at the bottom, in red, where the person reads it.
-#
-# It looks like an error, but the exit status is 0. Nothing failed, and people
-# often pipe dr-config into grep.
+# Repeat the skipped files after the table so the reason is visible.
+# This report still succeeds so it can be piped into other commands.
 n=${#DR_UNTRUSTED[@]}
 if [ "$n" -gt 0 ]; then
     printf '\n' >&2
     if [ "$n" -eq 1 ]; then
-        dr_error "1 configuration file was NOT sourced, because it is not trusted:"
+        dr_error "Draugr skipped 1 configuration file because it is not trusted."
         them=it
     else
-        dr_error "$n configuration files were NOT sourced, because they are not trusted:"
+        dr_error "Draugr skipped $n configuration files because they are not trusted."
         them=them
     fi
     for f in "${DR_UNTRUSTED[@]}"; do
         printf '  %s%s%s\n' "$_DR_BOLD" "$f" "$_DR_OFF" >&2
     done
-    # Not dimmed, on purpose. The message at the top is dim, and people skip it.
-    printf '  The table above shows no value from these files. If a setting is\n' >&2
-    printf '  not what you wrote, that is why. Read %s, then run:  dr-trust\n' "$them" >&2
+    # Keep the action visible at the end of the report.
+    printf '  The table uses values from other sources.\n' >&2
+    printf '  Read %s, then run dr-trust to approve the configuration.\n' "$them" >&2
 fi
 
 # Report the names Draugr could not resolve on this host.
@@ -161,7 +142,7 @@ problems=$(dr_name_problems)
 if [ -n "$problems" ] || [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
     printf '\n' >&2
     if [ -n "$problems" ]; then
-        dr_error "name(s) in this configuration are not bound on this host:"
+        dr_error "This host has missing or invalid name bindings."
         while IFS= read -r entry; do
             [ -n "$entry" ] || continue
             k=${entry%% *}; entry=${entry#* }
@@ -171,8 +152,8 @@ if [ -n "$problems" ] || [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
 
     # Report invalid rows separately from missing bindings.
     if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
-        dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
+        dr_error "Draugr cannot use ${#DR_NAME_BAD[@]} line(s) in $DR_NAMES_FILE."
         printf '    %s\n' "${DR_NAME_BAD[@]}" >&2
     fi
-    printf '  What this host binds:  dr-name list\n' >&2
+    printf '  Run dr-name list to see the bindings for this host.\n' >&2
 fi

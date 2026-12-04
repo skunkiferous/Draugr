@@ -600,7 +600,7 @@ stale_tracking_ref() {
 @test "dr-init: says the tree it just dirtied will refuse dr-go" {
     run dr-init
     [ "$status" -eq 0 ]
-    [[ "$output" == *"refuses while these are uncommitted"* ]]
+    [[ "$output" == *"Commit these changes before running dr-go"* ]]
 }
 
 # --- dr-go -------------------------------------------------------------------

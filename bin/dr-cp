@@ -1,70 +1,39 @@
 #!/usr/bin/env bash
-# dr-cp: copy files out of the mound (or into it), without git.
+# dr-cp: copy files between the mound and the host.
 #
-# It is for things that do not go through git: a log of the agent, a screenshot,
-# or a file that is not complete, that you want to see. Use dr-sync for
-# committed work. dr-sync keeps the history and the authors.
+# Use this for logs, screenshots, and uncommitted files. Use dr-sync
+# for changes already in Git so you keep the history and author names.
+# A relative path in the mound starts at the repository clone unless
+# you use --raw. File and directory names cannot start with a dash.
 #
-# A path inside the mound is relative to the repo, in the clone of the agent.
-# Thus `dr-cp out.log .` means "the out.log in the clone", not one in /.
-# The name of a file or directory cannot start with a -
-#
-#   dr-cp out.log .              mound -> host
-#   dr-cp --to notes.md docs/    host  -> mound
-#   dr-cp --raw /tmp/x .         mound path as written, not relative to the repo
-#   dr-cp -L dist/ .             copy the targets of symlinks, not the links
-#   dr-cp --verify out/ .        list both sides afterwards and compare them
+#   dr-cp out.log .              copy a log from the mound to the host
+#   dr-cp --to notes.md docs/    copy a host file into the mound
+#   dr-cp --raw /tmp/x .         use the mound path as written
+#   dr-cp -L dist/ .             ask sbx to follow symlinks if supported
+#   dr-cp --verify out/ .        compare the names and types on both sides
 #
 # shellcheck disable=SC2016
-# Single-quoted "$1" appears here on purpose. Those strings are scripts for the
-# shell of the MOUND, and the host must not expand them. See dr_mound_sh in
-# lib/common.sh for how the arguments get there.
+# The mound's shell expands variables in scripts sent through dr_mound_sh.
 set -euo pipefail
 
 DR_PROG=dr-cp
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Follow the installed symlink before looking for lib/common.sh.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# The direction is a flag. Draugr does not guess it from the paths. If a host
-# file has the same name as a sandbox path, a guess is wrong.
+# --to sets the direction. The same file name can exist on both sides.
 #
-# WHAT `sbx cp` DOES WITH A LINK. It is not the same in the two directions, and
-# the difference decides everything below. Measured on sbx 0.53.0, in a
-# disposable sandbox, with the link first in the walk, last in the walk, and
-# inside a subdirectory:
+# In sbx 0.53.0 tests, copies into the mound skipped symlinks and
+# junctions even with -L. sbx wrote an archive error to stderr but
+# returned status 0. Use --verify to find missing entries.
 #
-#   host -> mound   the link is SKIPPED and every other file arrives, wherever
-#                   the link sits, and `sbx cp` exits 0. The only trace is a
-#                   line on stderr: `level=error msg="Can't add file …\mlink to
-#                   tar: archive/tar: unknown file mode"`. A Windows JUNCTION
-#                   behaves the same way. -L changes nothing: the link is still
-#                   skipped, not followed.
-#
-#   mound -> host   extraction FAILS with `symlinkat \etc\hostname …: A required
-#                   privilege is not held by the client` and status 1, after
-#                   writing PART of the tree, and which part is not
-#                   predictable: one tree arrived with all four of its regular
-#                   files, one with a single file out of four, one with
-#                   nothing. A fifo gives `Object Name not found.`, a name
-#                   holding a control character gives `The filename, directory
-#                   name, or volume label syntax is incorrect.`, both status 1.
-#                   -L on a tree that HOLDS a link answers `500 Internal Server
-#                   Error: failed to archive` and copies nothing at all. On a
-#                   tree with no link it behaves like a plain copy.
-#
-#   0.37.1          -L followed links ANYWHERE in the tree, not only the source.
-#                   A seed with AGENTS.md as a symlink to CLAUDE.md came out as
-#                   2262 real files, with no link left in them.
-#
-# So one direction is loud and leaves a half-written tree, and the other looks
-# like a success. The warnings below say which, and the check after the copy
-# compares the two sides by name, because "sbx exited 0" is not "the same files
-# are on both sides". That behavior has already changed once between two sbx
-# versions, so Draugr does not rest on it: it asks.
+# Copies out of the mound with a symlink returned a Windows privilege
+# error after writing part of the tree. Which files arrived varied.
+# A FIFO or a name with a control character also caused an error.
+# With -L, a tree containing a link returned HTTP 500 and copied nothing.
+# sbx 0.37.1 had followed links anywhere in a tree with -L.
 to_mound=
 raw=
 verify=
@@ -77,26 +46,26 @@ while [ $# -gt 0 ]; do
         --verify)  verify=1 ;;
         -L|--follow-link) follow=(-L) ;;
         -h|--help) dr_help "$0"; exit 0 ;;
-        -*) dr_die "unknown option: $1" "Try: dr-cp --help" ;;
+        -*) dr_die "Unknown option $1." "Run dr-cp --help" ;;
         *) args+=("$1") ;;
     esac
     shift
 done
 
 [ ${#args[@]} -eq 2 ] || dr_die \
-    "dr-cp takes two paths, no more and no less" \
-    "Out of the mound:  dr-cp <path-in-mound> <host-dest>" \
-    "Into the mound:    dr-cp --to <host-path> <path-in-mound>"
+    "Give dr-cp a source path and a destination path." \
+    "To copy out, run dr-cp <path-in-mound> <host-dest>" \
+    "To copy in, run dr-cp --to <host-path> <path-in-mound>"
 
 dr_context
 
 dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
-    "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
+    "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."
 
 clone=$(dr_path_mound "$DR_REPO")
 
-# Without --raw, a path in the mound is relative to the clone of the agent.
-# An absolute path does not change, because it is already clear.
+# Treat relative mound paths as paths in the clone unless --raw is set.
+# Keep absolute mound paths as given.
 mound_path() {
     case "$1" in
         /*) printf '%s' "$1" ;;
@@ -104,18 +73,9 @@ mound_path() {
     esac
 }
 
-# The HOST side of the copy, in the form that sbx wants.
-#
-# sbx.exe is a Windows binary that WSL runs through interop, and it does not
-# translate paths. An absolute WSL path arrives as a Windows path. sbx reads
-# /mnt/c/Code/x as \mnt\c\Code\x, and the error names a path that nobody typed
-#
-#   ERROR: extract to /mnt/c/Code/x: GetFileAttributesEx \mnt\c\Code: The system
-#          cannot find the path specified.
-#
-# Relative paths do NOT change, on purpose. Interop resolves them against the
-# Windows working directory. That is why `dr-cp out.log .` always worked. A
-# translation breaks the documented form, to fix a form that nobody can use.
+# Convert an absolute WSL path for the Windows sbx.exe process.
+# WSL interop resolves relative paths against the Windows working
+# directory, so preserve them. This lets dr-cp out.log . work.
 host_path() {
     case "$1" in
         /*) dr_path_win "$1" ;;
@@ -123,41 +83,29 @@ host_path() {
     esac
 }
 
-# sbx cp wants one side as SANDBOX:PATH, and the other as a local path. The two
-# directions differ only in which side is which.
+# Prefix the mound path with SANDBOX: and keep the host path separate.
 if [ -n "$to_mound" ]; then
     src=${args[0]}
-    # Test before the translation, so the message names the path as typed.
-    [ -e "$src" ] || dr_die "no such file on the host: $src"
+    # Report the original path if the host file is missing.
+    [ -e "$src" ] || dr_die "Cannot find $src on the host."
     src=$(host_path "$src") || dr_die \
-        "not on a Windows drive: ${args[0]}" \
-        "sbx.exe cannot reach it. Copy from somewhere under /mnt/<drive>/."
+        "The source ${args[0]} is not on a Windows drive." \
+        "Use a source under /mnt/<drive>/ so sbx.exe can reach it."
     dst="$DRAUGR_SANDBOX:$(mound_path "${args[1]}")"
 else
     src="$DRAUGR_SANDBOX:$(mound_path "${args[0]}")"
     dst=$(host_path "${args[1]}") || dr_die \
-        "not on a Windows drive: ${args[1]}" \
-        "sbx.exe cannot reach it. Copy to somewhere under /mnt/<drive>/, or use" \
-        "a relative path. Interop resolves it against the Windows directory."
+        "The destination ${args[1]} is not on a Windows drive." \
+        "Choose a destination under /mnt/<drive>/ or give" \
+        "a path relative to the current Windows directory."
 fi
 
-# --- what is in the tree, before the copy -----------------------------------
+# Compare listings by type and relative path. The same find expression
+# runs on both sides and works in sh. Bash-specific read -d broke the
+# mound listing and made it look empty.
 #
-# One listing on each side, in one shape: "<type><TAB><path relative to the
-# tree>", from `-printf` of find itself. The type comes first so a link that was
-# dropped shows up as a missing entry rather than as nothing at all.
-#
-# ONE EXPRESSION AND NO SHELL LOOP, because the mound side runs under `sh`.
-# dr_mound_sh sends its script to `sh -c`, where `read -d ''` does not exist -
-# a first version used it and the mound returned an empty listing, which read
-# as "nothing arrived". The host side uses the same expression on purpose: a
-# comparison is only worth anything if both sides were asked the same question.
-#
-# The limit of a line-based listing is a name that CONTAINS a newline. Such a
-# name arrives as two lines on both sides, so a tree that copied correctly
-# still compares equal, and a dropped entry still removes lines. It fails
-# closed, and classify_staged in dr-data is where a name is judged rather than
-# counted.
+# The report uses lines. A newline in a file name can span two lines.
+# The list describes what copied. dr-data checks staged paths separately.
 _list_expr() {
     find "$1" -mindepth 1 -printf '%y\t%P\n' 2>/dev/null | LC_ALL=C sort
 }
@@ -170,9 +118,8 @@ list_host() {
     _list_expr "$dir"
 }
 
-# The same listing, asked of the mound. It runs with the shell and the
-# find of the mound, which is why it is used to DESCRIBE a tree and never to decide whether
-# one is safe.
+# List files with the mound's own shell and find. Use this list for
+# comparison, since it comes from inside the mound.
 list_mound_tree() {
     # shellcheck disable=SC2016  # $1 is the sh of the mound, not this shell
     dr_mound_sh '
@@ -181,43 +128,33 @@ list_mound_tree() {
         find "$1" -mindepth 1 -printf "%y\t%P\n" 2>/dev/null | LC_ALL=C sort' "$1"
 }
 
-# A warning before the copy, because the two directions fail differently and
-# the one that fails loudly still leaves files behind. See the measurements in
-# the header.
+# Warn about known symlink behavior before starting the copy.
 if [ -n "$to_mound" ]; then
     if [ -d "${args[0]}" ] && [ -n "$(find "${args[0]}" -type l 2>/dev/null | head -1)" ]; then
-        dr_warn "${args[0]} holds a link, and sbx 0.53 leaves it out of the copy"
-        printf '  %sEverything else arrives and sbx exits 0, so the tree in the mound%s\n' \
+        dr_warn "${args[0]} contains a symlink. sbx 0.53 skips it."
+        printf '  %ssbx copies the other entries and can still report success.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sis missing that entry. -L does not help. Copy the target yourself.%s\n' \
+        printf '  %sCopy the link target separately. sbx 0.53 skips the link even with -L.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
 else
-    # The mound side has to be asked. A link there does not make a partial
-    # copy, it makes a FAILED copy with part of the tree already on your disk.
-    #
-    # The answer is a WORD, not "did anything come back". Any output read as
-    # "there is a link" turns an unreachable mound, or a find that printed
-    # a diagnostic, into a warning about something nobody saw. Only LINK is an
-    # answer. Everything else leaves this silent, and a link that is really
-    # there then shows as the loud failure below.
-    # shellcheck disable=SC2016  # $1 is the sh of the mound, not this shell
+    # Warn only when the remote search returns the LINK marker.
+    # An error during the search cannot confirm a link.
+    # shellcheck disable=SC2016  # the mound shell expands $1
     if [ "$(dr_mound_sh \
                 'if find "$1" -type l 2>/dev/null | head -1 | grep -q .; then echo LINK; else echo NONE; fi' \
                 "$(mound_path "${args[0]}")")" = LINK ]; then
-        dr_warn "that path in the mound holds a link, and Windows will not create it"
-        printf '  %ssbx stops with "a required privilege is not held", after writing%s\n' \
+        dr_warn "The mound source contains a symlink that Windows may refuse to create."
+        printf '  %ssbx can report "a required privilege is not held" and leave%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sPART of the tree here. -L answers 500 for such a tree. Look first:%s\n' \
+        printf '  %ssome files on the host. With -L, sbx can return HTTP 500. Check with%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         printf '  %s  dr-shell -- find <path> -type l%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     fi
 fi
 
-# --verify only. The listing of the source, taken before the copy, and where
-# the copy will land. Measured in both directions: if the destination exists
-# and is a directory, sbx appends the basename of the source to it. If it does
-# not exist, the destination BECOMES the copy.
+# Record the source list and where sbx will put the copy. When the
+# destination is a directory, sbx adds the source's basename.
 before=''
 landed=''
 if [ -n "$verify" ]; then
@@ -240,50 +177,27 @@ if [ -n "$verify" ]; then
 fi
 
 dr_info "$src -> $dst"
-# The hint names the two failures with the words that sbx prints. Before, both
-# came with "check the path exists on the source side". That was wrong both
-# times, because the path existed.
+# Give the user a next step for two common errors from sbx.
 dr_sbx cp ${follow[0]+"${follow[@]}"} "$src" "$dst" || dr_die \
-    "copy failed" \
-    "\"a required privilege is not held\" means the tree holds a symlink, which" \
-    "Windows will not create. PART of the tree is on your disk already, and which" \
-    "part is not predictable. -L does not help: on such a tree it answers 500." \
-    "Copy the target of the link instead of the link." \
-    "\"not found in container\" means that the path in the mound is wrong. Look with:" \
+    "Copy failed." \
+    "\"a required privilege is not held\" can mean Windows refused to" \
+    "create a symlink. Check the destination for files that already arrived." \
+    "With -L, sbx 0.53 can return HTTP 500 on a tree with links." \
+    "Copy the link target separately." \
+    "\"not found in container\" means sbx could not find the path in the mound. Check with" \
     "  dr-shell -- ls -la"
 
-# On the host, sbx cp writes as the user that ran it. *Into* the mound, it
-# writes as root:root, but the agent is uid 1000. The agent can read a copied
-# file, but not write it. That fails later, and looks like a broken script.
-#
-# The chown works because of -u root. By default, `sbx exec` runs as the agent,
-# and the agent cannot chown a tree that root owns. Without -u root, this line
-# failed each time, and gave the warning below. The line exists to prevent that
-# result, and showed it as a rare case. A test with sbx 0.37.1 showed this.
+# sbx writes files into the mound as root. Change ownership so the
+# agent (UID 1000) can edit them. Run chown as root.
 if [ -n "$to_mound" ]; then
     target=$(mound_path "${args[1]}")
     dr_sbx exec -u root "$DRAUGR_SANDBOX" chown -R 1000:1000 "$target" 2>/dev/null \
-        || dr_warn "copied, but could not chown $target to the agent (uid 1000)"
+        || dr_warn "Draugr could not give the agent (UID 1000) ownership of the copied path $target."
 fi
 
-# --- --verify: the same entries on both sides -------------------------------
-#
-# "sbx exited 0" is not "the copy is complete". Measured on 0.53.0: a copy INTO
-# the mound leaves a link out, keeps every other file, and exits 0. The only
-# trace is a line on stderr that this command does not read. So --verify
-# compares the two sides. The comparison belongs to Draugr itself, so it does not
-# depend on the copy tool having said anything.
-#
-# IT IS A FLAG AND NOT THE DEFAULT. Two listings are two more conversations
-# with the mound, and the warnings above already name the one condition that
-# causes a silent drop. --verify is for the transfer that is worth the cost.
-# This is the wording of the review itself, and the shape of every other narrow
-# feature here: off unless asked for.
-#
-# BY NAME AND TYPE, NEVER BY SIZE OR CONTENT. `dr-cp out.log .` on a log the
-# agent is still writing is a documented use of this command, and its size
-# differs between the two listings by design. What a dropped entry changes is
-# the set of names.
+# --verify checks names and types because sbx can skip an entry and
+# still return success. Size or contents may change when the agent is
+# still writing a file such as a log.
 verify_copy() {
     local after n_before n_after
     if [ -n "$to_mound" ]; then
@@ -293,24 +207,23 @@ verify_copy() {
     fi
     n_before=$(printf '%s\n' "$before" | grep -c . || true)
     if [ "$before" = "$after" ]; then
-        dr_ok "verified: $n_before entr(ies) on both sides"
+        dr_ok "Verified matching entries on both sides ($n_before)."
         return 0
     fi
 
     n_after=$(printf '%s\n' "$after" | grep -c . || true)
-    dr_error "what arrived is not what was there: $n_before entr(ies) on the source, $n_after at the destination"
-    # comm needs both sides sorted. A missing entry is the failure this exists
-    # for. An extra one means the destination already held something, or the
-    # source changed while the copy ran.
+    dr_error "The entries differ. Source count $n_before. Destination count $n_after."
+    # comm needs sorted lists. Extra entries can already exist at the
+    # destination or appear when the source changes during the copy.
     comm -23 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) \
         | head -10 | sed 's/^/    missing  /' >&2
     comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) \
         | head -10 | sed 's/^/    extra    /' >&2
-    dr_die "the copy is incomplete" \
-        "A leading l is a link: sbx leaves those out of a copy into the mound and" \
-        "still exits 0. Copy the target of the link instead." \
-        "The entries that did arrive ARE at the destination. Nothing was removed." \
-        "A file that appeared or vanished while the copy ran also shows up here."
+    dr_die "The copy is incomplete." \
+        "A leading l marks a link. sbx can leave it out of a copy into the" \
+        "mound and still report success. Copy the target directly." \
+        "Files that arrived remain at the destination." \
+        "The list also shows changes that happened during the copy."
 }
 
 [ -z "$verify" ] || verify_copy

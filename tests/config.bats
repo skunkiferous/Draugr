@@ -146,7 +146,7 @@ teardown() { dr_test_teardown; }
     cd "$repo"
     run dr-config
     [[ "${lines[${#lines[@]}-1]}" == *"dr-trust"* ]]
-    [[ "$output" == *"NOT sourced"* ]]
+    [[ "$output" == *"Draugr skipped 1 configuration file"* ]]
     [[ "$output" == *"$repo/.draugr.conf"* ]]
 }
 
@@ -160,7 +160,7 @@ teardown() { dr_test_teardown; }
     cd "$repo"
     run dr-config
     [ "$status" -eq 0 ]
-    [[ "$output" == *"2 configuration files were NOT sourced"* ]]
+    [[ "$output" == *"Draugr skipped 2 configuration files"* ]]
 }
 
 @test "dr-config: nothing is said when there is nothing to say" {
@@ -169,7 +169,7 @@ teardown() { dr_test_teardown; }
     dr_trust_add "$repo/.draugr.conf"
     cd "$repo"
     run dr-config
-    [[ "$output" != *"NOT sourced"* ]]
+    [[ "$output" != *"Draugr skipped"* ]]
 }
 
 @test "dr-config --changed: the refusal survives there too" {
@@ -179,7 +179,7 @@ teardown() { dr_test_teardown; }
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     cd "$repo"
     run dr-config --changed
-    [[ "$output" == *"NOT sourced"* ]]
+    [[ "$output" == *"Draugr skipped 1 configuration file"* ]]
 }
 
 @test "dr-config --files: an untrusted file is marked as not sourced" {
@@ -187,7 +187,7 @@ teardown() { dr_test_teardown; }
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     cd "$repo"
     run dr-config --files
-    [[ "$output" == *"NO: not sourced"* ]]
+    [[ "$output" == *"No. Read the file, then run dr-trust."* ]]
 }
 
 @test "the user's own config needs no trust" {
