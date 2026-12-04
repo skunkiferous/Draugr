@@ -494,103 +494,91 @@ host can then use its OCI reference in `DRAUGR_KIT`.
 
 ### `DRAUGR_WIN_PUBLISH`
 > Accepts a name of type `port`, as in `DRAUGR_WIN_PUBLISH="@web:5173"`. See [Names for host values](#names-for-host-values).
-> It replaced `DRAUGR_PORTS`.
+> This key replaces `DRAUGR_PORTS`.
 
-Default empty. `WINDOWS:MOUND` pairs, separated by spaces. The mound listens, and **Windows** can
-reach it:
+Default empty. Give each pair as `WINDOWS:MOUND` and separate pairs with
+spaces. Windows connects to the first port. The service in the mound
+listens on the second port.
 
 ```bash
 DRAUGR_WIN_PUBLISH="5173:5173 8080:8080"
 ```
 
-A third field is allowed, and it goes in front: `ADDRESS:WINDOWS:MOUND`. The value reaches
-`sbx create -p` unchanged, so anything `sbx` accepts works here. The generated forge gateway uses
-it, to bind its ports to one address rather than to every interface of Windows:
+To select a Windows bind address, use `ADDRESS:WINDOWS:MOUND`.
+Draugr passes the value to `sbx create -p`. The Forge gateway uses
+`127.0.0.1` to publish on Windows loopback.
 
 ```bash
 DRAUGR_WIN_PUBLISH="127.0.0.1:18888:8888 127.0.0.1:18445:445"
 ```
 
-A kit can also declare ports, and it **cannot name the Windows port**. Thus `sbx` selects a random
-one, which changes on each recreate. Set each port that you want at a fixed URL here, for example
-a dev server in a browser tab. `dr-ports` does the same during a session, with no rebuild.
+A kit can declare the mound port. sbx then picks a Windows port that
+can change when you recreate the mound. Use `DRAUGR_WIN_PUBLISH` to
+choose a fixed Windows port. For a running mound, use `dr-ports`.
 
-The field differs by kit format. A v2 kit lists `publishedPorts`, where `spec.PublishedPort` has no
-host-port field. A v3 kit declares one `com.docker.sandbox/port@1` capability for each port, and
-its field is `transport`, not the `protocol` of v2.
+A v2 kit uses `publishedPorts` and `protocol`. A v3 kit uses the
+`com.docker.sandbox/port@1` capability and its `transport` field.
+On the tested version, `sbx kit validate` accepted `host-port@1`.
+`sbx create` refused it with "unsupported capability type com.docker.sandbox/host-port@1".
 
-v3 also names a `host-port@1` capability, and it does not work on this baseline: `sbx kit validate`
-accepts a kit that declares it, and `sbx create` then refuses the same file with "unsupported
-capability type com.docker.sandbox/host-port@1". So a kit still cannot fix the Windows port, this
-key is still the answer, and `sbx kit validate` is one more check that is not complete.
-
-They are on the **Windows** loopback, not that of WSL. Thus open them in a Windows browser. `curl`
-from inside WSL reaches the own loopback of the WSL machine, and does not connect.
-
-`sbx` fixes these when it **creates** the mound, so changing the value wants `dr-up --recreate`.
-`dr-ports` publishes one for the session you are in, with no rebuild.
+If the port listens on Windows loopback, open it in a Windows browser.
+`127.0.0.1` in WSL reaches WSL loopback. For a change to this configuration,
+run `dr-up --recreate`.
 
 ### `DRAUGR_WIN_REACH`
 > Accepts a name of type `port`, as in `DRAUGR_WIN_REACH="@db"`. See [Names for host values](#names-for-host-values).
 
-Default empty. **Port numbers on Windows**, separated by spaces, that the mound may connect to at
-Windows `127.0.0.1`:
+Default empty. List the Windows loopback ports that the mound can reach.
+Separate port numbers with spaces.
 
 ```bash
 DRAUGR_WIN_REACH="18022"         # the ssh forward of a forge VM, say
 ```
 
-**The mound reaches a Windows service only through its own proxy**, as `host.docker.internal`. Raw
-TCP from the mound never works, and that is not a setting: it is how `sbx` intercepts the network.
-An HTTP client finds the proxy by itself, so a model server or an API needs nothing but this key. A
-**raw-TCP** client does not, so `ssh` needs a proxy command of its own:
+Inside the mound, connect to `host.docker.internal` through the sbx
+proxy. An HTTP client can use the configured proxy. An SSH client
+needs a proxy command for its TCP connection.
 
 ```sh
 ssh -o ProxyCommand='socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' \
     -p 18022 forge@host.docker.internal
 ```
 
-`gateway.docker.internal` there is **the mound's own proxy**, not Draugr's gateway mound. See
-[Which machine do you mean?](#which-machine-do-you-mean).
+`gateway.docker.internal` is the proxy for this mound.
+[Machine names](#which-machine-do-you-mean)
 
-This is the route to a forge VM. Its ssh forward is pinned on `18022` so that one rule lasts: the
-relay port that AppSandbox hands out moves, and a rule naming it is wrong within the hour.
-
-Unlike [`DRAUGR_WSL_REACH`](#draugr_wsl_reach) below, the rule this writes names no address, so it
-stays correct across reboots and a kit may carry it instead
-(`runtime: allow: - localhost:18022`), which survives a rebuild.
+The Forge uses the fixed forward on `18022` because the AppSandbox relay
+port can change. The Windows rule uses `localhost:<port>`, so it works
+across reboots. A kit can also carry it as `runtime: allow: - localhost:18022`.
 
 ### `DRAUGR_WSL_REACH`
 > Accepts a name of type `port`, as in `DRAUGR_WSL_REACH="@db"`. See [Names for host values](#names-for-host-values).
-> It replaced `DRAUGR_HOST_PORTS`, which opened this machine and could never reach Windows.
+> This key replaces `DRAUGR_HOST_PORTS`.
 
-Default empty. **Port numbers on the WSL machine**, separated by spaces, that the mound may connect
-to:
+Default empty. List the WSL ports that the mound can reach.
+Separate port numbers with spaces.
 
 ```bash
 DRAUGR_WSL_REACH="11434"         # an Ollama running in WSL, say
 ```
 
-These keys are the opposite of [`DRAUGR_WIN_PUBLISH`](#draugr_win_publish). That key publishes a port
-*out* of the mound, so that Windows can reach in. These two open a port *into* a machine of yours, so
-that the agent can call out. `dr-up` applies them on each start, and `dr-reach` does the same during
-a session. That is the same pair as `DRAUGR_WIN_PUBLISH` and `dr-ports`.
+`dr-up` applies the configured Windows and WSL port rules at startup.
+To open a port while the mound runs, use `dr-reach win` or `dr-reach wsl`.
 
-**The service must listen on `0.0.0.0`**, not on `127.0.0.1`. The mound does not reach the WSL
-machine's loopback, it reaches its address, and inside the mound `127.0.0.1` is the mound. If
-`dr-reach` can see that mistake, it warns.
+Set the WSL service to listen on `0.0.0.0` so it accepts connections
+to the WSL address. If it only listens on `127.0.0.1`, `dr-reach` warns
+when it can detect the listener. Draugr reads the WSL address each time
+it applies the rules. After a reboot, sbx can drop connections to an
+old address without an error. Draugr removes rules for the old addresses.
 
-You name only the port. Draugr resolves the address at each apply, because WSL gets a new address at
-each boot, and you cannot set it. WSL 2.6.1 has no `natNetwork` value. A rule with a literal IP is
-correct until the next reboot. Then it fails **closed and silently**: the interception layer of the
-sandbox accepts the connection, and drops it, with no error to read. Draugr removes the rules for
-old addresses of this machine when it finds them.
+`dr-up` calls `dr-reach wsl --only` with the full list. It opens the
+requested ports and closes ports that the project previously opened
+and that the new list omits. An empty list closes every recorded WSL port.
+If you change `@db`, the next successful run closes its old port.
+Draugr reports other open ports for review. Windows and WSL have
+separate records.
 
-`dr-up` calls `dr-reach wsl --only` with the full list. It opens the requested ports. It closes any recorded port for this project on that machine that the list omits.
-An empty list requests that Draugr close every recorded port. If you change the number for `@db`, the next successful run closes the old port.
-`dr-reach wsl --only` reports ports outside its record so that you can decide whether to close them. The `win` side has its own record, and one side's run never closes the other side's ports.
-
-`dr-up` also writes the address into the mound, at `~/.draugr/host.env`:
+`dr-up` writes the current address into `~/.draugr/host.env` in the mound.
 
 ```
 DRAUGR_WSL_ADDR=172.19.192.26
@@ -598,28 +586,23 @@ DRAUGR_HOST_ADDR=172.19.192.26
 DRAUGR_WSL_REACH="11435"
 ```
 
-`DRAUGR_HOST_ADDR` is the former name of `DRAUGR_WSL_ADDR`. Both are written for one more release,
-and then only the second. Nothing can warn you about a script that reads the old one, because a
-variable in this file is not a Draugr key: it is a value your own code sources.
+`DRAUGR_HOST_ADDR` is the former name. Use `DRAUGR_WSL_ADDR` in new scripts.
+Draugr still writes both values for compatibility.
 
-The mound cannot find it by itself. `ip` is back in the image on sbx 0.53, but it answers with the
-network of the mound: `ip -4 route get 1.1.1.1` in there gives the gateway of the mound, not your
-machine, and `host.docker.internal` resolves to that same gateway. **Nothing
-sources that file for you.** Draugr does not touch the files of the agent inside the mound. Thus a
-project that needs the value reads it, in its own run script or a kit startup command:
+The mound sees its own network. Running `ip -4 route get 1.1.1.1` inside
+it returns the mound gateway. `host.docker.internal` reaches the Windows
+host. Use the environment file to find WSL. If a project needs the
+address, read the file in its run script or kit startup command.
 
 ```sh
 . "$HOME/.draugr/host.env"
 OLLAMA_URL="http://$DRAUGR_WSL_ADDR:11435"
 ```
 
-That is the full reason for the file, in place of a committed value. The address changes after
-each reboot. Thus each place where you write it down becomes wrong.
+A reach rule gives the agent access to the service on that port. Review
+which data the service exposes before you run `dr-trust` on a project
+configuration that opens access.
 
-> This is a hole from the sandbox to your machine, and the more serious of the two directions. On
-> the other side is a process outside the mound. The agent can use all that it can reach there. In
-> the `.draugr.conf` of a project, it applies only after you accept that file with `dr-trust`. That
-> is where you give consent.
 ### `DRAUGR_MOUNTS`
 > Accepts a name of type `path`, as in `DRAUGR_MOUNTS="@plugins:ro"`. See [Names for host values](#names-for-host-values).
 

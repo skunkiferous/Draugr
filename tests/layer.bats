@@ -654,7 +654,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     done
     # And each says where it runs, in its first six lines, because that is the
     # question.
-    grep -q 'RUNS ON THE WINDOWS HOST' "$DR_ROOT/lib/forge/screen-access.ps1"
+    grep -Fq 'Run this on the Windows host.' "$DR_ROOT/lib/forge/screen-access.ps1"
     grep -q 'Run on the Windows host' "$DR_ROOT/lib/forge/vault-access.ps1"
 }
 

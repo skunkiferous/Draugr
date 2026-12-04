@@ -169,6 +169,15 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   prose reviewed. All 394 command tests and 193 configuration and
   documentation tests passed. ShellCheck and all four lint checks passed.
 
+- Reviewed Forge desktop access and the viewer script. Reviewed the
+  dr-forge help and selected doctor messages. Updated assertions in
+  tests/forge.bats and tests/layer.bats. The remaining dr-forge
+  comments and messages and those test files still need review.
+  All 316 targeted tests passed after the output assertions were updated.
+- Reviewed the mount and port configuration descriptions and kept their
+  fenced examples. Reviewed the 0.10.0 Changed section of the changelog.
+  Resume the release history under 0.10.0 Fixed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -280,8 +289,8 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [ ] `lib/forge/probe.ps1`
 - [ ] `lib/forge/provision.ps1`
 - [x] `lib/forge/rm.ps1`
-- [ ] `lib/forge/screen-access.ps1`
-- [ ] `lib/forge/screen.ps1`
+- [x] `lib/forge/screen-access.ps1`
+- [x] `lib/forge/screen.ps1`
 - [x] `lib/forge/sizing.ps1`
 - [x] `lib/forge/snap.ps1`
 - [x] `lib/forge/sshauth.ps1`

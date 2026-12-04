@@ -1,62 +1,29 @@
-# screen-access.ps1: give the forge VM a screen that a person can reach.
+# Set up TightVNC access to the Forge desktop.
+# Run this on the Windows host. The screen phase of lib/forge/provision.ps1
+# calls it. You can also run it for a guest that lacks that phase.
 #
-# ==> RUNS ON THE WINDOWS HOST. The screen phase of lib/forge/provision.ps1 calls it. <==
-# ==> You can also run it by hand on a guest that is older than that phase.           <==
+# Create or reuse an eight-character password in
+# %USERPROFILE%\.ssh\draugr_vnc.pass. VNC uses at most eight characters.
+# The guest server listens only on loopback. The admin SSH key protects
+# access to the forward.
 #
-# It comes from a hand-written script, where all the tests below were made. It
-# has no install- prefix. In Draugr, that prefix means "runs in the guest", in
-# lib/forge/guest/. This one reaches INTO the guest from here (docs/FORGE.md,
-# "2b's own five decisions").
+# Copy the TightVNC MSI, password, and guest\install-screen-server.ps1
+# to %ProgramData%\draugr-screen in the guest. The guest script configures
+# and starts the server, then removes the temporary installer and password.
 #
-# Once for each guest, over the admin SSH channel, it:
+# The script can also install the viewer on this host. That step requires
+# elevation. Use -SkipHostViewer to skip it during unattended provisioning.
+# Run dr-forge screen to open the desktop later.
 #
-#   1. makes (or reuses) an 8-character VNC password at
-#      %USERPROFILE%\.ssh\draugr_vnc.pass. Eight is the limit of the protocol, not a
-#      choice. VNC cuts the rest. It guards against accidents. The real boundary is the
-#      SSH key, because the server listens only on the loopback of the guest.
-#   2. copies the TightVNC MSI, the password and guest\install-screen-server.ps1
-#      into %ProgramData%\draugr-screen in the guest
-#   3. runs the guest script. It installs the server on loopback only, sets the
-#      registry, and starts the service. Then it deletes the password file and the
-#      installer from the guest.
-#   4. if it is missing, installs the VIEWER half on this host from the same MSI.
-#      -SkipHostViewer does not touch the host. provision.ps1 gives it, unless you
-#      ask otherwise. That step elevates, and an unattended run of one hour must not
-#      stop for a UAC prompt. A later install loses nothing. lib/forge/screen.ps1
-#      keeps the forward up, and tells you that each viewer on it works.
+# The downloaded TightVNC 2.8.88 MSI must match the pinned SHA-256 hash
+# and carry a valid signature. TightVNC did not publish checksums for the
+# 2.5 MB installer. Tests matched the vendor copy with the recorded hash.
+# If you supply -Msi, the script checks the signature and skips the pin.
 #
-# The MSI comes from the vendor, and this script compares it to a PIN here: a
-# named version and its SHA-256. Thus the VM gets one exact, known build, not
-# "what the download page serves today". A test showed that the live vendor file
-# has the same hash as the copy of this repo. A mismatch is a hard stop, never a
-# warning. To use your own file, give -Msi. That skips the pin, and tests only
-# the signature.
-#
-# THE CHOICE OF SERVER. The guest is Windows Home, has no adapter, needs no
-# account, and must listen on loopback only. For that, two candidates exist, and
-# they are not the same:
-#
-#   TightVNC 2.8.88   GPL-2.0. 2.5 MB. Signed by OOO GlavSoft (Tomsk, Russia). Publishes
-#                     no checksums, so the pin below is ours. Its configuration is in the
-#                     registry, which guest\install-screen-server.ps1 sets.
-#                     A test showed that it works in this guest.
-#   UltraVNC 1.8.3.0  GPL-2.0, uvnc.com (Belgium). Publishes a SHA-256 for each file. Has
-#                     a mirror driver, which redraws a 3D app better. Also has MS-logon
-#                     auth and DSM encryption.
-#
-# UltraVNC is NOT a -Vnc choice, and a test showed why. Its download link is a
-# jDownloads page that needs a session, and answers text/html, not the file
-# (tested with HEAD and GET). Thus a script cannot download or pin it. Also, its
-# configuration is in ultravnc.ini, not the registry, so the guest-side
-# hardening here does not apply. If you want it, download it yourself. Make sure
-# that the SHA-256 is the same as on the release page, and give -Msi. That path
-# always worked.
-#
-# All other choices fail. RealVNC needs an account. The Windows server of
-# TigerVNC is an old TightVNC 1.3 copy with no maintenance. The rest are
-# viewers, or only for Linux.
-#
-# After that, `dr-forge screen` is the one action that shows the screen.
+# The guest installer expects the TightVNC registry layout. In tests,
+# the UltraVNC 1.8.3.0 download page returned HTML and required a session.
+# UltraVNC uses ultravnc.ini for its configuration. RealVNC requires an
+# account, and the TigerVNC Windows server came from TightVNC 1.3.
 #
 #   powershell -ExecutionPolicy Bypass -File .\lib\forge\screen-access.ps1 -Vm UE5-Test -AdminKey <path>
 #   powershell -ExecutionPolicy Bypass -File .\lib\forge\screen-access.ps1 -Vm UE5-Test -AdminKey <path> -Msi <my-own.msi>
@@ -81,7 +48,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path $AdminKey)) { throw "missing: $AdminKey" }
+if (-not (Test-Path $AdminKey)) { throw "Admin SSH key not found at $AdminKey" }
 
 # One pinned build for each supported server. Change all three fields together.
 # Before you commit the change, compare the hash with the vendor again.
@@ -95,8 +62,8 @@ $pins = @{
 }
 
 if ($Msi) {
-    if (-not (Test-Path $Msi)) { throw "missing: $Msi" }
-    Write-Host "using the MSI you passed: $Msi (pin not checked)"
+    if (-not (Test-Path $Msi)) { throw "Installer file not found at $Msi" }
+    Write-Host "Using $Msi. This file must pass the signature check."
 } else {
     $pin = $pins[$Vnc]
     if (-not (Test-Path $CacheDir)) { New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null }
@@ -107,7 +74,7 @@ if ($Msi) {
     # the same.
     $have = (Test-Path $Msi) -and ((Get-FileHash $Msi -Algorithm SHA256).Hash -eq $pin.Sha256)
     if ($have) {
-        Write-Host "$Vnc $($pin.Version): the cached copy matches the pin"
+        Write-Host "$Vnc $($pin.Version): the cached installer matches the expected SHA-256"
     } else {
         Write-Host "downloading $Vnc $($pin.Version) from $($pin.Url)"
         $ProgressPreference = 'SilentlyContinue'
@@ -119,7 +86,7 @@ if ($Msi) {
                    'Either the vendor re-rolled the build (update the pin deliberately) or this ' +
                    'is not the file it should be.')
         }
-        Write-Host "  the sha256 matches the pin ($([math]::Round((Get-Item $Msi).Length/1MB,1)) MB)"
+        Write-Host "  SHA-256 matches the expected value ($([math]::Round((Get-Item $Msi).Length/1MB,1)) MB)"
     }
 }
 
@@ -142,8 +109,8 @@ if (-not (Test-Path $PassFile)) {
 }
 
 # --- where is the guest? ---------------------------------------------------
-# The daemon knows the ssh port and user. If it is down, vms.cfg is the
-# fallback.
+# Read the current SSH port and user from AppSandbox unless the caller
+# supplied both values.
 function Get-SshFromApi([string]$Name) {
     $hj = Join-Path $env:ProgramData 'AppSandbox\host.json'
     if (-not (Test-Path $hj)) { return $null }
@@ -153,19 +120,14 @@ function Get-SshFromApi([string]$Name) {
             -Headers @{ Authorization = "Bearer $($h.token)" }
     } catch { return $null }
 }
-# -SshPort and -GuestUser together skip the lookup. Give both or neither. With
-# half an answer, the script connects to the port of one guest as the user of
-# another. That signs in, and then you see a different desktop than you expect.
-#
-# NOT CALLED -User, and not for style. PowerShell variable names are
-# case-INSENSITIVE. A parameter $User and the $user of this script are one
-# variable. Then the else branch below changes the argument of the caller.
+# To skip the daemon lookup, pass -SshPort and -GuestUser together.
+# Use -GuestUser because PowerShell treats $User and $user as one variable.
 if ($SshPort -and $GuestUser) {
     $port = $SshPort
     $user = $GuestUser
 } else {
     $ssh = Get-SshFromApi $Vm
-    if (-not $ssh) { throw "the AppSandbox daemon does not answer. Start it with --headless, and the VM" }
+    if (-not $ssh) { throw "The AppSandbox daemon did not answer. Start it with --headless, then start the VM." }
     $port = $ssh.port
     $user = $ssh.user
 }
@@ -193,7 +155,7 @@ if (-not $SkipHostViewer) {
     if (Test-Path $viewer) {
         Write-Host "the host viewer is already present: $viewer"
     } else {
-        Write-Host 'installing the viewer half on this host (elevation prompt)...'
+        Write-Host 'Installing the viewer on this host. Windows will ask for elevation.'
         $p = Start-Process msiexec.exe -Wait -PassThru -Verb RunAs -ArgumentList `
             @('/i', "`"$Msi`"", '/quiet', '/norestart', 'ADDLOCAL=Viewer')
         if ($p.ExitCode -ne 0) { throw "viewer install exited $($p.ExitCode)" }
@@ -202,7 +164,7 @@ if (-not $SkipHostViewer) {
 }
 
 Write-Host ''
-Write-Host 'Done. To look at the VM:'
+Write-Host 'To open the VM desktop, run'
 Write-Host '    dr-forge screen'
 Write-Host "The password is in $PassFile. The viewer asks for it."
 # Said here, because only this script knows that it just wrote the file. Also,

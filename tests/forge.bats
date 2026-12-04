@@ -197,10 +197,10 @@ forge_key_mound() {
 @test "dr-forge doctor: points a running project mound without a key to key add" {
     forge_key_mound
     run env DRAUGR_WIN_REACH=18022 dr-forge doctor
-    [[ "$output" == *'has no forge key. Run dr-forge key add'* ]]
+    [[ "$output" == *'has no Forge SSH key. Run dr-forge key add'* ]]
 
     run env DR_MOCK_STATE=stopped DRAUGR_WIN_REACH=18022 dr-forge doctor
-    [[ "$output" != *'has no forge key'* ]]
+    [[ "$output" != *'has no Forge SSH key'* ]]
 }
 
 @test "dr-forge doctor: reports approved, missing and private gateway mounts and a stale vault credential" {
@@ -279,7 +279,7 @@ EOF
     run dr-forge doctor
     [ "$status" -ne 0 ]
     [[ "$output" == *"serving other-vm"* ]]
-    [[ "$output" == *"need a fix"* ]]
+    [[ "$output" == *"connection check(s) failed"* ]]
 }
 
 # THE REFUSAL THAT DOES NOT ANSWER ITS OWN QUESTION. vm.ps1 told a reader to

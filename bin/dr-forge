@@ -1,80 +1,48 @@
 #!/usr/bin/env bash
-# dr-forge: the Windows VM, from this side of the boundary.
+# dr-forge: manage a Windows VM for agent builds and tests.
 #
-# The forge is a Windows 11 VM where an agent builds Windows software.
-# AppSandbox on the Windows host controls it, so most of its work happens on the
-# far side of WSL. This command is the front end, and lib/forge/probe.ps1 goes
-# to the other side.
+# AppSandbox runs the Forge VM on the Windows host. Set DRAUGR_FORGE to
+# the VM name to enable Forge commands for this project.
 #
-# It is OFF until DRAUGR_FORGE names a VM. While that is empty, nothing here
-# acts. That is correct for most people, because few people want a Windows VM.
-#
-#   dr-forge                   status: the whole liveness chain, host side, on one screen
-#   dr-forge status            the same
-#   dr-forge status --deep     also ask the GUEST if it can connect to the internet
-#   dr-forge doctor            each link, tested by its effect, each with its own fix
-#   dr-forge init              make a registered VM usable: name, sshd, keys. Idempotent
-#   dr-forge init --restart    the same, and reboot the guest if a change needs it
+#   dr-forge                   report the status of the Forge
+#   dr-forge status            report the status of the Forge
+#   dr-forge status --deep     also test internet access from the guest
+#   dr-forge doctor            test each connection and report what to fix
+#   dr-forge init              set up the guest name, SSH server, and keys
+#   dr-forge init --restart    restart the guest if setup requires it
 #   dr-forge init --no-tune    skip the pagefile and hibernation phase
-#   dr-forge up                the gateway mound, the VM, the tunnel, then ask the guest
-#   dr-forge up --screen       the same, and show the desktop of the guest at the end
-#   dr-forge screen            only the desktop, on a forge that already runs
-#   dr-forge down              shut down from inside, then stop the VM if it still runs
-#   dr-forge base              take the one baseline of the VM. Stops it. Refuses a second
-#   dr-forge rollback          discard all changes since the baseline, and fork it again
-#   dr-forge rm                delete the VM, after it shows what goes with it. Asks first
-#   dr-forge gateway <dir>     write the gateway mound into <dir> from the Draugr template
-#   dr-forge daemon <verb>     AppSandbox itself: status | stop | start | restart. The
-#                              dr-layer verbs that rewrite vms.cfg need it stopped first
-#   dr-forge gateway <dir> --vault <path> --scratch <path>   ... and the two that it serves the VM
-#   dr-forge exec <command>    run it in the guest. Returns the exit code of the GUEST
-#   dr-forge push <local> <guest path>   copy one path in
-#   dr-forge pull <guest path> <local>   copy one path out
-#   dr-forge key add          authorize the running project's mound and set up its SSH alias
-#   dr-forge key list         list the guest's authorized SSH key comments
+#   dr-forge up                start the gateway, VM, and tunnel
+#   dr-forge up --screen       start the Forge and open its desktop
+#   dr-forge screen            open the desktop of a running Forge
+#   dr-forge down              shut down the guest and stop it if it keeps running
+#   dr-forge base              stop the VM and take its first baseline snapshot
+#   dr-forge rollback          discard changes since the baseline and boot a fresh branch
+#   dr-forge rm                show what will be removed and ask before deleting the VM
+#   dr-forge gateway <dir>     create a gateway project in <dir> from the template
+#   dr-forge daemon <verb>     status | stop | start | restart
+#   dr-forge gateway <dir> --vault <path> --scratch <path>   set the vault and scratch paths
+#   dr-forge exec <command>    run a command in the guest and return its exit status
+#   dr-forge push <local> <guest path>   copy a path from the host into the guest
+#   dr-forge pull <guest path> <local>   copy a path from the guest to the host
+#   dr-forge key add           authorize the running project's mound and set up its SSH alias
+#   dr-forge key list          list the guest's authorized SSH key comments
 #   dr-forge key rm <name> [--force]     revoke a mound key or explicitly revoke the WSL key
 #
-# THE CODE AND THE DATA ARE IN THE VM, not in a mound. The gateway mound
-# controls what the VM can reach, and holds no clone. Thus the git loop and the
-# file loop use the ORDINARY commands, with the VM as the far end. dr-forge does
-# only what is special to the VM. push and pull here are the file-level
-# primitive below that: one path, one direction, through the same ssh relay.
-# Later, dr-data will use them to reach the VM. Until then, nothing else can
-# move a file.
+# The VM holds the Forge clone and build data. The gateway mound serves its
+# network and holds no project clone. Use the normal Git and data commands
+# when the project targets the VM. Use push and pull for a single path.
 #
-# WHY A LIVENESS CHAIN, AND NOT A HEALTH FLAG. The chain is long: AppSandbox,
-# the VM, sshd, the tunnel supervisor, the keeper, tinyproxy, and the gateway
-# mound. A break shows far from its cause. Once, all links were healthy except
-# the tunnel supervisor, which a host reboot removed without a message. The
-# symptom was three links away: Unreal Engine reported no internet connection.
-# Nothing in the VM looked wrong, because nothing in the VM was wrong.
+# Status and doctor read the current state without starting the Forge.
+# A working route depends on the daemon, VM, SSH server, tunnel supervisor,
+# keeper, proxy, and gateway mound. A process can be running while a
+# connection through it fails. A deep status asks the guest to fetch a page.
 #
-# EACH LINK IS TESTED BY ITS EFFECT, NOT BY ITS EXISTENCE. A running supervisor
-# process is not a working forward. A forward open on the host does not mean
-# that something answers inside the guest. On the same day, forge-screen.ps1
-# made that mistake. It reported a healthy tunnel, because `ssh -L` opened the
-# local port, but the far end went nowhere. Thus the guest fetches a page to
-# test the proxy, and nothing here trusts a process list.
+# Draugr uses DRAUGR_REQUIRES to find a separate gateway project. See
+# dr_forge_gateway_repo. Run init when you set up the VM. Run up each time
+# you need it. Stop the AppSandbox daemon before commands that edit vms.cfg.
 #
-# These two actions are READ-ONLY and start nothing, on purpose. You most want
-# to look at the forge while something else uses it.
-#
-# UP AND DOWN FIND THE GATEWAY PROJECT THROUGH DRAUGR_REQUIRES, and add no key.
-# The dr-up of the mound and the tunnel supervisor are both in that repository.
-# DRAUGR_REQUIRES already means "this repo needs the mound of that repo
-# running". The header of bin/dr-dep names the gateway of the forge as its first
-# case. See dr_forge_gateway_repo.
-#
-# INIT IS SEPARATE FROM UP, on purpose. `up` is for each session and runs often.
-# `init` is for the life of the VM. It applies the three things that are on the
-# writable disk of the VM, not in the frozen layer below it. If they were one
-# verb, the usual verb does rare work, and applies the guest configuration again
-# at each start of the forge.
-#
-# BASE AND ROLLBACK ARE ONE BASELINE, not a history. The snapshot bug is the
-# cause, not a wish for simplicity. Only the FIRST snapshot captures the current
-# state of the VM. Thus `base` takes one, and refuses a second. See
-# docs/FORGE.md, "Backup and rollback".
+# Take one baseline. An AppSandbox snapshot bug affects later snapshots.
+# See the backup and rollback section in docs/FORGE.md.
 set -euo pipefail
 
 DR_PROG=dr-forge
@@ -1216,7 +1184,7 @@ if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]]
     ! dr_mound_sh '
         test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"
     ' >/dev/null; then
-    dr_warn "the running mound '$DRAUGR_SANDBOX' has no forge key. Run dr-forge key add in this project."
+    dr_warn "the running mound '$DRAUGR_SANDBOX' has no Forge SSH key. Run dr-forge key add in this project."
 fi
 
 # Report what the running gateway has configured for the read-only mounts.
@@ -1260,7 +1228,7 @@ if [ -n "$repo" ] && dr_forge_publishes_proxy &&
                     dr_warn "gateway Samba runs with a vault share but no password file. Restore '$win_profile/.ssh/draugr_vault_smb.pass' or stop Samba and update the gateway's post-up hook."
                 fi
             else
-                dr_warn 'could not locate the Windows profile to check the gateway vault password file.'
+                dr_warn 'could not find the Windows profile that holds the gateway vault password file.'
             fi
         fi
     else
@@ -1374,6 +1342,6 @@ if [ "$fail" -eq 0 ]; then
         dr_ok 'each link on the host side is healthy. --deep tests the guest.'
     fi
 else
-    dr_error "$fail link(s) need a fix. Fix the FIRST one in the list. The others can be its result."
+    dr_error "$fail connection check(s) failed. Fix the first failure, then run dr-forge doctor again."
 fi
 exit "$fail"

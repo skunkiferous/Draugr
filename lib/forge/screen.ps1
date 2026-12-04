@@ -1,34 +1,18 @@
-# screen.ps1: show the screen of the forge VM to a person, and clean up after.
+# Open the Forge desktop in a VNC viewer.
 #
-# ==> lib/forge/vm.ps1 -Mode screen STARTS IT DETACHED. It stays after that command ends. <==
+# lib/forge/vm.ps1 -Mode screen starts this script in a separate process.
+# The command can return while the viewer runs. This script logs failures
+# and closes the temporary SSH forward when the viewer closes.
 #
-# WHY A FORWARD? The viewer and AppSandbox run on the same host, but the guest
-# has NO NETWORK ADAPTER (networkMode=0, docs/FORGE.md). Thus it has no address
-# to connect to. For the same reason, its egress must be a reverse tunnel. The
-# only channel in or out is the ssh relay of AppSandbox over Hyper-V sockets.
-# Thus, to reach a TCP port in the guest, you forward through it. No shorter
-# path exists.
+# The Forge VM uses networkMode=0. The viewer reaches the guest TCP port
+# through the AppSandbox SSH relay over Hyper-V sockets.
 #
-# AND NOT THROUGH THE DISPLAY OF THE DAEMON. open_display crashes the daemon for
-# a GPU-PV VM. Tests on 0.1.4 and 0.1.8 showed this. It returns 200, then dies
-# about 30 s later, and takes the VM with it. docs/FORGE.md: never call it on a
-# gpuMode=1 VM. That crash is the reason for the VNC server in the guest.
+# Use VNC for GPU-PV VMs. In tests on AppSandbox 0.1.4 and 0.1.8, open_display
+# returned 200, then crashed the daemon and stopped the VM about 30 s later.
+# See docs/FORGE.md for gpuMode=1.
 #
-# WHY THIS IS DETACHED, AND WHY IT IS A FILE. The viewer stays open while
-# somebody looks. `dr-forge up --screen` must not block for that. The screen is
-# its last step, so it has nothing left to wait for. But when the viewer closes,
-# the forward must close. Thus something must stay after the command, and watch.
-# This script does that. A detached PowerShell needs a script, so it is its own
-# file, not a mode.
-#
-# IT LOGS, because it has no console. Nobody watches a hidden window, and nobody
-# sees a failure that appears only there.
-#
-# THE FORWARD IS TEMPORARY, AND ON THE ADMIN KEY. It is not in the permanent set
-# of lib/forge/tunnel.ps1, for two reasons. The restricted tunnel key then needs
-# another permitopen, which makes a narrow key wider. Also, a VNC port on host
-# loopback then stays open all the time. Here, it exists only as long
-# as the viewer.
+# This temporary forward uses the admin key. The permanent tunnel key
+# keeps its separate list of allowed forwards.
 param(
     [string]$Vm        = '',
     [string]$AdminKey  = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
@@ -57,9 +41,9 @@ function Write-Log([string]$msg) {
 }
 
 if (-not $Vm) { Write-Log 'screen: -Vm is required'; exit 2 }
-Write-Log "screen asked for vm '$Vm' (pid $PID)"
+Write-Log "opening the desktop for VM '$Vm' (pid $PID)"
 
-if (-not (Test-Path $AdminKey)) { Write-Log "no admin key at $AdminKey"; exit 13 }
+if (-not (Test-Path $AdminKey)) { Write-Log "admin SSH key not found at $AdminKey"; exit 13 }
 
 # The relay port comes from the daemon, not from vms.cfg. That file has no
 # documentation, and a test showed it was old (it said 57351, but the guest was
@@ -85,7 +69,7 @@ function Test-TcpPort([int]$Port) {
 }
 
 if (Test-TcpPort $LocalPort) {
-    Write-Log "127.0.0.1:$LocalPort is already in use. Another screen is open, or give -LocalPort"
+    Write-Log "127.0.0.1:$LocalPort is already in use. Close the other viewer or choose a free port with -LocalPort."
     exit 12
 }
 
@@ -160,7 +144,7 @@ try {
             Write-Log "  Ask the guest which keys it accepts:  dr-forge exec type C:\ProgramData\ssh\administrators_authorized_keys"
             exit 13
         }
-        Write-Log "the forward never came up. ssh said: $why"
+        Write-Log "SSH could not open the forward. SSH reported: $why"
         exit 12
     }
 
@@ -176,7 +160,7 @@ try {
             Write-Log '    powershell -ExecutionPolicy Bypass -File .\lib\forge\screen-access.ps1 -Vm <vm> -AdminKey <key>'
             exit 12
         }
-        default   { Write-Log 'the guest said nothing yet. That is normal for a protocol where the client speaks first' }
+        default   { Write-Log 'The guest did not send a greeting. Some protocols wait for the client to speak first.' }
     }
 
     if (-not $Viewer) {

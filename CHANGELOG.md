@@ -516,59 +516,44 @@ severity issues. This release fixes all twelve.
 
 ### Changed
 
-- **The name Draugr derives for a mound is now lower case, and holds no `+`.** `C:\Code\MyApp` gave
-  `draugr-MyApp` and now gives `draugr-myapp`. The reason is the first entry under Fixed below:
-  `sbx` adds a kit to a mound without destroying it by committing an image called
-  `sandboxes-swap/<sandbox>`, an image name takes neither a capital letter nor a `+`, and `sbx` has
-  no rename — so the name a mound is born with decides, for its whole life, whether a kit can ever
-  be added to it in place. The only place to prevent that is before the mound is built. Every other
-  character is treated as before, and the name is still `draugr-<repo folder>`.
+- Draugr now derives lowercase mound names and drops `+`. The directory
+  `C:\Code\MyApp` now gives `draugr-myapp`. sbx uses the mound name in
+  the `sandboxes-swap/<sandbox>` image name when it adds a kit in place.
+  An image name cannot contain uppercase letters or `+`. sbx keeps
+  the name that it assigned at creation.
 
-  **This renames the mounds of every repo whose folder has a capital in it.** It renames nothing in
-  `sbx`: the mound you have keeps the name it was built with and goes on working. What changed is
-  the name Draugr looks for, and Draugr knows about both. `dr-ls` marks either one as this repo's
-  mound. `dr-up` refuses to build a second mound beside the one you have, rather than quietly
-  leaving the old one holding its disk and the work inside it, and names both ways on: keep it by
-  putting `DRAUGR_SANDBOX=draugr-MyApp` in `.draugr.conf`, or `dr-rm` it and `dr-up` again under the
-  new name — after which `dr-kit apply` works on it. `dr-init` writes
-  your own spelling into the free-text fields of the kit it generates, as before; only the `name:`
-  field and the mound follow the derived spelling.
+  `dr-ls` recognizes both the old name and the new one. If the old mound
+  exists, `dr-up` stops before it creates a second one. To keep the old
+  mound, set `DRAUGR_SANDBOX=draugr-MyApp` in `.draugr.conf`. To switch,
+  run `dr-rm` on the old mound and `dr-up` under the new name.
+  `dr-init` keeps the original project spelling in descriptive kit
+  fields. The kit `name:` uses the derived value.
 
-  `dr-rm <name>` now runs its tests for unfetched commits and unexported memory when that name is
-  this repo's mound under either spelling. It could not before: with a name it kept no repo to
-  compare against, and silently skipped both. With any other name it still skips them, for that
-  same reason, which is why the refusal above names `dr-rm` and not `sbx rm`.
+  When `dr-rm <name>` names the current project's mound, it checks for
+  unfetched commits and unexported memory under either spelling.
+  For an unrelated mound name, the command has no project repository
+  for those checks.
 
-- **`DRAUGR_FORGE_NOSCAN` is now a declaration that `dr-forge init` checks, and no longer a change
-  that Draugr makes.** `init` reads the Defender state of the guest and reports which of the
-  declared paths are excluded and which are not; `*` now means "I have turned real-time protection
-  off in the guest", and is checked the same way. A difference is not a failure. Nothing fails, and
-  nothing is applied.
+- `dr-forge init` now checks the Defender state requested by
+  `DRAUGR_FORGE_NOSCAN`. It reports which declared paths are excluded.
+  A value of `*` declares that the operator turned off real-time protection
+  in the guest. The command reports a difference and leaves the settings
+  in place. [Configuration reference](docs/CONFIG.md#draugr_forge_noscan)
 
-  The reason is measured, not caution. Defender's own signature for a real-time-protection-off
-  command matches the **text** of that command, in any file, and does not care whether anything
-  runs it: on this project it quarantined the session transcript of an agent that had merely
-  **read** that part of the guest script — a data file that nothing executes. The signature is right
-  about what the line does. A project that ships the line hands the same incident to everybody who
-  clones it, and to every agent whose log or patch then quotes what it read. So the line is gone,
-  and `tests/repo.bats` keeps it out of the whole repository, docs and comments included.
+  In a test, Defender quarantined an agent transcript that quoted a command
+  to turn off protection. The quarantine occurred even though the agent
+  only read the command as text. `tests/repo.bats` checks scripts, comments,
+  and documentation for that command text.
 
-  **What you lose:** `init` no longer makes the change for you. `docs/CONFIG.md` now says how to
-  make it in the guest, in Windows Security, which needs no command — and Tamper Protection refused
-  the scripted change on Windows 11 anyway, while the call returned with no error. **What you gain:**
-  a report that is true about the state, and a clone that does not trip the antivirus of the person
-  who made it. Also measured on the way: a shell without administrator rights does not *fail* to
-  read the exclusion list, it returns a message where a path belongs, so the check says that it
-  could not read them instead of reporting every declared path as missing.
+  Use Windows Security in the guest to change the settings. In the test,
+  Windows 11 Tamper Protection blocked the scripted change and returned no
+  error. A nonadministrator shell can also return a message in place of
+  the exclusion list. Draugr reports that failure to read the list.
 
-- **CI runs the action it was given, not whatever the name points at today.** Both jobs used
-  `actions/checkout@v4`. A tag is a name its owner can repoint at any commit, so that line said
-  "whatever is published under `v4` when this job runs" — and a job with `contents: read` on a
-  public repository is still a place where somebody else's code executes against the checkout. It
-  is now the commit of `v4.4.0`, with the version in a trailing comment for people. This changes
-  nothing for anyone using Draugr; it changes what has to happen for Draugr's own CI to run
-  something nobody read. The guest installers that fetch a current remote version are the other
-  half of this, and are not done: they need a disposable VM to change safely.
+- Both CI jobs pin `actions/checkout` to the commit for `v4.4.0`.
+  The trailing comment records the version. A tag such as `v4` can move
+  to another commit. The installer downloads still needed a separate
+  review in a disposable Windows VM at this release.
 
 ### Fixed
 
