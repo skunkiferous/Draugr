@@ -1,95 +1,71 @@
 ---
 name: draugr-recreate
-description: What a rebuild of a Draugr mound destroys, and the order that saves each thing first. Use it before you suggest dr-up --recreate or dr-rm, when a kit change has to take effect, when the operator asks whether they will lose anything, when a long job must outlive your session, or when a fresh mound has forgotten the conversation.
+description: Save work before rebuilding or removing a Draugr mound. Use before suggesting dr-up --recreate or dr-rm, when a kit change needs a rebuild, or when work must survive this session.
 ---
 
-# A rebuild, and what it costs
+# Save work before rebuilding a mound
 
-`dr-up --recreate` removes this mound and makes a new one. It is the only way to
-apply a creation flag: the memory size, the processor count, the clone mode, and a
-kit change that cannot be applied in place. It is also destructive, and some of
-what it destroys has no copy anywhere else.
+`dr-up --recreate` replaces the mound. Use it to change memory, CPU count,
+clone mode, or a kit setting that cannot apply in place. Tell the operator
+what a rebuild can erase before you suggest it.
 
-**Never suggest it without naming what it costs.** The operator is reading your
-line to decide, and they cannot see inside the mound.
-
-## What exists only here
-
-| what | how it is saved first |
+| Work in the mound | How to save it |
 |---|---|
-| uncommitted work in your tree | you commit it |
-| commits the operator never fetched | `dr-sync` on the host |
-| what the agent learned, and this conversation | `dr-mem export` on the host |
-| hosts opened by hand with `dr-policy --allow` | `dr-kit adopt`, then they commit the kit |
-| anything installed by hand in the mound | it belongs in the kit, or it is lost |
+| Uncommitted files | Commit them in the mound. |
+| Commits the host has not fetched | Run `dr-sync` on the host. |
+| Agent memory and conversations | Run `dr-mem export` on the host. |
+| Hosts opened through `dr-policy --allow` | Run `dr-kit adopt` and commit the kit. |
+| Packages and tools installed by hand | Add their install commands to the kit. |
 
-Three of those five are guarded: `dr-up --recreate` and `dr-rm` refuse while there
-are unfetched commits, while the memory or the conversation was never exported, and
-while a host is open that the kit does not hold. `--force` goes ahead anyway. The
-other two are not guarded by anything, so they are the two to say out loud.
+`dr-up --recreate` and `dr-rm` check for unfetched commits, memory or conversations
+that need export, and open hosts missing from the kit. `--force` skips those
+checks. Check uncommitted files and tools you installed by hand yourself.
 
-## The order that works
+## Save and restore in this order
 
-1. You commit everything in the mound.
-2. `dr-sync`, so the commits are on the host. `dr-diff` and `dr-merge` can wait.
-3. `dr-mem export`, which copies the memory and the newest transcript out.
-4. `dr-kit adopt`, which writes the hosts that were really opened into the kit.
-   Then they commit the kit.
-5. `dr-up --recreate`.
-6. `dr-mem import`, which puts the memory and the conversation into the new mound.
+1. Commit your work in the mound.
+2. On the host, run `dr-sync` to save the commits. Review and merge can wait.
+3. Run `dr-mem export` to save the memory and the newest transcript by default.
+4. Run `dr-kit adopt` and commit the kit. A rebuild clears the old network rules.
+5. Run `dr-up --recreate`.
+6. Run `dr-mem import` to restore the saved memory and conversation.
 
-Step 4 comes before step 5 for a reason: the rules die with the mound, so a
-rebuild destroys the very list that made the build work.
+## Apply a kit to a running mound
 
-## Often you do not need one at all
+Run `dr-kit validate` first. It checks the kit file's format. It cannot run
+the install commands.
 
-A kit change can sometimes be applied to the running mound:
+`dr-kit apply` adds a kit to the mound. On the tested sbx version, it reruns
+the install commands of every kit. Make each command safe to run again.
+That version accepts kits with startup commands. Earlier versions rejected them.
 
-- `dr-kit validate` first. It checks the shape of the file, and nothing else: it
-  cannot tell whether an install command works.
-- `dr-kit apply` adds the kit to this mound. Measured on the current `sbx`: that
-  also **re-runs the install commands of every kit**, not only of the new one, so
-  each install command must be safe to run twice. A kit that declares startup
-  commands is accepted now, where an older `sbx` refused it.
-- A host for this session only needs no kit and no rebuild at all:
-  `dr-policy --allow <host>` applies at once, and you retry immediately.
+For a host you need in this session, `dr-policy --allow <host>` applies
+immediately. You can retry without a rebuild.
 
-So the honest line is often "this needs no rebuild", and that is worth saying.
+## Memory and conversations
 
-## The memory and the conversation are two things
+The memory is the agent's notes. The conversation is a transcript, which can
+be hundreds of megabytes. `--continue` reads the transcript.
 
-- The **memory** is what the agent wrote down. It is small.
-- The **conversation** is the transcript itself, and it is what `--continue` reads.
-  It can be hundreds of megabytes.
+`dr-mem export` copies the memory. `DRAUGR_MEM_TRANSCRIPTS` chooses which
+transcripts to copy: `off`, `newest`, or `all`. After a rebuild,
+`dr-mem import` restores what you saved.
 
-`dr-mem export` carries the memory and, by default, the newest transcript. The
-configuration key `DRAUGR_MEM_TRANSCRIPTS` decides how much: `off`, `newest` or
-`all`. After the rebuild, `dr-mem import` puts both back, and then continuing the
-conversation works in the new mound.
+Leave the agent before exporting. The exporter stops while the agent may be
+writing to the files. It prints the host path of the copy and the command to
+delete it.
 
-An export refuses while the agent runs. If the operator reports that, the answer
-is: leave the agent first, then export. A copy of a file that is being
-written is not a backup, which is why it refuses rather than warns. The export
-also prints where the conversation now sits on their machine and the command that
-deletes it again, because it leaves the sandbox when it is exported.
+## Keep a job running
 
-## The mound stops when nobody is attached
+On the tested sbx version, the mound stopped about 30 seconds after the last
+session ended. An earlier test found that traffic through a published port did
+not count as a session. If a job must outlive your session, ask the operator
+to keep a session open. Use `dr-dep` for a service that other repositories need.
 
-Measured on the current sbx: about 30 seconds after the last session ends. An
-earlier measurement, not repeated, also found that traffic through a published
-port does not count as a session. A build or a server that must outlive
-your session needs a session that stays open, which the operator arranges. For a
-service that other repositories depend on, `dr-dep` manages that.
+## Example handoff
 
-If a long job of yours was killed and you do not know why, this is the first thing
-to check, before you blame the job.
-
-## What to write
-
-> This needs a rebuild: the kit now adds a package at install time, and
-> `dr-kit apply` cannot do that for a running mound.
-> Before it: I committed my work, so `dr-sync` is enough for the code.
-> `dr-mem export` keeps the memory and this conversation. Without it they are gone.
-> `dr-kit adopt` keeps the two hosts we opened by hand.
-> Then `dr-up --recreate`, and `dr-mem import` afterwards.
-> The one thing with no copy is the `jq` I installed by hand, which the kit now holds.
+> This change requires a rebuild to apply its creation settings. I committed
+> my work in the mound. Run `dr-sync` to save it, `dr-mem export` to save the
+> conversation, and `dr-kit adopt` to save the two hosts we opened. The kit
+> now installs the `jq` package I added by hand. Run `dr-up --recreate`, then
+> `dr-mem import`.

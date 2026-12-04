@@ -1,109 +1,107 @@
 # @SANDBOX@
 
-The only way out of the forge VM. **`dr-forge gateway` GENERATES this** from the
-`share/gateway.example/` of Draugr. Generate it again, and do not maintain it. Git does not track
-these files, so there is nothing to commit, review, or push.
+`dr-forge gateway` generates these files from `share/gateway.example/`.
+Git ignores the generated files. Make lasting changes in the Draugr templates.
 
-The VM has **no network adapter**. Its proxy configuration points at its own `127.0.0.1:3128`. An
-ssh reverse tunnel carries that to the published port of this mound, `127.0.0.1:18888`. Here,
-tinyproxy forwards to the internet through the `sbx` policy of the mound. Thus **the `sbx` policy
-is the allowlist**. You manage it with the same tools as each mound: `dr-policy`, and kits.
+The Forge VM has no network adapter. Its proxy points to `127.0.0.1:3128`.
+An SSH reverse tunnel carries requests to the Windows host, where port 18888
+forwards them to tinyproxy in this mound. The sbx policy decides which
+destinations the requests can reach. Use `dr-policy` and kits to manage it.
 
 ```text
 VM (no adapter) -> guest 127.0.0.1:3128 -> ssh -R over AppSandbox's relay -> Windows 127.0.0.1:18888
   -> this mound: tinyproxy, allow-all -> sbx policy (defaults - .draugr/kit denies + the mixins' allows) -> internet
 ```
 
-The design, the boundary that it keeps, and the acceptance criteria are in `docs/FORGE.md` of
-Draugr.
+See `docs/FORGE.md` in Draugr for the design and acceptance tests.
 
-## What is where
+## Gateway files
 
-| | |
+| Path | Purpose |
 |---|---|
-| `.draugr.conf` | a `shell` mound, 2 GiB, 2 CPUs, ports `18888` → 8888 and `18445` → 445, three kits, the two mounted directories |
-| `.draugr/kit/` | installs tinyproxy and samba. `deny:` narrows the `sbx` defaults. Allows **nothing**: each allow is in a mixin |
-| `kits/unreal/` | each host that the Epic Launcher, Fab, the Unreal Editor, and Visual Studio needed in tests |
-| `kits/base/` | hosts that each forge VM needs, for all purposes: the pinned MSYS2 repository, PyPI and `uv`, AutoHotkey, VS Code, Microsoft-account sign-in |
-| `.draugr/hooks/post-up` | the keeper session, tinyproxy, the SMB server of the vault, and a probe |
+| `.draugr.conf` | Sets up a `shell` mound with 2 GiB and 2 CPUs. Publishes ports `18888` → 8888 and `18445` → 445. Lists the kits and mounts. |
+| `.draugr/kit/` | Installs tinyproxy and Samba. Narrows the sbx defaults with deny rules. Allows the VM's local SSH port. |
+| `kits/unreal/` | Allows hosts that Epic Launcher, Fab, Unreal Editor, and Visual Studio needed in tests. |
+| `kits/base/` | Allows hosts for Windows VM setup, including the pinned MSYS2 repository, PyPI, uv, AutoHotkey, VS Code, and Microsoft account sign-in. |
+| `.draugr/hooks/post-up` | Keeps the mound running, starts tinyproxy and Samba, and checks the proxy. |
 
-## Start it
+## Start the gateway
 
-Usually, you do not. `dr-forge up` in the game project starts this mound first through
-`DRAUGR_REQUIRES`, then the VM, then the tunnel. From here, `dr-up` starts only this mound. That is
-useful when you change only the allowlist.
+Run `dr-forge up` in the game project to start the gateway through
+`DRAUGR_REQUIRES`, then the VM and its tunnel. Run `dr-up` here to start
+only the gateway, for example when you change the allowlist.
 
-**Only one gateway can run.** The ports above are fixed, `18022` is pinned, and the tunnel
-supervisor holds one mutex. Thus do not start a second gateway beside the first, generated or made
-by hand. On Windows, that fails *silently*. A second process can bind a port that is already bound,
-and then the two answer in turn.
+Run one gateway at a time. The gateway uses fixed ports, including SSH on
+18022, and the tunnel supervisor uses one mutex. Windows can let two
+processes bind the same port and then answer requests from either one.
 
-## Why tinyproxy filters nothing
+## Network rules
 
-It has no `Allow` lines and no destination rules, for two reasons. The `sbx` policy is the
-allowlist, so a second list here is a second place to keep the same. Also, each client arrives
-from the `sbx` forwarder at `172.17.0.10`, so `Allow` cannot tell one from another.
+tinyproxy forwards requests to the sbx policy. All clients reach tinyproxy
+from the sbx forwarder at `172.17.0.10`, so tinyproxy's `Allow` rules
+cannot tell them apart.
 
-## Add a host
+Add an Unreal or Visual Studio host in `kits/unreal/`. Add a host for
+general Windows VM setup in `kits/base/`. Run `dr-up --recreate` here to
+apply the kit change.
 
-Put it in **its mixin**, not in `.draugr/kit`. Use `kits/unreal/` for an Unreal or Visual Studio
-host, and `kits/base/` for something that each Windows VM needs. Then run `dr-up --recreate`,
-because a kit change rebuilds the mound.
+Use `dr-policy --allow <host>` to test access on the running mound. This
+rule lasts for the life of that mound. If a guest tool fails without a
+clear error, check `dr-policy --denied`.
 
-`dr-policy --allow <host>` opens it on the *running* mound. That is machine state, not repo state.
-It is the right tool to find out what a tool wants, and the wrong one to keep it.
-If something in the guest fails for no visible reason, read `dr-policy --denied`.
+A deny takes priority over an allow, including a rule from
+`dr-policy --allow`. Remove the matching deny from `.draugr/kit` before
+adding an allow to the appropriate mixin. A deny for `**` blocks the
+hosts in both mixins.
 
-**`deny` wins over `allow` in all places.** No mixin and no `--allow` can open a host in the deny
-list of `.draugr/kit`. First delete its line there. Never deny `**`.
+## Vault and scratch shares
 
-## The vault, and the scratch directory
+`DRAUGR_MOUNTS` brings host directories into this mound. The VM reaches
+the approved directories over SMB on `127.0.0.1:18445`.
 
-`DRAUGR_MOUNTS` brings host directories into this mound. The guest gets them over SMB on
-`127.0.0.1:18445`:
+- The **vault holder** stores the Fab cache and other files that the guest
+  needs. The `:ro` mount blocks writes at the kernel.
+- The **scratch** directory is the only share the guest can write to.
 
-- the **vault holder**, mounted `:ro`, so the kernel refuses a write, whatever the configuration of
-  Samba. The VM must not write here. It holds the read-only files that the VM needs, beside the
-  Fab cache.
-- one **scratch** directory that the guest can write. It is the only writable path across the
-  boundary.
+To add a read-only share, add a `:ro` entry to `DRAUGR_MOUNTS` and run
+`dr-up --recreate` here. Set `DRAUGR_FORGE_EXPORTS` to the space-separated
+paths you approve for SMB. Omit the `:ro` suffix from those paths. The
+list starts empty. Approved shares have names such as `mount-tabulua`.
 
-Add extra `:ro` entries to `DRAUGR_MOUNTS` and run `dr-up --recreate` from this gateway to apply
-the new bind mounts. Set `DRAUGR_FORGE_EXPORTS` to the space-separated paths you approve for SMB,
-without the `:ro` suffix. The list starts empty. Approved shares have names such as
-`mount-tabulua`. Run `dr-forge doctor` here to check the Samba configuration.
-In the Forge, run `%ProgramData%\draugr-vault\mount-vault.ps1` and `net view \\127.0.0.1` in the same
-Windows logon session that will use the shares. Use `\\127.0.0.1\<share>` from that session.
+Run `dr-forge doctor` here to check the Samba configuration. In the Forge
+VM, run `%ProgramData%\draugr-vault\mount-vault.ps1` and
+`net view \\127.0.0.1` from the Windows logon session that needs the
+shares. Use `\\127.0.0.1\<share>` from that session.
 
-The share needs a password. Draugr does not write it, and does not read it. Put a random string in
-`~/.ssh/draugr_vault_smb.pass` on the host. That file is often the only record of a password that
-the guest also keeps, so nothing in Draugr touches it. Without it, `post-up` says so, and serves no
-share. The proxy works in both cases.
+Put a random password in `~/.ssh/draugr_vault_smb.pass` on the host. The
+hook reads the file to set the Samba password. Keep the file so the guest
+can use the same password after a rebuild. If it is missing, the hook
+reports that SMB is off. The proxy still works.
 
-**What generation does not do for you:** read access for the user of the mound to those two host
-directories. That is host-side ACL work on paths that only you know. It is still the job of the
-gateway made by hand. `docs/FORGE.md` lists *equipped* among the jobs that `dr-forge init` does not
-do yet. A generated gateway is a correct proxy without it. Only the share waits.
+Give the user in the mound read access to the source directories using
+the host's ACLs. The generator cannot set permissions on your directories.
+Until you set them, the generated gateway can serve the proxy while
+the shares still need setup.
 
-## Which client uses which proxy configuration
+## Guest proxy settings
 
-The guest needs **three** proxy configurations: the per-user WinINet one, `netsh winhttp`, and the
-environment variables. They are separate stores, and no client reads all of them. Tests showed
-this:
+Set the per-user WinINet proxy, the `netsh winhttp` proxy, and the proxy
+environment variables. Tests showed that clients read different settings.
 
-- `netsh winhttp` serves the services of Windows, installers, and Windows Update, but *not*
-  per-user clients.
-- .NET and `Invoke-WebRequest` of PowerShell 5.1 read the per-user WinINet value, and ignore
-  `netsh winhttp`.
-- `curl.exe` takes `-x` or `HTTPS_PROXY`.
-- The Epic Launcher and the Unreal Editor use the Windows proxy. Both log
-  `HttpProxyAddress = '127.0.0.1:3128'`. The tests did not find which of the three they read,
-  because all three were set.
-- `winget` stayed broken, for its own reason: `0x8a15000f`, with nothing else denied.
+- Windows services, installers, and Windows Update use `netsh winhttp`.
+- .NET and PowerShell 5.1's `Invoke-WebRequest` use the per-user WinINet
+  settings.
+- `curl.exe` uses `-x` or `HTTPS_PROXY`.
+- Epic Launcher and Unreal Editor logged
+  `HttpProxyAddress = '127.0.0.1:3128'`. All three settings were present
+  during the tests, so the tests could not identify which setting they used.
+- `winget` still failed with `0x8a15000f`. The policy log showed no other
+  denial.
 
 ## Trust
 
-Draugr sources `.draugr.conf`, and `post-up` runs on your machine as you. Thus Draugr records a
-hash of each, and refuses a version that it did not see. Generation granted that for the two files
-that it wrote. If you edit one, run `dr-trust` on it. Until you do, `dr-up` refuses the
-configuration and skips the hook.
+Draugr runs `.draugr.conf` and `post-up` as you. It records a hash of
+each file and checks the hash before running it. The generator approves
+the files it writes. After editing either file, run `dr-trust` to approve
+the new version. Until then, `dr-up` refuses an edited configuration or
+skips an edited hook.

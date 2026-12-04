@@ -31,9 +31,14 @@ Before the last checkpoint, make sure that every file is accounted for and run t
   The failure was `trust survives the case the path was typed in` in `tests/paths.bats`.
 - Reviewed the project and kit examples, the Forge disk guide, and the VS Code notes.
   Compared the fenced commands with the previous version and fixed an incoming link to the disk guide.
-  Only that link has been reviewed in `docs/FORGE.md`. The 211 targeted Bats tests passed.
+  Only that link has been reviewed in `docs/FORGE.md`. The 211 targeted Bats tests passed. A second run of 85 docs and config tests passed after editing the config example.
   Also fixed a ShellCheck warning in the installation message for a path already in `~/.bashrc`.
-  Next batch starts with the gateway, Ollama proxy, and shipped skills.
+- Reviewed the remaining gateway and Ollama proxy templates and all four shipped skills.
+  Verified that the network rules, nginx directives, and fenced commands match the previous version.
+  Updated the Forge guidance assertions in `tests/skills.bats`. Its other tests still need a prose pass.
+  All 134 targeted Bats tests passed. ShellCheck and the four repository lint checks passed.
+  The gateway tests use mocks. This mound does not have a live Forge or nginx instance.
+  Next batch starts with the trust, scan, and skills commands.
 
 ## Documentation and release notes
 
@@ -162,22 +167,22 @@ Before the last checkpoint, make sure that every file is accounted for and run t
 - [x] `share/config.example`
 - [x] `share/cpp-kit.example/README.md`
 - [x] `share/cpp-kit.example/spec.yaml`
-- [ ] `share/gateway.example/README.md.in`
+- [x] `share/gateway.example/README.md.in`
 - [x] `share/gateway.example/draugr.conf.in`
-- [ ] `share/gateway.example/hooks/post-up`
-- [ ] `share/gateway.example/kit/spec.yaml`
-- [ ] `share/gateway.example/kits/base/spec.yaml`
-- [ ] `share/gateway.example/kits/unreal/spec.yaml`
+- [x] `share/gateway.example/hooks/post-up`
+- [x] `share/gateway.example/kit/spec.yaml`
+- [x] `share/gateway.example/kits/base/spec.yaml`
+- [x] `share/gateway.example/kits/unreal/spec.yaml`
 - [x] `share/kit-v3.example/spec.yaml`
 - [x] `share/kit.example/spec.yaml`
-- [ ] `share/ollama-proxy/README.md`
-- [ ] `share/ollama-proxy/nginx.conf.template`
-- [ ] `share/ollama-proxy/ollama-proxy`
+- [x] `share/ollama-proxy/README.md`
+- [x] `share/ollama-proxy/nginx.conf.template`
+- [x] `share/ollama-proxy/ollama-proxy`
 - [x] `share/project.example`
-- [ ] `share/skills/draugr-handoff/SKILL.md`
-- [ ] `share/skills/draugr-kit/SKILL.md`
-- [ ] `share/skills/draugr-recreate/SKILL.md`
-- [ ] `share/skills/draugr/SKILL.md`
+- [x] `share/skills/draugr-handoff/SKILL.md`
+- [x] `share/skills/draugr-kit/SKILL.md`
+- [x] `share/skills/draugr-recreate/SKILL.md`
+- [x] `share/skills/draugr/SKILL.md`
 - [x] `share/ssh-config-forge-mound.snippet`
 - [x] `share/ssh-config-forge.snippet`
 - [x] `share/ssh-config.snippet`

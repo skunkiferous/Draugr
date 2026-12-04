@@ -1,26 +1,20 @@
 # syntax=docker/sandbox-kit:3
 #
-# Generated gateway file. `dr-forge gateway` writes it from
-# share/gateway.example/ in the Draugr checkout, and a gateway tracks nothing in
-# git, on purpose. Thus the copy in a gateway needs no saving: generate it
-# again. An edit of that copy does survive, because dr-forge leaves a file that
-# differs from its template and says so, but nothing backs it up. Thus a change
-# worth keeping belongs in share/gateway.example/, here in Draugr.
+# dr-forge gateway generates this file from share/gateway.example/.
+# Git ignores the generated copy. dr-forge leaves local edits in place and
+# reports them. To keep an edit in Git, make it in Draugr's template.
+
 #
 
-# This kit is NOT about Unreal, on purpose. It holds what a Windows VM needs to build
-# its own working environment. Thus the same list serves a VM for a very different
-# purpose. The Unreal hosts stay in kits/unreal.
+# This kit contains hosts that a Windows VM needs for general setup.
+# Keep Unreal hosts in kits/unreal.
 #
-# The main rule is one that the autonomy of an agent depends on. A package manager
-# goes here only if it can be pinned to a FIXED set of hosts. Then one allow lets the
-# agent install all that it needs without another question. Each host outside that
-# set still shows as a refusal that a person sees.
-#
-# What else belongs here: all that WINDOWS ITSELF needs to be a usable VM, not what a
-# specific workload needs. Microsoft-account sign-in is the clear case. It is the own
-# identity stack of the operating system. A VM without it cannot use the Store, and
-# cannot sign in to a Windows-integrated tool.
+# Add a package manager here only if it can use a fixed set of hosts.
+# The agent can then install packages while requests to other hosts
+# still reach the operator as denials.
+# Include hosts for Windows features such as Microsoft account sign-in.
+# The Store and Windows-integrated tools use the Windows sign-in broker.
+
 schemaVersion: "3"
 kind: mixin
 displayName: Base VM tooling
@@ -30,19 +24,13 @@ capabilities:
     config:
       runtime:
         allow:
-          # MSYS2: the Unix layer for a Windows guest. git, rsync, openssh, perl,
-          # python, make, as native Windows binaries that use Windows paths.
-          #
-          # A TEST SHOWED why this is one line, not twenty. MSYS2 ships a rotating
-          # mirrorlist of about 21 third-party mirrors (download.nus.edu.sg,
-          # repo.extreme-ix.org, university mirrors). Pin each
-          # /etc/pacman.d/mirrorlist.* to its repo.msys2.org line, and pacman
-          # connects only to this host. The refusals named only this name. With it
-          # allowed, `pacman -S git rsync openssh perl` installed all four through
-          # the gateway.
-          #
-          # An MSYS2 with no pin reaches hosts that this list never named. Thus the
-          # pin is part of the guest setup, not an optimization.
+          # MSYS2 supplies Windows builds of Git, rsync, OpenSSH, Perl,
+          # Python, and make. Pin the /etc/pacman.d/mirrorlist.* files
+          # to repo.msys2.org so pacman uses this one host.
+          # A test installed git, rsync, openssh, and perl through the
+          # gateway after adding this rule. The unpinned mirror list
+          # rotates through about 21 third-party hosts.
+
           - repo.msys2.org
 
           # Python, for the UIA MCP server. With it, an agent reads the controls of a
@@ -79,19 +67,14 @@ capabilities:
           # are also here, by the same rule as github.com above. This kit states what it
           # needs, and does not depend on a default that can change.
           #
-          # vscode.dev IS here. The old comment here said the opposite: "the browser
-          # editor, which nothing needs". That was wrong, and it cost an evening.
-          # vscode.dev/redirect is the OAuth redirect broker of DESKTOP VS Code. GitHub
-          # makes an OAuth app register one fixed redirect URI. "http://127.0.0.1" on a
-          # port chosen for each attempt cannot be registered. Thus Microsoft registered
-          # https://vscode.dev/redirect, and that page sends the browser to the loopback
-          # URL in `state`. Thus sign-in fails AFTER the password and the 2FA code are
-          # accepted. That is the worst place for a wall.
+          # Desktop VS Code uses https://vscode.dev/redirect for GitHub
+          # OAuth. GitHub requires a fixed redirect URI. That page sends
+          # the browser to the loopback URL in state. Blocking that host
+          # breaks sign-in after the password and two-factor checks.
           #
-          # The extension comes from marketplace.visualstudio.com, which the allowed
-          # "**.visualstudio.com" covers. Its CDN is a *.vsassets.io name that no deny rule
-          # touches. Thus a refusal there shows in `dr-policy --denied`, and does not fail
-          # silently.
+          # **.visualstudio.com covers the extension marketplace.
+          # The marketplace downloads assets from **.vsassets.io.
+
           - code.visualstudio.com               # the installer download page and its redirect
           - vscode.download.prss.microsoft.com  # the CDN that redirect lands on
           - vscode.dev                          # /redirect: the OAuth bounce back to 127.0.0.1
@@ -120,11 +103,11 @@ capabilities:
           - "**.msauth.net"    # the auth CDN. Covers aadcdn.msauth.net
           - "**.msftauth.net"  # the same CDN under its second name. Covers aadcdn.msftauth.net
           - lgincdnmsftuswe2.azureedge.net  # the assets of the sign-in page. A shared CDN, so exact
-          # The next three were opened during the search for that failure. They stay as they
-          # were, but no test showed that ANY of them is necessary. install-windows-online.ps1
-          # fixed sign-in, not these. A test showed that management.core.windows.net alone
-          # changes nothing. Remove them only after a test on a new guest, not on a guess. The
-          # removal of a host that is necessary costs an evening.
+          # These three hosts were opened while investigating sign-in.
+          # No test showed that they are needed. install-windows-online.ps1
+          # fixed sign-in. Allowing management.core.windows.net alone
+          # had no effect. Test removal on a new guest before changing
+          # this list.
           - graph.microsoft.com
           - management.azure.com
           - management.core.windows.net
@@ -132,28 +115,15 @@ capabilities:
           # login.microsoftonline.com is NOT here, on purpose. It is already one of the
           # machine-wide defaults of sbx, and .draugr/kit leaves it open, and does not deny it.
 
-          # Sign in with a GOOGLE account. GitHub now offers it, beside passkeys and Apple.
-          # Here, not in kits/unreal, on purpose. An identity provider is general
-          # infrastructure, like the Microsoft block above. It is not about Unreal.
+          # GitHub can use Google to sign in. The sign-in page loads
+          # styles, fonts, and images from **.gstatic.com. A blocked asset
+          # can leave the page unstyled with buttons that do nothing.
+          # The gateway deny list must leave these hosts open.
           #
-          # **.gstatic.com is the static asset CDN of Google. It is taken WHOLE, not by
-          # subdomain. That makes the allow wider, on purpose, for the same reason as
-          # "**.msauth.net" above. The sign-in page gets css, fonts, and images from some
-          # gstatic names. A missing one gives a page with no style, dead buttons, and NO
-          # error. To find them by trial costs an evening. It serves static files, not an
-          # API. First, it had to be DELETED from the deny list of .draugr/kit, because deny
-          # wins over allow.
-          #
-          # apis.google.com is NOT here, on purpose, and stays denied. It is the JS API host
-          # for the Identity Services widget of Google. A plain server-side OAuth redirect
-          # must never reach it. If sign-in fails anyway, `dr-policy --denied` names it. That
-          # is a test result, and this file prefers those to guesses.
-          #
-          # KNOW THIS BEFORE YOU TRUST IT: it moves the second factor, but does not remove
-          # it. If a phone prompt or a passkey protects the Google account, the guest hits
-          # the same wall one provider later. A TOTP code works across machines, because it
-          # is six digits that you can read from each screen.
-          - accounts.google.com  # the sign-in page and the OAuth endpoints
+          # apis.google.com serves the Identity Services widget. The
+          # tested server-side OAuth redirect did not need that host.
+          # If sign-in fails, look for denied hosts with dr-policy --denied.
+          - accounts.google.com  # the sign-in page and OAuth endpoints
           - "**.gstatic.com"     # its css, fonts, and images. See the note above
 
     # winget is absent, on purpose. A test showed that its source-backed commands fail

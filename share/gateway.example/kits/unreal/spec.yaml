@@ -1,19 +1,17 @@
 # syntax=docker/sandbox-kit:3
 #
-# Generated gateway file. `dr-forge gateway` writes it from
-# share/gateway.example/ in the Draugr checkout, and a gateway tracks nothing in
-# git, on purpose. Thus the copy in a gateway needs no saving: generate it
-# again. An edit of that copy does survive, because dr-forge leaves a file that
-# differs from its template and says so, but nothing backs it up. Thus a change
-# worth keeping belongs in share/gateway.example/, here in Draugr.
+# dr-forge gateway generates this file from share/gateway.example/.
+# Git ignores the generated copy. dr-forge leaves local edits in place and
+# reports them. To keep an edit in Git, make it in Draugr's template.
+
 #
 
-# Wildcards, tested on sbx 0.37.1 for rules from the CLI and from a kit:
-#   "*.example.com"   matches exactly ONE label, and NOT example.com itself
-#   "**.example.com"  matches example.com and each subdomain, at all depths
-# The service hosts of Epic have shard numbers, and are 3-5 labels deep
-# (library-service.live.use1a.on.epicgames.com). Thus exact names and "*." both break.
-# Quote each entry that starts with "*". Without quotes, YAML reads it as an alias.
+# Tests on sbx 0.37.1 covered wildcard rules from both the CLI and kits.
+# "*.example.com" matches exactly one label before example.com.
+# "**.example.com" also matches example.com and all nested subdomains.
+# Epic service hosts have 3 to 5 labels before the root. Use the second
+# pattern for those domains. Quote patterns that start with * in YAML.
+
 schemaVersion: "3"
 kind: mixin
 displayName: Unreal toolchain egress
@@ -37,9 +35,9 @@ capabilities:
           - "**.hcaptcha.com"           # the bot check of Fab: js., <id>.w.
           - cdn.cookielaw.org           # the cookie-consent banner of Fab
           - o10593.ingest.us.sentry.io  # the error reports of Fab. Optional
-          # The OneTrust tenant of Epic, requested while the launcher ran. Without it, nothing
-          # failed visibly. Thus this guards against a consent panel that waits. One exact
-          # name, under the control of Epic.
+          # Epic's OneTrust tenant. The launcher contacted it during
+          # the test. A blocked request showed no visible error, but
+          # could hold up the consent panel.
           - epicgames-privacy.my.onetrust.com
           # Visual Studio 2022: installer, updates, license (found by test)
           - "**.visualstudio.microsoft.com"  # download. (payloads and the VC redistributable), settings., telemetry., newsfeed.
@@ -59,9 +57,10 @@ capabilities:
           - ocsp.digicert.com # DigiCert chains, still common
           - crl3.digicert.com
           - crl4.digicert.com
-          # The own chain of Microsoft ("Microsoft TLS RSA Root G2"). The hosts of Visual Studio
-          # use it. Windows requested all three during the test. They were refused, and the
-          # check soft-failed, so nothing broke. A tool that is strict about revocation breaks.
+          # Visual Studio uses the Microsoft TLS RSA Root G2 chain.
+          # Windows requested all three hosts during the test. It
+          # continued when they were blocked. Clients that require
+          # a revocation result can fail.
           - crl2.microsoft.com     # the CRL
           - oneocsp.microsoft.com  # OCSP
           - www.microsoft.com      # the same CRL, at /pkiops/crl/ (sbx rules cannot name a path)

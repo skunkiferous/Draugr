@@ -1,34 +1,14 @@
 # syntax=docker/sandbox-kit:3
 #
-# Generated gateway file. `dr-forge gateway` writes it from
-# share/gateway.example/ in the Draugr checkout, and a gateway tracks nothing in
-# git, on purpose. Thus the copy in a gateway needs no saving: generate it
-# again. An edit of that copy does survive, because dr-forge leaves a file that
-# differs from its template and says so, but nothing backs it up. Thus a change
-# worth keeping belongs in share/gateway.example/, here in Draugr.
-#
+# dr-forge gateway generates this file from share/gateway.example/.
+# Git ignores the generated copy. dr-forge leaves local edits in place and
+# reports them. To keep an edit in Git, make it in Draugr's template.
 
-    # ONE allow is here, and the rule that kept this list empty still applies. Each
-    # EGRESS HOST (each host that the tools of the guest connect to) is in a mixin. The
-    # Unreal hosts are in kits/unreal. The hosts that each Windows VM needs for its
-    # toolchain and its Microsoft-account sign-in are in kits/base. With that split, a
-    # forge VM for something other than Unreal drops one kit, and does not edit this one.
-    #
-    # localhost:18022 is not an egress host. It is the DATA PATH of the mound to the VM,
-    # and it belongs to this gateway, not to a toolchain. The code and the data are in
-    # the VM, so the normal git and data commands of Draugr must reach it. The only route
-    # from WSL is through this mound. `dr-policy --allow` opens it on the running mound,
-    # and then loses it ("machine state, not repo state", in its own words). Thus it is
-    # here, where it goes with the project.
-    #
-    # WHY 18022 AND NOT THE RELAY PORT: the relay port moves (two tests showed this). A
-    # rule with it becomes wrong in an hour. vm-tunnel.ps1 pins it with
-    # -L 127.0.0.1:18022:127.0.0.1:22, and reads the moving one again at each reconnect.
-    # Thus this rule never needs a change. docs/FORGE.md, "The channel".
-    #
-    # First, password authentication was turned off in the sshd of the guest (a test
-    # showed that it now offers publickey only). That order is important. A mound that
-    # can reach an sshd that accepts passwords can sit and guess one.
+# This kit allows localhost:18022 so the gateway can reach the VM over SSH.
+# The Windows tunnel forwards that fixed port to the VM's port 22 and refreshes the relay port on reconnect.
+# Git and data commands use this route from WSL. The guest SSH server uses
+# public-key authentication. Put internet hosts in kits/base or kits/unreal.
+
 schemaVersion: "3"
 kind: mixin
 displayName: Draugr gateway
@@ -36,106 +16,54 @@ description: Allow-all forward proxy for the Unreal VM. The sbx policy is the al
 capabilities:
   - type: com.docker.sandbox/network-policy@1
     config:
-      # NO install: section. It does not help, and that was measured rather
-      # than assumed: with `install: allow:` naming deb.debian.org and dhi.io,
-      # the install commands still answered 403. The refusal was never about
-      # the HOST. The machine-wide policy allows port 443 only, and the apt
-      # sources of this image are http://, so the proxy refused the port. The
-      # install commands at the end of this file ask for https instead, which
-      # needs no allow of its own.
+      # The machine policy allows HTTPS on port 443. Adding the apt
+      # hosts to install.allow still returned 403 over HTTP. The
+      # commands below switch the apt sources to HTTPS.
       runtime:
         allow:
           - localhost:18022
         #
-        # The deny list narrows the machine-wide defaults of sbx (~190 allows, see
-        # `dr-policy --defaults`) to what the tools of the VM used in the tests. Each
-        # default that the VM never used is closed.
-        # Generated from the sbx 0.37.1 defaults. After an sbx upgrade, read
-        # `dr-policy --defaults` again for new rules.
+        # This list narrows the defaults from sbx 0.37.1. Run
+        # dr-policy --defaults after an upgrade to check for new rules.
         #
-        # Left open on purpose:
-        #   default-cert-validation, all of it: revocation checks (D6)
-        #   archive.ubuntu.com, security.ubuntu.com: the own install of this gateway
-        #   **.docker.com: the sbx base image lists download.docker.com as an apt source,
-        #     so apt-get update fails without it (a test showed this). A push to Docker
-        #     Hub goes to docker.io, which stays denied
-        #   **.github.com, github.com, **.githubusercontent.com: kits/unreal needs them
-        #     (the Unreal plugin of Visual Studio, and Unreal source builds), and deny wins
-        #   **.visualstudio.com, visualstudio.com: the license check of kits/unreal is there
-        #   login.microsoftonline.com: the Visual Studio sign-in keeps the Community license
-        #   challenges.cloudflare.com, www.google.com, **.googleapis.com: seen in the tests
-        #     (sign-in challenge, the editor, browser background), except storage. below
-        #   **.astral.sh, pypi.org, files.pythonhosted.org: kits/base allows them, so that the
-        #     guest can install uv, a Windows Python, and the UIA MCP server. Deny wins.
-        #     Removed from the package-manager block below. All else there stays closed,
-        #     so this is only Python.
-        #   code.visualstudio.com, vscode.download.prss.microsoft.com: REMOVED from the deny
-        #     list, and allowed in kits/base. Unreal Angelscript needs VS Code and its
-        #     "Unreal Angelscript" extension. Deny wins over allow, so while these were
-        #     here, `dr-policy --allow` was not able to open them.
-        #   vscode.dev: REMOVED from the deny list. The reason for the deny was "that is the
-        #     browser editor, which nothing needs". That reason was WRONG. It judged the host
-        #     by its famous content, not by what the path does. vscode.dev/redirect is the
-        #     OAuth redirect broker of DESKTOP VS Code. A GitHub OAuth app must register one
-        #     fixed redirect URI. A random 127.0.0.1 port cannot be registered. Thus
-        #     Microsoft registered vscode.dev/redirect, which sends the browser to the
-        #     loopback URL in `state`. The deny broke GitHub sign-in in the guest AFTER the
-        #     password and the 2FA code were both accepted. It showed as
-        #     ERR_TUNNEL_CONNECTION_FAILED on a vscode.dev URL. That looks like a dead
-        #     website, not like a rule that you wrote. Now allowed in kits/base.
-        #   github.githubassets.com, **.gstatic.com: the asset hosts for the GitHub and Google
-        #     sign-in pages, allowed in kits/base. A blocked asset host gives no error. The
-        #     HTML arrives, but the CSS and JS do not. The page shows as plain text with no
-        #     style, and its buttons do nothing. A TEST SHOWED exactly that on the GitHub
-        #     login page. It looks like a broken or fake site.
-        #   nothing above the Microsoft-account hosts of kits/base. TESTED: no line below
-        #     matches "**.live.com", "**.msauth.net", "**.msftauth.net", or
-        #     lgincdnmsftuswe2.azureedge.net. Keep it that way. A deny of an apex above one
-        #     of them breaks each Microsoft sign-in in the guest. It shows as a *network*
-        #     error from inside a Windows dialog, and that costs a day to diagnose.
+        # Defaults that stay open:
+        # - Certificate validation hosts for revocation checks (D6).
+        # - archive.ubuntu.com and security.ubuntu.com for gateway setup.
+        # - **.docker.com because the base image uses download.docker.com
+        #   for apt. Docker Hub at docker.io stays denied.
+        # - GitHub and githubusercontent.com for Unreal source builds
+        #   and the Visual Studio Unreal plugin.
+        # - Visual Studio domains and login.microsoftonline.com for the
+        #   Community license and sign-in.
+        # - challenges.cloudflare.com, www.google.com, and **.googleapis.com
+        #   for sign-in and browser requests. See the storage deny below.
+        # - **.astral.sh, pypi.org, and files.pythonhosted.org for uv,
+        #   Python, and the UIA MCP server in kits/base.
+        # - VS Code downloads and vscode.dev for the desktop GitHub OAuth
+        #   redirect. Blocking the redirect caused ERR_TUNNEL_CONNECTION_FAILED
+        #   after the password and two-factor checks passed.
+        # - github.githubassets.com and **.gstatic.com for sign-in assets.
+        #   Blocking them can leave pages unstyled and buttons inactive.
+        # - The Microsoft account hosts in kits/base. A matching deny
+        #   can make the Windows sign-in dialog report a network error.
         #
-        # deny wins over allow, in all places. `dr-policy --allow` can NOT open a host
-        # that is here. First delete its line. Then allow it in its mixin: kits/unreal for
-        # an Unreal host, kits/base for a host that each Windows VM needs.
-        # NEVER deny "**". It also blocks kits/unreal.
+        # Deny takes priority over allow. To allow a denied host, remove
+        # the matching deny and add the host to its mixin. A deny for
+        # "**" blocks the hosts in both mixins.
         deny:
-          # THREE PACKAGE HOSTS ARE NOT DENIED HERE, and the only reason is that
-          # this kit has to install tinyproxy and samba. Nothing else about this
-          # gateway wants them reachable: each was denied with every other package
-          # manager below, so that the VM behind this proxy had no way to fetch
-          # tooling, and all three belong in that list. The entries that had to
-          # go:
+          # Keep **.debian.org, debian.org, and dhi.io open while
+          # this kit installs tinyproxy and Samba. Put those entries
+          # back if the kit stops installing packages.
           #
-          #     - "**.debian.org"        - debian.org        - dhi.io
+          # sbx 0.53 applies the deny list during install. sbx 0.37.1
+          # allowed the install with those denies in place. A deny for
+          # **.debian.org also blocks port 443.
           #
-          # A deny beats an allow, and it carries no port, so a denied
-          # `**.debian.org` also closes 443, which is the one port the machine-wide
-          # policy allows. While Debian was denied, the install commands
-          # reached nothing and this gateway could not be built at all. On sbx 0.37.1
-          # it worked with the deny in place, so that version did not apply a kit
-          # deny to the install phase, and 0.53 does.
-          #
-          # dhi.io is the apt repository of the Docker Hardened Images, and the
-          # base image of this mound IS one: its packages carry a `+dhiN` suffix
-          # and are built there. Deleting its source file instead, to keep the
-          # deny, was tried and was WRONG: apt then resolved everything against
-          # plain Debian, REMOVED the hardened base of the image ("Removing
-          # python-3.14 ..."), and the installs died anyway, tinyproxy in its
-          # postinst and samba on libncurses6/libtinfo6 conflicts. An image built
-          # from that repository needs it to resolve its own dependencies.
-          #
-          # The widening is as small as it can be:
-          #   * All three are PACKAGE REPOSITORIES, reachable for the length of a
-          #     create and for whatever the hook installs afterwards.
-          #   * The guest is WINDOWS. A Windows VM has no use for a Debian or a
-          #     Docker Hardened Images package.
-          #   * Every other package manager below stays denied: npm, maven,
-          #     rubygems, rustup, pypi and the rest. docker.io, ghcr.io and every
-          #     other registry stay denied too: dhi.io serves apt packages, not
-          #     images.
-          #
-          # PUT ALL THREE BACK if this kit ever stops installing packages. They
-          # are removed for that reason alone.
+          # The shell base image uses packages from dhi.io. Removing
+          # that apt source made apt remove packages such as python-3.14.
+          # tinyproxy failed in its post-install script and Samba hit
+          # libncurses6 and libtinfo6 conflicts. Keep the source on HTTPS.
+          # Docker image registries such as docker.io stay denied.
           # default-ai-services: AI services. Nothing in the VM talks to a model. The agent does that from its own mound
           - "**.chatgpt.com"
           - "**.cursor.sh"
@@ -222,10 +150,9 @@ capabilities:
           - "**.production.cloudflare.docker.com"
           - "**.production.cloudfront.docker.com"
           - bitbucket.org
-          # dhi.io BELONGS HERE. It is not denied, because this kit installs
-          # packages and the base image resolves its own against that repository.
-          # The long note at the head of this deny list says why, and says to put
-          # it back when the installs go.
+          # Keep dhi.io open while this kit installs packages.
+          # See the note at the top of the deny list.
+
           - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
           - docker.com
           - docker.io
@@ -285,55 +212,35 @@ capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
-        # HTTPS FIRST, and that is not a preference. The apt sources of this
-        # image are http://, and the network policy of this machine allows
-        # `**.debian.org:443` and NOT port 80. The proxy answers a port-80 fetch
-        # with 403, so `apt-get update` fails, every install after it fails, and
-        # the create dies AFTER the old mound was removed. Measured on sbx 0.53.
-        #
-        # A claude mound does not need this, because the kit of that agent adds
-        # `debian.org:80` to its own policy. The shell image has no such kit, so
-        # the gateway has to ask for the port that the machine already allows.
+        # The shell image uses HTTP in its apt sources. The machine
+        # policy permits port 443. On sbx 0.53, apt-get update failed
+        # with HTTP 403 after sbx removed the old mound.
+        # The Claude kit adds debian.org:80. The shell kit uses HTTPS.
         - command: "sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources"
           user: "0"
           description: Use https for Debian, because only 443 is allowed
-        # THE SAME CHANGE for the second source, and this one must not be
-        # dropped. dhi.io is the apt repository of the Docker Hardened Images,
-        # and the base image of this mound is one of them: `rsync` in here is
-        # 3.5.0+ds1-0+deb13u1+dhi1, not the Debian build. Deleting the file was
-        # tried, to keep dhi.io denied, and apt then resolved everything against
-        # plain Debian and REMOVED the hardened base ("Removing python-3.14
-        # ..."). Both installs below failed after that. So the source stays, over
-        # https, and dhi.io is not denied. The note in the deny list above has
-        # the whole story.
+        # Keep the Docker Hardened Images apt source on HTTPS. The
+        # base image uses packages from it, such as rsync with a +dhi1 suffix.
         - command: "sed -i 's|http://|https://|g' /etc/apt/sources.list.d/dhi.sources"
           user: "0"
           description: Use https for the hardened-image repository too
         - command: "apt-get update -qq"
           user: "0"
           description: Refresh package lists
-        # BEFORE tinyproxy, and it is not optional. The postinst of tinyproxy
-        # chowns its log directory to `tinyproxy:adm`, and this hardened image
-        # ships NO adm group, so the install dies with
-        # `chown: invalid group 'tinyproxy:adm'` and the create fails after the
-        # old mound was already removed. -f, so that a re-run of this kit is
-        # still fine.
+        # tinyproxy's post-install script gives its logs to tinyproxy:adm.
+        # The base image lacks the adm group, which causes
+        # chown: invalid group 'tinyproxy:adm'. -f makes reruns safe.
         - command: "groupadd -f adm"
           user: "0"
           description: Create the adm group, which this hardened image lacks
         - command: "env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tinyproxy"
           user: "0"
           description: Install tinyproxy
-        # Samba serves to the VM the directories that DRAUGR_MOUNTS gave this mound.
-        # SMB, not sftp, because the guest needs no install for it. Also, it reports
-        # a refused write correctly. A test showed that sshfs/WinFsp reported a
-        # refused delete as a success. .draugr/hooks/post-up configures and starts
-        # it, for the same reason as tinyproxy. Startup commands die at the next
-        # restart of sandboxd.
+        # Samba serves DRAUGR_MOUNTS to the VM. Windows supports SMB
+        # and reports denied writes. In a test, sshfs through WinFsp
+        # reported a denied delete as successful.
         - command: "env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq samba"
           user: "0"
           description: Install the SMB server that shares the vault with the VM
-      # NO commands.startup, on purpose. A test on sbx 0.37.1 showed that after a
-      # restart of sandboxd, the startup commands of a sandbox never run again. Each
-      # Windows reboot restarts it. Thus .draugr/hooks/post-up starts tinyproxy at
-      # each dr-up.
+      # post-up starts tinyproxy and Samba at each dr-up. On sbx 0.37.1,
+      # startup commands stopped running after sandboxd restarted.

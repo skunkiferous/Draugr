@@ -1,11 +1,10 @@
-# ollama-proxy: a query-only front door for a local Ollama
+# Query-only access to Ollama
 
-Optional, and separate from Draugr itself. Nothing here imports `lib/common.sh`, reads a Draugr
-configuration, or needs a mound. It exists because [`DRAUGR_WSL_REACH`](../../docs/CONFIG.md) lets
-a sandbox reach a service on your machine. Ollama is the first service that people want, and it is
-the one with the fewest protections.
+`ollama-proxy` runs nginx in front of a local Ollama server. You can use
+it by itself or let a mound reach it through `DRAUGR_WSL_REACH`.
+[Draugr configuration](../../docs/CONFIG.md)
 
-## The problem
+## Why use the proxy
 
 Ollama has **no authentication and no read-only mode**. Each client that can reach port 11434 can
 also do these things:
@@ -17,8 +16,7 @@ also do these things:
 | `POST /api/copy`, `DELETE /api/delete` | change and destroy what you installed |
 | `POST /api/blobs/<digest>` | upload of any blob |
 
-Thus "let the agent use my GPU" and "let the agent delete my models" are the same permission. This
-puts nginx in front, with a default-deny allowlist, and separates them.
+nginx lets clients send queries while blocking management paths.
 
 ## The layout
 
@@ -28,18 +26,17 @@ this proxy    0.0.0.0:11435      the only way in, query-only
 your sandbox  DRAUGR_WSL_REACH="11435"
 ```
 
-This exposes **less** than an Ollama bound to `0.0.0.0`, not more: the management API then has no
-listener that anything off this machine can reach. If you set `OLLAMA_HOST=0.0.0.0` before, so that
-a mound can reach Ollama, remove it. This replaces it.
+Bind Ollama to loopback so only the local machine can call its management
+API. If you set `OLLAMA_HOST=0.0.0.0` for direct access from a mound, remove it
+before using the proxy.
 
-**Who "off this machine" is depends on your WSL networking, not on this proxy.** `0.0.0.0` here is
-every interface of the distro. On the default NAT networking those sit behind the host, so the
-audience is this machine and its other distros. With `networkingMode=mirrored` in
-`%USERPROFILE%\.wslconfig`, or a `netsh interface portproxy` rule pointing in here, the same bind
-answers the LAN. Then the allowlist below is the only thing between the network and your model
-server. **`dr-doctor` reports which of those this machine is**, and says so rather than assuming it.
-`OLLAMA_PROXY_LISTEN` is yours to narrow, but under mirrored networking an address of the distro
-*is* an address of the host, so it is not the fix it looks like.
+The proxy listens on all WSL interfaces by default. With default NAT,
+the Windows host and its distros can reach it. With
+`networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` or a
+`netsh interface portproxy` rule, the LAN can reach it too. Run
+`dr-doctor` to see the network setup. You can set
+`OLLAMA_PROXY_LISTEN` to a specific interface. A WSL IP on a mirrored
+network is also an address on the Windows host.
 
 ## Use
 
@@ -51,14 +48,8 @@ sudo apt install nginx          # see the warning below
 ./ollama-proxy config           # print the rendered config, and validate it
 ```
 
-**It is not on your PATH, on purpose. You did not miss an installation step.** `install.sh` links
-`bin/`, and only `bin/`. This tool is optional, does not depend on Draugr, and needs an nginx that
-you possibly do not have. Thus a tool called Draugr must not put a generic `ollama-proxy` into your
-PATH. For the same reason, `tests/executable-paths.sh` names this file alone. All else in `share/`
-is examples, which must *not* be executable.
-
-Thus the messages of Draugr name the full path. If the model does not answer, `dr-doctor` prints
-it. If you prefer a short name, link it yourself:
+Run the script from its directory. `install.sh` links the commands in
+`bin/`. You can add your own link for this optional tool.
 
 ```bash
 ln -s "$PWD/ollama-proxy" ~/.local/bin/ollama-proxy
@@ -68,14 +59,13 @@ Environment variables can override each value: `OLLAMA_PROXY_LISTEN` (default `0
 `OLLAMA_PROXY_PORT` (`11435`), `OLLAMA_PROXY_UPSTREAM` (`127.0.0.1:11434`), `OLLAMA_PROXY_STATE`
 (`$XDG_STATE_HOME/ollama-proxy`), `OLLAMA_PROXY_TEMPLATE`.
 
-> **`apt install nginx` starts a system nginx on port 80** under systemd. The distribution does
-> that, not this script. If you do not want it, run `sudo systemctl disable --now nginx`. This proxy
-> does not use it, and does not need it.
+> On a systemd machine, `apt install nginx` starts the system nginx on
+> port 80. The proxy uses its own instance. Run
+> `sudo systemctl disable --now nginx` if you want to stop the system instance.
 
 ### Start it automatically
 
-Use the `post-up` hook, not a configuration key. The hook already runs on the host at each `dr-up`,
-and Draugr makes sure that it is trusted:
+To start the proxy when you run `dr-up`, add a trusted `post-up` hook.
 
 ```bash
 # .draugr/hooks/post-up
@@ -83,20 +73,14 @@ and Draugr makes sure that it is trusted:
 ~/path/to/ollama-proxy start
 ```
 
-`start` is idempotent (safe to run twice). It waits for the listener before it returns. Thus it is
-safe at each start, and a request that comes after it does not race it.
+`start` is safe to run again. It waits for the listener before returning.
 
-## It does not disturb another nginx
+## How nginx instances stay separate
 
-It runs a **private instance** as a normal user, with its own prefix, configuration, pid file, logs,
-and temp paths. It touches nothing under `/etc/nginx`. Tests on nginx 1.28.3 showed this:
-
-- `nginx -T` on this configuration finds **zero** references to `/etc/nginx`.
-- A system instance on `:80` and this one on `:11435` serve **at the same time**.
-- `-s quit` here stops **only** this one. The system instance continues to serve.
-
-Only a site in `/etc/nginx/sites-enabled/` can couple them. Then they share the master process, and
-a mistake here breaks the reload of *their* instance. This tool never does that, on purpose.
+The proxy runs as a normal user and uses its own prefix, configuration,
+PID file, logs, and temporary files. It leaves `/etc/nginx` alone. Tests
+on nginx 1.28.3 showed that both instances could serve at the same time,
+and that stopping the proxy left the system instance running.
 
 ## What is allowed
 
@@ -114,52 +98,41 @@ GET  /api/chat               403      GET  /api/anything-new-later   403
 POST /api/tags               403
 ```
 
-The last two columns are the important part. The methods are enforced, and **the proxy refuses an
-endpoint that Ollama did not ship yet**. The configuration is an allowlist, so a future release cannot
-make it wider without your knowledge.
+The proxy checks methods on the listed `/api/` paths. It blocks other
+`/api/` paths, even when a new Ollama version adds them.
 
-`/v1/` passes through whole, because that surface has no management verbs. `/v1/models` answers.
-`chat/completions`, `completions`, and `embeddings` exist as POST. `/v1/files` is a 404, because
-Ollama does not implement the file or fine-tune half of the OpenAI API. If your application uses the
-OpenAI protocol, delete the `/api/` locations, and keep only that one. A smaller allowlist is easier
-to keep correct.
+It forwards the whole `/v1/` prefix. In Ollama 0.32.14, that included
+the OpenAI model, completion, and embedding endpoints. `/v1/files`
+returned 404. If your clients only use `/v1/`, you can remove the
+`/api/` locations.
 
-That prefix now has a second protocol, so this proxy is more important than it looks. Since Ollama
-0.14, `/v1/messages` is **the Messages API of Anthropic**, the endpoint that Claude Code uses. Thus
-`location /v1/` already lets it in, and you can point a coding agent directly at this port with
-`ANTHROPIC_BASE_URL`. A test on nginx 1.24.0 with Ollama 0.32.14 showed that `POST /v1/messages`
-answers 200 through the unchanged allowlist. `/api/pull`, `/api/create`, and `/api/delete` stay 403.
+Ollama has served the Anthropic Messages API at `/v1/messages` since
+0.14. A test with nginx 1.24.0 and Ollama 0.32.14 returned 200 for
+`POST /v1/messages` through the proxy. Use `ANTHROPIC_BASE_URL` to send
+Claude Code requests there. Check which endpoints a new Ollama release
+adds under `/v1/` before you use it.
 
-See how that happened. Nobody added a rule for it. The prefix passed through whole, because it had
-no management verbs, and a new protocol arrived in it. That is the allowlist as designed. It is also
-the limit of its reasoning. "No management verbs today" is a claim about a surface that changes. It
-is still true on 0.32.14. Test it again, and do not only trust it.
+In a test on 0.32.14, `/api/chat` returned
+`{"error":"model '...' not found"}` for an uninstalled model without
+downloading it.
 
-An allowed `/api/chat` does not let downloads in. A test on 0.32.14 showed that a request for a
-model that is not installed returns `{"error":"model '...' not found"}`, and does **not** pull it.
+## The Host header
 
-## A trap
+Ollama checks the `Host` header to protect against DNS rebinding.
+It can return 403 if the header does not name a local address. nginx
+would send the upstream name, `ollama`, by default. The proxy sets the
+header to the upstream address. The failure appeared in a test after
+Ollama moved from `0.0.0.0` to loopback.
 
-Ollama reads the `Host` header. If it does not look local, Ollama answers **403**. That is a defense
-against DNS rebinding. For a named upstream, the nginx default is the *name* of the upstream, which
-fails that test. Thus the configuration sets `proxy_set_header Host` to the address that it really
-connects to.
+## Limits of query access
 
-The order of events is important. While Ollama still listened on `0.0.0.0`, the same proxied request
-was allowed. The bind to loopback, the hardening that makes this proxy useful, exposes the missing
-header. A stub upstream does not show it either.
-
-## What this does not fix
-
-- **Resource exhaustion.** Each allowed request is legitimate. An application can still keep your
-  GPU busy forever, or load your largest model again and again. nginx can rate-limit, but it cannot
-  fix this.
-- **Which model.** A path filter cannot see the JSON body, so it cannot allow one model and refuse
-  another. That needs njs, Lua, or a small proxy written for this purpose.
+- **Resource exhaustion.** Each allowed request is legitimate. An application can keep the GPU busy or load
+  a large model repeatedly. nginx can limit request rates.
+- **Which model.** Filtering by model needs access to the request body. Use njs,
+  Lua, or a proxy that can read the JSON.
 - **Prompt content as a channel.** The application can put all that it can read into a prompt. That
   is part of each inference access.
 
-For an untrusted application, add a second layer that does not depend on a perfect allowlist. Ollama
-runs as its own user. Make its model tree read-only for that user. Then pull, create, and delete fail
-in the filesystem, whatever reaches the API. The cost: to install a model yourself, you must change
-it back.
+You can also give Ollama's system user read-only access to its model
+directory. Then the filesystem blocks changes even if the request reaches
+Ollama. Restore write access when you need to install a model.

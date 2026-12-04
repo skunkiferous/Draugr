@@ -280,24 +280,19 @@ make_skill() {
     [ "$bad" -eq 0 ]
 }
 
-# The forge is FOR agents, in the same way a mound is. An earlier version of this
-# test asserted the opposite ('cannot connect to it'), which is how prose that
-# inverted the purpose of the feature got as far as a release branch. The channel
-# is theirs; the control plane is not. Both halves are asserted, because a file
-# that says only one of them is the failure in one direction or the other.
-@test "share/skills: the always-read skill gives the forge channel and withholds its control plane" {
+# Check that the skill describes both the agent's SSH access and the
+# operator's authority over VM administration.
+@test "share/skills: the Draugr skill explains Forge SSH and who manages the VM" {
     local s="$DR_ROOT/share/skills/draugr/SKILL.md"
-    grep -qF 'yours to work in' "$s"          # the purpose
-    grep -qF 'Connect with `ssh <vm>.forge` from this mound.' "$s"
+    grep -qF 'Use SSH to work inside the guest.' "$s"
+    grep -qF 'Connect from the mound with `ssh <vm>.forge`.' "$s"
     grep -qF '`dr-forge key add` from the project directory' "$s"
     grep -qF 'DRAUGR_WIN_REACH="18022"' "$s"
-    grep -qF 'control plane is not yours' "$s"
-    grep -qF 'cannot create, delete, snapshot' "$s"
-    # The three facts a real session got wrong, all still true.
-    grep -qF 'Never take its port' "$s"
-    grep -qF "The mound's own proxy carries" "$s"
-    grep -qF 'A timeout is not evidence' "$s"
-    # The purpose, stated. Not "the operator works in it".
+    grep -qF 'Keep the AppSandbox API and its credentials on the host.' "$s"
+    grep -qF 'The operator handles VM creation, removal, snapshots, and configuration.' "$s"
+    grep -qF 'Use the fixed port 18022.' "$s"
+    grep -qF 'The mound proxy carries SSH' "$s"
+    grep -qF 'alone cannot tell you whether the service is running.' "$s"
     ! grep -qF 'not yours to reach' "$s"
 }
 

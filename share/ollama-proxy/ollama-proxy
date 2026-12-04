@@ -1,75 +1,48 @@
 #!/usr/bin/env bash
-# ollama-proxy: a query-only front door for a local Ollama.
+# ollama-proxy limits access to a local Ollama server.
 #
-#   ollama-proxy start     start it, and wait until it really answers
-#   ollama-proxy stop      stop it
-#   ollama-proxy status    is it up, on what address, and is Ollama behind it
-#   ollama-proxy config    print the configuration that it uses, and validate it
+#   ollama-proxy start     start the proxy and wait for it to answer
+#   ollama-proxy stop      stop the proxy
+#   ollama-proxy status    check the proxy and Ollama separately
+#   ollama-proxy config    print and validate the nginx configuration
 #
-# Ollama has no authentication and no read-only mode. Thus each client that can
-# reach it can also pull, create, and delete models. /api/create can also read
-# local files. This puts nginx in front, with a default-deny allowlist. Thus an
-# application gets inference, and nothing else.
+# Ollama has no authentication or read-only mode. Clients with direct
+# access can pull, create, and delete models. Model creation can read
+# local files. nginx allows query requests and blocks management paths.
 #
-# It goes with DRAUGR_WSL_REACH of Draugr, but needs nothing from Draugr, and
-# you can use it alone. The layout is:
+# The proxy runs on its own. With Draugr, use this layout:
 #
-#   Ollama          127.0.0.1:11434   loopback only, no access from outside
-#   this proxy      0.0.0.0:11435     the only way in, query-only
-#   the sandbox     DRAUGR_WSL_REACH="11435"
+#   Ollama          127.0.0.1:11434   local loopback
+#   proxy           0.0.0.0:11435     query access
+#   mound           DRAUGR_WSL_REACH="11435"
 #
-# That exposes LESS than an Ollama bound to 0.0.0.0: the management API then has
-# no listener that anything off this machine can reach.
+# Binding the proxy to 0.0.0.0 includes each WSL interface. Under
+# default NAT those interfaces sit behind the host. A mirrored network
+# or a netsh portproxy rule can expose the proxy to the LAN. dr-doctor
+# reports the network setup. A WSL address on a mirrored network is
+# also a Windows host address.
 #
-# WHO "OFF THIS MACHINE" IS DEPENDS ON YOUR WSL NETWORKING, NOT ON THIS SCRIPT.
-# 0.0.0.0 here is every interface of the distro, and on the default NAT those
-# sit behind the host. With networkingMode=mirrored in %USERPROFILE%\.wslconfig,
-# or a netsh portproxy rule pointing in here, the same bind answers the LAN, and
-# then the allowlist is the only thing in front of your model server. dr-doctor
-# measures which of those this machine is and reports it. Narrowing LISTEN is
-# not the fix it looks like: under mirrored networking an address of the distro
-# IS an address of the host.
+# This script runs a private nginx as your user, with its own
+# configuration, PID file, logs, and temporary files. It leaves
+# /etc/nginx alone. A system nginx can run at the same time.
 #
-# --- it does not disturb another nginx ---------------------------------------
-#
-# This runs a private instance as a normal user, with its own prefix,
-# configuration, pid file, logs, and temp paths. It touches nothing under
-# /etc/nginx. Tests on nginx 1.28.3 showed this. `nginx -T` on this
-# configuration finds zero references to /etc/nginx. A system instance and this
-# one serve at the same time. `-s quit` here stops only this one. Only a site in
-# /etc/nginx/sites-enabled can couple them, and this never installs one.
-#
-# `apt install nginx` itself starts a system nginx on port 80 under systemd. The
-# distribution does that, not this script. If you do not want it, disable it
-# with `sudo systemctl disable --now nginx`.
+# apt install nginx starts the system nginx on port 80 under systemd.
+# To turn that instance off, run sudo systemctl disable --now nginx.
+
 set -euo pipefail
 
 PROG=${0##*/}
 
-# You can override each value. The defaults are the layout above. UPSTREAM is
-# loopback, because Ollama must not listen in another place.
+# Environment variables override the defaults. Keep Ollama on loopback.
 LISTEN=${OLLAMA_PROXY_LISTEN:-0.0.0.0}
 PORT=${OLLAMA_PROXY_PORT:-11435}
 UPSTREAM=${OLLAMA_PROXY_UPSTREAM:-127.0.0.1:11434}
 
-# Machine state, not repo state. Thus it goes in the XDG state directory, not
-# next to a project. The same reason keeps sandbox policy rules out of the kit.
+# Store runtime files under the XDG state directory.
 STATE=${OLLAMA_PROXY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ollama-proxy}
 
-# The template is beside this script. Thus a copied directory continues to work,
-# and its location needs no configuration. First, this follows BASH_SOURCE to
-# its target. The obvious way to put this on a PATH is
-#
-#   ln -s .../share/ollama-proxy/ollama-proxy ~/.local/bin/ollama-proxy
-#
-# Through a symlink, BASH_SOURCE is the LINK. Then dirname is ~/.local/bin, and
-# the search for the template is next to the link, not next to the script. A
-# test showed that `ollama-proxy start` then fails with "template not found:
-# /home/you/.local/bin/nginx.conf.template", a path that nobody chose.
-#
-# readlink -f follows a chain of links, and prints a real file with no change.
-# Thus a copied directory costs nothing. Guarded, because an absent or non-GNU
-# readlink must keep the old behavior, not give an empty path.
+# Follow symlinks so a link in ~/.local/bin still finds the template
+# next to the script. Keep the original path if readlink -f fails.
 _self=${BASH_SOURCE[0]}
 _target=$(readlink -f "$_self" 2>/dev/null) && [ -n "$_target" ] && _self=$_target
 HERE=$(cd "$(dirname "$_self")" && pwd)
@@ -78,19 +51,15 @@ TEMPLATE=${OLLAMA_PROXY_TEMPLATE:-$HERE/nginx.conf.template}
 die() { printf '%s: %s\n' "$PROG" "$1" >&2; shift; for l in "$@"; do printf '  %s\n' "$l" >&2; done; exit 1; }
 say() { printf '%s: %s\n' "$PROG" "$1"; }
 
-# nginx is the only hard dependency. curl does the readiness wait and the status
-# probe. This tests both here, so that a missing one gives a clear message, not
-# a confusing failure three steps later.
+# Check dependencies before trying to start and probe the proxy.
 need() {
     command -v "$1" >/dev/null 2>&1 \
-        || die "$1 is not installed" "Install it with:  sudo apt install $2"
+        || die "$1 is not installed" "Install it with sudo apt install $2."
 }
 
-# Render the template into the prefix. A shell parameter expansion does the
-# substitution, not sed. Thus a value with a slash (an IPv6 address, a path)
-# cannot break the delimiter.
+# Use shell replacement so a slash in a value needs no sed escaping.
 render() {
-    [ -f "$TEMPLATE" ] || die "template not found: $TEMPLATE"
+    [ -f "$TEMPLATE" ] || die "Cannot find the nginx template at $TEMPLATE."
     local conf
     conf=$(cat "$TEMPLATE")
     conf=${conf//@LISTEN@/$LISTEN}
@@ -99,17 +68,14 @@ render() {
     printf '%s\n' "$conf"
 }
 
-# The prefix must exist before nginx tests the configuration. -t opens the log
-# files. Thus a missing logs/ directory fails the validation, for a reason that
-# is not a wrong configuration.
+# nginx -t opens the logs, so create their directory before testing.
 prepare() {
     mkdir -p "$STATE/logs" "$STATE/tmp"
     render > "$STATE/nginx.conf"
 }
 
-# The pid file alone proves nothing. It stays after a kill -9 and a reboot. Thus
-# its process must still exist AND still be an nginx. That stops this from the
-# use of a different process that gets that pid later.
+# A crash or reboot can leave an old PID file. Check that the PID
+# still belongs to an nginx process.
 running() {
     local pid
     [ -f "$STATE/pid" ] || return 1
@@ -119,11 +85,8 @@ running() {
     tr -d '\0' < "/proc/$pid/cmdline" | grep -q nginx
 }
 
-# Wait until the port really answers, then return. Some callers start the proxy
-# and then immediately send a request (for example, a dr-up hook). Without this,
-# such a caller races the listener, and gets a wrong "connection refused".
-#
-# /healthz is served by nginx itself, so this tests the proxy and not Ollama.
+# Wait for nginx to serve /healthz before returning to a caller.
+# nginx serves this check even when Ollama is down.
 wait_ready() {
     for _ in $(seq 1 50); do
         if curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
@@ -141,72 +104,65 @@ start)
     need curl curl
     prepare
 
-    # Idempotent (safe to run twice), so that a hook can call it at each sandbox
-    # start. A proxy that already runs is a success, not an error.
+    # Return success if the proxy is already running so hooks can rerun safely.
     if running; then
         say "already running on $LISTEN:$PORT (pid $(cat "$STATE/pid"))"
         exit 0
     fi
 
-    # Validated before the start. Thus a broken template gives one clear nginx
-    # error, not a process that dies immediately and leaves an old pid file.
+    # Report configuration errors before starting nginx.
     nginx -p "$STATE/" -c nginx.conf -t >/dev/null 2>&1 \
-        || { nginx -p "$STATE/" -c nginx.conf -t; die "the rendered config is not valid" \
-             "See it with:  $PROG config"; }
+        || { nginx -p "$STATE/" -c nginx.conf -t; die "nginx rejected the generated configuration." \
+             "Run $PROG config to inspect it."; }
 
     nginx -p "$STATE/" -c nginx.conf \
-        || die "nginx did not start" "Look at:  $STATE/logs/error.log"
+        || die "nginx did not start." "Check $STATE/logs/error.log."
 
-    wait_ready || die "started, but $LISTEN:$PORT never answered" \
-                      "Look at:  $STATE/logs/error.log"
+    wait_ready || die "nginx started. The proxy at $LISTEN:$PORT did not answer." \
+                      "Check $STATE/logs/error.log."
     say "listening on $LISTEN:$PORT, forwarding queries to $UPSTREAM"
     ;;
 
 stop)
-    # Not an error if it is already down. A teardown script cannot use a stop
-    # command that fails on a stopped service.
+    # Stop returns success even if the proxy is already down.
     if ! running; then
         say "not running"
         exit 0
     fi
-    nginx -p "$STATE/" -c nginx.conf -s quit || die "could not stop it"
+    nginx -p "$STATE/" -c nginx.conf -s quit || die "Could not stop nginx."
     say "stopped"
     ;;
 
 status)
-    # Exit 1 if it is down, so that a script can use this as a test.
-    # `ollama-proxy status || ollama-proxy start` then does the obvious thing.
+    # Scripts can use the exit code to check whether the proxy is running.
     if ! running; then
         say "not running"
-        printf '  Start it with:  %s start\n' "$PROG"
+        printf '  Run %s start to start the proxy.\n' "$PROG"
         exit 1
     fi
     say "running on $LISTEN:$PORT (pid $(cat "$STATE/pid"))"
 
-    # Two separate questions. A mix of them costs an afternoon on the wrong
-    # process: is the PROXY up, and is OLLAMA up behind it.
+    # Probe the nginx listener and the upstream Ollama server separately.
     if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
-        printf '  proxy   answering\n'
+        printf '  Proxy answered the health check.\n'
     else
-        printf '  proxy   NOT answering. See %s/logs/error.log\n' "$STATE"
+        printf '  Proxy did not answer. Check %s/logs/error.log.\n' "$STATE"
     fi
 
     if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/api/version" 2>/dev/null; then
-        printf '  ollama  reachable at %s\n' "$UPSTREAM"
+        printf '  Ollama is reachable at %s.\n' "$UPSTREAM"
     else
-        printf '  ollama  NOT reachable at %s\n' "$UPSTREAM"
+        printf '  Could not reach Ollama at %s.\n' "$UPSTREAM"
     fi
 
-    # The refusal is the feature, so show that it works, and do not only assume
-    # it. A 403 here means that the allowlist does its job.
+    # A 403 confirms the proxy blocks this management endpoint.
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
                 -X POST "http://127.0.0.1:$PORT/api/pull" 2>/dev/null) || code=000
-    printf '  /api/pull returns %s (403 is correct: management is refused)\n' "$code"
+    printf '  /api/pull returned %s. A 403 means the proxy blocked it.\n' "$code"
     ;;
 
 config)
-    # Printed AND tested. A configuration that you can read is not the same as
-    # one that nginx accepts. Also, you use this command after a failed start.
+    # Print the rendered file and let nginx check it for errors.
     prepare
     render
     printf '\n' >&2
