@@ -278,12 +278,17 @@ Run the full test suite and lint checks.
   examples match. All 34 documentation and repository tests passed.
   Resume at 0.5.0 Added.
 
+- Finished the Claude Code adapter and plugin guide. Updated the two
+  memory assertions for an export that stops. The agent, memory, mound,
+  attach, and model run passed 317 tests. The docs, repo, and plugin run
+  passed 81 tests. The plugin guide keeps its headings and fenced examples.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
 - [x] `README.md`
 - [x] `docs/AGENT-SUPPORT.md`
-- [ ] `docs/CLAUDE_PLUGINS.md`
+- [x] `docs/CLAUDE_PLUGINS.md`
 - [ ] `docs/CONFIG.md`
 - [x] `docs/DEPENDENCIES.md`
 - [x] `docs/DESIGN.md`
@@ -347,7 +352,7 @@ Run the full test suite and lint checks.
 
 ## Shared shell code and agent adapters
 
-- [ ] `lib/agents/claude.sh`
+- [x] `lib/agents/claude.sh`
 - [x] `lib/agents/codex.sh`
 - [x] `lib/agents/default.sh`
 - [ ] `lib/common.sh`

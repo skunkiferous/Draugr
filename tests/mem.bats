@@ -1016,7 +1016,7 @@ release_transcript() {
     run dr-mem export
     release_transcript
     [ "$status" -ne 0 ]
-    [[ "$output" == *"was not exported"* ]]
+    [[ "$output" == *"Export stopped"* ]]
     # A failed export leaves the complete copy in the store.
     local store; store=$(dr_mem_store_dir "$REPO")
     [ "$(cat "$store/memory/a.md")" = first ]
@@ -1309,7 +1309,7 @@ stop_fakes() {
     run dr-mem export
     stop_fakes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"was not exported"* ]]
+    [[ "$output" == *"Export stopped"* ]]
     local store; store=$(dr_mem_store_dir "$REPO")
     [ "$(cat "$store/memory/a.md")" = first ]
 }
