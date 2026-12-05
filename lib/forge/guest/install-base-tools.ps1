@@ -78,7 +78,7 @@ function Add-ToMachinePath([string]$Dir, [string]$Before = "$env:SystemRoot\syst
     $new += $Dir
     $new += $parts[$at..($parts.Count - 1)]
     [Environment]::SetEnvironmentVariable('Path', ($new -join ';'), 'Machine')
-    Write-Host "  PATH += $Dir (machine, just before $Before)"
+    Write-Host "  added $Dir to machine PATH before $Before"
     return $true
 }
 

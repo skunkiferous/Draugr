@@ -307,6 +307,16 @@ Run the full test suite and lint checks.
   fenced examples, and release links match. All 34 documentation and
   repository tests passed.
 
+- Reviewed the Forge guest installers for the Windows base, sign-in
+  connectivity, and desktop automation. Updated the matching assertions
+  in tests/layer.bats. That test file still needs its own prose review.
+  The three guest copies of the PATH helper now describe the change with
+  the same wording. The Forge, layer, documentation, and repository run
+  passed 316 tests and skipped 81 that need Windows PowerShell.
+- Finished the contributor guide and kept its headings and fenced
+  examples. All 34 documentation and repository tests and all four lint
+  checks passed.
+
 ## Documentation and release notes
 
 - [x] `CHANGELOG.md`
@@ -318,7 +328,7 @@ Run the full test suite and lint checks.
 - [x] `docs/DESIGN.md`
 - [x] `docs/FORGE-DISKS.md`
 - [ ] `docs/FORGE.md`
-- [ ] `docs/HACKING.md`
+- [x] `docs/HACKING.md`
 - [x] `docs/SECURITY.md`
 - [x] `docs/SETUP.md`
 - [x] `docs/TODO-host-vscode.md`
@@ -393,16 +403,16 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/guest/authorize-key.ps1`
 - [x] `lib/forge/guest/cleanup.ps1`
 - [x] `lib/forge/guest/harden-sshd.ps1`
-- [ ] `lib/forge/guest/install-automation.ps1`
+- [x] `lib/forge/guest/install-automation.ps1`
 - [x] `lib/forge/guest/install-base-tools.ps1`
-- [ ] `lib/forge/guest/install-guest-base.ps1`
+- [x] `lib/forge/guest/install-guest-base.ps1`
 - [x] `lib/forge/guest/install-msys2.ps1`
 - [x] `lib/forge/guest/install-netfx3.ps1`
 - [x] `lib/forge/guest/install-screen-server.ps1`
 - [x] `lib/forge/guest/install-shot.ps1`
 - [x] `lib/forge/guest/install-tunnel-key.ps1`
 - [x] `lib/forge/guest/install-vscode.ps1`
-- [ ] `lib/forge/guest/install-windows-online.ps1`
+- [x] `lib/forge/guest/install-windows-online.ps1`
 - [x] `lib/forge/guest/mount-vault.ps1`
 - [x] `lib/forge/guest/preflight.ps1`
 - [x] `lib/forge/guest/reduce-churn.ps1`

@@ -772,7 +772,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # so where a person who wants to copy it reads it. That sentence is necessary,
 # not decoration.
 @test "stage 2b: the automation token is not to be copied into the repository" {
-    grep -q 'Do not copy it into the repository' "$DR_ROOT/lib/forge/guest/install-automation.ps1"
+    grep -q 'Keep the token out of the repository' "$DR_ROOT/lib/forge/guest/install-automation.ps1"
 }
 
 # lib/forge/tunnel.ps1 forwards to 8765. A --mcp-port flag lets somebody move
@@ -792,7 +792,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 @test "stage 2b: both copies of the PATH helper match and reference each other" {
     grep -Fq 'update the copy in install-automation.ps1' \
         "$DR_ROOT/lib/forge/guest/install-base-tools.ps1"
-    grep -q 'THE SAME AS THE COPY IN install-base-tools.ps1' \
+    grep -q 'Keep this helper and install-base-tools.ps1 in sync' \
         "$DR_ROOT/lib/forge/guest/install-automation.ps1"
     # And they really are identical, except that one line. A drift here gives a
     # guest where one PATH entry goes to a different place from the other.
@@ -904,8 +904,8 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q 'foreach (\$i in 1..90)' "$ws"
     # And JUDGED: a verdict in both cases, not a WANTED line for the reader to
     # resolve.
-    grep -q 'the fiction works' "$ws"
-    grep -q 'DOES NOT LOOK ONLINE' "$ws"
+    grep -q 'Windows reports IPv4=Internet and WinRT InternetAccess' "$ws"
+    grep -q 'Windows still reports limited connectivity' "$ws"
     grep -q 'exit 4' "$ws"
 }
 
@@ -993,7 +993,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
     grep -q 'if (\$shimVer -eq \$PythonVersion)' "$au"
     # Also after the install. The throw makes it a test, not a hope.
-    grep -q "not the pinned \$PythonVersion" "$au"
+    grep -q "The pinned version is \$PythonVersion" "$au"
 }
 
 # --- the security review: a failure that reported itself as a result ---------
