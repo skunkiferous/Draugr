@@ -756,7 +756,7 @@ setup_pull() {
     ln -s /etc/hostname "$DR_FAKE_MOUND/link.txt" || skip "no symlinks here"
     run dr-data pull -y
     [ "$status" -ne 0 ]
-    [[ "$output" == *"NOT regular files"* ]]
+    [[ "$output" == *"incoming entries are not regular files"* ]]
     [[ "$output" == *"link.txt"* ]]
     [ ! -e "$REPO/report.csv" ]
     ! grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG" || return 1
@@ -846,7 +846,7 @@ setup_pull() {
     run dr-data status
     [ "$status" -eq 0 ]
     [[ "$output" == *"A forecast"* ]]
-    [[ "$output" == *"dr-data pull decides on the files it"* ]]
+    [[ "$output" == *"dr-data pull checks the files it receives"* ]]
 }
 
 @test "rsync reports a control character as an escape, and Draugr refuses that text" {

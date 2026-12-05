@@ -22,15 +22,14 @@
 set -euo pipefail
 
 DR_PROG=dr-archive
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates in ~/.local/bin.
+# This locates lib/common.sh next to the repository's bin directory.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# There is no default action. Every verb either writes a file or reads one that
-# was named, so a guess here would be a guess about which file.
+# Require an action. Each action needs an explicit source or destination.
 action=${1:-}
 case "$action" in
     -h|--help|'') dr_help "$0"; exit 0 ;;
@@ -77,17 +76,13 @@ else
     dr_config_require_resolved
 fi
 
-# --- the layout, written once -----------------------------------------------
-#
-# Export writes these names and import reads them. Two spellings of one path is
-# how the two halves of a format drift apart.
+# Use the same member names for export and import.
 A_MANIFEST=MANIFEST
 A_SUMS=SHA256SUMS
 A_REPORT=REPORT.md
 A_BUNDLE=repo.bundle
 
-# The same shape as the one in dr-data: a limit nobody can read is a limit
-# nobody sets, and a refusal has to name a number a person recognises.
+# Show size limits and estimates in the same units as dr-data.
 human() {
     local b=$1
     if   [ "$b" -ge 1073741824 ]; then printf '%d.%d GB' "$((b/1073741824))" "$(((b%1073741824)*10/1073741824))"
@@ -97,20 +92,15 @@ human() {
     fi
 }
 
-# The NAME of the project, never its path. A path is the one thing in here that
-# cannot be true on the other machine.
+# Use the last directory name as the project name.
 archive_leaf() { printf '%s\n' "${DR_REPO##*/}"; }
 
-# The part of the memory store for one repo, ABOVE the agents. dr_mem_store_dir
-# names a single agent, and an archive carries every agent that is there.
+# Find the repository's directory in the memory store. The archive can
+# include every agent under this directory.
 mem_root() { printf '%s/%s' "${DRAUGR_MEM_STORE%/}" "$(dr_mem_key_win "$1")"; }
 
-# A name the hash list cannot carry.
-#
-# sha256sum escapes a backslash and a newline in the name it writes and marks
-# the line with a leading backslash, so `sha256sum -c` has to unescape. Rather
-# than teach both ends an escaping dialect, such a name is refused where it is
-# cheapest to explain: on the machine whose file it is.
+# Reject names with a backslash or control character. sha256sum uses an
+# escape format for some names. The archive hash list uses literal paths.
 unsafe_pack_name() {
     case "$1" in
         *[[:cntrl:]\\]*) return 0 ;;
@@ -124,11 +114,8 @@ bytes_of() {
     du -sb -- "$1" 2>/dev/null | cut -f1 || printf 0
 }
 
-# kit_dirs: the named kits that DRAUGR_KIT resolves to inside the kit store.
-#
-# A kit named by PATH is not copied. It is either inside the repository, and
-# then it travels in the bundle, or it is somewhere else on this host, and then
-# it is not this project's to move.
+# List kits that DRAUGR_KIT names in the kit store. A tracked kit named
+# by path travels in the Git bundle. Paths elsewhere on the host stay there.
 kit_dirs() {
     local store item
     store=$(dr_kit_store) || return 0
@@ -143,11 +130,8 @@ kit_dirs() {
 
 # --- export -----------------------------------------------------------------
 
-# Refuse to pack a project whose state is still inside a mound, using the
-# commands that already answer that question.
-#
-# A known missing export or fetch stops the archive. If the command
-# cannot tell, warn that the host copy can be incomplete.
+# Stop export if agent context or commits remain in the mound.
+# If the checks fail, warn that the host copy can be incomplete.
 export_preconditions() {
     local rc=0
     dr-mem check >/dev/null 2>&1 || rc=$?
@@ -159,7 +143,7 @@ export_preconditions() {
         *) dr_warn "could not check for unexported agent context (dr-mem check exited with $rc)" ;;
     esac
 
-    # The same shape for commits, and the same refusal to read 2 as 0.
+    # Check for commits that still need to reach the host.
     rc=0
     dr-sync --check-only >/dev/null 2>&1 || rc=$?
     case "$rc" in
@@ -170,23 +154,18 @@ export_preconditions() {
         *) dr_warn "could not check for unfetched commits (dr-sync --check-only exited with $rc)" ;;
     esac
 
-    # Data is reported and not refused. dr-data status answers about a mound,
-    # and the files packed here are the host copy either way.
+    # The archive packs host data. Warn if dr-data cannot report its status.
     if [ -n "${DRAUGR_DATA:-}" ] && [ -z "$no_data" ]; then
         dr-data status >/dev/null 2>&1 || \
             dr_warn "dr-data status failed. The archive will contain the host copy of the data."
     fi
 }
 
-# The DRAUGR_DATA files, as paths RELATIVE to the repo root.
+# Expand the DRAUGR_DATA patterns. List each file relative to the repository
+# root so that import can restore it on another host.
 #
-# Relative on purpose: they are the one part of the archive that returns to
-# exactly where it came from, and an absolute path would name this machine.
-# DRAUGR_DATA holds patterns, so each one is expanded here and every file under
-# a match is listed.
-#
-# Leave out host Git and Draugr metadata. A data pattern can reach
-# nested checkouts, whose Git metadata can contain credentials.
+# Exclude Git and Draugr metadata. A pattern can match a nested Git checkout
+# whose metadata contains credentials.
 export_data_paths() {
     local excluded=$1
     [ -z "$no_data" ] || return 0
@@ -202,13 +181,8 @@ export_data_paths() {
             # shellcheck disable=SC2231
             for m in $pat; do
                 [ -e "$m" ] || continue
-                # "./$m" AND NOT "$m". A glob expands to the names that are
-                # there, and a directory called `-d` or `-L` is a name find
-                # reads as an OPTION: `find -d -type f` searches the current
-                # directory instead, which here is the repository, so one odd
-                # directory name turns a narrow pattern into "pack everything".
-                # The `./` cannot be read as an option, and sed takes it off
-                # again so the paths stay the ones the archive carries.
+                # Prefix the path with ./ so that find treats it as a path.
+                # Remove the prefix from the results to keep repository-relative names.
                 find "./$m" -type f -print 2>/dev/null | sed 's|^\./||' || true
             done
         done
@@ -222,27 +196,16 @@ export_data_paths() {
     done
 }
 
-# export_inventory <datalist>: the name INSIDE the archive of every file that
-# archive_pack will append, one on each line.
-#
-# One list for the questions that have to be asked about all of it. Before this,
-# the credential scan and the unpackable-name refusal saw the data leg only, so
-# a kit holding a `.env` and a context directory holding an `id_rsa` were packed
-# without a word while a data file of the same name was a refusal. The legs are
-# the same legs archive_pack uses, in the same order.
-#
-# It does NOT hash anything, which is why it can run before the size refusal: an
-# export that is about to be refused for being too large must not first read two
-# gigabytes to find that out.
+# List the archive paths for data, agent context, named kits, and plugins.
+# Use the same order as archive_pack. The credential and filename checks
+# need the names from every part. They can run without reading file contents.
 export_inventory() {
     local datalist=$1 rel root agent kit store
     while IFS= read -r rel; do
         [ -n "$rel" ] && printf 'data/%s\n' "$rel"
     done < "$datalist"
 
-    # Each agent, named by the directory it has in the store. The name inside
-    # the archive is built with sed and not with -printf, the same way
-    # export_sums builds it: one idiom for one answer.
+    # Use sed to add the same context prefix as export_sums.
     root=$(mem_root "$DR_REPO")
     if [ -d "$root" ]; then
         for agent in "$root"/*; do
@@ -252,8 +215,7 @@ export_inventory() {
         done
     fi
 
-    # And each named kit, from the kit store. kit_dirs decides which: a kit
-    # named by path is not copied, so it is not listed here either.
+    # List only the kits that kit_dirs selects from the store.
     store=$(dr_kit_store)
     while IFS= read -r kit; do
         [ -n "$kit" ] || continue
@@ -267,15 +229,9 @@ export_inventory() {
     fi
 }
 
-# Is a credential about to be packed?
-#
-# An archive is the ONE artifact that bundles untracked files wholesale, so a
-# gitignored secrets.env rides along unless something asks. The patterns and the
-# policy are the ones dr-scan uses: a second list is a second thing to keep in
-# step with the first.
-#
-# Scan names from every part of the archive. The scan cannot see
-# inside the Git bundle. REPORT.md warns about secrets in Git history.
+# Use the credential patterns and policy from dr-scan. An archive can carry
+# ignored files as well as tracked files. Scan names from each archive section.
+# REPORT.md warns that the scan cannot read the Git bundle.
 export_scan_gate() {
     local listfile=$1 p found=0
     while IFS= read -r p; do
@@ -309,8 +265,7 @@ export_manifest() {
         printf 'data_files=%s\n' "$(grep -c . "$datalist" 2>/dev/null || printf 0)"
         printf 'has_plugins=%s\n' "$(if [ -n "$plugins" ]; then printf true; else printf false; fi)"
 
-        # Every agent that has context under the key of this repo. The key of
-        # the TARGET is computed on import; this only says who was here.
+        # List agents with context. Import computes the memory key for the target.
         for agentdir in "$(mem_root "$DR_REPO")"/*; do
             [ -d "$agentdir" ] || continue
             printf 'agent=%s\n' "${agentdir##*/}"
@@ -320,9 +275,8 @@ export_manifest() {
             [ -n "$kit" ] && printf 'kit=%s\n' "$kit"
         done < <(kit_dirs)
 
-        # The facts of the mound that produced this, so that dr-up on the
-        # target builds its own rather than inheriting a stamp about a mound
-        # that does not exist there.
+        # Record the source mound's creation settings for reference.
+        # The target uses its own settings when dr-up builds a mound.
         if [ -f "$DR_REPO/.draugr/create.applied" ]; then
             printf 'fact=%s\n' "$(tr '\n' ' ' < "$DR_REPO/.draugr/create.applied")"
         fi
@@ -340,8 +294,7 @@ export_manifest() {
             fi
         done
 
-        # And the keys that were NOT named, which are the ones a reader still
-        # has to translate by hand.
+        # List unnamed settings so that the reader can set local values.
         for spec in "${DR_NAME_KEYS[@]}"; do
             key=${spec%%:*}
             case "${!key:-}" in
@@ -352,10 +305,8 @@ export_manifest() {
     } > "$out"
 }
 
-# One hash per file, with the name it will have INSIDE the archive.
-#
-# The hashes are computed from the real locations, so a 2 GB data set is read
-# once and never copied. Only the names are rewritten.
+# Read each file from its current location. Write one hash with the path
+# that the file will have in the archive. This avoids copying data first.
 export_sums() {
     local stage=$1 datalist=$2 pack=$1/pack rel agent kit
     (
@@ -392,8 +343,7 @@ export_sums() {
     fi
 }
 
-# What this is, what it will not restore, and what to run next. The archive is
-# read by a person before it is trusted, so it says so in plain text.
+# Write the archive contents, limits, and next steps for the reader.
 export_report() {
     local datalist=$1
     cat <<EOF
@@ -448,20 +398,14 @@ archive_pack() {
     tar -cf "$tmp" "${flags[@]}" -C "$pack" "$A_MANIFEST" "$A_SUMS" "$A_REPORT" "$A_BUNDLE"
 
     if [ -s "$datalist" ]; then
-        # A LIST TAR CANNOT READ AS OPTIONS. GNU tar before 1.31 has no
-        # --verbatim-files-from, and parses a line of --files-from that begins
-        # with a dash as options: a data file called `-C` would make it change
-        # directory and pack from somewhere else entirely. Every line gets a
-        # `./`, which no parser reads as an option, and --transform turns that
-        # back into `data/`, so the member names are exactly what they were.
-        # A refusal would work too; this needs no version of tar to be present.
+        # Prefix every path with ./ so that older GNU tar accepts it as a file name.
+        # --transform replaces the prefix with data/ in the archive.
         sed 's|^|./|' "$datalist" > "$stage/pack.list"
         tar -rf "$tmp" "${flags[@]}" -C "$DR_REPO" \
             --transform='s|^\./|data/|' --files-from="$stage/pack.list"
     fi
 
-    # Each agent is appended from the store where it already is, so no
-    # copy of the context is made on the way into the tar.
+    # Append each agent's context directly from the store.
     local root agent kit store
     root=$(mem_root "$DR_REPO")
     if [ -d "$root" ]; then
@@ -472,7 +416,7 @@ archive_pack() {
         done
     fi
 
-    # And each named kit, from the kit store, under its own name.
+    # Append each kit under its name from the store.
     store=$(dr_kit_store)
     while IFS= read -r kit; do
         [ -n "$kit" ] || continue
@@ -508,9 +452,7 @@ do_export() {
     local stage pack datalist excluded inventory kitstore out total maxb n
     export_preconditions
 
-    # dr_stage ANSWERS IN DR_STAGE and prints nothing. Read as $(dr_stage) it
-    # gives the empty string, after which every path below is an absolute one
-    # rooted at /. A probe caught exactly that, as `mkdir: cannot create /pack`.
+    # Read the staging path from DR_STAGE. dr_stage prints nothing.
     dr_stage
     stage=$DR_STAGE
     trap 'rm -rf -- "$DR_STAGE"' EXIT
@@ -520,11 +462,10 @@ do_export() {
     # --all does not include refs/draugr/**, so they are named as well.
     git -C "$DR_REPO" bundle create "$pack/$A_BUNDLE" --all --glob=refs/draugr/\* \
         >/dev/null 2>&1 || dr_die "could not bundle the repository" \
-            "git bundle refused. A repository with no commits has nothing to bundle."
+            "Make sure that the repository contains at least one commit."
 
-    # The data leg, and beside it the paths that were left out of it. Named and
-    # not dropped in silence: a copy that quietly holds fewer files than the
-    # pattern asked for is a copy somebody believes is complete.
+    # Collect data paths and exclusions in separate lists. Report what the
+    # archive leaves out so that the user can see what it will contain.
     datalist=$stage/data.list
     excluded=$stage/data.excluded
     : > "$excluded"
@@ -532,9 +473,9 @@ do_export() {
     if [ -s "$excluded" ]; then
         dr_warn "$(grep -c . "$excluded") data path(s) were left out: they name git or Draugr metadata"
         sed 's/^/    /' "$excluded" >&2
-        printf '  %sThose are the files of the host, not the data of the project, and the\n' "$_DR_DIM" >&2
-        printf '  config of a checkout can hold a credential. dr-data leaves them out of\n' >&2
-        printf '  every transfer for the same reason.%s\n' "$_DR_OFF" >&2
+        printf '  %sThese files belong to Git or Draugr. A Git configuration file can\n' "$_DR_DIM" >&2
+        printf '  contain a credential. dr-data also leaves Git and Draugr metadata\n' >&2
+        printf '  out of transfers.%s\n' "$_DR_OFF" >&2
     fi
 
     # Everything that will be packed, by the name it will have inside.
@@ -563,9 +504,7 @@ do_export() {
     done < "$datalist"
     total=$((total + $(bytes_of "$(mem_root "$DR_REPO")")))
 
-    # The named kits too. archive_pack appends them, so an estimate without
-    # them is an estimate of a different archive, and the one key that exists
-    # to stop a surprising size was not measuring part of it.
+    # Count the named kits because archive_pack appends them.
     kitstore=$(dr_kit_store)
     while IFS= read -r n; do
         [ -n "$n" ] || continue
@@ -576,8 +515,7 @@ do_export() {
         total=$((total + $(bytes_of "$DRAUGR_PLUGIN_STORE")))
     fi
 
-    # --max-size wins over the key for this one run. An unreadable value
-    # is a refusal and never a silent "no limit".
+    # Use --max-size for this run if the user passes it. Reject invalid sizes.
     maxb=''
     if [ -n "${max_size:-${DRAUGR_ARCHIVE_MAX:-}}" ]; then
         maxb=$(dr_size_bytes "${max_size:-$DRAUGR_ARCHIVE_MAX}") || \
@@ -586,7 +524,7 @@ do_export() {
     fi
     if [ -n "$maxb" ] && [ "$maxb" -gt 0 ] && [ "$total" -gt "$maxb" ]; then
         dr_die "this archive would hold $(human "$total"), and the limit is ${max_size:-$DRAUGR_ARCHIVE_MAX}" \
-            "Raise it for this run with --max-size, or leave the data out with" \
+            "Raise the limit for this run with --max-size, or leave the data out with" \
             "--no-data. DRAUGR_ARCHIVE_MAX sets the default."
     fi
 
@@ -602,8 +540,8 @@ do_export() {
             "Remove the link, or name another file with --output."
     fi
     if [ -e "$out" ] && [ -z "$force" ]; then
-        dr_die "$out exists already" \
-            "Give --force to replace it, or --output to name another file."
+        dr_die "$out already exists" \
+            "Use --force to replace it or --output to name another file."
     fi
 
     # The order matters: the hash list covers the manifest and the report,
@@ -621,13 +559,10 @@ do_export() {
 # characters before the terminal can interpret them.
 mf() { dr_text_printable "$(dr_archive_manifest "$1" "$2" 2>/dev/null || printf '?')"; }
 
-# The same for a BLOCK of lines. The newlines have to survive, because they are
-# what makes it a block, so only the other controls go. \012 is the newline, and
-# it is the one value missing from the two ranges.
+# Replace control characters in a block of text. Keep line feeds (\012).
 printable_block() { tr '\000-\011\013-\037\177' '?'; }
 
-# Read the MANIFEST and nothing else. It extracts nothing, because info exists
-# to answer questions about an archive nobody has decided to trust yet.
+# Read the MANIFEST directly from the archive without extracting files.
 do_info() {
     [ -n "$file" ] || dr_die "name the archive to read" "dr-archive info <file>"
     dr_archive_members_ok "$file" || exit $?
@@ -636,12 +571,11 @@ do_info() {
     printf '  %-14s %s\n' 'project' "$(mf "$file" leaf)"
     printf '  %-14s %s\n' 'branch' "$(mf "$file" branch)"
     printf '  %-14s %s\n' 'data files' "$(mf "$file" data_files)"
-    # Measured by dr_archive_members_ok above. A third listing pass would
-    # decompress the whole stream again to count what has just been counted.
+    # Reuse the member count from dr_archive_members_ok.
+    # Counting again would decompress the stream again.
     printf '  %-14s %s\n' 'members' "$DR_ARCHIVE_MEMBERS"
 
-    # The bindings of the SOURCE host, which is the half of the name layer a
-    # reader needs: "@db was port 5432 there".
+    # Show how the source host resolved names. For example, @db can mean port 5432.
     local out
     out=$(dr_archive_member "$file" "$A_MANIFEST" || true)
     if printf '%s\n' "$out" | grep -q '^name='; then
@@ -649,45 +583,34 @@ do_info() {
         printf '%s\n' "$out" | sed -n 's/^name=/  /p' | printable_block
     fi
     if printf '%s\n' "$out" | grep -q '^host='; then
-        printf '\n%shost values it did NOT name%s\n' "$_DR_BOLD" "$_DR_OFF"
+        printf '\n%ssource host values without names%s\n' "$_DR_BOLD" "$_DR_OFF"
         printf '%s\n' "$out" | sed -n 's/^host=/  /p' | printable_block
     fi
     if printf '%s\n' "$out" | grep -q '^agent='; then
-        printf '\n%sagent context inside%s\n' "$_DR_BOLD" "$_DR_OFF"
+        printf '\n%ssaved agent context%s\n' "$_DR_BOLD" "$_DR_OFF"
         printf '%s\n' "$out" | sed -n 's/^agent=/  /p' | printable_block
     fi
 }
 
 # --- the inbound path, shared by verify and import --------------------------
 
-# staged_manifest <tree> <key>: one MANIFEST value, from the CHECKED copy.
-#
-# dr_archive_manifest reads the tar, which is right for `info`: nothing has
-# been extracted there and nothing should be. Import is past that point. It has
-# a staged tree whose hashes have been checked, and reading the original file
-# again would ask a second file the same question, with everything that can
-# happen to a path in between.
-#
-# Read and never sourced, like every other key=value this project reads from
-# somewhere else. The first `=` splits, so a value may hold one.
+# Read MANIFEST from the verified staging tree. The archive path can change
+# after verification. Split the line at the first = and treat the rest as text.
 staged_manifest() {
     local tree=$1 key=$2 line
     line=$(grep -m1 "^$key=" "$tree/$A_MANIFEST" 2>/dev/null) || return 1
     printf '%s\n' "${line#*=}"
 }
 
-# Extract <file> into a directory of its own and check everything about it, in
-# this order, publishing nothing. The staged tree is printed on stdout.
-#
-# Check member types and limits before extraction. Then examine
-# the extracted files and make sure that each file matches its hash.
-# Import uses this same staging copy after it passes those steps.
+# Check member types and limits before extraction. Then make sure that
+# all extracted files pass validation and match their hashes. Print the path
+# to the staging directory. Import uses that copy.
 inbound_stage() {
     local f=$1 stage tree
     dr_archive_members_ok "$f" || return $?
     dr_archive_within_budget "$f" || return 1
-    # In DR_STAGE, not on stdout. See do_export. This function runs inside a
-    # command substitution, so the path it prints is the caller's handle on it.
+    # Read the path from DR_STAGE. The caller captures this function's output
+    # to find the staging tree.
     dr_stage
     stage=$DR_STAGE
     tree=$stage/tree
@@ -724,8 +647,7 @@ do_verify() {
     [ -n "$file" ] || dr_die "name the archive to verify" "dr-archive verify <file>"
     local stage
     stage=$(inbound_stage "$file") || exit 1
-    # Counted from the staged copy before it goes, because the number in the
-    # receipt has to be the number that was actually checked.
+    # Count the hashes from the verified copy before removing it.
     local n=0
     [ -f "$stage/tree/$A_SUMS" ] && n=$(grep -c . "$stage/tree/$A_SUMS")
     rm -rf -- "$stage"
@@ -734,12 +656,8 @@ do_verify() {
 
 # --- import -----------------------------------------------------------------
 
-# Where each part of the archive goes, re-keyed to THIS host.
-#
-# The memory store is the one that has to be re-keyed rather than copied: its
-# directory is named after the Windows path of the repository, so the name the
-# source used is wrong here by construction. That re-keying is the reason this
-# command exists.
+# Write each archive section to its destination. The memory directory name
+# depends on the Windows path of the target repository.
 import_publish() {
     local tree=$1 target=$2 agent kit name dest root
     root=$(mem_root "$target")
@@ -755,13 +673,12 @@ import_publish() {
             rm -f -- "$agent/.draugr-export"
             printf '%s\n' \
                 '# This context arrived in a Draugr archive, from another machine.' \
-                '# dr-mem import asks before it loads it, because memory is instructions.' \
+                '# dr-mem import asks before it loads context, which can contain instructions.' \
                 "archive: ${file##*/}" > "$agent/.draugr-imported"
 
             dest=$root/${agent##*/}
             dr_incoming_dest_ok "$root" "$dest" || return 1
-            # memory.previous is the one-mv undo of the TARGET, and the name its
-            # own user knows, so the replaced copy goes there.
+            # Keep the target's previous context in its usual backup directory.
             dr_incoming_publish "$agent" "$dest" "$dest.previous" || return 1
             dr_info "context for ${agent##*/} -> $dest"
         done
@@ -783,8 +700,8 @@ import_publish() {
             dr_info "kit $name -> $dest"
         done
         dr_warn "the kits listed above are in the project. The shared kit store is unchanged"
-        printf '  %sThat store is shared by every project on this host, and a kit decides\n' "$_DR_DIM" >&2
-        printf '  network policy and can carry startup commands. Read one first. Then\n' >&2
+        printf '  %sEvery project on this host can use the shared store. A kit can set\n' "$_DR_DIM" >&2
+        printf '  network rules and run startup commands. Read each kit before use. Then\n' >&2
         printf '  either copy it into %q, or leave it here and\n' "$(dr_kit_store)" >&2
         printf '  point this project at it:  DRAUGR_KIT=%q%s\n' "$quarantine/<name>" "$_DR_OFF" >&2
     fi
@@ -844,23 +761,18 @@ import_publish() {
             dr_info "data -> $target (${#rels[@]} file(s))"
         fi
 
-        # The same report dr-data pull gives, for the same reason: the mode
-        # tells nothing on a Windows drive, so the name is all there is.
+        # Use names to identify executable files, as dr-data pull does.
+        # File modes on Windows drives cannot distinguish them.
         if [ ${#runnable[@]} -gt 0 ]; then
             dr_warn "${#runnable[@]} of the data file(s) that arrived look RUNNABLE:"
             printf '    %s\n' "${runnable[@]}" >&2
-            printf '  %sThey were written on another machine and you have not read them.\n' "$_DR_DIM" >&2
+            printf '  %sThese files came from another machine. Read them before you run them.\n' "$_DR_DIM" >&2
             printf '  On a Windows drive every file gets mode 0777, so they can be run.%s\n' "$_DR_OFF" >&2
         fi
     fi
 
-    # The plugin library is NOT published, even when it travelled. It is a
-    # library shared across projects, so replacing it is a decision about
-    # every other project on this host, not about this import.
-    #
-    # %q, because the paths in a suggested command are the archive's name and
-    # the operator pastes the line. A path with a space or a quote in it must
-    # not become two arguments or an unterminated string in their shell.
+    # Keep the plugin library in the archive because projects share the store.
+    # Quote archive paths so that a pasted command preserves spaces and quotes.
     if [ -d "$tree/plugins" ] && [ -n "${DRAUGR_PLUGIN_STORE:-}" ]; then
         dr_warn "the archive contains a plugin library that projects share"
         printf '  %sIt was NOT published. Unpack it by hand if you want it:%s\n' \
@@ -880,31 +792,22 @@ do_import() {
     trap "rm -rf -- '$stage'" EXIT
     tree=$stage/tree
 
-    # FROM THE VERIFIED STAGING COPY, and not from the archive a second time.
-    # inbound_stage has checked a tree; reopening the original path asks a
-    # different file the same question, and a replacement there between the
-    # check and this read would answer with the metadata of another archive.
-    # This value decides the ref namespace below, so it is not decoration.
+    # Read the project name from the verified staging tree.
+    # The name determines where Git stores imported refs.
     leaf=$(staged_manifest "$tree" leaf) || leaf=project
 
-    # ONE PATH COMPONENT, because it becomes one. `refs/draugr/imported/$leaf/*`
-    # with a leaf of `../../heads` is a refspec that writes somewhere else
-    # entirely, and the leaf is a value the archive wrote. dr_simple_name is the
-    # test this file already applies to every name that arrives from outside and
-    # is about to be put in a path.
+    # Require one simple name before using it as a component of a Git ref.
     if ! dr_simple_name "$leaf"; then
         dr_warn "the archive names its project '$(dr_text_printable "$leaf")', which is not a usable name here"
         leaf=project
     fi
 
-    # --dry-run answers the only question worth asking first, which is
-    # WHERE each part would land once it is re-keyed to this host.
+    # Show the destinations for this host before writing any files.
     if [ -n "$dry_run" ]; then
         dr_info "$file would be imported into $into"
         printf '  %-22s %s\n' 'repository' "$(if [ -d "$into/.git" ]; then printf 'exists, refs land under refs/draugr/imported/%s/' "$leaf"; else printf 'a fresh clone from the bundle'; fi)"
         printf '  %-22s %s\n' 'context' "$(mem_root "$into")"
-        # The quarantine, which is where they land, and not the kit store,
-        # which an import does not write. See import_publish.
+        # Show the project directory where import puts kits.
         printf '  %-22s %s\n' 'kits' "$into/.draugr/imported/kits (not installed)"
         printf '  %-22s %s\n' 'data' "$into"
         return 0
@@ -912,9 +815,7 @@ do_import() {
 
     target=$into
     if [ -d "$target/.git" ]; then
-        # Into an EXISTING repository the bundle refs land under a namespace of
-        # their own. draugr/<branch> on this host describes a different mound,
-        # and a fetch onto it would overwrite that.
+        # Keep imported refs separate from the refs that this host uses for its mound.
         git -C "$target" fetch --no-tags "$tree/$A_BUNDLE" \
             "+refs/heads/*:refs/draugr/imported/$leaf/*" >/dev/null 2>&1 || \
             dr_die "could not fetch the bundle into $target"
@@ -949,8 +850,7 @@ do_import() {
 
 # --- the dispatcher ---------------------------------------------------------
 
-# One line per verb, and nothing else after it: the work is in the
-# functions above, where each one can be read on its own.
+# Call the function for the requested action.
 case "$action" in
 export) do_export ;;
 info)   do_info ;;

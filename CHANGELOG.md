@@ -557,161 +557,104 @@ severity issues. This release fixes all twelve.
 
 ### Fixed
 
-- **The forge's automation installer ran a script it downloaded, and installed whatever two
-  vendors published that morning.** `lib/forge/guest/install-automation.ps1` fetched
-  `https://astral.sh/uv/install.ps1` and handed the text straight to `Invoke-Expression` inside the
-  guest, with no version and no integrity test of any kind; separately it read AutoHotkey's
-  `version.txt` and extracted whatever zip that named, also unchecked. Two base layers built from
-  the same sources on two mornings could therefore hold different binaries — and the forge *seals*
-  base layers and reuses them, so "the same layer" has to mean it.
+- The Forge automation installer now uses fixed versions and expected hashes for uv and AutoHotkey.
+  Set them with `-UvVersion`/`-UvSha256` and `-AhkVersion`/`-AhkSha256`.
+  `Get-PinnedFile` checks the downloaded file, deletes it if the hash differs, and stops the install.
+  [install-msys2.ps1](lib/forge/guest/install-msys2.ps1) and
+  [install-vscode.ps1](lib/forge/guest/install-vscode.ps1) already use this pattern.
+  uv comes from its release archive on `github.com`, which the base kit already allows.
+  The expected hashes match the vendor's published `.sha256` files.
 
-  Both are pinned now, as `-UvVersion`/`-UvSha256` and `-AhkVersion`/`-AhkSha256`, downloaded
-  through one `Get-PinnedFile` that hashes before anything is used, refuses on a mismatch and
-  deletes the file — the shape [install-msys2.ps1](lib/forge/guest/install-msys2.ps1) and
-  [install-vscode.ps1](lib/forge/guest/install-vscode.ps1) already used for their own artifacts.
-  **Nothing in the repository executes downloaded text any more**, and uv comes from its release
-  archive on `github.com`, which the base kit's allowlist already permits, so no policy changes.
-  Each pinned hash was compared against the vendor's own published `.sha256` for that artifact.
+  The old installer used `Invoke-Expression` on a script from `https://astral.sh/uv/install.ps1`.
+  It selected the AutoHotkey archive through `version.txt`. A later build could get different
+  programs even though Forge treats a sealed base layer as reusable.
 
-  Three source guards in [tests/repo.bats](tests/repo.bats) keep it that way, because a decision
-  that lives only in prose gets proposed again as a convenience: no `.ps1` may call
-  `Invoke-Expression`, every guest installer that writes a download to disk must hash it, compare
-  that hash with its pin and refuse, and `install-automation.ps1` must carry both halves of each
-  pin with a full 64-character hash. The second guard's first draft asked only that a hash be
-  *computed* — a mutation showed that a comparison deleted outright would have passed it, which is
-  why it now reads the comparison and the refusal too. **Six mutations, all caught.**
+  [tests/repo.bats](tests/repo.bats) rejects `Invoke-Expression` calls in PowerShell source.
+  It also checks that each guest installer compares the hash of each download with its expected
+  hash and stops on a mismatch. The automation installer must specify both version and
+  64-character hash for each tool. The tests caught six deliberate changes that broke these rules.
 
-  **Both pins are verified in a guest**, in a throwaway child of `layer-0`: each archive
-  downloaded, each hash matched — uv at `14.9 MB`, the same 15,641,577 bytes measured on the host
-  — and `uv 0.13.10` ran. The phase then reported `automation ok`.
+  A temporary child of `layer-0` downloaded and checked both archives. The uv download was
+  15,641,577 bytes (14.9 MB). `uv 0.13.10` ran and the installer reported `automation ok`.
 
-  For anyone repeating it, because three separate things make a careless run prove nothing.
-  `-VerifyOnly` proves nothing at all: the single `if (-not $VerifyOnly)` wraps the whole install
-  section, so it never reaches a download. A plain child of `layer-0` proves nothing either —
-  that layer already carries both tools, and the installer reports them present. And removing
-  `%USERPROFILE%\.local\bin` is not enough on its own: the `windows-mcp-server` task starts at
-  logon and holds `%APPDATA%\uv\tools\windows-mcp` open, so a later `uv tool install` fails with
-  `Access is denied` two steps past anything this change touches. Stop that task and remove that
-  directory too.
+  To repeat the download test, run the install without `-VerifyOnly`. A child of `layer-0`
+  already contains both tools, so remove the existing tools from the test child first.
+  The `windows-mcp-server` task starts at logon and keeps `%APPDATA%\uv\tools\windows-mcp` open.
+  Stop it before removing that directory. Otherwise `uv tool install` can fail with `Access is denied`
+  even after you remove `%USERPROFILE%\.local\bin` from the test child.
 
-- **A memory export that a still-running Codex refused stayed undone, and the next failure was
-  blamed on the agent.** A Codex project was left with `DRAUGR_STOP_ON_EXIT` and
-  `DRAUGR_MEM_SYNC=auto`. The export at exit refused, correctly: `codex` still ran in the mound, 40
-  idle minutes after its last commit. Codex can keep a process after its window closes ("Any running
-  work continues"). The advice was "Leave the agent, then run: `dr-mem export`", and the user had
-  already left it. A moment later the stop ended that process, so the databases were quiet. But
-  nothing exported them, and the memory stayed in the only copy that `dr-rm` destroys.
+- `dr-go` now retries an automatic memory export after it stops a mound, if the first export
+  reports that the agent still writes its context. With `DRAUGR_STOP_ON_EXIT` and
+  `DRAUGR_MEM_SYNC=auto`, it stops the mound again after the second export.
+  `dr-mem export` uses status `3` for this case. If the agent still runs and automatic stop is off,
+  Codex users now see the command `dr-stop && dr-mem export`.
 
-  Three changes. `dr-mem export` exits **3** when the agent was still writing its context, and
-  `dr-go` uses that answer: under `DRAUGR_STOP_ON_EXIT`, it runs the export again after the stop,
-  then stops the mound again. Without the key, it no longer says "try again", because a retry fails
-  in the same way while the agent runs. The Codex advice is now `dr-stop && dr-mem export`. That
-  sequence was checked twice on the real mound. After a stop nothing writes, so each database and
-  its WAL are one consistent pair, which is what the export copies. Both exports were complete, and
-  `dr-mem diff` found the store and the mound the same.
+  In the reported case, Codex kept running after the window closed ("Any running work continues").
+  Its last commit was 40 minutes old. The first export stopped with "Leave the agent, then run:
+  `dr-mem export`". The next step stopped Codex, but the context stayed in the mound, where
+  `dr-rm` would delete it. After a stop, the database and its write-ahead log form a consistent
+  pair for export. Two exports on the real mound completed and `dr-mem diff` matched both copies.
 
-  **The manual `dr-mem export` then failed with "could not locate the context of the agent".** The
-  real cause was in sbx. It had lost the junction from its short state path
-  (`C:\Temp\sboxd-<hash>`) to its state directory, so every start of every mound failed with a 500.
-  sbx said so on its stderr, and the quiet probe of `dr_agent_mem_init` dropped that stderr. The
-  function now has the three answers of [HACKING.md](docs/HACKING.md). An unsupported layout is a
-  `1`, and still says which layout. A probe with no answer is a `2`, and `dr-mem` then asks sbx once
-  more and quotes its reply. The same function read its config probe by exit code, so an sbx failure
-  there counted as "the default layout": a `2` that became a `0`. That probe now prints a word, which
-  sbx cannot print. The sbx failure and its cure are in [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
-  under "sbx cannot find its own files". The cure deletes only a plain directory, after a look
-  inside, and never deletes through the junction.
+  A later manual export reported "could not locate the context of the agent". sbx lost the
+  junction, a Windows directory link, from `C:\Temp\sboxd-<hash>` to its state directory.
+  The daemon failed to start mounds with a 500 error. `dr_agent_mem_init` now returns `1`
+  for an unsupported layout and `2` when the probe cannot get an answer. On `2`, `dr-mem`
+  asks sbx once more and quotes its response. The configuration probe now expects a word from
+  the probe itself, so an sbx failure cannot look like the default layout.
+  See "sbx cannot find its own files" in [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-  **`dr-doctor` now checks that junction: the `sbx state alias` line.** Where sbx puts it is not
-  documented, and on the machine measured TEMP, TMP and `C:\Temp` were one directory, so a guessed
-  location would report "missing" on a healthy machine. The daemon names the alias in ordinary log
-  lines at each start, so `dr_sbx_state_alias` reads the last mention from `daemon.log`. WSL shows
-  a junction as a symlink to its target, so the check needs no call to Windows. Three answers: a
-  junction to this state, or nothing there while the daemon is stopped, is fine. A plain directory,
-  a link elsewhere, or nothing there while the daemon runs is a failure, with the path in the fix.
-  A log that names no alias is a note, never a tick. The alias is read before the daemon line is
-  printed. Thus a daemon that the alias stops is sent to the alias, and not to the Hypervisor
-  Platform advice. The fixes delete with `rm` from WSL, and that was measured on throwaway
-  junctions: `rm` of a junction removes only the junction, and `rm -r` of a directory that holds
-  one leaves its target intact. Ten mutations, run in a clone and not in the live tree, and each one
-  turned a test red. On the real machine the line reads `C:\Temp\sboxd-933c2433, a junction to its
-  state`.
+  `dr-doctor` reports the junction on its `sbx state alias` line. `dr_sbx_state_alias` reads
+  the last path from `daemon.log`. WSL exposes the junction as a symlink.
+  A link to the current state passes. An absent path also passes if the daemon is stopped.
+  A plain directory, a link elsewhere, or a missing path while the daemon runs is a failure.
+  If the log gives no path, the check reports that it could not find one.
+  A bad alias gets its own instructions before the daemon check.
+  Tests on temporary junctions showed that WSL `rm` removed a junction without
+  removing its target. `rm -r` preserved the target of a junction inside a test directory.
+  On the real machine the line read `C:\Temp\sboxd-933c2433, a junction to its state`.
 
-  Mutation-tested: twelve mutations of the new code and of its mock lever, and each one turned a
-  test red. The new lever is `DR_MOCK_AGENT_UNTIL_STOP`: with it, the agent of the pgrep mock ends at
-  the first `stop`, as each process in a real mound does.
+  The tests caught ten deliberate changes to the alias checks. They caught twelve changes to
+  the export retry and its mock. `DR_MOCK_AGENT_UNTIL_STOP` makes the pgrep mock report that
+  the agent runs until the first `stop`.
 
-- **Two refusals in `dr-mem` named a cause nobody had measured.** On export, the agent module
-  reports why it would not copy — "codex runs in `<mound>`. Its databases cannot be copied safely
-  while it writes them" — and then the caller added a line of its own: "Is the mound running?
-  `dr-status`". That hint is right for a mound that never answered and wrong for every other case,
-  and it arrived directly under proof that the mound *had* answered, as the last thing the reader
-  sees. On import, a probe that could not *tell* whether the context was in use was announced as
-  "the context of the agent is in use", which sends you to close an agent that may not be running.
+- `dr-mem` now reports why it stopped an export or import with the detail the probe returned.
+  The agent probes use `0` if it is safe, `1` for a known problem, and `2` for an unknown result.
+  `dr_agent_mem_pack` now uses those same statuses. Both agent modules preserve the status
+  with `|| return $?`. A `1` tells the reader to use the cause printed above.
+  A `2` reports that the probe could not tell and points the reader to the mound.
+  Both statuses still stop the operation.
 
-  The probes always had three answers — `0` safe, `1` definitely not, `2` could not find out — and
-  the callers had been throwing two of them away. Now `dr_agent_mem_pack` carries the same three
-  answers (and a step of the copy that does not answer is a `2`, because the mound and not the
-  agent is what to look at), both agent modules propagate with `|| return $?` instead of
-  `|| return 1`, and each refusal in `dr-mem` says only what was measured: on a `1`, that the lines
-  above say why; on a `2`, that a step did not answer and the mound is worth a look.
+  Before this change, the export could print "Is the mound running? `dr-status`" just below
+  the agent's report that it was running. If the import probe could not get an answer,
+  it reported "the context of the agent is in use". Tests caught nine changes that broke
+  the new reports.
 
-  **None of this changes whether a command succeeds.** Both non-zero answers refuse, before and
-  after. What changes is the sentence you act on — which is why it was mutation-tested rather than
-  eyeballed: nine mutations, each seen to fail first, and a test that asserted only "the command
-  refused" would have passed under every one of them.
+  See "Pattern: a reporter with three answers" in [HACKING.md](docs/HACKING.md).
+  `bin/dr-status` shows how to use the results. `bin/dr-rm` and `bin/dr-up`
+  also report unexpected statuses. `DR_MOCK_AGENT_RUNNING` and `DR_MOCK_PGREP_BROKEN`
+  let tests select either error. `lib/agents/default.sh` uses fixed results because the default
+  agent module provides no memory operations.
 
-  The rule is now written down as **"Pattern: a reporter with three answers"** in
-  [HACKING.md](docs/HACKING.md), with the list of reporters that follow it, `bin/dr-status` as the
-  model consumer, `bin/dr-rm` and `bin/dr-up` as the ones that also name a status they do not
-  recognise, and the two mock levers (`DR_MOCK_AGENT_RUNNING`, `DR_MOCK_PGREP_BROKEN`) that make
-  both non-zero answers the test's to choose. `lib/agents/default.sh` says why it is exempt: its
-  answers are fixed because the agent has no memory support, so nothing there can go unanswered.
+- `dr-data pull`, `dr-mem export`, and the Codex plugin build now apply shared limits to received
+  content. The security review calls this *hardening 1*. Each command uses its own transfer.
+  Each stages files outside the repository in a directory that the host owns.
+  Draugr checks for unsafe names and special entries such as links, devices, sockets, and FIFOs.
+  The memory and plugin paths also check that the destination stays inside their stores.
+  They rename an accepted directory into place. A symlink in the memory destination now stops the
+  copy and the error names the link.
 
-- **Three channels brought bytes out of a mound, and each one decided for itself what was allowed
-  to stay.** `dr-data pull` (rsync), `dr-mem export` (`sbx cp`) and the Codex plugin build
-  (`sbx cp` from a build mound) all write host files with content the agent produced, and all three
-  did the same steps in their own order with their own gaps: none of them had any limit at all, and
-  only the plugin build asked whether the place it was publishing to was the place it named. The
-  security review calls this one defect — *hardening 1* — and asks for one quarantine that owns the
-  whole transaction.
+  The limits apply after the transfer to staging. A refused transfer can still use temporary
+  disk space until the command exits and removes it. See [SECURITY.md](docs/SECURITY.md) for
+  the sequence and [HACKING.md](docs/HACKING.md) for how to use it in another command.
 
-  **Draugr shares every step that decides, and leaves each channel its own transfer.** The three
-  transfers genuinely differ, so one owning function would have needed a callback for the only part
-  that is not shared, and three readable flows would have become one indirect one. What is shared
-  now is the whole of the decision: a host-owned staging directory outside the repository, a shape
-  test (no link, no device, no socket, no fifo, no control character or backslash in a name), a
-  size test, a destination test, and a publication that is a rename and never a write in place.
-  `docs/SECURITY.md` states the sequence, and `docs/HACKING.md` states it for whoever adds a fourth
-  channel.
+  A data pull merges individual files into the working tree. It checks each part of each path
+  and lists every entry it rejects before it writes files. In measurements with rsync 3.2.7,
+  the default behavior replaced destination links with the staged files or directories and
+  left the link targets intact. `tests/data.bats` guards against `--keep-dirlinks`.
 
-  **What this catches that nothing caught before.** A memory store whose `memory/` is a symlink out
-  of the store published the agent's context wherever that link pointed, and printed the store's
-  own path in the receipt afterwards; so did a store that was itself a link, because the old
-  containment test compared names and a name cannot see a link. Both are now a refusal that names
-  the entry and leaves the store untouched. And nothing in any of the three channels had an upper
-  bound of any kind.
+  The shared function `dr_incoming_validate_tree` replaces `dr_mem_validate_tree`.
+  The new name applies to both memory and plugins.
 
-  **What a limit here does not do**, said plainly because the review's word is "quota": in all
-  three channels the bytes are already on this disk when the limit is applied — a staged pull
-  transfers first on purpose, so that the tree that was reviewed is the tree that is published, and
-  `sbx cp` has no cap of its own either. The limit is a ceiling on what reaches the things that
-  outlive the command, and a refused transfer leaves its bytes in the staging directory for the
-  trap to remove.
-
-  **`dr-data pull` takes one of the shared steps and states in its own code why it leaves three**,
-  which is the point of a shared checklist rather than a shared owner: it publishes by merging into
-  the working tree instead of replacing a directory, so the repository *is* the root and each name
-  is judged component by component instead; and its shape test is its own because it reports every
-  entry it refuses rather than stopping at the first, which is what makes the review worth reading.
-  Measured with rsync 3.2.7 while deciding that: publishing a staged `data/out.txt` onto a working
-  tree where `data` is a symlink out of the tree replaces that link with a real directory and
-  leaves the outside file untouched, and the same holds for a symlinked file. The one flag that
-  reverses it, `--keep-dirlinks`, is now kept out of the command by `tests/data.bats`.
-
-  Internal, for anyone reading the source: `dr_mem_validate_tree` is now
-  `dr_incoming_validate_tree`. The old name said `mem` while the plugin build already used it, and
-  a name that is wrong is an invitation for a fourth caller to write its own copy.
 The next ten entries come from a security review of 0.9.0. They are one defect in different
 places: **an error was turned into a reassuring answer.** A probe that failed, a listing that could
 not be read, a removal that was refused — each of them arrived at the code that had to decide as

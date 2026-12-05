@@ -20,8 +20,8 @@ The two security review reports in the working directory are untracked.
 
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
-start at the section recorded in the checkpoints. Resume the release history
-under `0.10.0` Fixed.
+start at the section recorded in the checkpoints. In the 0.10.0 Fixed notes,
+resume at the paragraph that introduces the ten security review fixes.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -210,6 +210,16 @@ Run the full test suite and lint checks.
   Forge and configuration guides, shared library, and remaining tests
   have separate unchecked entries below.
 
+- Finished the dr-archive and dr-data prose review. Updated output assertions
+  in tests/archive.bats and tests/data.bats. Those files still need their own
+  prose review. The transfer, documentation, and repository suites passed
+  all 184 tests. The headings and fenced examples in the edited guides match.
+- Reviewed the safety guide from "The data channel has no commit to read"
+  through "The network policy". Resume at "Opening a port of your own machine
+  to the mound". Reviewed the first four entries under 0.10.0 Fixed in the
+  changelog. Resume at the paragraph that introduces the ten security review
+  fixes.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -241,11 +251,11 @@ Run the full test suite and lint checks.
 ## Commands
 
 - [x] `bin/dr`
-- [ ] `bin/dr-archive`
+- [x] `bin/dr-archive`
 - [x] `bin/dr-code`
 - [x] `bin/dr-config`
 - [x] `bin/dr-cp`
-- [ ] `bin/dr-data`
+- [x] `bin/dr-data`
 - [x] `bin/dr-dep`
 - [x] `bin/dr-diff`
 - [x] `bin/dr-doctor`

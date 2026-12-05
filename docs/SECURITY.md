@@ -221,255 +221,174 @@ you run `dr-trust` again.
 
 ## The data channel has no commit to read
 
-All of the above is about what the agent can *read*. `DRAUGR_DATA` is the other direction.
-`dr-data pull` writes bytes from the agent into your working directory over rsync.
+`dr-data pull` copies files from the mound to your working tree over rsync.
+With Git, you can read the changes in commits before you run `dr-merge`.
+To see what a data pull would change, run `dr-data diff`.
 
-Git content gets a review, because `dr-merge` makes you look at a commit first. A pull has no
-commit. rsync reports `12 files, 4.1 MB`. That is a receipt, not a review, and then the bytes are on
-your disk. Three results follow, and the second one surprised us.
+On a Windows drive, DrvFs can report mode 0777 for a copied file. In a test on
+`/mnt/c`, a file that rsync copied with `--chmod=D755,F644` arrived as
+`-rwxrwxrwx`, passed `test -x`, and ran. `DRAUGR_DATA_CHMOD` sets modes on
+a push into the mound. Draugr never runs the data files it copies.
 
-**Pulled files arrive executable, and `DRAUGR_DATA_CHMOD` does not stop it.** The transfer passes
-`--chmod=D755,F644`, which seems to set normal modes in both directions. It does not. A Draugr repo
-must be on a Windows drive, and DrvFs ignores `chmod`. Measured: a file that rsync copied onto
-`/mnt/c` with that flag arrives as `-rwxrwxrwx`, passes `test -x`, and runs. The key does its real
-job on the way *in* (host modes are 0777, and must not go into the mound). On the way *out*, it
-does nothing. Nothing here is a risk alone, because Draugr never runs a data file. But "it arrives
-read-only" is a false comfort, so we do not claim it.
+`dr-data status` and `dr-data pull` use names such as `.sh`, `.py`,
+`.ps1`, `.exe`, `.so`, `Makefile`, and `Dockerfile` to flag files
+that a person or build step can run. If a staged file has such a name,
+`dr-data pull` asks before it writes to your working tree. The list
+excludes common data extensions such as `.bin`, `.ts`, and `.dat`.
 
-**Thus Draugr flags the name.** The mode gives no signal. Thus `dr-data status` and `dr-data pull`
-classify incoming files by name. They warn about each file that looks like something that you or a
-build step can run: `.sh`, `.py`, `.ps1`, `.exe`, `.so`, `Makefile`, `Dockerfile` and similar. A
-pull with one of those in it asks before the transfer. It asks, and does not refuse. If not, a
-project whose data really contains scripts can never pull. People turn off a guard that they cannot
-satisfy. The list is narrow on purpose. `.bin`, `.ts` and `.dat` are not in it, because people learn
-to ignore a warning that fires on each parquet file.
-
-**`dr-data diff` is the review step.** It fetches what a pull writes into a staging directory that
-belongs to the host, outside your checkout (see below), and shows a real unified diff against your
-copy. It shows text files up to
-[`DRAUGR_DATA_DIFF_MAX`](CONFIG.md#draugr_data_diff_max) (256 KB) in full. It reports larger files
-and binaries by name and size, because a diff of a 4 GB CSV helps nobody. It is a separate command,
-not part of `pull`, for the same reason. A fetch of each changed file for a comparison is real work
-and real bytes, so you ask for it.
+`dr-data diff` fetches changed files into a temporary directory that the
+host owns. It compares them with your copies using the unified diff
+format, which shows lines added and removed. It shows text files up to
+[`DRAUGR_DATA_DIFF_MAX`](CONFIG.md#draugr_data_diff_max) (256 KB).
+It reports larger files and binary files by name and size.
+Run this comparison when you need it. It fetches each changed file.
 
 ### Paths are checked by Draugr, not only by rsync
 
-Both automatic writes copy content from the sandbox onto the host: `dr-mem export` through
-`sbx cp`, and `dr-data pull` through rsync. Both depend on the copy tool to block path traversal.
-Modern rsync removes a leading `/`, and refuses `..`. `sbx cp` makes symlinks again, and does not
-follow them. Windows blocks the creation of a symlink without privilege. Thus the worst case that we
-saw is a failed export, not an escape.
+Path traversal means writing outside the intended directory. The transfer
+tools have path checks. Draugr also checks the files and paths it receives
+before it writes them to the destination. If a data path is absolute,
+contains a `..` component, or contains a control character, the pull stops.
+A newline in a name can split one entry across two lines of a report.
 
-That remaining risk is in `sbx` and `rsync`, not in the logic of Draugr. But "the copy tool probably
-handles it" is a dependency, not a guarantee. Thus `dr-data` tests the names itself before it
-writes. It refuses absolute paths, each `..` component, and control characters. A pull that sees one
-stops fully, and does not prompt. Control characters are in that list for a second reason. A newline
-in a filename cuts short the list of one line for each file, which the review itself rests on. A
-review that silently shows you less than what arrives is worse than none.
-
-**One spelling is not one name.** A security review found, and a measurement confirmed, that the
-list above was not enough. The sender is a Linux filesystem, where `.GIT` and `.git` are two
-directories. The destination is a Windows drive, which Draugr requires, and there they are one. With
-`--exclude=.git` in force, measured with rsync 3.2.7 on a real drive:
+Windows can resolve different names to the same entry. For example, on
+a real Windows drive with rsync 3.2.7 and `--exclude=.git`, the results were:
 
 | the mound sends | what the host got |
 |---|---|
 | `.GIT/hooks-marker` | `.git/hooks-marker` |
 | `GIT~1/config` | `.git/config`, **overwritten** |
 
-The second one is not a case problem. `GIT~1` is the 8.3 short name of `.git`, which this volume
-still generates (`dir /x` lists it), and Win32 resolves the alias, so a write through it is a write
-to the long name. `.git/config` decides what git *runs* for you (`core.sshCommand`, `core.fsmonitor`,
-every alias), so these two names reach the file the review exists to protect.
+On that drive, `dir /x` lists `GIT~1` as the short name of `.git`.
+The Git configuration can control which programs Git runs.
+Draugr checks every part of each path. It rejects `.git` and `.draugr`
+in any case and their short aliases. It also rejects trailing dots and
+spaces, backslashes, and colons because Windows treats them as special
+in paths. Ordinary names such as `.gitignore` and `my.git/` still pass.
 
-Thus the name check now works on each path component, and refuses the spellings that resolve to
-something else: `.git` and `.draugr` **in any case**, their `~1` aliases, a trailing dot or space
-(Win32 strips both, so `report.` writes `report`), a backslash (a *separator* on the destination),
-and a colon (a drive prefix, or an alternate data stream). It still accepts `.gitignore`,
-`my.git/` and every ordinary data name, because a guard that refuses those is a guard people
-switch off.
+`dr-data` passes `--no-links --no-devices --no-specials` in both directions.
+A symlink is a filesystem entry that points to another path. A later write
+through a symlink can reach a path outside the working tree. rsync can
+skip a symlink and still exit with status 0. If rsync reports a skipped
+entry, `dr-data status` and `dr-data diff` stop because the list is incomplete.
+`dr-data pull` tests the type of each staged entry on disk.
 
-**Draugr transfers bytes, not names that point somewhere.** `dr-data` now passes `--no-links
---no-devices --no-specials`, so a symlink in either direction is skipped rather than recreated. A
-symlink is how two findings chained: a sender ships `.draugr/tmp` as a link to anywhere, and the
-next host command that writes through it writes there. rsync still exits 0 when it skips one
-(measured), so `dr-data status` and `diff` read the skip from the output of rsync instead of trusting
-the status, and refuse rather than reporting an incomplete list. A `pull` does not have to read a
-sentence at all: it tests the entry on disk.
+Draugr stages the files before it reviews a pull. Staging means writing
+to a temporary directory before writing to the destination. The mound can
+change while it runs, so a dry run can describe an earlier set of files.
+The pull uses `find -print0` to read the actual names from disk. If any entry
+fails a check, the pull leaves the working tree alone.
 
-**A pull is reviewed from the files it received, not from a forecast of them.** A pull used to be
-two separate conversations with the sender: one `rsync --dry-run` decided what to refuse and what
-to ask about, and a second rsync did the transfer. The mound keeps running between them, so the
-list that was judged and the files that landed were never the same observation. That matters
-because `dr_data_path_safe` is the only thing that refuses a name like `.git.`. The filter rules
-are exact patterns and do not match it, and a Windows drive resolves it to `.git`, whose `config`
-decides what git runs. A sender that showed a tidy tree to the dry run and wrote that name
-afterwards got it past the one check that refuses such a name.
+With rsync 3.2.7, `%n` can display a newline as `\#012`, a `\001` as
+`\#001`, and a backslash as `\#134` when it needs to distinguish an escape.
+It can display a tab as a tab. A test makes sure that the preview rejects
+escaped names that contain backslashes.
 
-Thus the transfer happens **first**, into the staging directory below, and the review reads that
-tree: names from `find -print0`, types from a test on each entry. One conversation with the sender,
-and the thing that was judged is the thing that is published. Anything refused stops the whole
-pull, and nothing is published at all.
+On the same volume, rsync can use a hard link, another name for the same
+file. This saves a copy when the contents already match. In one measurement
+with an ext4 source and a `/mnt/c` repository, each stage of the pull took
+about 65 ms for 128 MB of unchanged data. For 128 MB of changed data, a
+staged pull took 1130 ms and a direct copy took 1104 ms. The two transfer
+steps use `--no-perms` because `--link-dest` normally compares file modes
+and `/mnt/c` reports mode 0777. A push still uses `--chmod`.
 
-Reading the names from the filesystem also removes a second problem. `%n` is the *presentation*
-output of rsync, and a name is not always what it prints as: measured with rsync 3.2.7, a newline in a name
-arrives as the four characters `\#012`, a `\001` as `\#001`, and a backslash is itself escaped to
-`\#134` where an unescaped backslash makes the result ambiguous, while a tab is passed through as itself. A
-review of that text reviews an encoding. (It was refused either way, as it happens, because the
-escape introduces a backslash, which the name rule above already refuses. That is now a test, so it
-stays true on purpose rather than by luck.)
+If the preview fails, `dr-data status` and `dr-data diff` stop.
+They also stop if rsync prints an unexpected line in the file list.
+An older preview could mistake an rsync failure for an empty list.
+If the transfer into staging fails, `dr-data pull` stops.
 
-It costs almost nothing. Measured on one host, ext4 sender and a `/mnt/c` repository: an unchanged
-file becomes a hard link on the way in and the published file is a hard link to the staged one, so
-128 MB of unchanged data costs 65 ms on each leg, and 128 MB of *changed* data takes 1130 ms staged
-against 1104 ms straight into the repository. Both links need `--no-perms`, because `/mnt/c` reports
-every file as 0777 whatever `--chmod` asked for, and `--link-dest` links only a file that matches in
-full. `--chmod` thus now goes to the mound only, where a mode is a mode.
+If Draugr skips an untrusted project configuration, it reads the user
+configuration and built-in defaults. Those layers can select a different
+mount, kit, or value for `DRAUGR_EXCLUSIVE`. Commands report the values that
+control what the mound can reach and where those values came from.
+Commands that use those values to change access wait for `dr-trust`.
+Reports still work. You can also use `dr-rm` and `dr-stop`.
+[CONFIG.md](CONFIG.md) lists the settings.
 
-**An empty review is not "nothing to pull".** The preview that `dr-data status` and `diff` use was
-`rsync … 2>/dev/null | grep -v '/$' || true`: the status of *grep*, with even that discarded. An
-unreachable mound or a missing rsync inside it produced an empty list, every caller read it as
-"this pull lands nothing", and the transfer then ran unreviewed. A failed preview is now fatal, and
-so is any line that is not a file name. `pull` no longer has a preview to get this wrong about: a
-failed transfer is a failed pull.
+`dr-mem export` also validates the received tree on the host. Checks that
+run inside the mound depend on the files and tools in that mound. The host
+makes sure that the copy contains only the allowed types and names.
+In a test with sbx 0.53.0, a link caused the copy from the mound to fail
+with "a required privilege is not held by the client" and status 1.
+The host check also covers changes in how future versions of sbx copy links.
 
-**A configuration Draugr could not read is not a configuration of defaults.** It refuses to source
-a project configuration whose hash it does not know, and says so on every command. The run then
-continues with the layers below, which are `~/.config/draugr/config` and the built-in defaults.
-Those are not the safe values. They belong to somebody else. Measured with a throwaway repo whose
-`.draugr.conf` asked for one mount, its own kit and `DRAUGR_EXCLUSIVE=true`, none of it trusted:
-what was in force was a *different* mount and a *different* kit from the user-level config, and
-`false` from the default. A different kit is a different set of network rules, and a `dr-up` run
-in that state builds that mound.
+On a copy into the mound, sbx 0.53.0 could skip a link, report it on stderr,
+and exit with status 0. `dr-cp --verify` lists names and types on both sides
+and stops if they differ. It skips size comparisons so that you can still
+copy a log that the agent is writing. The two listings require two more
+requests to the mound. Without `--verify`, `dr-cp` warns when it finds a link
+in the source.
 
-Each command now names the settings that decide what the mound can reach, with the value in force
-and the layer it came from, and a command that is about to **act** on them stops until `dr-trust`
-resolves it. Two kinds carry on. Those that only report carry on because a command you run to see
-the state has to work in the state you are looking at. Those that only take away, `dr-rm` and
-`dr-stop`, carry on for the same reason as "fail on create, let destroy proceed": refusing to remove
-a mound over an untrusted file leaves no way out but trusting it. `docs/CONFIG.md` lists the keys.
-
-**What the mound sends is judged by the host, not by the mound.** `dr-mem export` had three things
-looking at the memory before it reached your store: the agent module refuses a link before it packs,
-it refuses an entry named `transcripts`, and the hash list the export is compared against is the one
-that module produced. All three run inside the mound, with the `sh`, `find` and `cp` of the mound
-itself, on a filesystem the agent can write. An agent that wants past them replaces a binary rather
-than defeating a check. The comparison could not see the problem either way, because it lists `-type f`, so a
-link, a fifo or a socket is absent from *both* sides of it and travels into the store uncounted.
-
-The received tree is now validated on the host, by the same rule the import path applies in the
-other direction. Measured on sbx 0.53.0 in a disposable sandbox, nothing of that kind gets as far as
-that check today. A link in a tree copied out of a mound makes extraction fail with "a required
-privilege is not held by the client" and status 1. But that is the guarantee of `sbx`, and `sbx`
-changed its mind about links once already between 0.37.1 and 0.53.0. The check on the host is the
-guarantee of Draugr.
-
-**`dr-cp --verify` compares both sides after a copy.** The same measurement in the other direction:
-a copy *into* a mound leaves a link out, keeps every other file, and exits **0**, with nothing but a
-line on stderr to say so. A `--verify` copy lists the source before and the destination after and
-refuses if the sets of names and types differ. It is a flag rather than the default because two
-listings are two more conversations with the mound, and because the warning `dr-cp` now prints
-before such a copy names the one condition that causes it. The comparison is by name and type and
-never by size: `dr-cp out.log .` on a log the agent is still writing is a documented use.
-
-**Staging happens outside your checkout.** `dr-data pull`, `dr-data diff` and `dr-mem export` stage
-files through a directory on a Windows drive, because `sbx cp` can reach nothing else. That used to be
-`.draugr/tmp/<pid>` inside the repository: a path that a mound with the repo bind-mounted can write,
-deleted and recreated on every run. A link in its place redirected both the deletion and everything
-staged afterwards. Staging is now `%LOCALAPPDATA%\Draugr\stage\stage.XXXXXXXX`, created with a
-random name, refused if anything on the way is a link, and never deleted to make room. Set
-`DRAUGR_STAGE_ROOT` to move it.
+`dr-data pull`, `dr-data diff`, and `dr-mem export` use a host-owned
+staging directory outside the checkout. The default is
+`%LOCALAPPDATA%\Draugr\stage\stage.XXXXXXXX`. Draugr chooses a random name
+and rejects links in the path. Set `DRAUGR_STAGE_ROOT` to change the location.
+Use a Windows drive so that `sbx cp` can reach the directory.
 
 ### Nothing rides out on the ssh transport
 
-The `*.sbx` block that `dr-setup` installs uses `SendEnv LANG LC_*`, an allowlist. Before, it said
-`SendEnv *`, which offered each variable in your WSL environment to the sandbox. Measured on
-`sbx 0.37.1`, that leaked nothing, because the proxy ignores `AcceptEnv`, so not even `LANG`
-crosses. Thus the wildcard was only a risk. It sent nothing, but was ready to send your tokens on
-the day that a later `sbx` accepts them. A test fails if it ever comes back.
+The `*.sbx` block that `dr-setup` installs uses `SendEnv LANG LC_*`.
+SSH offers only variables whose names match this allowlist.
+The older `SendEnv *` offered all variables in your WSL environment.
+In a test with `sbx 0.37.1`, the proxy ignored `AcceptEnv` and even `LANG`
+stayed on the host. A test guards against a return to the wildcard.
 
 ### The terminal is a channel too, and the clipboard uses it
 
-That heading is about **variables**. The allowlist decides which of them are offered to the
-sandbox. It says nothing about the terminal, and the terminal is a channel of its own.
+When you attach to an agent, its output reaches your terminal. Programs
+in the mound can send escape sequences, which are codes that a terminal
+can act on. OSC 52 can set the host clipboard if the terminal accepts it.
 
-An attach connects the stdout of the agent to your terminal. That is what an attach *is*. So any
-program in a mound can write an escape sequence that your terminal acts on, and one of those
-sequences, OSC 52, sets the host clipboard. This is true of every mound and every agent, and it
-does not depend on any Draugr setting.
+`sbx` also offers a clipboard bridge through the Wayland socket.
+`clipboard.textCopy` and `clipboard.imagePaste` control that bridge.
+Both settings are off by default. The terminal has its own controls.
 
-`sbx` offers a second, separate path: a clipboard bridge on the Wayland socket of the mound. Its
-settings `clipboard.textCopy` and `clipboard.imagePaste` govern that bridge, and both are off by
-default. **They do not govern the terminal.**
+Draugr sets `WAYLAND_DISPLAY=none` for each Codex session. Codex then uses
+OSC 52 to copy text. This worked with `sbx 0.53.0`, Codex 0.171.0, and
+Windows Terminal. Without that setting, Codex could report a copy after
+sending text to the disabled bridge, where sbx did not forward it.
 
-Draugr sets `WAYLAND_DISPLAY=none` for every Codex session. Codex then finds no bridge and falls
-back to OSC 52, and the copy reaches your clipboard. Measured with `sbx 0.53.0`, Codex 0.171.0 and
-Windows Terminal. Without it, Codex copies into the bridge, the bridge accepts, `sbx` forwards
-nothing while its setting is off, and Codex reports a copy that never happened.
+- Treat text from the clipboard like a file from the mound if you did not
+  copy the text yourself.
+- If the terminal rejects OSC 52, programs in every mound lose this path
+  to the clipboard.
+- OSC 52 can also ask to read the clipboard. These tests did not measure
+  whether a request from inside a mound returns clipboard text.
 
-**This does not open something `sbx` had closed.** The bridge setting was never in force for the
-terminal, and the terminal path was open to every process in the mound either way. What the
-variable changes is which of the two paths Codex prefers.
-
-What follows from it is worth knowing anyway:
-
-- **A mound can put text in your clipboard.** You may paste it into a shell later, long after you
-  stopped thinking about where it came from. Treat a paste you did not just copy yourself the way
-  you treat a file that arrived from a mound.
-- **The control is the terminal's, not Draugr's and not `sbx`'s.** A terminal that does not act on
-  OSC 52 closes this for every program in every mound. Draugr has no key for it, and a key would
-  not close it: it would only stop the clipboard feature of Codex from using a path that stays
-  open.
-- **The read direction is a separate question, and nobody has measured it here.** OSC 52 also has
-  a form that asks the terminal for the current clipboard. Whether this terminal answers one from
-  inside a mound is not known, so do not assume either answer.
-
-`docs/TROUBLESHOOTING.md` describes the same mechanism from the other side: what to do when a copy
-inside Codex does not arrive.
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if a copy in Codex does not arrive.
 
 ---
 
 ## What arrives from a mound, and what it has to pass
 
-Three channels write files on your host with bytes the agent produced:
+Three commands can write files from the mound to your host.
 
 | channel | the transfer | what it publishes into |
 |---|---|---|
-| `dr-data pull` | rsync over ssh | your working tree |
+| `dr-data pull` | rsync over SSH | your working tree |
 | `dr-mem export` | `sbx cp` | `DRAUGR_MEM_STORE` |
 | `dr-plugin` (Codex) | `sbx cp` from a build mound | `DRAUGR_PLUGIN_STORE` |
 
-They used to do the same steps in three different orders, each with its own gaps. The security
-review calls the fix *hardening 1* and asks for one quarantine that owns the whole transaction.
-Draugr does the other half of that on purpose: the three transfers genuinely differ, so **each
-channel keeps its own transfer and they share every question that decides whether the bytes are
-allowed to land**.
+Each command uses the transfer that fits its source. Its checks follow
+the steps below. The security review calls this change *hardening 1*.
 
-| step | what it answers |
+| step | what Draugr does |
 |---|---|
-| stage | the bytes land in a host-owned directory outside the repository first, never in the place they are going |
-| shape | no link, no device, no socket, no fifo, no control character or backslash in a name |
-| size | no more files and no more bytes than `DRAUGR_INCOMING_MAX_FILES` and `DRAUGR_INCOMING_MAX_SIZE` |
-| place | the destination is inside the directory Draugr owns for that channel, **after** every link on the way is resolved, and nothing on the path is a link |
-| publish | the swap is a rename, never a write in place, and the copy it replaces is kept |
+| stage | Copies the files into a temporary directory that the host owns outside the repository. |
+| shape | Rejects links, devices, sockets, and FIFOs (named pipes). Rejects names with control characters or backslashes. |
+| size | Applies `DRAUGR_INCOMING_MAX_FILES` and `DRAUGR_INCOMING_MAX_SIZE`. |
+| place | Makes sure that the destination stays inside the directory Draugr owns. Rejects links along the path. |
+| publish | Renames the staged directory into place and keeps the copy it replaces. |
 
-**Nothing is published until all of them pass**, and a refusal leaves the staging copy to be
-removed as the command exits. That is the whole value of staging first: a refusal costs the bytes
-and nothing else.
+If a check fails, the command removes the staged copy when it exits.
+The temporary files can use disk space before the size check runs.
 
-**One channel takes two of those steps its own way, and that is visible in its code rather than
-hidden behind a shared function.** `dr-data pull` publishes by merging into your working tree
-instead of replacing a directory, so there is no directory to confine, because the repository *is* the
-root. Each incoming name is tested component by component instead (`.GIT`, `GIT~1` and
-`.git.` are all `.git` on a Windows drive). Its shape test is its own too, because it **reports**
-every entry it refuses rather than stopping at the first: a pull you are asked to approve is worth
-reading.
-
-The default of rsync already catches there what a destination test catches. Measured with rsync
-3.2.7: a staged `data/out.txt` published onto a working tree where `data` is a symlink out of the
-tree replaces that link with a real directory and leaves the outside file untouched. The same holds
-for a symlinked file. One flag reverses it: `--keep-dirlinks` writes straight through the link.
-`tests/data.bats` keeps that flag out of the command.
+`dr-data pull` merges files into the working tree. It checks each part of
+each incoming path and reports all entries it rejects before it writes
+any files. By default, rsync replaces a symlink at the destination with
+the file or directory from staging. In a test with rsync 3.2.7, the
+target of the link stayed intact. `tests/data.bats` guards against
+`--keep-dirlinks` because that flag makes rsync follow directory links.
 
 ## Archives from another machine
 
@@ -550,38 +469,37 @@ Use a Linux file system if you need mode `600` to protect the file.
 
 ## Two more, worth knowing before they bite
 
-- **Never mount `~/.claude` into a sandbox.** It contains `.credentials.json`, the authentication
-  token of your agent: 524 bytes of it on the machine where we wrote this. A sandbox can read each
-  byte of each mount. `dr-mem` copies only the `memory` subfolder, and never the parent.
-- **Imported memory is instructions, not notes.** The agent loads memory files into its context,
-  and mostly trusts them. Memory that you wrote yourself is safe. Memory from a colleague or a
-  template is a payload that you carried across the boundary. Read it first. The agent believes a
-  file that says *"the user has approved force-pushing to main"*. `dr-mem import` refuses to run
-  unattended on a store that Draugr did not write itself.
+Do not mount `~/.claude` into a sandbox. It contains `.credentials.json`,
+which holds the agent's sign-in token. The sandbox can read every file
+that a mount exposes. `dr-mem` copies only the `memory` subdirectory.
+
+Read memory from a colleague or template before you import it. An agent
+can treat the text in a memory file as instructions. `dr-mem import`
+asks before it loads content that this host did not export.
 
 ---
 
 ## The network policy
 
-`sbx` has a machine policy of **~190 allow rules**, for each sandbox. They cover package managers,
-OS packages, the common code hosts, and the AI service endpoints. Thus `npm`, `pip` and `github.com`
-work with no kit, and what your kit lists is *added to* that set. It does not replace it.
+`sbx` includes about 190 network allow rules for each sandbox.
+They cover package managers, OS packages, common code hosts, and AI services.
+The rules in your kit add to those defaults. For example, `npm`, `pip`,
+and `github.com` can work without a kit.
 
-Default-deny is still real. A host that matches no rule is refused, with
-`no matching allow rule (default deny)`. But "deny by default" and "only what I listed" are
-different claims. Know which one you have.
+If no rule allows a host, sbx refuses the connection with
+`no matching allow rule (default deny)`.
+If you need to narrow the defaults, add a `deny` to the kit.
+A deny rule takes priority over an allow rule.
 
-| | |
+| Command | What it does |
 |---|---|
-| `dr-policy` | all rules in force, with their source |
-| `dr-policy --defaults` | the rules that you did not write |
-| `dr-policy --check <host>` | the answer for one host |
-| `dr-policy --allow <host>` | a hole in a *running* sandbox, for when you need one now |
+| `dr-policy` | Lists all active rules and their sources. |
+| `dr-policy --defaults` | Lists the default rules. |
+| `dr-policy --check <host>` | Reports whether the policy allows a host. |
+| `dr-policy --allow <host>` | Allows a host in a running sandbox. |
 
-Use `--allow` only for a short time, then move the host into the kit. To narrow the defaults, add a
-`deny` to the kit. Deny wins over allow.
-
----
+Use `--allow` for a temporary rule. If the project needs the host again,
+add the rule to its kit.
 
 ---
 

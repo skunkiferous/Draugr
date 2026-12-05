@@ -107,7 +107,7 @@ arc_export() {
     arc_export "$repo" --output "$DR_TMP/a.tar.gz"
     run arc_export "$repo" --output "$DR_TMP/a.tar.gz"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"exists already"* ]]
+    [[ "$output" == *"already exists"* ]]
 }
 
 @test "dr-archive export: --force replaces it" {
@@ -983,7 +983,7 @@ arc_relist() {
     run arc_export "$repo" --output "$DR_TMP/link.tar.gz" --force
     [ "$status" -ne 0 ]
     [[ "$output" == *"is a link"* ]]
-    # -e is false for a dangling link, so the "exists already" test never saw
+    # -e is false for a dangling link, so the "already exists" test never saw
     # one and the redirection created what the link named.
     [ ! -e "$DR_TMP/elsewhere.bin" ]
 }
