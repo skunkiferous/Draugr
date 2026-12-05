@@ -622,7 +622,7 @@ During cleanup, it also resolves each target directory. If a link takes it
 outside the cache, cleanup stops at that target. If an entry omits its version,
 cleanup warns and leaves that plugin's cache alone.
 
-`dr-plugin --agent codex` prepares the library on the host in a directory
+`dr-plugin` with `DRAUGR_AGENT=codex` prepares the library on the host in a directory
 outside the build mound's workspace. The host checks the entire tree. After
 the build mound stops, the host renames the prepared library into place.
 

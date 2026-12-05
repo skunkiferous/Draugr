@@ -2,17 +2,17 @@
 # dr-plugin: manage a shared plugin library on the host.
 # The installation commands run inside temporary mounds.
 #
-#   dr-plugin                          what the library holds, and if it is connected
-#   dr-plugin list                     the plugins in it, with versions
-#   dr-plugin skills                   the skills of those plugins, and their source
-#   dr-plugin kit [<plugin>@<mkt>...]  write the install for each mound as a kit
-#   dr-plugin add <owner>/<repo> [<plugin>...]  register the MARKETPLACE, install, enable
-#   dr-plugin update [<plugin>@<mkt>]  all of them, or one
-#   dr-plugin remove <plugin>@<mkt>    uninstall, remove the registration, disable
-#   dr-plugin enable <plugin>@<mkt>    only the switch. No mound, instant
-#   dr-plugin disable <plugin>@<mkt>   the same
-#   dr-plugin clean                    remove old versions that nothing removes
-#   dr-plugin rollback                 put the previous library back
+#   dr-plugin                           Show the library and its configuration.
+#   dr-plugin list                      List plugins and their versions.
+#   dr-plugin skills                    List skills from installed plugins.
+#   dr-plugin kit [<plugin>@<mkt>...]    Write an install kit for each plugin.
+#   dr-plugin add <owner>/<repo> [<plugin>...]  Register, install, and enable.
+#   dr-plugin update [<plugin>@<mkt>]    Update all plugins or the named ones.
+#   dr-plugin remove <plugin>@<mkt>      Uninstall and disable a plugin.
+#   dr-plugin enable <plugin>@<mkt>      Enable a plugin at the next session.
+#   dr-plugin disable <plugin>@<mkt>     Disable a plugin at the next session.
+#   dr-plugin clean                     Delete older plugin versions.
+#   dr-plugin rollback                  Swap the current and previous library.
 #
 # Give add a marketplace repository and any plugin names to install.
 # If you omit plugin names, add installs every plugin that the repository lists.
@@ -21,58 +21,43 @@
 # name. If the marketplace is already registered, Draugr reads its name
 # from the registry.
 #
-# A plugin is code that runs. Hooks run at session start, MCP servers are
-# processes, and bin/ goes on the PATH of the Bash tool. Thus the rule is the
-# one in docs/CLAUDE_PLUGINS.md: your host STORES plugin bytes, and never RUNS
-# them. Each install here happens inside a temporary mound, and the host only
-# gets files.
+# Plugin hooks and MCP servers run code. A plugin can also add bin/ to the
+# Bash tool's PATH. The host stores files. The temporary mound runs plugin
+# commands. See docs/CLAUDE_PLUGINS.md.
 #
-# The three verbs that need a mound build a new one and destroy it after. They
-# work on a copy at $DRAUGR_PLUGIN_STORE/.build, and swap it into place at the
-# end. Thus nobody edits the library that your mounds read, a failed build
-# changes nothing, and the previous library stays as seed.old.
+# Install, update, and removal use a copy at $DRAUGR_PLUGIN_STORE/.build.
+# sbx gives the build mound a writable mount of that copy. Working on a
+# copy keeps install code from changing the shared seed before publication.
+# When the build succeeds, Draugr moves it into place and saves seed.old.
 #
-# WHY A COPY AND A SWAP, and not an edit in place: sbx bind-mounts a sandbox
-# workspace read-write. Then plugin install code writes into the directory that
-# each mound on this machine mounts. One bad install can rewrite plugins that
-# you trust. A build next to it costs a copy, and removes that risk.
-#
-# WHY THE WORK HAPPENS IN THE ROOTFS OF THE MOUND, and not directly on that
-# copy: a workspace on a Windows drive cannot rename a git clone. A test in a
-# mound, on the bind-mounted workspace, showed this:
+# The CLI works under /home/agent/seed in the mound's root filesystem. In a
+# test on a workspace mounted from a Windows drive, the clone worked but
+# the rename failed:
 #
 #   git clone -q https://github.com/… X   -> clone: OK
 #   mv X Y                                -> cannot move 'X' to 'Y': Permission denied
 #
-# A rename of a plain directory in the same place works, and both work in the
-# rootfs. `claude plugin marketplace add` clones to a temporary name, and
-# renames it into place. Thus it fails there, but `remove` only deletes, and
-# works. That is the worst split. Thus the code copies the library into
-# /home/agent/seed, and works on it with full POSIX semantics. After that, it
-# copies it back out with cp -a, which only creates.
+# Renaming a plain directory worked on the mount. Both renames worked in the
+# mound's root filesystem. marketplace add needs that rename after its clone.
 #
-# dr-cp is still not used. `sbx cp` extracts a tar, so it MERGES. Thus a manual
-# update collects versions forever, and a manual removal frees nothing. Each
-# copy here is cp -a onto a path that was just deleted, so it is exact.
+# sbx cp merges directories and leaves old files in place. Copy with cp -a
+# to an empty destination so an uninstall also removes files from the seed.
 #
-# Set DRAUGR_PLUGIN_STORE to a directory on a Windows drive, then point your
-# mounds at it. `dr-plugin` with no arguments prints the three lines to add.
+# Set DRAUGR_PLUGIN_STORE to a directory on a Windows drive. Run dr-plugin
+# with no arguments to see the three lines to add to your configuration.
 #
 # shellcheck disable=SC2016
-# Single-quoted "$1" is in the copy helpers, on purpose. Those strings are
-# scripts for the shell of the MOUND, and the host must not expand them.
+# Keep "$1" in single quotes in scripts that run inside the mound.
 set -euo pipefail
 
 DR_PROG=dr-plugin
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates before locating ../lib.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# status is the default, because it is the only verb that moves nothing, and
-# "what do I have?" is your first question. The same reason as in dr-mem.
+# Show the library when the caller omits an action.
 action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
@@ -82,9 +67,7 @@ case "$action" in
               "disable, clean, rollback" ;;
 esac
 
-# One loop reads the options for all verbs. A refusal of --yes on a verb that
-# asks nothing is only noise. The positional arguments differ, so one shared
-# parser is simpler than eight.
+# Read shared options before the action uses its positional arguments.
 force=
 args=()
 while [ $# -gt 0 ]; do
@@ -100,8 +83,7 @@ done
 
 dr_context
 
-# Native plugin libraries differ in more than their CLI spelling. Keep their
-# formats out of the shared transaction and out of the directories of the others.
+# Codex uses a separate library format and directory layout.
 if [ "$DRAUGR_AGENT" = codex ]; then
     # shellcheck source-path=SCRIPTDIR
     # shellcheck source=../lib/plugins/codex.sh
@@ -110,59 +92,38 @@ if [ "$DRAUGR_AGENT" = codex ]; then
     exit $?
 fi
 
-# The agent owns the library layout, not Draugr, and only the layout of Claude
-# Code was tested. A refusal is better than a directory in a layout that the
-# agent never reads. A wrong plugin library is worse than a wrong memory copy.
-# It puts third-party code in a place that each mound on the machine mounts.
+# This implementation uses the Claude Code layout.
 dr_agent_plugin_supported || dr_die \
-    "Draugr does not know how ${DRAUGR_AGENT:-this agent} keeps plugins" \
-    "Each agent has its own plugin layout, and Draugr offers only tested ones." \
-    "Known: $(dr_agent_known). See docs/CLAUDE_PLUGINS.md."
+    "Draugr does not support plugins for ${DRAUGR_AGENT:-this agent}" \
+    "For plugins, select claude or codex. See docs/CLAUDE_PLUGINS.md."
 
-# Empty by default, so the feature is off until you configure it. No default
-# location is correct. A mound must be able to mount it, and $HOME under WSL is
-# not on a Windows drive.
+# The store is optional. sbx needs a Windows path for the mount.
 [ -n "$DRAUGR_PLUGIN_STORE" ] || dr_die \
     "DRAUGR_PLUGIN_STORE is not set" \
-    "It names the directory with the plugins that each mound reads. Put it on a" \
-    "Windows drive, so that a mound can use it. Then add this line to" \
-    "your ~/.config/draugr/config:" \
+    "Choose a directory on a Windows drive for the shared plugin library." \
+    "Add this line to ~/.config/draugr/config:" \
     '  DRAUGR_PLUGIN_STORE="/mnt/c/Code/claude-plugins"'
 
-# sbx.exe is a Windows binary, and its workspaces are Windows paths. Thus a
-# mound can never mount a store on the file system of WSL. A message here is
-# better than a later failure in sbx, with a path that nobody typed.
+# Check the host path before sbx tries to use it.
 dr_require_win_path "$DRAUGR_PLUGIN_STORE"
 
-# The layout, in one place. The documentation of Claude Code uses `seed` for a
-# pre-built plugin library, and the mounds read it through DRAUGR_MOUNTS. Thus
-# it is a published name, not an internal one.
+# Mounds use the documented seed directory through DRAUGR_MOUNTS.
 STORE=$DRAUGR_PLUGIN_STORE
 SEED="$STORE/seed"
 PREV="$STORE/seed.old"
 BUILD="$STORE/.build"
 SETTINGS="$STORE/settings.json"
 BUILD_SANDBOX=draugr-plugin-build
-# Where the CLI works, inside the mound. Rootfs, so that a git clone can get a
-# new name. See the header.
+# Use the mound filesystem so the CLI can rename a Git clone.
 WORK=/home/agent/seed
 
-# Force github to HTTPS for each git that the plugin CLI runs.
+# Use HTTPS for GitHub clones made by the plugin CLI. A test with
+# iha2/superlite saw marketplace add fall back with "SSH not configured,
+# cloning via HTTPS". plugin install still tried SSH and got
+# "Connection closed by 140.82.121.4 port 22".
 #
-# WHY: a mound has no SSH key, and must not get one. But `claude plugin install`
-# clones a github plugin source through SSH, and does NOT try HTTPS after a
-# failure. `claude plugin marketplace add` does: it prints "SSH not configured,
-# cloning via HTTPS", and tries again. A test with iha2/superlite showed this.
-# The marketplace cloned through HTTPS, and then the install failed with
-# "Connection closed by 140.82.121.4 port 22". GitHub says that to an SSH client
-# that it cannot authenticate. Egress was never the problem.
-#
-# GIT_CONFIG_COUNT, not `git config --global`. This goes in the env that
-# build_run already sets. Thus nothing must guess the HOME of the CLI, no file
-# goes into the mound, and the redirect reaches each git that the CLI starts.
-# insteadOf has many values, so both forms share one key.
-#
-# It can only make more things work. An SSH clone never works in here.
+# Pass both URL rules through the environment. This reaches each Git
+# process that the CLI starts without writing a configuration file.
 _DR_GIT_HTTPS=(
     GIT_CONFIG_COUNT=2
     "GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf"
@@ -171,59 +132,45 @@ _DR_GIT_HTTPS=(
     "GIT_CONFIG_VALUE_1=ssh://git@github.com/"
 )
 
-# The variables that redirect the library of this agent. Both come from the
-# agent module, because they are its private details. See lib/agents/claude.sh.
+# Read the cache and seed variable names from the agent module.
 CACHE_VAR=$(dr_agent_plugin_cache_var)
 SEED_VAR=$(dr_agent_plugin_seed_var)
 
 # --- reading the library ------------------------------------------------------
 
-# The three files of the library. Before the first add, they do not exist, and
-# that is normal. Thus each reader answers empty, and does not fail.
+# Return an empty list until the registry exists.
 marketplaces() {
     [ -f "$SEED/known_marketplaces.json" ] || return 0
     jq -r '. // {} | keys[]' "$SEED/known_marketplaces.json" 2>/dev/null || true
 }
 
-# The same, for the copy in the build, before a mound touched it.
+# List the marketplaces from the host copy before the build starts.
 build_marketplaces() {
     [ -f "$BUILD/seed/known_marketplaces.json" ] || return 0
     jq -r '. // {} | keys[]' "$BUILD/seed/known_marketplaces.json" 2>/dev/null || true
 }
 
-# work_cat <relative path>: one file from the working copy INSIDE the mound.
-#
-# The build directory of the host is a snapshot from before the CLI ran. Thus a
-# decision about the result of an operation must read from here.
+# Read a file from the working copy in the mound after the CLI changes it.
 work_cat() {
     dr_sbx exec "$BUILD_SANDBOX" cat "$WORK/$1" 2>/dev/null || true
 }
 
-# The registrations in the copy of the mound. `add` needs them to see the name
-# of a marketplace. The source does not tell it: obra/superpowers registers as
-# superpowers-marketplace.
+# Read registrations after marketplace add. The repository can supply
+# a name such as superpowers-marketplace for obra/superpowers.
 work_marketplaces() {
     work_cat known_marketplaces.json | jq -r '. // {} | keys[]' 2>/dev/null || true
 }
 
-# "<id> <version>" on each line. The id is already <plugin>@<marketplace>, the
-# form that each other command here takes.
+# Print "<plugin>@<marketplace> <version>" for each installed plugin.
 installed() {
     [ -f "$SEED/installed_plugins.json" ] || return 0
     jq -r '.plugins // {} | to_entries[] | "\(.key) \(.value[0].version // "?")"' \
         "$SEED/installed_plugins.json" 2>/dev/null || true
 }
 
-# registry_names_ok <seed dir>: is every identifier in its registry a name?
-#
-# The same question that `clean` asks, asked at the other end: a build mound
-# writes installed_plugins.json, and this is where that file becomes YOUR
-# library. Refusing here names the build that produced the bad entry. Refusing
-# only at cleanup time blames a command that is weeks away and innocent.
-#
-# A version of "?" is the placeholder that jq uses for an entry that records none (see
-# installed()), not text from the registry, so it is allowed through. `clean`
-# leaves such a plugin alone rather than deleting every version of it.
+# Check names before publication so a bad entry points back to its build.
+# Accept "?" because jq supplies it when a version is missing. Cleanup
+# leaves that plugin's cache alone.
 registry_names_ok() {
     local f="$1/installed_plugins.json" id ver
     [ -f "$f" ] || return 0
@@ -237,26 +184,15 @@ registry_names_ok() {
     return 0
 }
 
-# Enabled is a different question from installed. The seed holds the content,
-# and the settings file holds the decision. dr-plugin reports both, because a
-# plugin that is one and not the other is the confusing case.
-#
-# On ONE line, with spaces, because each caller tests membership with a
-# `case " $list " in *" $id "*`. A newline between two ids breaks the spaces
-# around the pattern.
+# Read enablement from settings.json. Keep the IDs on one line so the
+# callers can match each ID between spaces.
 enabled_ids() {
     [ -f "$SETTINGS" ] || return 0
     jq -r '.enabledPlugins // {} | to_entries[] | select(.value) | .key' \
         "$SETTINGS" 2>/dev/null | tr '\n' ' ' || true
 }
 
-# marketplace_for_source <owner>/<repo>: the name of the registration that this
-# source ALREADY has, or empty.
-#
-# `add` finds the name of a marketplace from a new name that APPEARS. On a
-# second add, that gives nothing. The marketplace is already there, so nothing
-# appears. The refusal then needs that name to say something useful. The
-# registry records each source, so the code asks it.
+# If add finds no new registration, look up the source in the registry.
 marketplace_for_source() {
     [ -f "$SEED/known_marketplaces.json" ] || return 0
     # shellcheck disable=SC2016  # $src is jq's variable, not the shell's
@@ -265,12 +201,8 @@ marketplace_for_source() {
         "$SEED/known_marketplaces.json" 2>/dev/null | head -1 || true
 }
 
-# installed_from <marketplace>: "<id> <version> enabled|disabled" on each line,
-# for each plugin from that marketplace in the library.
-#
-# Both halves, because installed and enabled are different questions. A plugin
-# that is one but not the other is the confusing case. `dr-plugin list` prints
-# both for the same reason.
+# Print the identifier, version, and enablement for each installed plugin
+# from the named marketplace.
 installed_from() {
     local mkt=$1 en id ver
     en=$(enabled_ids)
@@ -284,12 +216,10 @@ installed_from() {
     done < <(installed)
 }
 
-# --- the switch ---------------------------------------------------------------
+# --- Plugin settings ----------------------------------------------------------
 
-# settings_write <id> <true|false|drop>: the enable decision, only on the host.
-#
-# The code writes a temporary file, and moves it into place. Each mound reads
-# settings.json at each attach, and a half-written one breaks all of them.
+# Write settings to a temporary file before replacing the copy that new
+# sessions read. Keep other settings in the same file.
 settings_write() {
     local id=$1 how=$2 tmp filter
     [ -f "$SETTINGS" ] || printf '{\n  "enabledPlugins": {}\n}\n' > "$SETTINGS"
@@ -308,22 +238,13 @@ settings_write() {
 
 # --- the build transaction ----------------------------------------------------
 
-# build_begin: a new copy of the library to work on.
-#
-# cp -a on the host, not dr-cp through the mound. That is the reason for this
-# command. `sbx cp` extracts a tar, so it MERGES directories, and replaces files
-# with the same name. Thus a copy back over the library adds, and never removes.
-# A copy on the host is exact, so an uninstall really removes the plugin.
+# Copy the library to a fresh destination before running the build CLI.
 build_begin() {
     rm -rf "$BUILD"
     mkdir -p "$BUILD"
     if [ -d "$SEED" ]; then
-        # A message, because it is slow and was silent. A library of three
-        # plugins is 43 MB in 4581 files, mostly the git clones of the
-        # marketplaces. The copy is on a WINDOWS drive. Before this, the
-        # command printed nothing for the first seconds. Nothing told which of
-        # its three slow steps ran.
-        dr_info "copying the library to a work copy ($SEED)"
+        # A test library had 43 MB in 4581 files. Report the copy before it starts.
+        dr_info "copying the library from $SEED to the build directory"
         cp -a "$SEED" "$BUILD/seed"
     else
         mkdir -p "$BUILD/seed"
@@ -331,24 +252,14 @@ build_begin() {
     build_repath
 }
 
-# build_repath: point installed_plugins.json to the place where the work on the
-# library HAPPENS. That is the rootfs path, not the store or the build copy.
-#
-# Each entry records an ABSOLUTE installPath (a test showed this), for example
-# /home/agent/seed/cache/claude-code-plugins/commit-commands/1.0.0. Thus a
-# library copy in a different place has paths that do not exist. A rewrite after
-# each copy makes the first migration from a manual seed and each later run the
-# same case. One case costs less than two.
-#
-# On the host, where jq exists for sure, not inside the mound.
+# Use jq on the host to move absolute installPath values to the path that
+# the build CLI sees. For example, /home/agent/seed/cache/claude-code-plugins/commit-commands/1.0.0.
 build_repath() {
     local f="$BUILD/seed/installed_plugins.json" mound tmp
     [ -f "$f" ] || return 0
     mound=$WORK
 
-    # Keep all from /cache/ to the end, and give it a new root. The layout
-    # guarantees only that end of the path. Thus this works for each directory
-    # where the library was built before.
+    # Keep the part from /cache/ onward and replace the old root.
     # shellcheck disable=SC2016  # $root is jq's variable, not the shell's
     tmp=$(mktemp)
     jq --arg root "$mound" '
@@ -358,34 +269,25 @@ build_repath() {
     mv "$tmp" "$f"
 }
 
-# build_run <verb> [arg...]: one plugin CLI operation, inside a temporary mound.
-#
-# The workspace of the mound IS the build directory, bind-mounted read-write.
-# Thus the CLI writes its results directly to the host, and nothing must be
-# copied back. Because of the trap, "temporary" is true, also for a failed
-# operation.
+# Run one operation inside the temporary mound. The CLI writes to its
+# working directory. build_harvest copies the result to the mounted workspace.
 build_run() {
     local argv=() line
     while IFS= read -r line; do argv+=("$line"); done < <(dr_agent_plugin_cli "$@")
-    [ ${#argv[@]} -gt 0 ] || dr_die "no command for plugin verb: $1"
+    [ ${#argv[@]} -gt 0 ] || dr_die "no plugin command for action $1"
 
-    # env, not a quoted command line. dr_agent_plugin_cli gives one word on each
-    # line, so that nothing here must split a string again.
+    # Pass the environment and arguments separately to sbx exec.
     build_mound_start
     dr_info "${argv[*]}"
-    # </dev/null, because sbx exec READS ALL OF STDIN. Without it, a caller with
-    # a loop over `installed()` loses the rest of its list in the first pass. A
-    # test showed this: an `update` reported success, but touched only one
-    # plugin of three. That is the worst way for this to be wrong.
+    # Give sbx exec empty input so it cannot consume a caller's loop input.
+    # In a test, it consumed the list after the first of three plugins.
     dr_sbx exec "$BUILD_SANDBOX" env "$CACHE_VAR=$WORK" "${_DR_GIT_HTTPS[@]}" \
         "${argv[@]}" </dev/null \
         || dr_die "plugin command failed: ${argv[*]}" \
-                  "The library did not change. $SEED is as it was."
+                  "Draugr kept the existing library at $SEED."
 }
 
-# build_harvest: the finished library, back onto the workspace, and thus onto
-# the host. rm, then cp -a, never a merge. What comes out is exactly what is in
-# the mound. Thus an uninstall really removes something.
+# Replace the copy on the mounted workspace with the finished build.
 build_harvest() {
     local mount; mount=$(dr_path_mound "$BUILD/seed")
     dr_sbx exec "$BUILD_SANDBOX" sh -c \
@@ -393,87 +295,66 @@ build_harvest() {
         || dr_die "could not copy the built library from the temporary mound"
 }
 
-# build_mound_start: create it once for each run, and make sure that it goes
-# away.
-#
-# A mound that already exists is from a crashed run, not one to use again. Its
-# workspace is a build directory that this run already deleted, so it points to
-# nothing. The refusal names --force, and does not guess.
+# Create one mound for the build and arrange to remove it on exit.
 build_mound_start() {
     [ -z "${_dr_mound_up:-}" ] || return 0
 
-    # --force removes it, and does not adopt it. With an adopt, the install runs
-    # inside a mound whose workspace this run already deleted.
+    # Remove an old mound on request. Its mounted workspace can refer to
+    # a build directory that this run replaced.
     if dr_sandbox_exists "$BUILD_SANDBOX"; then
         [ -n "$force" ] || dr_die \
             "$BUILD_SANDBOX already exists" \
-            "A previous dr-plugin run did not clean up, or one runs now." \
-            "If nothing else runs:  dr-plugin $action --force"
+            "A dr-plugin build is active or left this mound behind." \
+            "If no build is active, run  dr-plugin $action --force"
         dr_sbx rm --force "$BUILD_SANDBOX" >/dev/null 2>&1 || :
     fi
 
-    # The trap comes BEFORE the create. Thus the code still removes a mound that
-    # starts and then fails later. No kit, no ports, no clone: this mound is
-    # only for one CLI on one directory.
-    trap build_mound_stop EXIT INT TERM
-    # Name the step, not only the sandbox. The creation of a microVM takes
-    # seconds, and shows nothing during that time.
-    # No -q here. sbx 0.53 removed that flag from create, and an unknown flag
-    # fails the command. The output is a little louder on an older sbx, which
-    # is the cheaper half of the trade.
+    # Register cleanup before creating the mound. sbx 0.53 removed -q
+    # from create, so leave it off for both old and new versions.
     dr_info "creating the build mound $BUILD_SANDBOX"
     dr_sbx create --name "$BUILD_SANDBOX" "$DRAUGR_AGENT" "$(dr_path_win "$BUILD")" \
         || dr_die "could not create the build mound" \
-                  "Make sure that sbx works:  dr-doctor"
+                  "Run dr-doctor to check sbx."
     _dr_mound_up=1
 
-    # The working copy, in the rootfs, for the rename reason in the header. The
-    # third slow step, and the third that was silent before.
-    dr_info "copying the library into the rootfs of the mound"
+    # Copy to the mound filesystem before commands that rename a clone.
+    dr_info "copying the library into the mound filesystem"
     dr_sbx exec "$BUILD_SANDBOX" sh -c \
         'rm -rf "$1" && cp -a "$2" "$1"' sh "$WORK" "$(dr_path_mound "$BUILD/seed")" \
         || dr_die "could not copy the library inside $BUILD_SANDBOX"
 }
 
-# A warning, not a failure. When this runs, the work is committed or stopped.
-# A non-zero exit here reports the wrong result.
+# Report cleanup trouble without changing the status of the build.
 build_mound_stop() {
     [ -n "${_dr_mound_up:-}" ] || return 0
     _dr_mound_up=
     dr_sbx rm --force "$BUILD_SANDBOX" >/dev/null 2>&1 \
-        || dr_warn "could not remove $BUILD_SANDBOX. Remove it with: dr-rm --force"
+        || dr_warn "could not remove $BUILD_SANDBOX. Run sbx rm --force $BUILD_SANDBOX."
 }
 
-# build_commit: the swap. Only at this time does the live library change.
-#
-# mv, not a copy, so that it is almost atomic. A mound reads the library at its
-# start, and at no time can it see half of one. The previous library stays as
-# seed.old for `dr-plugin rollback`.
+# Publish the build by renaming the complete directory. Keep the previous
+# copy as seed.old for dr-plugin rollback.
 build_commit() {
-    # If a mound did the work, harvest first. Verbs that only touched the host
-    # copy have nothing to bring back.
+    # Copy back the result if the build ran in a mound.
     if [ -n "${_dr_mound_up:-}" ]; then
         build_harvest
     fi
     [ -d "$BUILD/seed" ] || dr_die "nothing was built"
 
-    # The boundary. After this swap the file is your library, and `clean`
-    # builds paths out of it.
+    # Cleanup uses identifiers as parts of paths on the host.
     registry_names_ok "$BUILD/seed" || dr_die \
-        "the built library names a plugin that cannot be one" \
-        "An id or a version in its installed_plugins.json is not a simple name," \
-        "and this host turns those into paths." \
-        "Your library is unchanged. The build is in $BUILD/seed. Look at it there."
+        "the build contains an invalid plugin identifier or version" \
+        "Draugr uses those names in paths on the host." \
+        "Inspect installed_plugins.json in $BUILD/seed. Draugr kept the existing library."
 
     rm -rf "$PREV"
-    # An `if`, not `[ ] && mv`. Under set -e, that form exits the script the
-    # first time that there is no library to move, that is, on the first add.
+    # The first build has no previous seed to move.
     if [ -d "$SEED" ]; then
         mv "$SEED" "$PREV"
     fi
     mv "$BUILD/seed" "$SEED"
     rm -rf "$BUILD"
-    dr_ok "library updated. The previous one is in $PREV"
+    dr_ok "library updated. If a previous copy existed, it is in $PREV"
 }
 
 case "$action" in
@@ -483,17 +364,14 @@ status)
     dr_heading "library"
     printf '  %s\n' "$STORE" >&2
     if [ ! -d "$SEED" ]; then
-        printf '  %s\n' "empty. Add one with:  dr-plugin add <owner>/<repo>" >&2
+        printf '  %s\n' "Empty library. Run dr-plugin add <owner>/<repo> to add plugins." >&2
     fi
 
-    # Separate lists for marketplaces and plugins, because the seed gives the
-    # first and not the second. A marketplace with no plugin is the normal state
-    # after a manual `marketplace add`, not a fault.
+    # The registry can include marketplaces with no installed plugins.
     _m=$(marketplaces)
     if [ -n "$_m" ]; then
         dr_heading "marketplaces"
-        # sed, not printf. The list has one name on each line, and printf
-        # indents only the first.
+        # Indent every marketplace name.
         printf '%s\n' "$_m" | sed 's/^/  /' >&2
     fi
 
@@ -502,20 +380,17 @@ status)
         dr_heading "plugins"
         while read -r _id _ver; do
             [ -n "$_id" ] || continue
-            # "enabled" comes from the settings file. A plugin that is installed
-            # but not enabled does nothing, and you must see that.
+            # Read enablement separately from installation.
             case " $_enabled " in
                 *" $_id "*) _state="enabled" ;;
-                *)          _state="INSTALLED, NOT ENABLED" ;;
+                *)          _state="installed, disabled" ;;
             esac
             printf '  %-45s %-8s %s\n' "$_id" "$_ver" "$_state" >&2
         done < <(installed)
     fi
 
-    # The library is useless until the mounds point to it. That needs three keys
-    # in a file that this command does not own. Only here do the two halves
-    # meet.
-    dr_heading "wiring"
+    # Compare the mount, seed path, and settings flag with this library.
+    dr_heading "library configuration"
     _seed_mound=$(dr_path_mound "$SEED")
     _set_mound=$(dr_path_mound "$SETTINGS")
     _args_key=$(dr_agent_args_key "$DRAUGR_AGENT")
@@ -525,17 +400,16 @@ status)
     case " $DRAUGR_ENV " in *"$SEED_VAR=$_seed_mound"*) ;; *) _missing+=(env) ;; esac
     case " ${!_args_key:-} " in *"--settings $_set_mound"*) ;; *) _missing+=(args) ;; esac
 
-    # Print the exact lines, not "see the docs". The last of the three is for
-    # one agent, and nobody guesses its name at the first try.
+    # Show the user which values to add, including the per-agent key.
     if [ ${#_missing[@]} -eq 0 ]; then
-        printf '  %s\n' "all three keys point to this library" >&2
+        printf '  %s\n' "all three settings point to this library" >&2
     else
-        printf '  %s\n' "not connected (${_missing[*]}). Add to ~/.config/draugr/config:" >&2
+        printf '  %s\n' "Missing library settings (${_missing[*]}). Add these lines to ~/.config/draugr/config:" >&2
         printf '    DRAUGR_MOUNTS="%s"\n'     "$_want_mount" >&2
         printf '    DRAUGR_ENV="%s=%s"\n'     "$SEED_VAR" "$_seed_mound" >&2
         printf '    %s="--settings %s"\n'     "$_args_key" "$_set_mound" >&2
-        printf '  %s\n' "DRAUGR_MOUNTS and DRAUGR_ENV are single strings. A project configuration" >&2
-        printf '  %s\n' "REPLACES them, and does not add to them. If you set them, append." >&2
+        printf '  %s\n' "A project value replaces DRAUGR_MOUNTS or DRAUGR_ENV from the host." >&2
+        printf '  %s\n' "If the project needs extra entries, append them to the host value." >&2
     fi
     ;;
 
@@ -554,16 +428,12 @@ list)
 
 # --- skills -------------------------------------------------------------------
 #
-# The skills of a plugin are NOT in the shared skills store, and never will be.
-# They load from the plugin. dr-skills reports the same list under its own
-# heading. Both use the walk in dr_plugin_skills in lib/common.sh.
+# Both commands use dr_plugin_skills in lib/common.sh to list plugin skills.
 skills)
     _rows=$(dr_plugin_skills "$STORE")
-    # Nothing is a normal answer, not a fault. Many plugins have no skill.
-    [ -n "$_rows" ] || { dr_info "no installed plugin has a skill"; exit 0; }
+    [ -n "$_rows" ] || { dr_info "no installed plugins provide skills"; exit 0; }
 
-    # Content goes to stdout, as in `list`, so that a pipe keeps it. See
-    # dr-status.
+    # Write the list to stdout so scripts can read it.
     printf '%s\n' "$_rows" | while read -r _s _id _v; do
         printf '%-32s %s %s\n' "$_s" "$_id" "$_v"
     done
@@ -571,29 +441,18 @@ skills)
 
 # --- kit ----------------------------------------------------------------------
 #
-# The seed removes the marketplace add and the network fetch. It does not remove
-# the INSTALL. The install goes into the own rootfs of each mound, and dies with
-# dr-rm. This verb writes that one repeated step as a kit.
-#
-# ONE KIT FOR EACH PLUGIN, because sbx can only ADD a kit to a running mound. A
-# single combined kit needs an EDIT for each new plugin, and an edited kit needs
-# dr-up --recreate. With separate kits, a new plugin is an append, and that is
-# the one change that applies in place.
-#
-# NO VERSION IS PINNED. The install line names only <plugin>@<marketplace>, so
-# it resolves against the seed at the creation of a mound. Thus `dr-plugin
-# update` and this verb are independent. After an update, the same kit installs
-# the new version. See docs/CLAUDE_PLUGINS.md.
+# The seed supplies marketplace data. Each mound still installs its own copy
+# of the plugin. Generate one kit per plugin so a user can append it to the
+# kit list and apply it in place. The command uses the version in the seed
+# when the install runs. See docs/CLAUDE_PLUGINS.md.
 kit)
-    # The kit runs INSIDE a mound, so the seed needs its path in the mound. That
-    # is the same translation that `status` uses for its test.
+    # Write the path that the install command sees in the mound.
     _seed_mound=$(dr_path_mound "$SEED") || dr_die \
-        "the seed is not on a Windows drive, so no mound can use it" \
+        "the seed must be on a Windows drive for the mound to mount it" \
         "  $SEED"
     _ks=$(dr_kit_store)
 
-    # If you name nothing, each installed plugin. The same form as `add`: all of
-    # them, or only the ones that you name.
+    # Use all installed plugins if the caller omits names.
     _want=()
     if [ ${#args[@]} -gt 0 ]; then
         _want=("${args[@]}")
@@ -602,36 +461,32 @@ kit)
             [ -n "$_id" ] && _want+=("$_id")
         done < <(installed)
     fi
-    [ ${#_want[@]} -gt 0 ] || dr_die "no plugin is installed" \
-        "Add one first:  dr-plugin add <owner>/<repo>"
+    [ ${#_want[@]} -gt 0 ] || dr_die "no plugins are installed" \
+        "Install one first with dr-plugin add <owner>/<repo>."
 
     mkdir -p "$_ks"
     _made=()
     for _p in "${_want[@]}"; do
-        # Installed is the precondition. The code reads the version only to
-        # prove it. Nothing below records a version.
+        # Confirm that the seed contains this plugin before writing the kit.
         _ver=$(installed | awk -v id="$_p" '$1 == id {print $2; exit}')
         [ -n "$_ver" ] || dr_die "not installed: $_p" \
-            "A kit can only install what the seed holds. Give the full id," \
-            "as <plugin>@<marketplace>. See the plugins:  dr-plugin list"
+            "Use dr-plugin list to find an installed plugin." \
+            "Pass its full name as <plugin>@<marketplace>."
 
-        # sbx allows only lowercase letters, digits, and hyphens in `name`. Thus
-        # the code changes the plugin half of the id into a slug.
+        # Use lowercase letters, digits, and hyphens in the sbx kit name.
         _slug=plugin-$(printf '%s' "${_p%@*}" | tr '[:upper:]' '[:lower:]' \
             | tr -cs 'a-z0-9' '-')
         _slug=${_slug%-}
         _dir="$_ks/$_slug"
 
-        # A person possibly edited a kit in the library. Thus a replacement is a
-        # decision, not a detail.
+        # Ask before overwriting a kit that the user can edit.
         if [ -d "$_dir" ] && [ -z "$force" ]; then
             dr_warn "$_slug is already in the kit library"
             printf '  %s%s%s\n' "$_DR_DIM" "$_dir/spec.yaml" "$_DR_OFF" >&2
             dr_confirm "Overwrite it?" || { dr_info "kept $_slug"; continue; }
         fi
 
-        # Unquoted heredoc. The shell puts in the id, the slug, and the seed
-        # path, and touches nothing else in here.
+        # Substitute the plugin ID, kit name, and mound seed path.
         mkdir -p "$_dir"
         cat > "$_dir/spec.yaml" <<YAML
 schemaVersion: "2"
@@ -639,15 +494,14 @@ kind: mixin
 name: $_slug
 displayName: Install $_p into the mound
 description: >-
-  dr-plugin kit made this file. At the creation of the mound, it installs the
-  plugin below from the seed. No version is pinned. It resolves against the
-  seed, so after dr-plugin update you do not have to make it again.
+  dr-plugin kit generated this file. The kit installs the version in the seed
+  when the install command runs. Use the same kit after dr-plugin update.
 
 commands:
   install:
     - command: "env HOME=/home/agent $SEED_VAR=$_seed_mound claude plugin install $_p -y"
       user: "1000"
-      description: Install $_p from the seed, with no marketplace add and no clone
+      description: Install $_p from the seed
 YAML
         # Current sbx built-in agents compose v3 mixins. Keep the legacy
         # spelling above for older installations and existing Claude stores.
@@ -655,17 +509,11 @@ YAML
             _install="env HOME=/home/agent $(dr_shquote "$SEED_VAR=$_seed_mound") claude plugin install $(dr_shquote "$_p") -y"
             {
                 printf '# syntax=docker/sandbox-kit:3\nschemaVersion: "3"\nkind: mixin\n'
-                # THE SAME IDENTITY AS THE v2 FILE ABOVE. v3 drops `name:`,
-                # which had the slug rule, and keeps these two as free text.
-                # They were missing here at first, and nothing noticed, because
-                # this branch had no test: dr-kit then shows a bare directory
-                # name, and the file itself does not say that dr-plugin wrote it
-                # or that editing it is pointless.
+                # v3 keeps the display name and description. It omits name.
                 printf 'displayName: Install %s into the mound\n' "$_p"
                 printf 'description: >-\n'
-                printf '  dr-plugin kit made this file. At the creation of the mound, it installs the\n'
-                printf '  plugin below from the seed. No version is pinned. It resolves against the\n'
-                printf '  seed, so after dr-plugin update you do not have to make it again.\n'
+                printf '  dr-plugin kit generated this file. The kit installs the version in the seed\n'
+                printf '  when the install command runs. Use the same kit after dr-plugin update.\n'
                 printf 'capabilities:\n'
                 printf '  - type: com.docker.sandbox/lifecycle@1\n    config:\n      install:\n'
                 printf '        - command: %s\n          user: "1000"\n' "$(jq -Rn --arg v "$_install" '$v')"
@@ -676,94 +524,72 @@ YAML
         dr_ok "wrote $_dir/spec.yaml  ($_p $_ver)"
     done
 
-    # If each kit was already there and kept, say nothing.
+    # Skip the setup instructions if no kit was written.
     [ ${#_made[@]} -gt 0 ] || exit 0
 
-    # Draugr does not parse kit YAML. sbx does. Thus dr-kit decides whether the
-    # new file is valid, not this command.
-    dr_info "validate it, then add it to the kit list of a project:"
+    # Use dr-kit to ask sbx to validate the generated files.
+    dr_info "Run dr-kit validate. Then add the kits to the project configuration."
     printf '  dr-kit validate\n' >&2
     printf '  DRAUGR_KIT=".draugr/kit %s"\n' "${_made[*]}" >&2
 
-    # One answer now, not two. A test showed that commands.install DOES run
-    # when `sbx kit add` recreates the container. Thus "dr-kit apply" installs
-    # the plugin into the mound that you work in. The old text gave both
-    # answers, because nobody measured it.
-    #
-    # This generator must make kits with install commands ONLY. The same test
-    # showed that `sbx kit add` REFUSES a kit that declares commands.startup,
-    # and asks for sbx rm and then sbx create. With a startup command here, you
-    # cannot apply a generated kit in place.
-    printf '  %sEach new mound installs it at its creation, and "dr-kit apply"\n' "$_DR_DIM" >&2
-    printf '  installs it into the mound that you work in now.\n' >&2
-    printf '  That recreate also runs the install commands of each other kit of\n' >&2
-    printf '  the mound again. See docs/CLAUDE_PLUGINS.md.%s\n' "$_DR_OFF" >&2
+    # sbx runs install commands for all kits when it adds a kit in place.
+    printf '  %sA new mound installs the plugins when Draugr creates it.\n' "$_DR_DIM" >&2
+    printf '  To install them in a running mound, run dr-kit apply.\n' >&2
+    printf '  This also reruns the install commands of its other kits.\n' >&2
+    printf '  See docs/CLAUDE_PLUGINS.md.%s\n' "$_DR_OFF" >&2
     ;;
 
 # --- add ----------------------------------------------------------------------
 add)
     [ ${#args[@]} -ge 1 ] || dr_die "add needs a marketplace" \
-        "  dr-plugin add <owner>/<repo>               each plugin that the marketplace lists" \
-        "  dr-plugin add <owner>/<repo> <plugin>...   only the ones that you name"
+        "  dr-plugin add <owner>/<repo>               install every plugin in the marketplace" \
+        "  dr-plugin add <owner>/<repo> <plugin>...   install the named plugins"
     _source=${args[0]}
 
     build_begin
-    # A repository decides its OWN registration name. "obra/superpowers" arrives
-    # as "superpowers-marketplace". Thus the code finds the name from what
-    # appeared, and not from what you typed.
+    # Compare the registry before and after add to find the registered name.
     _before=$(build_marketplaces)
     build_run market-add "$_source"
     _mkt=$(comm -13 <(printf '%s\n' "$_before" | sort) \
                     <(work_marketplaces | sort) | head -1)
 
-    # Nothing NEW is not the same as nothing there. A repeat add registers no
-    # marketplace, because the library already holds it. The search cannot name
-    # it, because it looks for a new arrival. Thus the code asks the registry.
-    # That makes both refusals below into answers, not dead ends.
+    # If the source was already registered, read its name from the registry.
     _known=
     [ -n "$_mkt" ] || _known=$(marketplace_for_source "$_source")
 
-    # If you name no plugin, install all that the new marketplace offers. Its
-    # catalog is on disk now, because market-add cloned it.
+    # Use the caller's list or install all plugins from a new marketplace.
     if [ ${#args[@]} -ge 2 ]; then
-        # The code completes a bare name with the marketplace that this add
-        # found. If there is none, it uses the one that the registry holds for
-        # this source. A FIRST add cannot know <plugin>@<marketplace>, and a
-        # repeat add knows it only through the registry.
+        # Complete bare names with the new or existing marketplace name.
         _plugins=()
         for _p in "${args[@]:1}"; do
             case "$_p" in
                 *@*) _plugins+=("$_p") ;;
                 *)   _m=${_mkt:-$_known}
                      [ -n "$_m" ] || dr_die \
-                         "cannot tell the marketplace of $_p" \
-                         "$_source registered nothing new, and no registered marketplace" \
-                         "names that source. Give the full id:" \
+                         "cannot find the marketplace for $_p" \
+                         "No registered marketplace uses $_source." \
+                         "Pass the full plugin name." \
                          "  dr-plugin add $_source <plugin>@<marketplace>" \
-                         "To list the registered names:  dr-plugin"
+                         "Run dr-plugin to list registered marketplaces."
                      _plugins+=("$_p@$_m") ;;
             esac
         done
     else
-        # Nothing new is not a failure, so do not report it as one. The old
-        # advice here sent you to `dr-plugin add <source> <plugin>`. The
-        # bare-name branch above then refused that, for the same missing name.
+        # If add found an existing marketplace, report its installed plugins.
         if [ -z "$_mkt" ]; then
             [ -n "$_known" ] || dr_die \
                 "$_source registered no new marketplace" \
-                "No registered marketplace names that source, so there is" \
-                "nothing here to install from." \
-                "To list the registered names:  dr-plugin"
+                "No registered marketplace uses this source." \
+                "Run dr-plugin to list registered marketplaces."
 
-            # Already registered, so this is a repeat. Report what is there, and
-            # name the verb for it.
+            # Tell the caller how to install another plugin or update one.
             mapfile -t _have < <(installed_from "$_known")
             [ ${#_have[@]} -gt 0 ] || dr_die \
-                "$_source is already registered, as $_known" \
-                "Nothing from it is installed yet. Name the plugin that you want:" \
+                "$_source is already registered as $_known" \
+                "No plugins from it are installed. Pass the plugin you want to install." \
                 "  dr-plugin add $_source <plugin>@$_known"
-            dr_die "$_source is already registered, as $_known" \
-                "Installed from it:" \
+            dr_die "$_source is already registered as $_known" \
+                "Plugins installed from $_known:" \
                 "${_have[@]/#/  }" \
                 "To refresh it:    dr-plugin update <plugin>@$_known" \
                 "To add another:   dr-plugin add $_source <plugin>@$_known"
@@ -776,8 +602,8 @@ add)
 
     for _p in "${_plugins[@]}"; do build_run install "$_p"; done
     build_commit
-    # Enable last, and only after the swap. A switch for a plugin that the
-    # library does not have is a lie, and the library gets it at the swap.
+    # Enable the plugins after publication so the settings point to the
+    # new library.
     for _p in "${_plugins[@]}"; do
         settings_write "$_p" true
         dr_ok "enabled $_p"
@@ -787,16 +613,12 @@ add)
 # --- update -------------------------------------------------------------------
 update)
     build_begin
-    # marketplace update refreshes the catalogs. plugin update acts on what they
-    # now offer. The first always runs, so "update" means the same, with or
-    # without a plugin name.
+    # Refresh the catalogs before updating any installed plugin.
     build_run market-update ""
     if [ ${#args[@]} -ge 1 ]; then
         for _p in "${args[@]}"; do build_run update "$_p"; done
     else
-        # The whole list first, then the loop. A read during the loop puts a
-        # command that reads stdin inside the pipeline that feeds it. See the
-        # redirect in build_run.
+        # Read the complete list before calling build_run for each plugin.
         mapfile -t _ids < <(installed | cut -d' ' -f1)
         for _id in "${_ids[@]}"; do
             [ -n "$_id" ] || continue
@@ -804,22 +626,20 @@ update)
         done
     fi
     build_commit
-    dr_info "the CLI does not remove old versions. Run: dr-plugin clean"
+    dr_info "To remove older cached versions, run dr-plugin clean."
     ;;
 
 # --- remove -------------------------------------------------------------------
 remove)
     [ ${#args[@]} -ge 1 ] || dr_die "remove needs a plugin" \
         "  dr-plugin remove <plugin>@<marketplace>" \
-        "See the installed plugins with:  dr-plugin list"
+        "Run dr-plugin list to see installed plugins."
 
     build_begin
     for _p in "${args[@]}"; do
         build_run uninstall "$_p"
 
-        # If nothing else came from the marketplace, it goes too. Otherwise each
-        # mound keeps a registered catalog for no plugin, and its clone stays on
-        # disk.
+        # Remove the marketplace clone and registration if it has no plugins left.
         _mkt=${_p#*@}
         _left=$(work_cat installed_plugins.json | jq -r --arg m "$_mkt" \
             '[.plugins // {} | keys[] | select(endswith("@" + $m))] | length' \
@@ -831,10 +651,8 @@ remove)
     build_commit
     for _p in "${args[@]}"; do settings_write "$_p" drop; done
 
-    # A generated kit installs this plugin by name, and the plugin is no longer
-    # in the seed. Thus that kit sends a mound to the network for it, or fails.
-    # Report it, but do NOT delete it. A person possibly edited a kit in your
-    # library, and the removal of a plugin is no permission to discard it.
+    # Warn about kits that still install the removed plugin. Keep the
+    # kit files because users can edit them.
     _ks=$(dr_kit_store)
     if [ -d "$_ks" ]; then
         for _p in "${args[@]}"; do
@@ -842,7 +660,7 @@ remove)
             [ -n "$_hits" ] || continue
             dr_warn "a kit in your library still installs $_p:"
             printf '%s\n' "$_hits" | sed "s|^|    |" >&2
-            dr_info "remove it from DRAUGR_KIT, or delete that directory"
+            dr_info "Remove the kit from DRAUGR_KIT, or delete its directory."
         done
     fi
     ;;
@@ -851,15 +669,14 @@ remove)
 enable|disable)
     [ ${#args[@]} -ge 1 ] || dr_die "$action needs a plugin" \
         "  dr-plugin $action <plugin>@<marketplace>"
-    # No mound and no build. This is one key in one JSON file. It applies at the
-    # next attach, because a session reads the configuration then.
+    # The next session reads the new value from settings.json.
     for _p in "${args[@]}"; do
         if [ "$action" = enable ]; then
             settings_write "$_p" true
         else
             settings_write "$_p" false
         fi
-        dr_ok "$action $_p. It applies at the next dr-go."
+        dr_ok "saved the $action setting for $_p. It applies at the next dr-go."
     done
     ;;
 
@@ -867,71 +684,45 @@ enable|disable)
 clean)
     [ -d "$SEED/cache" ] || { dr_ok "nothing to clean"; exit 0; }
 
-    # Old versions are hidden and permanent. A test showed this. An old 0.9.0
-    # next to a live 1.0.0 stayed after `plugin update`, `plugin prune`, and
-    # `plugin list`, and list never named it. The code keeps only the version
-    # that the library names as installed.
-    # THE PATH IS BUILT FROM THE LIBRARY, AND A MOUND WROTE THE LIBRARY.
-    # `_mkt=${_id#*@}` is a key of installed_plugins.json, which a plugin
-    # build produced inside a sandbox. An id of `x@../../..` made the path
-    # `$SEED/cache/../../../x`, and the loop below deletes the directories it
-    # finds there, with your authority. A security review reproduced it: a
-    # planted entry deleted a directory outside the plugin store of the fixture.
-    #
-    # Two gates, because neither one covers the other:
-    #
-    #   dr_simple_name    no identifier can become more than one component,
-    #                     so no path can be built out of one.
-    #   dr_path_contained the target must canonicalise INSIDE the cache. That
-    #                     is the one that sees a LINK, whose name is innocent
-    #                     and whose destination is not.
-    #
-    # Both refuse the whole run. A library that names something impossible is
-    # not a library to delete files by, and a partial clean leaves you
-    # guessing which half ran.
+    # Keep the version named in the registry. In testing, update and prune
+    # left older versions on disk, and list showed only the installed one.
+    # A build mound writes the registry. Check every name before using it as
+    # part of a path. Resolve each version directory before deleting it so a
+    # symbolic link cannot take cleanup outside the cache.
     _cache="$SEED/cache"
     [ ! -L "$_cache" ] || dr_die \
-        "the plugin cache is a link: $_cache" \
-        "dr-plugin clean deletes inside it, and will not follow a link out of" \
-        "the store it owns. Nothing was deleted."
+        "the plugin cache is a symbolic link: $_cache" \
+        "Cleanup stopped before it could follow the link."
 
     # One line for each installed plugin: "<plugin>@<marketplace> <version>".
     _kept=0 _dropped=0
     while read -r _id _ver; do
         [ -n "$_id" ] || continue
-        # The split that used to go straight into a path.
         _plug=${_id%@*}; _mkt=${_id#*@}
         if ! dr_simple_name "$_plug" || ! dr_simple_name "$_mkt"; then
             dr_die \
-                "the plugin library names something that cannot be a plugin: $_id" \
-                "A plugin and a marketplace are simple names, and this one can" \
-                "become a path. Nothing was deleted." \
-                "Look at $SEED/installed_plugins.json."
+                "cleanup stopped at an invalid plugin identifier: $_id" \
+                "Plugin and marketplace names must each fit in one path component." \
+                "Inspect $SEED/installed_plugins.json."
         fi
 
-        # A version of "?" is the placeholder that jq uses for an entry that records none
-        # (see installed()). Keeping nothing deletes EVERY version of
-        # that plugin, which is a decision made on missing data.
+        # A missing version cannot identify the directory to keep.
         if [ "$_ver" = '?' ]; then
-            dr_warn "$_id records no version. Leaving its cache alone."
+            dr_warn "$_id has no recorded version. Cleanup skips its cache."
             continue
         fi
         dr_simple_name "$_ver" || dr_die \
-            "the plugin library gives $_id a version that cannot be one: $_ver" \
-            "Nothing was deleted."
+            "cleanup stopped at an invalid version for $_id: $_ver"
 
-        # Now the path, out of two names that are known to be names.
         _dir="$_cache/$_mkt/$_plug"
         [ -d "$_dir" ] || continue
 
-        # One directory for each version that is on disk. The live one stays,
-        # every other one goes, and each is asked where it really is first.
+        # Resolve each directory before deciding whether to delete it.
         for _v in "$_dir"/*; do
             [ -d "$_v" ] || continue
             dr_path_contained "$_cache" "$_v" || dr_die \
-                "a version directory of $_id is not inside the plugin cache" \
-                "$_v resolves outside $_cache. A link in the store does that." \
-                "Nothing was deleted."
+                "cleanup stopped at a directory outside the plugin cache for $_id" \
+                "$_v resolves outside $_cache."
             if [ "$(basename "$_v")" = "$_ver" ]; then
                 _kept=$((_kept + 1))
             else
@@ -941,12 +732,8 @@ clean)
         done
     done < <(installed)
 
-    # An uninstall leaves the empty parents: cache/<mkt>/<plugin>/ with no
-    # version in it. That costs nothing, but a find in the library then names
-    # plugins that are gone.
-    #
-    # Twice, the deepest first. An empty <plugin> makes <mkt> empty. At that
-    # time, one find is already past <mkt>.
+    # Remove empty plugin directories first. This can leave their
+    # marketplace directories empty, so remove those in a second pass.
     find "$SEED/cache" -mindepth 2 -maxdepth 2 -type d -empty -delete 2>/dev/null || :
     find "$SEED/cache" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || :
     dr_ok "kept $_kept, removed $_dropped"
@@ -954,14 +741,13 @@ clean)
 
 # --- rollback -----------------------------------------------------------------
 rollback)
-    [ -d "$PREV" ] || dr_die "there is no $PREV to go back to"
+    [ -d "$PREV" ] || dr_die "no previous library at $PREV"
     dr_confirm "Swap $SEED and $PREV?" || dr_die "cancelled"
-    # A swap, not a restore. Thus a second run brings you back to the start.
-    # That is what you want after a wrong rollback.
+    # Keep both copies so a second rollback reverses the swap.
     _tmp="$STORE/.swap.$$"
     mv "$SEED" "$_tmp"
     mv "$PREV" "$SEED"
     mv "$_tmp" "$PREV"
-    dr_ok "rolled back. To undo, run it again."
+    dr_ok "swapped the libraries. Run dr-plugin rollback again to undo the swap."
     ;;
 esac

@@ -283,6 +283,13 @@ Run the full test suite and lint checks.
   attach, and model run passed 317 tests. The docs, repo, and plugin run
   passed 81 tests. The plugin guide keeps its headings and fenced examples.
 
+- Finished dr-plugin and its test suite. Clarified the library settings,
+  build steps, and cleanup errors. Cleanup can stop after an earlier
+  deletion, so the error no longer claims that nothing was deleted.
+  Corrected the Codex selector in the plugin guide to DRAUGR_AGENT=codex.
+  Updated matching assertions. All 144 targeted tests passed. ShellCheck
+  and all four repository lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -334,7 +341,7 @@ Run the full test suite and lint checks.
 - [x] `bin/dr-merge`
 - [x] `bin/dr-migrate`
 - [x] `bin/dr-name`
-- [ ] `bin/dr-plugin`
+- [x] `bin/dr-plugin`
 - [x] `bin/dr-policy`
 - [x] `bin/dr-ports`
 - [x] `bin/dr-reach`
@@ -475,7 +482,7 @@ Run the full test suite and lint checks.
 - [ ] `tests/mound.bats`
 - [x] `tests/names.bats`
 - [x] `tests/paths.bats`
-- [ ] `tests/plugin.bats`
+- [x] `tests/plugin.bats`
 - [ ] `tests/policy.bats`
 - [x] `tests/pty_run.py`
 - [x] `tests/reach.bats`
