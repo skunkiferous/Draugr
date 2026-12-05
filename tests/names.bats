@@ -524,6 +524,30 @@ DRAUGR_MOUNTS="@plugins:ro"
     [[ "$output" == *"dr-trust"* ]]
 }
 
+# The suggestion has to survive a paste. A path with a space arrives as two
+# arguments when it is not quoted, and dr-trust then fails on both.
+@test "dr-name check: quotes the path in its dr-trust suggestion" {
+    local repo want line
+    repo=$(dr_make_repo 'nm dir') || return 1
+    printf 'DRAUGR_WSL_REACH="@db"\n' > "$repo/.draugr.conf"
+
+    # The oracle. Skip rather than pass if this path needs no quoting, so the
+    # test cannot report success without having checked anything.
+    want=$(printf '%q' "$repo/.draugr.conf")
+    [ "$want" != "$repo/.draugr.conf" ] || skip "this path needs no quoting"
+
+    run bash -c "cd '$repo' && dr-name check"
+    [ "$status" -eq 2 ]
+
+    # Anchor on the line this command prints, which carries exactly four
+    # leading spaces. The output also holds the trust warning from
+    # lib/common.sh, whose suggestion is quoted already, and matching the whole
+    # output finds that one instead - it passed with the quoting removed.
+    line=$(printf '%s\n' "$output" | grep -E '^    dr-trust ' | tail -1)
+    [ -n "$line" ]
+    [[ "$line" == "    dr-trust $want"* ]]
+}
+
 @test "dr-name check: returns 1 for a known problem even if a file was skipped" {
     local repo
     repo=$(dr_make_repo nm) || return 1

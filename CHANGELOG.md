@@ -17,6 +17,13 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- The `dr-trust` suggestion printed by `dr-name check` and `dr-dep status` now
+  quotes the path, so the line works when it is pasted. An unquoted path that
+  held a space reached `dr-trust` as two arguments and failed on both. This
+  closes the caveat recorded in the 0.15.0 notes. The defect stayed hidden in
+  `dr-name` because its output also carries the trust warning from
+  `lib/common.sh`, whose own suggestion was quoted already.
+
 ## [0.15.0] — 2026-12-05
 
 ### Changed

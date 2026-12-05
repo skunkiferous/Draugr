@@ -229,7 +229,8 @@ check)
         printf '    %s\n' "${DR_UNTRUSTED[@]}" >&2
         printf '  %sA skipped file can declare names that this command cannot see.\n' "$_DR_DIM" >&2
         printf '  Read the files above. To trust the first file after review, run\n' >&2
-        printf '    dr-trust %s%s\n' "${DR_UNTRUSTED[0]}" "$_DR_OFF" >&2
+        # Quote the path with %q so the line can be pasted when it holds a space.
+        printf '    dr-trust %s%s\n' "$(printf '%q' "${DR_UNTRUSTED[0]}")" "$_DR_OFF" >&2
         exit 2
     fi
 

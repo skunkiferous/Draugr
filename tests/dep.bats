@@ -514,6 +514,28 @@ EOS
     [ -z "$(dr_dep_claims draugr-app)" ]
 }
 
+# The suggestion has to survive a paste. DRAUGR_REQUIRES is split with
+# `read -ra`, so a dependency path cannot contain a space; parentheses can
+# appear and still break a pasted command.
+@test "dr-dep status: quotes the path in its dr-trust suggestion" {
+    local dep want
+    dep=$(dr_make_win_repo 'gw(1)') || skip "no writable path under /mnt/<drive> on this machine"
+    printf 'DRAUGR_SANDBOX=gwmound\nDRAUGR_AGENT=shell\n' > "$dep/.draugr.conf"
+
+    # Point the project at the new dependency and approve only the project's
+    # own file, so the dependency's file is the untrusted one.
+    printf 'DRAUGR_REQUIRES="%s"\n' "$dep" > "$REPO/.draugr.conf"
+    dr_trust_add "$REPO/.draugr.conf"
+
+    want=$(printf '%q' "$dep/.draugr.conf")
+    [ "$want" != "$dep/.draugr.conf" ] || skip "this path needs no quoting"
+
+    run dr-dep
+    [ "$status" -eq 0 ]
+    [[ "$output" == *UNTRUSTED* ]]
+    [[ "$output" == *"dr-trust $want"* ]]
+}
+
 @test "dr-dep status: reports an untrusted dependency" {
     printf 'DRAUGR_SANDBOX=gwmound\n# edited after it was trusted\n' > "$GW/.draugr.conf"
     run dr-dep

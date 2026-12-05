@@ -226,8 +226,11 @@ status)
             continue
         fi
         # Name the unapproved file before built-in defaults can hide it.
+        # Quote the path with %q so the suggestion can be pasted when it holds
+        # a space.
         if [ -f "$repo/.draugr.conf" ] && ! dr_trust_is_trusted "$repo/.draugr.conf"; then
-            printf '%-28s %s\n' "${repo##*/}" "UNTRUSTED  dr-trust $repo/.draugr.conf"
+            printf '%-28s %s\n' "${repo##*/}" \
+                "UNTRUSTED  dr-trust $(printf '%q' "$repo/.draugr.conf")"
             continue
         fi
         name=$(dr_dep_config "$repo" DRAUGR_SANDBOX)
