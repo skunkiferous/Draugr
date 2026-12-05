@@ -325,6 +325,15 @@ Run the full test suite and lint checks.
   15 that need Windows PowerShell. ShellCheck and the native-stderr lint
   passed.
 
+- Finished dr-forge and the Windows guest initialization script. Updated
+  assertions in tests/forge.bats for the changed diagnostics. The other
+  comments and titles in that suite still need review. The guest
+  initialization run passed 296 tests with 81 Windows-only skips. The
+  final command run passed all 348 tests.
+- Reviewed the opening of docs/FORGE.md through the base image tools and
+  license notes. The headings and fenced examples match. All 34 docs and
+  repository tests passed. Resume at "What is a layer, not the base".
+
 ## Documentation and release notes
 
 - [x] `CHANGELOG.md`
@@ -364,7 +373,7 @@ Run the full test suite and lint checks.
 - [x] `bin/dr-dep`
 - [x] `bin/dr-diff`
 - [x] `bin/dr-doctor`
-- [ ] `bin/dr-forge`
+- [x] `bin/dr-forge`
 - [x] `bin/dr-go`
 - [x] `bin/dr-hostport`
 - [x] `bin/dr-init`
@@ -429,7 +438,7 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/guest/write-manifest.ps1`
 - [x] `lib/forge/guestexec.ps1`
 - [x] `lib/forge/hostkey.ps1`
-- [ ] `lib/forge/init.ps1`
+- [x] `lib/forge/init.ps1`
 - [ ] `lib/forge/layer.ps1`
 - [x] `lib/forge/layerpath.ps1`
 - [x] `lib/forge/parents.ps1`

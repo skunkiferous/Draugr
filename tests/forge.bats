@@ -271,7 +271,7 @@ EOF
     run dr-forge doctor
     [ "$status" -eq 0 ]
     [[ "$output" == *"logon task is registered for 'layer-2-ue426'"* ]]
-    [[ "$output" != *"no way out"* ]]
+    [[ "$output" != *"guest proxy is unavailable"* ]]
 }
 
 @test "dr-forge doctor: a supervisor holding the forwards for ANOTHER vm is a failure" {
@@ -317,7 +317,7 @@ EOF
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing holds the tunnel forwards"* ]]
-    [[ "$output" == *"no way out"* ]]
+    [[ "$output" == *"guest proxy is unavailable"* ]]
 }
 
 # --- 18022, the port the report used to leave out --------------------------
@@ -341,7 +341,7 @@ EOF
     probe_with 'port_18022_far=silent'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"FAR END SILENT"* ]]
+    [[ "$output" == *"guest SSH did not answer"* ]]
 }
 
 # Silence and a wrong answer are different failures. Silence is a guest whose
@@ -350,7 +350,7 @@ EOF
     probe_with 'port_18022_far=other: HTTP/1.1 400 Bad Request'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"not sshd"* ]]
+    [[ "$output" == *"unexpected response from the guest"* ]]
     [[ "$output" == *"400 Bad Request"* ]]
 }
 
@@ -415,7 +415,7 @@ EOF
 @test "dr-forge doctor: without --deep, a silent 18022 is still reported" {
     probe_with 'port_18022_far=silent'
     run dr-forge doctor
-    [[ "$output" == *"far end is silent, so no command can arrive"* ]]
+    [[ "$output" == *"the guest SSH server did not answer"* ]]
 }
 
 # --- the logon task: absent is not a fault ---------------------------------
@@ -429,8 +429,8 @@ EOF
     probe_with 'tunnel_task=absent' 'fwd_vm=mock-vm'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"absent, which is normal"* ]]
-    [[ "$output" == *"serving 'mock-vm'"* ]]
+    [[ "$output" == *"no logon task"* ]]
+    [[ "$output" == *"live supervisor serves 'mock-vm'"* ]]
 }
 
 # The real fault, in the same row, said plainly. The task is still absent here,
@@ -439,8 +439,8 @@ EOF
     probe_with 'tunnel_task=absent' 'port_18765=down' 'port_18000=down' 'port_18022=down'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing holds the forwards"* ]]
-    [[ "$output" == *"not the task"* ]]
+    [[ "$output" == *"No supervisor holds the tunnel"* ]]
+    [[ "$output" == *"no logon task"* ]]
 }
 
 # A supervisor between reconnects holds no forward. That is a wait, not a break,
@@ -449,7 +449,7 @@ EOF
     probe_with 'tunnel_task=absent' 'sup_vm=mock-vm' 'sup_pid=4242'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"absent, which is normal"* ]]
+    [[ "$output" == *"no logon task"* ]]
     [[ "$output" == *"4242"* ]]
 }
 
@@ -457,14 +457,14 @@ EOF
     probe_with 'tunnel_task=absent' 'fwd_vm=mock-vm'
     run dr-forge doctor
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing here needs one"* ]]
+    [[ "$output" == *"logon task is optional"* ]]
 }
 
 @test "dr-forge status: a second supervisor in another session is reported" {
     probe_with 'fwd_vm=mock-vm' 'tunnel_vm=mock-vm' 'tunnel_mutex=other-session'
     run dr-forge status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"second supervisor"* ]]
+    [[ "$output" == *"second tunnel supervisor"* ]]
 }
 
 # The git and data loops address the VM through an ssh_config alias, because
@@ -475,7 +475,7 @@ EOF
     unset DR_MOCK_SSH_ALIAS
     run dr-forge doctor
     [ "$status" -ne 0 ]
-    [[ "$output" == *"nothing resolves mock-vm.forge"* ]]
+    [[ "$output" == *"SSH has no route for mock-vm.forge"* ]]
 }
 
 # "Define an ssh alias" is not an action. Before, this printed the full Host
@@ -518,7 +518,7 @@ EOF
     [[ "$output" == *"10 WSL reaches the VM"* ]]
     [[ "$output" == *"administratively prohibited"* ]]
     [[ "$output" == *"forge-tunnel.log"* ]]
-    [[ "$output" != *"check links 6 and 7"* ]]
+    [[ "$output" != *"Check the gateway port and tunnel supervisor in steps 6 and 7"* ]]
 }
 
 # 18022 IS PINNED. Thus the alias of each VM goes to it, and the VM of the
@@ -530,7 +530,7 @@ EOF
     probe_with 'vm_running=no' 'vm_state=stopped'
     run dr-forge doctor --deep
     [[ "$output" == *"10 WSL reaches the VM"* ]]
-    [[ "$output" == *"does not run, so what answers on 18022 is another VM"* ]]
+    [[ "$output" == *"is stopped. Port 18022 can lead to another VM"* ]]
     # Not reported as reached, in any wording.
     [[ "$output" != *"ok   10"* ]]
 }
@@ -549,7 +549,7 @@ EOF
     probe_with 'fwd_vm=some-other-vm'
     run dr-forge doctor --deep
     [[ "$output" == *"now serves 'some-other-vm'"* ]]
-    [[ "$output" == *"WRONG VM"* ]]
+    [[ "$output" == *"Wait to use dr-sync, dr-send, dr-merge, or dr-data"* ]]
     [[ "$output" == *dr-data* ]]
 }
 
@@ -560,7 +560,7 @@ EOF
     probe_with 'port_18765=down'
     run dr-forge doctor --deep
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Look at links 6 and 7"* ]]
+    [[ "$output" == *"Check the gateway port and tunnel supervisor in steps 6 and 7"* ]]
     [[ "$output" != *"administratively prohibited"* ]]
 }
 
@@ -607,7 +607,7 @@ EOF
     run dr-forge exec
     [ "$status" -eq 1 ]
     [[ "$output" == *"needs a command"* ]]
-    [[ "$output" == *"ONE PowerShell command"* ]]
+    [[ "$output" == *"joins the arguments with spaces to form one PowerShell command"* ]]
 }
 
 # The encoding is the full mechanism. base64 is the one form that none of the
@@ -762,7 +762,7 @@ EOF
     run dr-forge up
     [ "$status" -eq 0 ]
     [[ "$output" == *"already published on 18888"* ]]
-    [[ "$output" == *"runs. The whole chain"* ]]
+    [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
 # The ORDER is the core of the verb. The tunnel forwards into the published port
@@ -801,7 +801,7 @@ EOF
     export DR_MOCK_VM_RC_TUNNEL=12
     run dr-forge up
     [ "$status" -ne 0 ]
-    [[ "$output" == *"carries no traffic"* ]]
+    [[ "$output" == *"the SSH tunnel probe failed"* ]]
     [[ "$output" == *12* ]]
 }
 
@@ -834,7 +834,7 @@ EOF
 @test "dr-forge up: outside any repository, a chain already up still succeeds" {
     run dr-forge up
     [ "$status" -eq 0 ]
-    [[ "$output" == *"runs. The whole chain"* ]]
+    [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
 # The claim is bookkeeping, and it is made LAST, after the forge is usable. A
@@ -853,8 +853,8 @@ EOF
     export DR_LOCK_WAIT=0
     run dr-forge up
     [ "$status" -eq 0 ]
-    [[ "$output" == *"runs. The whole chain"* ]]
-    [[ "$output" == *"claim on it was not recorded"* ]]
+    [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
+    [[ "$output" == *"could not record a claim"* ]]
 }
 
 # Code 14 now means that the supervisor is missing from lib/forge. That is a
@@ -863,7 +863,7 @@ EOF
     export DR_MOCK_VM_RC_TUNNEL=14
     run dr-forge up
     [ "$status" -ne 0 ]
-    [[ "$output" == *"installation is broken"* ]]
+    [[ "$output" == *"restore lib/forge/tunnel.ps1"* ]]
     [[ "$output" == *"lib/forge/tunnel.ps1"* ]]
     [[ "$output" != *DRAUGR_REQUIRES* ]]
 }
@@ -895,8 +895,8 @@ EOF
     export DR_MOCK_VM_RC_SCREEN=12
     run dr-forge up --screen
     [ "$status" -eq 0 ]
-    [[ "$output" == *"The forge runs"* ]]
-    [[ "$output" == *"runs. The whole chain"* ]]
+    [[ "$output" == *"the VM is running"* ]]
+    [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
 # The same step alone, so that a look at the desktop does not run the chain
@@ -922,7 +922,7 @@ EOF
     probe_with 'vm_running=no' 'vm_state=stopped'
     run dr-forge screen
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no desktop yet"* ]]
+    [[ "$output" == *"the VM 'mock-vm' is stopped"* ]]
     [[ "$output" == *"dr-forge up --screen"* ]]
 }
 
@@ -960,7 +960,7 @@ EOF
     probe_with 'daemon=down'
     run dr-forge down
     [ "$status" -eq 0 ]
-    [[ "$output" == *"does not run"* ]]
+    [[ "$output" == *"AppSandbox is stopped"* ]]
 }
 
 @test "dr-forge down: a VM already stopped is success" {
@@ -988,7 +988,7 @@ EOF
     export DR_MOCK_VM_RC_STOP=11
     run dr-forge down
     [ "$status" -ne 0 ]
-    [[ "$output" == *"still runs"* ]]
+    [[ "$output" == *"could not confirm that the VM stopped"* ]]
     [[ "$output" == *11* ]]
 }
 
@@ -1032,7 +1032,7 @@ snap_facts() {
     probe_with 'vm_running=yes'
     run dr-forge base
     [ "$status" -eq 0 ]
-    [[ "$output" == *"shuts down first"* ]]
+    [[ "$output" == *"will shut down before the snapshot"* ]]
     [[ "$output" == *"dr-forge up"* ]]
 }
 
@@ -1043,7 +1043,7 @@ snap_facts() {
     export DR_MOCK_SNAP_RC=22
     run dr-forge base
     [ "$status" -ne 0 ]
-    [[ "$output" == *"after a power cut"* ]]
+    [[ "$output" == *"A forced stop can leave the disk in the middle of a write"* ]]
 }
 
 @test "dr-forge rollback: no baseline is refused, naming the verb that makes one" {
@@ -1065,7 +1065,7 @@ snap_facts() {
     run dr-forge rollback --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"draugr-base-20261021-2100"* ]]
-    [[ "$output" == *"goes, and the cache too"* ]]
+    [[ "$output" == *"including the cache"* ]]
     [[ "$output" == *cache* ]]
 }
 
@@ -1079,7 +1079,7 @@ snap_facts() {
     run dr-forge rollback --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"more than one snapshot"* ]]
-    [[ "$output" == *"goes to it"* ]]
+    [[ "$output" == *"Rollback uses the first snapshot"* ]]
 }
 
 # 501 means that the host does not have the feature. That is a different answer
@@ -1091,7 +1091,7 @@ snap_facts() {
     export DR_MOCK_SNAP_STATUS_RC=24
     run dr-forge rollback --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not do snapshots"* ]]
+    [[ "$output" == *"returned HTTP 501 for snapshots"* ]]
 }
 
 @test "dr-forge base and rollback: no message sends the reader to a gateway script" {
@@ -1359,7 +1359,7 @@ snap_facts() {
     run dr-forge init
     [ "$status" -eq 0 ]
     [[ "$output" == *"dr-setup --forge"* ]]
-    [[ "$output" == *"cannot log in"* ]]
+    [[ "$output" == *"dr-sync and dr-data need it to sign in"* ]]
 }
 
 @test "dr-forge init --restart: passed through, and refused on other actions" {
@@ -1415,9 +1415,9 @@ snap_facts() {
     probe_with
     run dr-forge init
     [ "$status" -eq 0 ]
-    [[ "$output" == *"declares real-time protection OFF"* ]]
-    [[ "$output" == *"CHECKS that"* ]]
-    [[ "$output" == *"changes nothing"* ]]
+    [[ "$output" == *"declares that real-time protection is off"* ]]
+    [[ "$output" == *"reads the current Defender state"* ]]
+    [[ "$output" == *"reports whether it matches"* ]]
     [[ "$output" != *"exclusions to check"* ]]
     # The old wording promised an act. It must not come back.
     [[ "$output" != *"will be DISABLED"* ]]
@@ -1430,8 +1430,8 @@ snap_facts() {
     probe_with
     run dr-forge init
     [ "$status" -eq 0 ]
-    [[ "$output" == *"declares real-time protection OFF"* ]]
-    [[ "$output" == *"declare nothing more"* ]]
+    [[ "$output" == *"declares that real-time protection is off"* ]]
+    [[ "$output" == *"takes priority over the paths"* ]]
 }
 
 @test "dr-forge init: no exclusion list is passed when the key is empty" {
@@ -1456,7 +1456,7 @@ snap_facts() {
     probe_with
     run dr-forge init
     [ "$status" -ne 0 ]
-    [[ "$output" == *"never answered on ssh"* ]]
+    [[ "$output" == *"did not answer over SSH"* ]]
     [[ "$output" == *"dr-forge screen"* ]]
 }
 
@@ -1576,9 +1576,9 @@ rm_facts() {
         'running=no' 'safe=no'
     run dr-forge rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"refusing to delete"* ]]
+    [[ "$output" == *"safe to remove"* ]]
     [[ "$output" == *"layer-2-ue427"* ]]
-    [[ "$output" == *RECURSIVELY* ]]
+    [[ "$output" == *"and its contents"* ]]
 }
 
 # An unknown VM is a typo, not a failed delete. A message that says so is better
@@ -1588,7 +1588,7 @@ rm_facts() {
     export DR_MOCK_RM_RC=11
     run dr-forge rm --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"knows no VM called"* ]]
+    [[ "$output" == *"does not list a VM named"* ]]
 }
 
 # All forge VMs share one known_hosts entry, because the port is pinned. If it
@@ -2133,7 +2133,7 @@ rm_facts() {
     local f="$DR_ROOT/bin/dr-forge"
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F '= unregistered'"
     [ -n "$output" ]
-    run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'not registered. The daemon knows no VM called'"
+    run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'not registered. AppSandbox has no VM named'"
     [ -n "$output" ]
     # The alternatives go with it, because the next step of each person is to
     # pick one.

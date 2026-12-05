@@ -28,90 +28,64 @@ For the manual disk backup procedure, see the disk guide.
 
 ## Optional by construction
 
-The structure of the code enforces "optional". It does not depend on care:
-
-- **One switch.** All of it is inert unless `DRAUGR_FORGE` names a VM. `dr-plugin` uses the same
-  gate with `DRAUGR_PLUGIN_STORE`. While it is empty, `dr-doctor` says nothing about the forge.
-- **Isolated code.** All of it is in `bin/dr-forge` and `lib/forge/`. No core script sources it,
-  and `dr-up` and `dr-go` never call it unless the switch is set.
-- **No new dependency for other users.** No Python, no AppSandbox, no PowerShell module on the
-  default path.
-- **Tests against a mock AppSandbox**, as `tests/mocks/sbx` stands in for `sbx`. The bash half runs
-  on any machine, with no skips. `tests/forge-api.bats` also runs the PowerShell that talks to the
-  daemon against `tests/appsandbox_mock.py`, where a Windows host makes that possible, and skips
-  where it does not (*built*). Neither needs AppSandbox.
-- **Its security claim is separate.** The forge makes a weaker promise than a mound. `SECURITY.md`
-  keeps it in its own conditional section. Thus the core safety model stays exactly the same for all
-  who never turn this on.
-- **Nothing for games in core.** The Unreal network rules are with the gateway, not in `share/`.
-
-The Draugr fixes from this work are the exception, and correctly so. They fix things that are wrong
-for each Draugr user today, and none of them is specific to the forge.
+- Set `DRAUGR_FORGE` to a VM name to use Forge. If it is empty, the normal
+  mound workflow can run without Forge. `dr-doctor` skips Forge diagnostics.
+- The Forge commands and helpers live in `bin/dr-forge`, `bin/dr-layer`,
+  and `lib/forge/`. The usual mound commands need no AppSandbox or
+  PowerShell module.
+- The shell tests use mocks. `tests/forge-api.bats` uses real Windows
+  PowerShell with `tests/appsandbox_mock.py` in place of AppSandbox.
+- The Forge has fewer guarantees than a mound. The gateway kit carries
+  the Unreal network rules. [Forge safety model](SECURITY.md)
 
 ---
 
 ## Where the line falls: Draugr owns the mechanism, you own the contents
 
-*(decided)* The half of Draugr is all that stays the same, whatever the purpose of the VM.
-
-| Draugr | the project that uses it |
+| Draugr provides | The project supplies |
 |---|---|
-| the VM as an object: create it on a parent disk, make it usable, throw it away | **which** parent, and what is inside it |
-| the channel, the liveness chain, the screen, the git and file loops | nothing: these are the normal commands |
-| the layer **mechanism**: differencing chains, `adopt`, `new`, `freeze`, `thaw`, `drop`, `list` | the **contents** of layer 1 and up |
-| **layer-0**: a generic Windows base that an agent can control, and the list of components that it *can* have | which of those components to turn on, and each layer above it |
-| no network policy of its own | the allowlist that the work really needs |
+| Commands to create, prepare, and remove a VM | The parent disk and its contents |
+| SSH, desktop access, Git, and file transfers | The project that uses the VM |
+| Disk layers and the `adopt`, `new`, `freeze`, `thaw`, `drop`, and `list` operations | What goes into layer 1 and later layers |
+| A general Windows base, named layer-0 | Which optional components to enable |
+| A gateway for the VM | The allowlist for the project's work |
 
-**Why the contents cannot belong to Draugr.** They depend on an account and an age.
-[What is a layer, not the base](#what-is-a-layer-not-the-base) shows this with asset libraries. A
-library bought over ten years needs one editor for each engine version, and *which* versions you
-need depends on your purchases. Engine-layer logic in Draugr ships the library
-layout of one person as a mechanism.
+Asset libraries can span many engine versions. The editors you need
+depend on the versions that your purchases support. Keep the Visual
+Studio and engine layers in the project that uses them. Unreal motivated
+the design and many measurements in this guide.
+[Project layers](#what-is-a-layer-not-the-base)
 
-**Thus Unreal is in these documents, but in no Draugr code.** It is the use case that drove the
-design, and the reason for each measurement here. A reader must know that. But `kits/unreal`, the
-Visual Studio layer and the layer build for each engine belong to the project that wants them. That
-project uses `dr-layer` and `dr-forge` as all other users do. That is also why *nothing for games
-in core* in [Optional by construction](#optional-by-construction) needs no exception. On this line,
-there is no game code to place.
+The shared base includes MSYS2, Unix tools, VS Code, desktop automation,
+VNC, and a desktop capture task. A Windows VM for another purpose can
+use the same tools.
 
-**Draugr judges each item of layer-0 separately.** The test: *does a Windows VM built for a
-different purpose want this?* MSYS2, the Unix tools, VS Code, the automation server, the screen
-server and the desktop camera all pass. Thus they are always in it.
+Optional components default to off. UE 4.27 needed .NET Framework 3.5 and
+showed "an app on your PC needs the following Windows feature". Enable
+it for a project that needs it. Windows calls it a Feature on Demand.
+Since the guest cannot use Windows Update, `install-netfx3.ps1` gets its
+payload from the Windows ISO in the vault. Draugr checks for that source
+before provisioning.
 
-**What does not pass becomes an optional component, off by default** *(decided)*. A flag is better
-than a decision in prose, because it records the choice where it is made. Without it, a reader must
-guess why something is in a generic base. `.NET Framework 3.5` is the first. It came in because the
-install of UE 4.27 showed the Windows message *"an app on your PC needs the following Windows
-feature"*. A base for a different purpose must not have it, but a base for engine work must. Draugr
-ships the component, and your project asks for it.
-
-It has one condition, and Draugr refuses on it before the provision, not during it. It is a
-**Feature on Demand**. A guest with no adapter has no Windows Update. Thus its only source is the
-payload of the Windows ISO, which `install-netfx3.ps1` reads from the vault. If you enable the
-component while that is not reachable, it fails half an hour in. Thus Draugr tests it first.
-
-[Below](#which-directories-exist-and-which-of-them-you-keep) tells where each of these is, and which
-directories you keep.
+[Directory layout](#which-directories-exist-and-which-of-them-you-keep)
 
 ---
 
 ## Why not the obvious things
 
-| | |
+| Option | Result |
 |---|---|
-| UE5 in Linux/Docker | Makes a Linux build. A cross-compile of a *Windows* UE5 game from a Linux host is not a supported configuration. |
-| Windows containers | Process isolation needs a guest build that matches that of the host. Hyper-V-isolated containers do not do GPU-PV. Neither runs the editor. |
-| A second physical PC | Works, and is the honest baseline that this must beat. It costs a machine, and a network that the agent can reach. |
-| **A Windows VM with GPU acceleration on this machine, controlled by the mound over ssh** | This. |
+| UE5 in Linux or Docker | Builds Linux software. UE5 does not support cross-compiling Windows games from Linux. |
+| Windows containers | Process isolation needs matching guest and host builds. Hyper-V isolation does not supply GPU-PV. The editor needs a desktop. |
+| A second physical PC | Runs the build on a separate machine that the agent must reach over a network. |
+| A GPU-accelerated Windows VM on this host | Runs the editor and build in Windows. The mound controls it over SSH. |
 
 ---
 
 ## The shape
 
-The mental model of the README is three repositories, and the forge keeps all three. It changes
-*where the build happens*: inside the VM, not inside a mound. The gateway mound stays, but only to
-give that machine its way out. It holds no clone and no files:
+The usual three repositories remain. The build runs in the Forge clone.
+The gateway mound gives the VM network access and holds no project clone.
 
 ```text
       YOUR REMOTE  (origin)
@@ -133,114 +107,98 @@ give that machine its way out. It holds no clone and no files:
                                                      internet
 ```
 
-**The VM never reaches the network by itself.** It has no adapter of its own, and one ssh channel
-out, through the gateway, under the same `sbx` policy as a mound. The agent stays in the mound of
-the project, and controls the VM across that channel. Thus the gateway mound is a network
-appliance, not a place to work: ["Two mounds, two policies"](#two-mounds-two-policies). There are
-three separate planes:
+The guest has no external network adapter. Its proxy reaches the
+gateway mound through an SSH tunnel, and the gateway applies sbx network
+policy. The project mound runs the agent.
+[Project and gateway mounds](#two-mounds-two-policies)
 
-| Plane | Between | Who holds it |
-|---|---|---|
-| **Control** | Draugr ↔ the API of AppSandbox: create, start, stop, snapshot, delete | Draugr, on the host, in WSL. Never the mound, and never the guest |
-| **Data** | the host repo ↔ the clone of the VM, over ssh | Draugr, on the host: the normal git loop and file loop, with the VM as the far end |
-| **Egress** | the VM → the internet, through the gateway | the `sbx` policy, exactly as for a mound |
+| Path | Who uses it |
+|---|---|
+| VM control | Draugr in WSL calls the AppSandbox API on the Windows host to create, start, stop, snapshot, or delete the VM. |
+| Project data | Draugr uses the usual Git and file commands over SSH, with the Forge clone as the destination or source. |
+| Guest network access | The guest proxy goes through the gateway mound and its sbx policy. |
 
 ---
 
 ## What the base image must contain
 
-The forge VM is not disposable. It holds installs that you cannot copy in, only install, and only
-[a flatten](FORGE-DISKS.md) protects them. Thus we must say clearly what a base image *is*, and
-also what it is **not**.
+The base holds installed tools shared by Forge VMs. A flattened disk
+contains the files from the whole chain as one image, which can preserve
+an installed base.
+[Forge disk layout](FORGE-DISKS.md)
 
-**The base is what each forge needs, whoever owns it.** Nothing in it is specific to the account
-of one person, one project, or one engine version:
-
-| Capability | Why it must be in the image | How, today |
+| Capability | Purpose | Implementation |
 |---|---|---|
-| **A shared screen** | a human must be able to take over the desktop that the agent controls. Refer to the next sections | TightVNC, loopback-only, over the ssh channel |
-| **Host directories, read-only and read-write** | the vault cannot be in the VM, and the agent must fetch assets itself | SMB over the tunnel: `V:` read-only, `S:` writable |
-| **git** | projects are versioned, and git *is* the replication path to the host | MSYS2 |
-| **rsync** | to move artifacts and logs without a share | MSYS2 |
-| **A package manager** | the agent installs what it needs, without a request for permission each time | MSYS2/pacman, pinned to one allowlisted host |
-| **GUI automation** | installers and dialogs have no CLI. The tree covers all except Slate | a UIA-based MCP server in session 1 *(to build)* |
-| **Autologin, unlocked** | session 0 cannot see any UI API | AppSandbox keeps the password from expiring |
-| **The tunnel key and proxy settings** | the VM has no adapter. The gateway is its only way out | `guest/install-tunnel-key.ps1`, proxy at `127.0.0.1:3128` |
-| **A dummy loopback adapter** | certificate revocation fails with no interface | refer to [below](#the-loopback-adapter) |
-| **Windows Update off** | if not, the guest patches itself, and reboots during a build | set in the base image |
+| Shared screen | Lets a person take over the desktop | TightVNC on loopback through SSH |
+| Host directories | Reads vault assets and writes scratch data | SMB through the tunnel, with read-only `V:` and writable `S:` |
+| Git | Transfers project commits | MSYS2 |
+| rsync | Transfers artifacts and logs | MSYS2 |
+| Package manager | Installs tools from the allowed repository | MSYS2 pacman |
+| Desktop automation | Reads accessibility controls and handles GUI dialogs | An MCP server in session 1 |
+| Unlocked automatic sign-in | Gives desktop tools access to the interactive session | AppSandbox keeps the password from expiring |
+| Tunnel and proxy | Gives the guest a path to the gateway | `guest/install-tunnel-key.ps1` and `127.0.0.1:3128` |
+| Loopback adapter | Lets certificate revocation checks start | [Loopback adapter](#the-loopback-adapter) |
+| Windows Update | Prevents automatic restart during a long build | Automatic updates off in the base |
+
 ### The default base, item by item
 
-Here are the decided contents of the shared base. Nothing here depends on an account, an engine or
-a project. All that does belongs in a [layer](#what-is-a-layer-not-the-base).
+Use `dr-layer provision` on the host to build the base from a Windows 11
+guest. It starts the gateway and tunnel before the guest downloads
+anything. The phases are safe to run again. Select phases with `--only`
+or skip one with its `--skip-<phase>` flag.
 
-**All of it is one command.** `dr-layer provision` builds this base from a new Windows 11 guest, on
-the **host**. That is not a preference. The guest has no adapter. Until the host starts the mound
-and the tunnel, the guest can reach nothing, and cannot set itself up. It is idempotent end to end.
-Each phase has a `--skip-<phase>` flag, and `--only` names the phases that you want. Each phase
-tests by effect. It names the four things that it *cannot* do: the install of AppSandbox, the
-creation of the VM and the install of Windows, the **first** ssh key (the API has no route for exec
-or key deployment), and sign-ins.
+Install AppSandbox first. Create the VM and install Windows. Add the first
+SSH key and complete any sign-ins. The AppSandbox API provides no command
+execution or initial key deployment.
 
-**GUI automation: Windows-MCP** ([CursorTouch](https://github.com/CursorTouch/Windows-MCP), MIT,
-*read*). Its **transport** decides, not its tool list. It serves SSE/Streamable HTTP on a host and
-port that you can set, and an `ssh -L` forward needs that. A server with only stdio cannot work
-here. Stdio over ssh arrives in **session 0**, where UI Automation sees nothing. That is not
-theory. The main alternative,
-[deploymenttheory/windows-mcp-server](https://github.com/deploymenttheory/windows-mcp-server),
-finds that it runs with no desktop, and *drops its desktop toolsets*. Windows-MCP reads the
-accessibility tree, not pixels. It gives 0.2–0.5 s for each action. It has token authentication,
-an IP allowlist and TLS. We need only the token and the loopback binding.
+Windows-MCP serves SSE or Streamable HTTP on a chosen address and port.
+This lets SSH forward the endpoint from the desktop session. With stdio
+over SSH, the server runs in session 0 and cannot see desktop controls.
+The deploymenttheory server detects this and disables its desktop tools.
+Windows-MCP reads the Windows accessibility tree. Test actions took
+0.2–0.5 seconds each. The setup uses a token and a loopback binding.
+[CursorTouch Windows-MCP](https://github.com/CursorTouch/Windows-MCP) · [deploymenttheory Windows MCP server](https://github.com/deploymenttheory/windows-mcp-server)
 
-Its cost is a **Python runtime** in the base (3.14+, installed through `uv`). That adds allowlist
-entries for `**.astral.sh`, `pypi.org` and `files.pythonhosted.org`. It also adds `github.com` and
-`objects.githubusercontent.com`, where `uv` gets the interpreter itself, not from python.org.
-Remember the second choice, because it has no runtime: one Go binary. It also documents this
-architecture correctly. It recommends an unlocked session that is already signed in, with the
-server started at logon. If Python must ever leave the base, the way back is a small stdio-to-TCP
-shim in session 1.
+The server uses Python 3.14 or later through `uv`. The gateway allows
+downloads from `**.astral.sh`, `pypi.org`, `files.pythonhosted.org`,
+`github.com`, and `objects.githubusercontent.com`. GitHub serves the
+interpreter. The deploymenttheory alternative runs as one Go binary and
+recommends a server started at logon in an unlocked session. If the base
+drops Python, a stdio-to-TCP adapter in session 1 is another option.
 
-**Elevation decides whether you can automate installers.** A third server,
-[sbroenne/mcp-windows](https://github.com/sbroenne/mcp-windows), gives the rule clearly: *Windows
-security prevents any non-elevated process from interacting with UAC prompts or elevated
-(Administrator) windows*. Installers are the main reason why this VM needs GUI automation, and they
-elevate.
+Windows prevents a non-elevated process from controlling administrator
+windows and UAC prompts. The test identified these rights in the guest.
+[Windows elevation notes](https://github.com/sbroenne/mcp-windows)
 
-**Measured, and it makes the problem much smaller.** The two ways into this guest do not have the
-same rights:
-
-| Reached by | Session | Elevated? |
+| Entry point | Session | Rights |
 |---|---|---|
-| `ssh` | 0 | **yes**: `IsInRole(Administrator)` is true, so sshd gives a full token |
-| the `PowerShell` tool of the MCP server | 1 | **no**: a filtered token, the normal desktop case |
+| `ssh` | 0 | Full administrator token, with `IsInRole(Administrator)` true |
+| PowerShell tool of the MCP server | 1 | Filtered token in the desktop session |
 
-The UAC settings of the guest are the defaults: `EnableLUA=1`, `ConsentPromptBehaviorAdmin=5`,
-`PromptOnSecureDesktop=1`.
+The test used default UAC values `EnableLUA=1`,
+`ConsentPromptBehaviorAdmin=5`, and `PromptOnSecureDesktop=1`. The SSH
+session ran the installers as administrator without a UAC prompt. If an
+existing desktop program requests elevation, its prompt appears on the
+secure desktop, outside UI Automation, AutoHotkey, and VNC.
 
-Thus **a software install is not the hard case**. Over ssh, it is already elevated, and no prompt
-shows. That is why all in this base installs from a script, and nothing needed a policy change. The
-hard case is narrow. A program that *already runs on the desktop* elevates while it runs. Its
-consent dialog shows on the secure desktop, where UI Automation, AutoHotkey and VNC all see
-nothing, by design.
+For a VM where a person needs to read and accept that prompt through the
+viewer, `PromptOnSecureDesktop=0` moves the prompt to the regular desktop.
+The base keeps the default. The tests did not need this change or
+`ConsentPromptBehaviorAdmin=0`.
 
-When that case occurs, the narrow fix is `PromptOnSecureDesktop=0`. The prompt stays, but on the
-normal desktop, where a tool can read and click it. The person who accepts it can set it at that
-time, on one VM. It does **not** need to be in the base image, and neither does
-`ConsentPromptBehaviorAdmin=0`. Nothing is set today, and nothing needed it yet.
-
-**AutoHotkey v2: yes, for exactly one job.** Where the tree is visible, control of elements by name
-is more reliable than coordinates. Thus the MCP server wins there. AutoHotkey is for the opposite
-case: a replay of a known path through a **Slate** window, where [the tree is
-empty](#what-the-tree-actually-sees-measured). There, each step otherwise costs a model call. A
-frozen script runs that path with no model in the loop. It is so small that it costs nothing when
-unused. As all else, it must run in session 1.
+Use AutoHotkey v2 to replay a known series of actions in a Slate window
+with an empty accessibility tree. Run it in session 1. For a window
+with accessible controls, Windows-MCP can select them by name.
+[Accessibility measurements](#what-the-tree-actually-sees-measured)
 
 #### Both installed and driven end to end *(measured)*
 
-`lib/forge/guest/install-automation.ps1` (that of the gateway, at the time of the measurement)
-does all of it over ssh. None of it needed elevation or a prompt. It installed **uv 0.12.19** into
-`%USERPROFILE%\.local\bin` in 4 s. Then one `uv tool install windows-mcp` in 40 s pulled
-**CPython 3.14.7** and **windows-mcp 0.8.6** (on fastmcp 4.0.10). **AutoHotkey 2.0.28** was
-unzipped into `C:\Tools\AutoHotkey`: no installer, no file association, nothing in `Program Files`.
+`lib/forge/guest/install-automation.ps1` installed the tools over SSH in
+the test. uv 0.12.19 took 4 seconds to install into
+`%USERPROFILE%\.local\bin`. `uv tool install windows-mcp` took 40 seconds
+and installed CPython 3.14.7 and windows-mcp 0.8.6 with fastmcp 4.0.10.
+The test extracted AutoHotkey 2.0.28 to `C:\Tools\AutoHotkey` without an
+installer or file association.
 
 | | Size |
 |---|---|
@@ -250,36 +208,33 @@ unzipped into `C:\Tools\AutoHotkey`: no installer, no file association, nothing 
 | AutoHotkey | 4.3 MB |
 | **total in the base** | **≈258 MB** |
 
-The wheel cache is another 151 MB, and **`uv cache prune` frees none of it**. We measured 150.7 MB
-before and after, because the own environment of the tool still uses each entry. `uv cache clean`
-takes it to 0, and a base image wants that.
+The tool's wheel cache used 150.7 MB before and after `uv cache prune`.
+The environment still used those entries. `uv cache clean` removed them.
 
-`windows-mcp install` registers its own scheduled task, and that is the useful part. The server
-started **in session 1**, while all that controlled it was in session 0. From the host, through
-`ssh -L 18765:127.0.0.1:8765`, `initialize` answered 200, and a `Snapshot` call returned the live
-desktop: the real `1920x1080` display, the taskbar, each open window, each element with coordinates
-and an `[action: click]`. Without a bearer token, the same request gets **401**.
+`windows-mcp install` registered the task. The server started in session 1.
+From the host, `ssh -L 18765:127.0.0.1:8765` carried `initialize`, which
+returned HTTP 200. `Snapshot` returned the 1920x1080 desktop, its open windows,
+and controls with coordinates and `[action: click]`. Without a token, the
+request returned 401.
 
-**It runs on 8765, not on its own default of 8000**, because [the in-editor MCP plugin of
-UE](#an-optimisation-not-the-target-unreals-own-mcp-plugin) serves `http://127.0.0.1:8000/mcp`
-inside the editor process. With two servers on one port, the first to start wins, and the loser is
-silent. 8000 stays reserved for the editor, and the tunnel already forwards it.
+Keep the desktop server on port 8765. The Unreal Editor plugin uses
+`http://127.0.0.1:8000/mcp`. The tunnel already forwards port 8000 for it.
+[Unreal MCP plugin](#an-optimisation-not-the-target-unreals-own-mcp-plugin)
 
-The clearest measurement is the same AutoHotkey script, run from both sides:
+The same AutoHotkey script gave different results in the two sessions.
 
 | Launched from | What `WinGetTitle("A")` and `WinGetList()` returned |
 |---|---|
 | `ssh` (session 0) | `<error: Target window not found.>`, and **no windows** |
 | the `PowerShell` tool of the MCP server (session 1) | `C:\Windows\SYSTEM32\cmd.exe`, and the window list with `Program Manager` |
 
-Same binary, same script, same user, same machine, one difference. It is the session-0 wall,
-measured a second way. It is also why the task is more important than the server.
+The test used the same user, binary, and VM for both launches. The SSH
+session could not see the desktop windows.
 
 #### Pixels, and what they actually need
 
-[Rung 5](#the-ladder-of-doors) is the last item with a claim to a place in the base, and it does
-not get one. "Take a snapshot and process the pixels" is really three jobs, with very different
-costs:
+Screen recognition can use different tools depending on what it needs to
+find.
 
 | the job | what it needs | cost |
 |---|---|---|
@@ -287,43 +242,36 @@ costs:
 | find a known **icon** | template matching, of the OpenCV class | milliseconds, CPU |
 | understand an **unfamiliar** screen | a vision-language model | the only one that needs a model |
 
-For *"click the thing that says Launch"* in a Slate window, the first row is the full job, and
-Windows already has it. Only the third needs a model, and it is rare **by design**. Discovery
-happens once. Then [AutoHotkey replays the path](#discovery-is-expensive-repetition-should-not-be),
-with no model in the loop.
+For a known label in a Slate window, Windows OCR can read it. After you
+find the path through the screen, replay it with AutoHotkey.
+[Replay technique](#discovery-is-expensive-repetition-should-not-be)
 
-**The third row also needs nothing new, because the agent already is a vision model.** A
-screenshot given to it in its own mound is an image in its own conversation: no extra service, no
-extra allowlisted host, nothing in the base image. `windows-mcp` already has a `Screenshot` tool,
-installed and tested.
+For an unfamiliar screen, give the image to the agent in the mound.
+The installed `windows-mcp` server has a tested `Screenshot` tool. The
+agent can read the image from the existing conversation.
 
-**To borrow the GPU of the VM is the wrong trade.** GPU-PV gives the GPU to the *VM*, not to the
-mound. Thus "let the agent borrow it" means a model server **inside the forge**. That is several GB
-in the base, and it breaks the own rule of the gateway, that nothing in the VM talks to a model. It
-also competes for the one resource that the VM exists for: shader compilation, lighting builds and
-the editor. A loaded VLM that holds VRAM during a lighting build is a loss, not a saving. Nobody
-tested whether CUDA works reliably through GPU-PV, and that is not worth a test on the critical
-path.
+GPU-PV gives the VM access to the GPU. A model server running there
+would add several GB to the base and compete with the editor, shader
+compilation, and lighting builds. CUDA through GPU-PV is untested here.
+The gateway policy keeps model access outside the VM.
 
-**If you ever want one, a local model on the host is the right shape, and most of it already
-exists.** Draugr ships [`share/ollama-proxy`](../share/ollama-proxy/): nginx in front of Ollama,
-with a default-deny allowlist. Ollama has no authentication and no read-only mode. The port that
-serves inference also serves `DELETE /api/delete`. `DRAUGR_MODEL_URL` already has the default
-`11435`, that proxy, not the `11434` of Ollama. Ollama loads models implicitly. The first request
-loads the model, and it unloads after the keep-alive window. This host has an RTX 4090 (24 GB.
-`Win32_VideoController` reports 4 GB, which is the 32-bit overflow of that field). Thus a 7B vision
-model is small for it. Ollama is **not installed here today**, and the loopback rule comes first.
-If a `localhost:<port>` rule also reaches Windows loopback for the model port, the proxy can bind
-only loopback, which is strictly safer.
+If a project needs a local model, it can use the host's query-only
+Ollama proxy. Ollama's native port `11434` has no authentication and
+accepts administration requests such as `DELETE /api/delete`.
+`DRAUGR_MODEL_URL` defaults to the proxy port `11435`. Ollama loads
+the model on request and unloads it after the keep-alive period.
+[Ollama proxy](../share/ollama-proxy/)
 
-None of that is a question for the base image, because the host and the mound are both outside the
-guest. Thus **the base gets nothing**. The condition that can change the decision is specific and
-measurable: **many cheap looks, not a few expensive ones**. For example, to watch a progress bar,
-or to wait for a build dialog. There, the latency and cost of each call start to be the largest
-part. Rung 5 is still *not attempted*, so there is no evidence for it yet.
+The test host has a 24 GB RTX 4090. `Win32_VideoController` reports
+4 GB because its field is 32-bit. Ollama was absent from that host.
+The loopback access test comes first. If the host access rule reaches
+a proxy listening on Windows loopback, the proxy can stay on that address.
 
-**The package set**, all from the pinned MSYS2 repository that is already on the allowlist. Thus
-they need no policy change:
+The base adds no pixel processing tools for this case. Revisit that
+decision if the work needs frequent progress checks or repeated waits
+for a dialog. That path is still untested.
+
+The base takes these packages from the permitted MSYS2 repository.
 
 | Package | Why it is in the default base |
 |---|---|
@@ -339,31 +287,26 @@ they need no policy change:
 | `less`, `file`, `tree`, `nano` | the minimum for a human who must look around over ssh |
 | `ripgrep`, `fd` | search of a 100+ GB tree at a usable speed (**UCRT64** builds, into `/ucrt64/bin`) |
 
-*Measured*: the full set installed and tested, and MSYS2 grew from **439 MB to 487 MB**, **48 MB**
-for all of it. Two traps. Both gave confident wrong answers first:
+After installing and testing the packages, MSYS2 grew from 439 MB to
+487 MB.
 
-- **The native packages of MSYS2 are UCRT64 now.** The prefix is `mingw-w64-ucrt-x86_64-`, not
-  `mingw-w64-x86_64-`, and the binaries go to `/ucrt64/bin`. The old names give no useful error.
-  They report *"target not found"*, as if the package did not exist.
-- **pacman needs stdin closed over ssh.** An ssh session has no terminal. Thus a prompt that
-  `--noconfirm` does not cover blocks **forever**: no output, no CPU, no process, and nothing in
-  `pacman.log` except the command line. `< /dev/null` changes that silent hang into a readable
-  error. The same trap has a second edge. A redirect after a *pipeline* applies only to its last
-  stage. Thus `foo | head -1 < /dev/null` reads nothing, and reports each tool as missing. Put the
-  pipeline in a subshell.
+- Use the `mingw-w64-ucrt-x86_64-` prefix for native UCRT64 packages.
+  The binaries go into `/ucrt64/bin`. The older prefix
+  `mingw-w64-x86_64-` can give "target not found".
+- Close pacman's stdin when you run it over SSH. If `--noconfirm` leaves
+  a prompt, the command can hang without new log lines. Use
+  `< /dev/null` to get an error instead. If you need to close input for
+  a pipeline, put it in a subshell. `foo | head -1 < /dev/null` gives
+  the empty input only to `head`.
 
-**Not `python` from pacman.** The Python of MSYS2 is a POSIX build. The MCP server needs the
-*Windows* interpreter for COM and UI Automation. The two do not work well together, and only one of
-them can control the desktop. Thus the base has the Windows one through `uv`, and does not touch
-that of pacman.
+Use the Windows Python from `uv` for MCP. It supplies COM and Windows UI
+Automation support. The MSYS2 Python is a POSIX build.
 
 #### Licences, since this base installs itself
 
-This is not legal advice. It is what the declared licence metadata says, read from the 26 MSYS2
-packages and 90 Python distributions installed in a built guest.
-
-Each component is OSI-approved open source. No proprietary component, no clickthrough EULA, no
-registration, no per-seat term.
+The table comes from the license metadata of 26 MSYS2 packages and 90
+Python distributions in a built guest. Most components use
+OSI-approved licenses. The p7zip clause below is an exception.
 
 | | |
 |---|---|
@@ -373,39 +316,30 @@ registration, no per-seat term.
 | Other permissive | unzip (Info-ZIP), file, pillow (MIT-CMU), pywin32 and `typing_extensions` (PSF) |
 | Weak copyleft | `certifi` (MPL-2.0) |
 
-**These licences do not limit an automatic, unattended install.** They control copying, change and
-*distribution*, not how you get or start a program. The GPL says so directly: GPLv2 §5 and GPLv3 §9
-both say that you need not accept the licence to *run* the software. There is no agreement for a
-script to click past. The licences that need interactive acceptance belong to proprietary software,
-and the base contains none.
+These licenses permit unattended installation. GPLv2 §5 and GPLv3 §9
+allow a user to run the software without accepting the license. The
+provisioning script fetches each component from its upstream source to
+the machine that runs the build.
 
-Also, the provision does not **redistribute** anything. It fetches each component from its own
-upstream to the machine under build, as a package manager does. Thus the person who runs it gets
-their own copy, and nothing passes through this project.
+If you distribute a VHDX, snapshot, or disk with GPL binaries, follow
+the source requirements in GPLv2 §3 and GPLv3 §6. Depending on how you
+distribute the binaries, these can require the matching source or a
+written offer. A provisioning script downloads packages without
+distributing a prepared disk image.
 
-**Distribution starts when you give a built image to somebody else.** A VHDX, a snapshot or a disk
-holds GPL binaries. GPLv2 §3 / GPLv3 §6 then require the matching source, or a written offer with
-it. Most of this base is GPL-3.0, so that is real work, not a formality. That has a result for the
-design: **a provisioning script is the cheap form of a base image for licences, and a shipped disk
-is the expensive form.** That is a reason for `forge-provision.ps1` over a published prepared disk,
-apart from size.
+- `p7zip` uses LGPL plus `custom:unRAR`. The unRAR clause bars using
+  the code to build a RAR-compatible archiver. `bsdtar` covers most of
+  the base's use of p7zip.
+- `windows-mcp` uses MIT and installs the GPL dependencies
+  `fuzzywuzzy` and `python-levenshtein`. The Python environment therefore
+  contains GPL code.
 
-If you ever share an image, look at two items first:
+Website terms can also govern downloads. PyPI and `repo.msys2.org`
+serve packages. The vendor publishes `astral.sh/uv/install.ps1` for
+shell use and `autohotkey.com/download/2.0/version.txt` for version
+checks. The test did not review the terms at `tightvnc.com`. If you
+already have the installer, pass it to `install-screen-access.ps1 -Msi`.
 
-- **`p7zip`** is LGPL *plus* `custom:unRAR`, the only component in the set that is not plainly OSI.
-  The unRAR clause forbids use of that code to build a RAR-compatible archiver, and nothing here does
-  that. Without p7zip (`bsdtar` covers most of its use), the base is fully OSI.
-- **`fuzzywuzzy`** (GPLv2) and **`python-levenshtein`** (GPL-2.0-or-later) arrive as dependencies of
-  `windows-mcp`, which itself is MIT. That is a consistency question for that project, not a duty for
-  people who run it. But it means that the Python environment contains GPL code.
-
-**What this page does not settle:** a licence and the terms of use of a website are different
-documents. A site can limit automatic fetches, also where the software is permissive. For four of
-the five sources, the question barely applies. PyPI and `repo.msys2.org` exist for package
-managers. `astral.sh/uv/install.ps1` exists to be piped into a shell.
-`autohotkey.com/download/2.0/version.txt` is the documented way to look for a new version. Nobody
-compared `tightvnc.com` with its own terms. The fetch is one file, once, on the command of a human,
-and `install-screen-access.ps1 -Msi` accepts a file that you got in any other way.
 ### What is a layer, not the base
 
 **The engine does not belong in the base image**, and neither does the Epic Games Launcher. Both

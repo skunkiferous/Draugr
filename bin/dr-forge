@@ -37,58 +37,43 @@
 # keeper, proxy, and gateway mound. A process can be running while a
 # connection through it fails. A deep status asks the guest to fetch a page.
 #
-# Draugr uses DRAUGR_REQUIRES to find a separate gateway project. See
-# dr_forge_gateway_repo. Run init when you set up the VM. Run up each time
-# you need it. Stop the AppSandbox daemon before commands that edit vms.cfg.
+# List a separate gateway project in DRAUGR_REQUIRES. Run init to set up
+# the VM. Run up when you need it. Stop the AppSandbox daemon before
+# commands that edit vms.cfg.
 #
 # Take one baseline. An AppSandbox snapshot bug affects later snapshots.
 # See the backup and rollback section in docs/FORGE.md.
 set -euo pipefail
 
 DR_PROG=dr-forge
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the installed link before finding the library relative to this file.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
-# source-path again. The directive applies only to the NEXT command. Without it,
-# the path is relative to the CWD, and a file that exists is reported as
-# missing. Then DR_FORGE looks unused, because the skipped file sets it. (A
-# comment line here must not START with the name of the linter. The linter reads
-# that line as a directive, and cannot parse it.)
+# Set source-path again because the directive applies to the next command.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/forge/common.sh
 . "$_dr_bin/../lib/forge/common.sh"
 
-# status is the default, because it is the only action that moves nothing, and
-# "what is its state?" is your first question. dr-mem makes the same choice.
+# Show status if the caller omits an action.
 action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
     status|doctor) shift || : ;;
-    # These three have their own arguments: a full command line, or two paths.
-    # Thus they skip the flag loop below, which refuses an argument that does
-    # not belong.
+    # These actions take a guest command or two paths.
     exec|push|pull) shift || : ;;
-    # These ACT on the VM, and do not only describe it. They share some flags,
-    # so the loop below parses them, not this case.
+    # Parse the options shared by these actions below.
     up|down|screen|init|rm|base|rollback) shift || : ;;
-    # gateway has a directory and two paths, so it parses its own arguments
-    # below. The flag loop refuses an argument that does not belong.
+    # The generator reads its directory and paths in its own argument loop.
     gateway) shift || : ;;
     daemon|key) shift || : ;;
     *) dr_die "unknown action: $action" "One of: status, doctor, init, up, down, screen, base, rollback, rm, exec, push, pull, gateway, daemon, key" ;;
 esac
 
-# THE DAEMON VERB IS HERE, above all other code, on purpose. Its main use is
-# when AppSandbox is DOWN, so it must work then. If the Windows side does not
-# answer, all the actions below stop. It also names no VM, so the VM resolution
-# below does not apply to it.
-#
-# See docs/FORGE.md, "Taking the daemon down is a command". The dr-layer verbs
-# that rewrite vms.cfg refuse while the daemon runs. This verb stops the daemon
-# and starts it again.
+# Handle daemon operations before looking up a VM. These operations must
+# work if the daemon is stopped. dr-layer needs it stopped before
+# rewriting vms.cfg. See docs/FORGE.md.
 if [ "$action" = daemon ]; then
     sub=status
     if [ $# -gt 0 ]; then
@@ -101,9 +86,7 @@ if [ "$action" = daemon ]; then
     [ $# -eq 0 ] || dr_die "unexpected argument: $1"
     rc=0
     dr_forge_daemon "$sub" || rc=$?
-    # 3 means that `status` found the daemon down. That is a fact, not a
-    # failure. The code still returns it, so a script can use it and does not
-    # have to parse words.
+    # Pass through status 3 so callers can tell that the daemon is down.
     exit "$rc"
 fi
 
@@ -133,9 +116,7 @@ if [ "$action" = key ]; then
     [ $# -eq 0 ] || dr_die "unexpected argument: $1"
 fi
 
-# --deep is the only flag of the two actions, and both accept it. Thus it is
-# parsed once here. -h is here too, because people type `dr-forge doctor
-# --help`. Without it, that gives "unexpected argument".
+# Read --deep for status and doctor.
 deep=
 if [ "$action" = status ] || [ "$action" = doctor ]; then
     while [ $# -gt 0 ]; do
@@ -147,11 +128,8 @@ if [ "$action" = status ] || [ "$action" = doctor ]; then
         shift
     done
 fi
-# up and down take no --deep. up always asks the guest at the end, because only
-# that answer is useful. down has no question for a VM that it stopped. -y is
-# for down, rm, and rollback, for the one question of each. --screen is for up.
-# --restart is for init, for the one change in it that needs a reboot: the
-# computer name.
+# up probes the guest after startup. --screen applies to up. --restart
+# and --no-tune apply to init.
 screen=
 restart=
 no_tune=
@@ -179,17 +157,12 @@ if [ "$action" = up ] || [ "$action" = down ] || [ "$action" = screen ] || \
     done
 fi
 
-# THE REPO ROOT IS AN ARGUMENT. dr_load_config does not find it. Without it, the
-# loader never reads the .draugr.conf of the project, because the layer list
-# uses ${repo:+...}, and that is empty. Then DRAUGR_FORGE in a project
-# configuration looks unset, and no message reports the skipped file. A test
-# showed this. `|| true`, because it also works outside a repository: the
-# configuration of the machine can name a forge.
+# Pass the repository path to load its project configuration. If the
+# command runs outside a repository, use the machine-wide configuration.
 repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
 dr_load_config "$repo"
 dr_forge_require_windows
-# Validate it first, in THIS shell, so that a refusal can exit. Then read it.
-# See dr_forge_require_vm for the reason for two steps.
+# Validate in this shell so a failed check exits the command.
 dr_forge_require_vm
 vm=$DRAUGR_FORGE
 
@@ -208,19 +181,15 @@ if [ "$action" = key ]; then
     exit "$?"
 fi
 
-# --- exec, push, pull ---------------------------------------------------------------------
-# NO PROBE FIRST, on purpose. guest.ps1 finds the daemon, the VM, and the ssh
-# port itself, and reports a problem where the facts are. That is one crossing
-# of the WSL boundary, not two, and one message, not two that can disagree. Its
-# exit code goes out without change. For exec, that is the code of the GUEST,
-# and that is the purpose.
+# --- Guest commands and copies ------------------------------------------------
+# guest.ps1 looks up the daemon, VM, and SSH relay itself. Pass through
+# its exit status, which includes the guest command status for exec.
 if [ "$action" = exec ] || [ "$action" = push ] || [ "$action" = pull ]; then
     case "${1:-}" in -h|--help) dr_help "$0"; exit 0 ;; esac
     rc=0
     if [ "$action" = exec ]; then
         [ $# -gt 0 ] || dr_die "dr-forge exec needs a command to run." \
-            "The arguments are joined with single spaces, and run as ONE PowerShell command" \
-            "line in the guest. argv does not stay the same across the boundary. For example:" \
+            "Draugr joins the arguments with spaces to form one PowerShell command." \
             "  dr-forge exec Get-ChildItem C:\\ForgeAssets"
         dr_forge_exec "$vm" "$@" || rc=$?
     else
@@ -232,305 +201,220 @@ if [ "$action" = exec ] || [ "$action" = push ] || [ "$action" = pull ]; then
     exit "$rc"
 fi
 
-# Declared here and not in the library. Thus `set -u` finds it, also for a probe
-# that returns nothing. That is how "the Windows side did not answer" arrives.
+# Start with an empty probe result for set -u.
 declare -A DR_FORGE=()
-# NOT FOR `gateway`. That verb writes a directory, and does not touch the VM. It
-# reads DRAUGR_FORGE only to name the VM in the configuration that it makes.
-# With a probe first, it refused on each machine where the Windows side was not
-# available, also for a checkout outside /mnt. Without WSL_DISTRO_NAME,
-# probe.ps1 has no Windows path. Thus the probe failed before the generator ran.
-# docs/FORGE.md lists the refusals of this verb, and this is not one.
+# Skip the Windows probe for gateway because it only writes configuration.
+# A checkout outside /mnt can lack a Windows path when WSL_DISTRO_NAME
+# is unset.
 if [ "$action" != gateway ] && ! dr_forge_probe "$vm" "$deep"; then
-    dr_die "the Windows side returned nothing." \
-        "lib/forge/probe.ps1 runs there. To see the error, run it yourself:" \
+    dr_die "could not read Forge status from Windows." \
+        "Run lib/forge/probe.ps1 on Windows to see the error." \
         "  powershell.exe -NoProfile -ExecutionPolicy Bypass -File <repo>\\lib\\forge\\probe.ps1 $vm"
 fi
 
-# A padded fact, so that the two actions below line up, with one format string.
+# Use the same column format for startup and status.
 row() { printf '  %-18s %s\n' "$1" "$2" >&2; }
 
-# The progress lines of the Windows side, indented below their step. They arrive
-# during minutes, and only they tell what the wait is for. Thus they show, and
-# are not discarded. The result follows as a row(), the same form as
-# forge-vm-setup.ps1 in draugr-gateway.
+# Show Windows progress below the current step.
 detail() { sed 's/^/      /' >&2; }
 
-# --- up ----------------------------------------------------------------------------------
-# IN THIS ORDER, and each step is tested by its EFFECT (docs/FORGE.md,
-# "Commands"): the gateway mound, the VM, the tunnel, then a test from inside
-# the guest. The order is necessary. The tunnel forwards INTO the published port
-# of the mound. If the tunnel starts first, its far end has nothing, and the
-# guest gets a proxy that refuses everything. That looks like a policy problem,
-# but it is not.
+# --- Start the Forge ----------------------------------------------------------
+# Start the gateway, VM, and tunnel in order. Then test the guest proxy.
+# The tunnel needs the published gateway port at the other end.
 if [ "$action" = up ]; then
     dr_heading "forge $vm: up"
 
-    # 1. THE DAEMON. This code does not start it. It needs elevation. A command
-    # that somebody ran for a different reason must not show a UAC prompt, and
-    # the command of an agent least of all. Thus the code reports it, with the
-    # one fix.
+    # Check that AppSandbox is running before startup.
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, and its start needs elevation." \
-            "That is the ONE part that Draugr cannot do. The steps after it (the mound," \
-            "the VM, the tunnel) are below. Start it elevated, on the Windows side:" \
+        dr_die "the AppSandbox daemon is not running. Starting it needs elevation." \
+            "Run this command as administrator on Windows." \
             "  AppSandbox.exe --headless" \
-            "If you schedule it at logon, this message does not come again." \
-            "Then:  dr-forge up"
+            "Then run dr-forge up again."
     fi
     row daemon "$(dr_forge_fact daemon_version up)"
 
-    # 2. THE GATEWAY MOUND, because all the steps after it forward into its
-    # published port.
+    # Check for the published gateway proxy port before starting the VM.
     if [ "$(dr_forge_fact port_18888)" = up ]; then
         row 'gateway mound' 'already published on 18888'
     else
         if dr_forge_publishes_proxy; then
-            # THIS repository is the gateway, because its DRAUGR_WIN_PUBLISH publishes
-            # the proxy port. Thus its own mound starts, with dr-up. dr-dep is
-            # wrong here. A repository does not require itself, and the cycle
-            # test of dr-dep says so.
+            # Start this repository directly if it publishes the gateway proxy port.
             "$_dr_bin/dr-up" || dr_die "the gateway mound did not start." \
-                "Its dr-up told the reason, above."
+                "See the gateway dr-up output above."
         elif [ -n "${DRAUGR_REQUIRES:-}" ]; then
-            # The gateway is one of the requirements of this repository. dr-dep
-            # starts ALL of them, so this code does not have to know which one.
-            # dr-dep also has the full protocol, not a copy. It has trust before
-            # a source, and the claim before a start. It cleans the environment,
-            # so that the configuration of each dependency decides. It has the
-            # cycle guard. Its warden keeps sbx from a stop of an idle mound
-            # after 30 s.
-            "$_dr_bin/dr-dep" up || dr_die "the requirements of this repo did not start." \
-                "dr-dep told the reason, above."
+            # Use dr-dep so it handles trust, claims, startup order, and idle sessions.
+            "$_dr_bin/dr-dep" up || dr_die "could not start the dependencies of this project." \
+                "See the dr-dep output above."
         else
-            dr_die "the gateway mound is down, and nothing here tells where it comes from." \
-                "The gateway is the mound that publishes 127.0.0.1:$_DR_FORGE_PROXY_PORT, the only" \
-                "way out of the VM. Name its repository in the key that records that a project" \
-                "needs the mound of another project:" \
+            dr_die "the gateway mound is stopped and this project names no gateway." \
+                "The gateway publishes the VM proxy at 127.0.0.1:$_DR_FORGE_PROXY_PORT." \
+                "Set DRAUGR_REQUIRES to the gateway repository." \
                 "  DRAUGR_REQUIRES=/path/to/the/gateway" \
-                "Or run dr-forge up from inside the gateway project."
+                "You can also run dr-forge up from the gateway repository."
         fi
-        # BY EFFECT, not because dr-up returned 0. The published port is what
-        # matters, and a mound can run without its ports.
+        # Probe again because a running mound can have no published port.
         dr_forge_probe "$vm" || dr_die "the Windows side stopped answering after the mound started."
         [ "$(dr_forge_fact port_18888)" = up ] || dr_die \
             "the mound started, but nothing is published on 127.0.0.1:18888." \
-            "That port is the proxy, and the only way out of the VM goes through it." \
-            "Look at DRAUGR_WIN_PUBLISH in the gateway project. sbx fixes ports at CREATION," \
-            "so a change there needs:  dr-up --recreate"
+            "Make sure that DRAUGR_WIN_PUBLISH in the gateway publishes the proxy port." \
+            "If you change the ports, run dr-up --recreate in the gateway."
         row 'gateway mound' 'published on 18888'
     fi
 
-    # 3. THE VM. vm.ps1 waits until a command RUNS in the guest, not for
-    # agentOnline. agentOnline becomes true before sshd listens.
+    # vm.ps1 waits for a guest command because agentOnline can be true
+    # before sshd is ready.
     rc=0
     dr_forge_vm start "$vm" | detail || rc=$?
     [ "$rc" -eq 0 ] || dr_die "the VM did not start (lib/forge/vm.ps1 exited $rc)."
-    row VM 'up, and a command ran in the guest'
+    row VM 'guest answered the SSH test command'
 
-    # 4. THE TUNNEL. If the forge already carries traffic, the code does not
-    # touch it. vm.ps1 knows that from a command that comes back through the
-    # forward, never from a bound port. NO ARGUMENT GOES IN. The supervisor is
-    # lib/forge/tunnel.ps1, next to vm.ps1. Thus the caller has no path to find,
-    # and no gateway file to look for. Before, outside the gateway project, that
-    # lookup made this step refuse on a healthy forge.
+    # vm.ps1 finds the supervisor beside itself. If a probe through the
+    # tunnel succeeds, leave that tunnel running.
     rc=0
     dr_forge_vm tunnel "$vm" | detail || rc=$?
     if [ "$rc" -eq 14 ]; then
         dr_die "the tunnel supervisor of Draugr is missing from lib/forge/." \
-            "The installation is broken. A configuration change does not fix it." \
-            "lib/forge/tunnel.ps1 is next to lib/forge/vm.ps1 in this checkout." \
-            "install.sh only symlinks bin/, so the checkout has the problem. Look at it" \
-            "with git status there. Do not install again."
+            "Run git status in the Draugr checkout and restore lib/forge/tunnel.ps1."
     fi
-    [ "$rc" -eq 0 ] || dr_die "the tunnel carries no traffic (lib/forge/vm.ps1 exited $rc)."
-    row tunnel 'carries'
+    [ "$rc" -eq 0 ] || dr_die "the SSH tunnel probe failed (lib/forge/vm.ps1 exited $rc)."
+    row tunnel 'SSH probe passed'
 
-    # 5. THE WAY OUT OF THE GUEST. The four steps above are for this. All else
-    # can be healthy while this fails. That is the failure that this step finds.
-    # Thus this command ends with a question to the guest, not with a sum of
-    # what it did.
+    # Test the proxy from the guest after the tunnel starts.
     dr_forge_probe "$vm" --deep || dr_die "the Windows side stopped answering."
     if [ "$(dr_forge_fact guest_egress no)" = yes ]; then
         row 'guest egress' "the proxy answered $(dr_forge_fact guest_proxy_code)"
     else
-        dr_warn "the guest still cannot connect out: the proxy returned $(dr_forge_fact guest_proxy_code none)"
-        dr_info "000 = nothing answered. 500 = tinyproxy refused it (policy or DNS). dr-forge doctor --deep"
+        dr_warn "the guest could not reach the network. Proxy status: $(dr_forge_fact guest_proxy_code none)"
+        dr_info "000 means no response. 500 can mean a proxy policy or DNS failure. Run dr-forge doctor --deep."
     fi
 
-    # LAST, after the guest has its way out. After the forge works, a person
-    # wants a desktop. No step comes after this one, so it cannot delay one. It
-    # does not block: screen.ps1 is detached, and controls the viewer for all
-    # its life.
+    # Open the optional viewer after startup. screen.ps1 keeps it open
+    # after this command returns.
     if [ -n "$screen" ]; then
         rc=0
         dr_forge_vm screen "$vm" | detail || rc=$?
-        # NOT FATAL. All that `up` had to start already runs here. A failure of
-        # the whole command because a viewer did not open gives a false state.
+        # Report a viewer failure without reporting a VM startup failure.
         if [ "$rc" -eq 0 ]; then row screen 'open'; else
-            dr_warn "the screen did not open (lib/forge/vm.ps1 exited $rc). The forge runs."
+            dr_warn "the VM is running. The viewer did not open (lib/forge/vm.ps1 exited $rc)."
         fi
     fi
 
-    # The claim comes last, after the forge is usable. The help of bin/dr-dep
-    # calls the forge VM "something that is not a mound". Because of the claim,
-    # dr-forge down refuses to stop the VM while another project uses it. Only
-    # inside a repository: a claim records WHICH project needs the VM, and a
-    # shell outside a repository has nothing to record.
+    # Record a project claim after startup. dr-forge down reads it before
+    # stopping a VM that another project uses.
     if [ -n "$repo" ]; then
-        # In a subshell, because dr_dep_claim STOPS the shell when it cannot
-        # take the lock on the claims of that resource. That refusal is right
-        # where a claim decides whether to go on. Here the forge is already up,
-        # and ending a working `up` over bookkeeping would be the worse answer.
-        # Not silent either: without the claim, `dr-forge down`
-        # of another project cannot see that this one needs the VM.
+        # Use a subshell because dr_dep_claim can exit if it cannot take the lock.
+        # If it fails here, report that this project is missing its claim.
         if ! ( dr_dep_claim "vm:$vm" "$repo" "${DRAUGR_SANDBOX:-}" false ) 2>/dev/null; then
-            dr_warn "the forge is up, but the claim on it was not recorded for this project"
-            printf '  %sAnother project stopping the VM will not see you:  dr-dep status%s\n' \
+            dr_warn "the Forge is running. Draugr could not record a claim for this project."
+            printf '  %sOther projects cannot see this use of the VM. Run dr-dep status to see its claims.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         fi
     fi
 
     printf '\n' >&2
-    dr_ok "forge $vm runs. The whole chain, end to end:  dr-forge doctor --deep"
+    dr_ok "Forge $vm is running. Run dr-forge doctor --deep to check the connection."
     exit 0
 fi
 
-# --- init --------------------------------------------------------------------------------
-# Three things are on the OWN writable disk of a VM, not in the frozen layer
-# below it. Thus each VM on the same parent needs them again: its computer name,
-# the password configuration of its sshd, and its authorized keys. Each of the
-# three was found by its symptom (docs/FORGE.md, "Making a forge usable, and
-# unmaking it").
+# --- Guest setup --------------------------------------------------------------
+# Each VM needs its own computer name, SSH server settings, and
+# authorized keys on its writable disk.
 if [ "$action" = init ]; then
     dr_heading "forge $vm: init"
 
-    # THIS CODE DOES NOT START THE DAEMON, as in up. It needs elevation, and a
-    # command that somebody ran for a different reason must not show a UAC
-    # prompt. init.ps1 also refuses, with code 10. This is the earlier and
-    # cheaper refusal.
+    # Require an already running daemon before calling init.ps1.
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, and its start needs elevation." \
-            "Start it elevated on the Windows side, then run this again:" \
+        dr_die "the AppSandbox daemon is not running. Starting it needs elevation." \
+            "Start it as administrator on Windows. Then run dr-forge init again." \
             "  AppSandbox.exe --headless"
     fi
 
-    # The WSL key that the ssh_config alias names. It goes as a PATH, never as
-    # text. A public key has spaces, and an unquoted argument with a space
-    # already caused a silent failure here: the --screen of lib/forge/vm.ps1,
-    # where the rest went to the next parameter. dr_forge_win_path writes a file
-    # on the WSL file system as \\wsl.localhost\<distro>\.... The Windows side
-    # reads it there, so there is no copy, and no key on a shared path.
+    # Pass the public key as a file path that Windows can open. A key value
+    # contains spaces and shell quoting can change across the boundary.
     init_args=()
     wslpub="$HOME/.ssh/draugr_forge_ed25519.pub"
     if [ -f "$wslpub" ]; then
         init_args+=(-WslPubKey "$(dr_forge_win_path "$wslpub")")
     else
-        # Not fatal. The other steps of init are still useful, and the Windows
-        # side still reaches the guest with the admin key. Only the WSL route is
-        # missing.
-        dr_warn "no WSL public key at $wslpub, so dr-sync and dr-data cannot log in yet."
-        dr_info "  Make one, and write the alias:  dr-setup --forge"
+        # Keep setting up the guest even if WSL has no public key yet.
+        dr_warn "the WSL public key is missing at $wslpub. dr-sync and dr-data need it to sign in."
+        dr_info "  Run dr-setup --forge to create the key and SSH alias."
     fi
     if [ -n "$restart" ]; then init_args+=(-Restart); fi
-    # Hibernation and the pagefile are guest configuration. Draugr does not
-    # need them, so you can skip them. But they are on by default. A
-    # differencing child grows by tens of GiB for files that nobody reads, and
-    # that cost comes from the layer mechanism. See docs/FORGE.md, "Making a
-    # forge usable, and unmaking it".
+    # Skip the optional disk tuning if the caller requests it. It can
+    # reduce the growth of a differencing disk.
     if [ -n "$no_tune" ]; then init_args+=(-NoTune); fi
 
-    # THE DECLARED DEFENDER STATE GOES AS A FILE, one path on each line, not as
-    # an argument. The value is Windows paths with semicolons between them, so
-    # it has spaces. The route to the guest goes through bash, powershell.exe,
-    # ssh, and the PowerShell of the guest, and each one removes a layer of
-    # quotes. That is how --screen failed silently in vm.ps1. A file has no
-    # quotes.
-    #
-    # DRAUGR DOES NOT CHANGE DEFENDER. init READS the state in the guest and
-    # compares it with this list. lib/forge/guest/reduce-churn.ps1 has the
-    # measured reason, and docs/CONFIG.md says how to make the change by hand.
+    # Pass one guest path per line to avoid losing quotes across WSL and SSH.
+    # init reads the Defender state and compares it with this list.
+    # See docs/CONFIG.md for the setting.
     noscan_file=
     if [ -n "${DRAUGR_FORGE_NOSCAN:-}" ]; then
         noscan_file=$(mktemp)
         printf '%s' "$DRAUGR_FORGE_NOSCAN" | tr ';' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
             | grep -v '^$' > "$noscan_file"
         init_args+=(-NoScanFile "$(dr_forge_win_path "$noscan_file")")
-        # A "*" alone declares the whole guest unprotected. That is a different
-        # statement from a smaller scan, so the output says which one it read.
+        # Report when the list declares that real-time protection is off.
         if grep -qx '\*' "$noscan_file"; then
-            dr_info "  DRAUGR_FORGE_NOSCAN is '*': it declares real-time protection OFF in the guest."
-            dr_info "  init CHECKS that and reports it. It changes nothing, and no other part of"
-            dr_info "  Draugr does either. This guest still downloads from the Launcher and Fab."
+            dr_info "  DRAUGR_FORGE_NOSCAN='*' declares that real-time protection is off in the guest."
+            dr_info "  dr-forge init reads the current Defender state and reports whether it matches."
             if [ "$(wc -l < "$noscan_file")" -gt 1 ]; then
-                dr_info "  The other entries declare nothing more."
+                dr_info "  The * entry takes priority over the paths."
             fi
         else
             dr_info "  Defender exclusions to check: $(wc -l < "$noscan_file")"
         fi
     fi
 
-    # The phase lines of the Windows side, indented below the verb. They arrive
-    # during minutes, because a guest reboot is part of this. Only they tell
-    # what the wait is for.
+    # Keep the Windows progress visible while the guest setup runs.
     rc=0
     dr_forge_init_vm "$vm" "${init_args[@]}" | detail || rc=$?
     [ -n "$noscan_file" ] && rm -f "$noscan_file"
     case "$rc" in
         0)  ;;
-        10) dr_die "the AppSandbox daemon stopped answering during the run." \
-                "Start it again, then run this again:  AppSandbox.exe --headless" ;;
-        11) dr_die "the guest never answered on ssh, so nothing was applied." \
-                "It can still be in its boot, or '$vm' is not the VM that you meant." \
-                "Look at it with:  dr-forge screen" ;;
-        13) dr_die "a guest step failed. The detail above tells which one." \
-                "Nothing here is destructive. After the fix, you can run it again safely." ;;
+        10) dr_die "the AppSandbox daemon stopped answering during setup." \
+                "Restart AppSandbox with AppSandbox.exe --headless. Then run dr-forge init again." ;;
+        11) dr_die "the guest did not answer over SSH. Setup stopped." \
+                "Make sure that '$vm' is the intended VM and that it finished starting." \
+                "Run dr-forge screen to inspect it." ;;
+        13) dr_die "guest setup failed. See the failed phases above." \
+                "Resolve the failures and run dr-forge init again." ;;
         *)  dr_die "lib/forge/init.ps1 exited $rc." ;;
     esac
 
-    dr_ok "'$vm' is set up. Re-running changes nothing, so it is safe to repeat."
-    dr_info "  Check the whole chain:  dr-forge doctor --deep"
+    dr_ok "Setup completed for '$vm'."
+    dr_info "  Run dr-forge doctor --deep to check the connection."
     exit 0
 fi
 
-# --- screen ------------------------------------------------------------------------------
-# The last step of `up --screen`, on a forge that already runs. To look at the
-# desktop, you must not have to run the whole chain again. One implementation,
-# two ways in.
+# --- Open the desktop ---------------------------------------------------------
+# Open the viewer for a VM that is already running.
 if [ "$action" = screen ]; then
     dr_heading "forge $vm: screen"
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, so there is no VM to look at." \
-            "Start it elevated on the Windows side, then:  dr-forge up --screen" \
+        dr_die "cannot open the desktop because AppSandbox is stopped." \
+            "Start AppSandbox as administrator on Windows. Then run dr-forge up --screen." \
             "  AppSandbox.exe --headless"
     fi
     if [ "$(dr_forge_fact vm_running)" != yes ]; then
-        dr_die "the VM '$vm' does not run, so it has no desktop yet." \
-            "Start it and show it in one step:  dr-forge up --screen"
+        dr_die "the VM '$vm' is stopped." \
+            "Run dr-forge up --screen to start the VM and open the desktop."
     fi
     rc=0
     dr_forge_vm screen "$vm" | detail || rc=$?
-    [ "$rc" -eq 0 ] || dr_die "the screen did not open (lib/forge/vm.ps1 exited $rc)."
+    [ "$rc" -eq 0 ] || dr_die "the viewer did not open (lib/forge/vm.ps1 exited $rc)."
     exit 0
 fi
 
-# --- down --------------------------------------------------------------------------------
-# `shutdown`, then `stop` after a timeout (docs/FORGE.md, "Commands"). These are
-# the two calls that lib/forge/vm.ps1 makes. The order is the purpose of the
-# verb. `stop` pulls the plug. That is good for a guest that crashed, but not
-# for a guest with open Unreal caches.
-#
-# NO SSH STEP NOW. Before, this asked the guest to shut down first, because we
-# thought that the API had only the plug. It also has a graceful ACPI power-off,
-# so vm.ps1 asks for that. One mechanism, and it also works with a broken sshd.
+# --- Stop the VM --------------------------------------------------------------
+# vm.ps1 requests an ACPI shutdown first. It uses a forced stop if the
+# guest stays up past the grace period. This works even if sshd is down.
 if [ "$action" = down ]; then
     dr_heading "forge $vm: down"
 
-    # BOTH OF THESE ARE A SUCCESS, not a failure. `down` must reach a state, and
-    # a forge in that state needs nothing. A non-zero exit here makes the verb
-    # useless for a script that reads its code.
+    # An already stopped VM needs no action.
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_ok "the AppSandbox daemon does not run, so the VM does not run."
+        dr_ok "AppSandbox is stopped. The VM is already down."
         exit 0
     fi
     if [ "$(dr_forge_fact vm_running)" != yes ]; then
@@ -538,72 +422,50 @@ if [ "$action" = down ]; then
         exit 0
     fi
 
-    # OTHER USERS GET A QUESTION. A claim counts only while the mound of its
-    # project runs, or while it is younger than the grace period. Thus a project
-    # that is gone cannot block this. After a reboot, all claims are old.
+    # Ask before stopping a VM that another project still claims.
     dr_dep_confirm_others "vm:$vm" "$repo" VM "Shut down $vm anyway?"
 
-    # Graceful, then the plug, both inside vm.ps1. vm.ps1 tells why this does
-    # not go into the guest through ssh first now.
+    # Leave the graceful and forced stop sequence to vm.ps1.
     rc=0
     dr_forge_vm stop "$vm" | detail || rc=$?
-    [ "$rc" -eq 0 ] || dr_die "the VM still runs (lib/forge/vm.ps1 exited $rc)."
+    [ "$rc" -eq 0 ] || dr_die "could not confirm that the VM stopped (lib/forge/vm.ps1 exited $rc)."
     row VM 'stopped'
 
     dr_dep_unclaim "vm:$vm" "$repo" 2>/dev/null || true
 
-    # BOTH CONTINUE TO RUN, on purpose. The loop of the tunnel supervisor waits
-    # for a missing VM. It says so once, and sleeps. A kill only fights the
-    # logon task that starts it. The warden of dr-dep controls the gateway
-    # mound. It stops an idle mound after DRAUGR_LINGER. To stop it yourself,
-    # use dr-stop.
-    #
-    # THE DAEMON ALSO CONTINUES TO RUN, but NOT because a stop is expensive.
-    # `daemon stop` is a POST to /v1/shutdown with a bearer header
-    # (lib/forge/daemon.ps1), and needs no elevation. Only a START shows a UAC
-    # prompt, as all the other notes here and in init.ps1, tunnel.ps1, and
-    # vm.ps1 say. Before, this line said the opposite. A reader then skipped the
-    # one step that `dr-layer freeze` needs. Thus it now names that step, and
-    # does not invent a cost.
+    # The supervisor waits for a new VM connection. dr-dep handles the
+    # gateway idle timer. Layer operations that edit vms.cfg first need
+    # the daemon stopped.
     printf '\n' >&2
-    dr_info "the tunnel supervisor and the gateway mound still run. Both cost little when idle."
-    dr_info "the daemon also runs, and holds no VM now. But dr-layer freeze|adopt|new need it"
-    dr_info "stopped, and a stop needs no elevation (only a start does): dr-forge daemon stop"
+    dr_info "The tunnel supervisor, gateway mound, and AppSandbox daemon are still running."
+    dr_info "Before dr-layer freeze, adopt, or new, run dr-forge daemon stop."
     exit 0
 fi
 
-# --- rm ----------------------------------------------------------------------------------
-# THE NAME OF THE VM DOES NOT TELL WHAT A DELETE REMOVES. `asb_vm_delete`
-# removes the folder of the disk PATH, recursively. Its only guard is against a
-# drive root. Thus the question is never "can this VM go?", but "what else is in
-# its folder?". rm.ps1 finds that. It refuses a layout where something else goes
-# too, and reports the rest, so that you see it before you confirm. See
-# docs/FORGE-DISKS.md, "The VM's folder is derived from the disk path, not from
-# its name".
+# --- Remove the VM ------------------------------------------------------------
+# AppSandbox removes the directory that holds the VM disk. rm.ps1
+# inspects that directory before a removal request. See docs/FORGE-DISKS.md.
 if [ "$action" = rm ]; then
     dr_heading "forge $vm: rm"
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, so Draugr cannot delete the VM." \
-            "Start it elevated on the Windows side, then run this again:" \
+        dr_die "cannot remove the VM because AppSandbox is stopped." \
+            "Start AppSandbox as administrator on Windows. Then run this command again." \
             "  AppSandbox.exe --headless"
     fi
 
-    # LOOK FIRST. Read-only, and the only way to describe the delete before it
-    # happens.
+    # Read the disk layout before asking for confirmation.
     rc=0
     facts=$(dr_forge_rm_vm inspect "$vm") || rc=$?
     case "$rc" in
         0)  ;;
         10) dr_die "the AppSandbox daemon stopped answering." ;;
-        11) dr_die "the daemon knows no VM called '$vm'." \
-                "There is nothing to delete. Look at the name with:  dr-forge status" ;;
+        11) dr_die "AppSandbox does not list a VM named '$vm'." \
+                "Run dr-forge status to see the registered VMs." ;;
         *)  printf '%s\n' "$facts" | detail
-            dr_die "could not look at '$vm' (lib/forge/rm.ps1 exited $rc)." ;;
+            dr_die "could not inspect '$vm' (lib/forge/rm.ps1 exited $rc)." ;;
     esac
 
-    # One pass, because the keys repeat. entry= and unsafe= are lists. They are
-    # strings with a newline between items, not arrays, because the code only
-    # prints them.
+    # Collect repeated entry and unsafe fields as lines for the report.
     folder=
     bytes=0
     safe=
@@ -621,91 +483,71 @@ if [ "$action" = rm ]; then
         esac
     done <<< "$facts"
 
-    # THE REFUSAL COMES BEFORE THE QUESTION. A question about an unsafe delete
-    # invites a yes. Thus a VM whose folder holds a frozen layer gets no
-    # question.
-    #
-    # THE RESULT DECIDES, THE REASONS EXPLAIN. The `safe=` of rm.ps1 decides,
-    # and the unsafe= lines tell why. Thus a result without its reasons still
-    # refuses. An empty list does not let the delete through.
+    # Stop unless the inspector marks the folder safe and gives no unsafe
+    # entries. Report the reasons before any confirmation.
     if [ "$safe" != yes ] || [ -n "$rm_unsafe" ]; then
-        dr_warn "refusing to delete '$vm'. Its folder holds more than the VM:"
+        dr_warn "could not confirm that the disk folder for '$vm' is safe to remove."
         if [ -n "$rm_unsafe" ]; then
             printf '%s' "$rm_unsafe" | sed 's/^/    /' >&2
         else
-            printf '    (lib/forge/rm.ps1 did not say that it was safe, and gave no reason)\n' >&2
+            printf '    (lib/forge/rm.ps1 gave no reason)\n' >&2
         fi
-        dr_info "  The delete removes $folder RECURSIVELY. A frozen layer in it is the parent"
-        dr_info "  of each VM that is built on it. First, move the disk of the VM out."
+        dr_info "  Deletion removes $folder and its contents."
+        dr_info "  Move the VM disk away from any frozen parent layers before you retry."
         exit 1
     fi
 
-    # The size in GiB, because 33279705088 does not help anybody to decide.
+    # Report the folder and size before listing its contents.
     row folder "$folder"
     if [ "$bytes" -gt 0 ] 2>/dev/null; then
         row size "$(awk -v b="$bytes" 'BEGIN { printf "%.1f GiB", b / 1073741824 }')"
     fi
     if [ -n "$rm_entries" ]; then
-        dr_info "  the delete removes this, recursively:"
+        dr_info "  Deletion removes these paths and their contents."
         printf '%s' "$rm_entries" | sed 's/^/      /' >&2
     fi
-    [ "$vm_running" = yes ] && row VM 'running. It stops first'
+    [ "$vm_running" = yes ] && row VM 'running. AppSandbox stops it before removal.'
 
-    # OTHER USERS GET A QUESTION, the same rule as in `down`. The risk here is
-    # higher, because a delete is permanent.
+    # Report other projects that claim this VM before confirming deletion.
     dr_dep_report_others "vm:$vm" "$repo" VM || true
 
     printf '\n' >&2
     dr_confirm "Delete $vm and everything above? You cannot undo this." || dr_die "cancelled"
 
-    # Code 12 means that the second test disagreed with the first. Do not hide
-    # that. The look and the delete are two crossings of the boundary. The
-    # crossing that does the delete decides.
+    # The delete call checks safety again. Status 12 means that it stopped
+    # before removal.
     rc=0
     dr_forge_rm_vm delete "$vm" | detail || rc=$?
     case "$rc" in
         0)  ;;
-        12) dr_die "'$vm' was not deleted. Between the two tests, the folder stopped looking safe." ;;
-        13) dr_die "the delete failed. The detail above tells where." \
-                "Nothing partial happens here. The VM is registered, or it is not." ;;
+        12) dr_die "Draugr stopped before deleting '$vm'. The disk folder failed the final safety check." ;;
+        13) dr_die "could not confirm that the VM was deleted. See the AppSandbox output above." \
+                "Run dr-forge status to check which VMs remain." ;;
         *)  dr_die "lib/forge/rm.ps1 exited $rc." ;;
     esac
     row VM 'deleted'
 
-    # The host key, which is NOT for each VM. Each forge VM uses the same pinned
-    # port, so they share one known_hosts entry. Without this step, the next VM
-    # on that port looks like a man-in-the-middle, not a new machine. The file
-    # is only for the forge (dr-setup --forge makes it), so this cannot touch
-    # the key of a real server.
+    # Clear the shared port entry in the Forge known_hosts file after
+    # confirmed deletion so a replacement VM can present its own key.
     forge_kh="$HOME/.ssh/draugr_forge_known_hosts"
     if [ -f "$forge_kh" ] && command -v ssh-keygen >/dev/null 2>&1; then
         if ssh-keygen -R '[host.docker.internal]:18022' -f "$forge_kh" >/dev/null 2>&1; then
-            row 'host key' 'removed, so ssh accepts the next VM on 18022 as new'
+            row 'host key' 'removed the saved SSH key for port 18022'
         fi
     fi
 
     dr_dep_unclaim "vm:$vm" "$repo" 2>/dev/null || true
 
-    # DRAUGR_FORGE still names it, and nothing here rewrites a configuration
-    # file. The VM of a project is a declared choice. A guess of the replacement
-    # invents a choice.
+    # The project can set its replacement VM name after rebuilding.
     printf '\n' >&2
     dr_warn "DRAUGR_FORGE still names '$vm', which no longer exists."
-    dr_info "  When the replacement exists, set the key to it. Until then, each forge command"
-    dr_info "  here refuses with 'the daemon knows no VM called $vm'."
+    dr_info "  Set DRAUGR_FORGE to the replacement VM name when it exists."
     exit 0
 fi
 
-# --- gateway -----------------------------------------------------------------------------
-# GENERATE, AND START NOTHING. The gateway is almost all mechanism. Thus Draugr
-# writes it from share/gateway.example/, and nobody keeps it as a repository.
-# Only one gateway can run (fixed ports, a pinned 18022, one mutex). Thus a new
-# one must do no damage while another runs. See docs/FORGE.md, "The gateway,
-# generated".
-#
-# For a file that was kept, exit 3, not 1. The tree differs from the template,
-# and a script must see that. But nothing failed, and the other files are in
-# place.
+# --- Generate a gateway -------------------------------------------------------
+# Write the gateway files from share/gateway.example/. Start the mound
+# separately. Return 3 if regeneration keeps edited files.
 if [ "$action" = gateway ]; then
     gw_dir=
     gw_vault=
@@ -727,8 +569,7 @@ if [ "$action" = gateway ]; then
         shift
     done
     [ -n "$gw_dir" ] || dr_die "dr-forge gateway needs a directory for its files." \
-        "It is not a project that you keep, because git tracks nothing in it. The usual" \
-        "place is next to the game project:" \
+        "Choose a directory, for example beside the game project." \
         "  dr-forge gateway ../draugr-gateway --vault D:\\VaultHolder --scratch D:\\ForgeScratch"
     dr_heading "forge $vm: gateway"
     rc=0
@@ -736,42 +577,30 @@ if [ "$action" = gateway ]; then
     exit "$rc"
 fi
 
-# --- base --------------------------------------------------------------------------------
-# ONE BASELINE, TAKEN ONCE. Only the FIRST AppSandbox snapshot captures the
-# current state of the VM. Each later one is a child of the disk of the first.
-# Thus it saves the old baseline again, without a message, and puts the newer
-# work on a branch that nobody knows about. That is a bug, reported upstream.
-# Until the fix is released, `base` takes one snapshot and refuses a second.
-# See docs/FORGE.md, "Backup and rollback".
+# --- Take a baseline ----------------------------------------------------------
+# Only the first AppSandbox snapshot captures the current VM state. A
+# later snapshot can branch from the first and leave newer work on an
+# unreported branch. Until that is fixed, take one baseline per VM.
 #
-# THUS TAKE IT AT A TIME THAT YOU WANT TO RETURN TO. A rollback is for the whole
-# machine, and includes the derived data cache. What is in the baseline comes
-# back. Before, this comment said "after a warm build", but no test supported
-# that. The gain depends on how much of the cache the discarded work made
-# invalid, and nobody measured that. The first baseline on this machine was
-# cold, and nothing was clearly worse.
-#
-# IT STOPS THE VM, AND THE VM STAYS STOPPED. A snapshot needs a stopped guest.
-# `dr-forge up` starts it again. The code tells you this and does not do it,
-# because a start hides the state of the baseline.
+# Choose a state you want to restore, including the derived data cache.
+# The snapshot needs a stopped VM, and this action leaves it stopped.
+# See the backup section of docs/FORGE.md.
 if [ "$action" = base ]; then
     dr_heading "forge $vm: base"
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, so Draugr cannot take a snapshot." \
-            "Start it elevated on the Windows side, then run this again:" \
+        dr_die "cannot take a snapshot because AppSandbox is stopped." \
+            "Start AppSandbox as administrator on Windows. Then run this command again." \
             "  AppSandbox.exe --headless"
     fi
 
-    # DESCRIBE FIRST, as rm does. The usual refusal here is "there is already
-    # one". If the code finds that after a shutdown, the shutdown was for
-    # nothing.
+    # Check for an existing baseline before stopping the VM.
     rc=0
     facts=$(dr_forge_snap status "$vm") || rc=$?
     case "$rc" in
         0)  ;;
-        11) dr_die "the daemon knows no VM called '$vm'." ;;
-        24) dr_die "this host does not do snapshots. AppSandbox answers 501." \
-                "Snapshots and branches are only for Windows. The layer stack is the alternative." ;;
+        11) dr_die "AppSandbox does not list a VM named '$vm'." ;;
+        24) dr_die "AppSandbox returned HTTP 501 for snapshots." \
+                "Use the layer commands if this host lacks snapshot support." ;;
         *)  printf '%s\n' "$facts" | detail
             dr_die "could not read the snapshots of '$vm' (lib/forge/snap.ps1 exited $rc)." ;;
     esac
@@ -786,72 +615,61 @@ if [ "$action" = base ]; then
         esac
     done <<< "$facts"
 
-    # THE REFUSAL TELLS ITS REASON, because "one baseline for each VM" sounds
-    # like a choice. It is a workaround for a bug. The refusal alone does not
-    # show the two ways forward, so it names both.
+    # Explain the AppSandbox bug and the available recovery commands.
     if [ "$snap_has" = yes ]; then
         dr_warn "'$vm' already has a baseline: #$snap_index '$snap_name'"
-        dr_info "  A second snapshot saves the same baseline again, and puts the newer work"
-        dr_info "  on a branch that nobody tells you about. That is a bug of AppSandbox, not"
-        dr_info "  a policy here. Until the fix, there is one baseline for each VM."
+        dr_info "  An AppSandbox bug can save the old baseline again and leave newer work on another branch."
+        dr_info "  Draugr takes one baseline per VM."
         dr_info "  To go back to it:        dr-forge rollback"
         dr_info "  To start a new baseline: dr-forge rm, then build the VM again"
         exit 1
     fi
 
-    # OTHER USERS GET A QUESTION, as in down and rm, because this stops the VM.
+    # Ask before stopping a VM that another project claims.
     dr_dep_confirm_others "vm:$vm" "$repo" VM "Stop $vm and take its baseline anyway?"
     if [ "$(dr_forge_fact vm_running)" = yes ]; then
-        dr_info "the VM shuts down first, because a snapshot needs it stopped."
+        dr_info "The VM will shut down before the snapshot."
     fi
 
-    # Code 20 means that the second test disagreed with the first, as 12 in rm.
-    # The description and the action are two crossings of the boundary. The
-    # crossing that takes the snapshot decides.
+    # Check again when taking the snapshot. Status 20 means a baseline
+    # appeared after the first check.
     rc=0
     dr_forge_snap base "$vm" | detail || rc=$?
     case "$rc" in
         0)  ;;
         20) dr_die "'$vm' already has a baseline. One appeared between the two tests." ;;
         22) dr_die "the guest did not shut down, so Draugr took no baseline." \
-                "Draugr takes no baseline of a guest after a power cut. That is a" \
-                "crash-consistent image of the disk that you least want to guess about." \
+                "A forced stop can leave the disk in the middle of a write." \
                 "Shut it down yourself, then run this again." ;;
         *)  dr_die "no baseline was taken (lib/forge/snap.ps1 exited $rc)." ;;
     esac
     row baseline 'taken'
     printf '\n' >&2
-    dr_info "the VM is stopped. Start it with:  dr-forge up"
+    dr_info "The VM is stopped. Run dr-forge up to start it."
     exit 0
 fi
 
-# --- rollback ----------------------------------------------------------------------------
-# DISCARD THE WORKING DISK, AND FORK THE BASELINE AGAIN. A BOOT from a snapshot
-# makes a branch. The API has no other way, and the UI of AppSandbox has none.
-# Thus the VM runs at the end. The old branch must go first, because you can
-# delete a branch only while the VM is stopped. The header of snap.ps1 has the
-# call sequence and its source.
+# --- Roll back the VM ---------------------------------------------------------
+# Stop the VM before deleting the current branch. Booting from the
+# baseline creates a replacement branch. See the sequence in snap.ps1.
 #
-# WHAT IT DISCARDS: all that was written since the baseline, and the derived
-# data cache too. It is for the whole machine. Before this, pull out what you
-# want to keep. `dr-forge pull` does that for files, and this command does not
-# do it for you.
+# Copy out files that you need with dr-forge pull before rollback.
+# Rollback discards all writes since the baseline, including cache data.
 if [ "$action" = rollback ]; then
     dr_heading "forge $vm: rollback"
     if [ "$(dr_forge_fact daemon)" != up ]; then
-        dr_die "the AppSandbox daemon does not run, so there is nothing to roll back." \
-            "Start it elevated on the Windows side, then run this again:" \
+        dr_die "cannot roll back because AppSandbox is stopped." \
+            "Start AppSandbox as administrator on Windows. Then run this command again." \
             "  AppSandbox.exe --headless"
     fi
 
-    # Read-only first, because the description is the purpose. You want to see
-    # what goes before you say yes. Only the daemon can tell that.
+    # Show the baseline before asking for confirmation.
     rc=0
     facts=$(dr_forge_snap status "$vm") || rc=$?
     case "$rc" in
         0)  ;;
-        11) dr_die "the daemon knows no VM called '$vm'." ;;
-        24) dr_die "this host does not do snapshots. AppSandbox answers 501." ;;
+        11) dr_die "AppSandbox does not list a VM named '$vm'." ;;
+        24) dr_die "AppSandbox returned HTTP 501 for snapshots." ;;
         *)  printf '%s\n' "$facts" | detail
             dr_die "could not read the snapshots of '$vm' (lib/forge/snap.ps1 exited $rc)." ;;
     esac
@@ -871,61 +689,51 @@ if [ "$action" = rollback ]; then
     done <<< "$facts"
 
     if [ "$snap_has" != yes ]; then
-        dr_die "'$vm' has no baseline, so there is nothing to roll back to." \
-            "Take one, once for each VM, at a time that you want to return to:" \
+        dr_die "'$vm' has no baseline." \
+            "When the VM reaches the state you want to keep, take a baseline." \
             "  dr-forge base"
     fi
 
     row baseline "#$snap_index $snap_name"
     [ -n "$snap_branches" ] && row branches "$snap_branches"
-    # SAY IT CLEARLY FOR A SECOND SNAPSHOT. dr-forge refuses to take one, so a
-    # tree with two came from somewhere else. Because of the bug, the newer one
-    # is not what its name says. The rollback goes to the FIRST, the only one
-    # that you can trust.
+    # If another tool made more snapshots, report that rollback uses
+    # the first baseline.
     if [ "$snap_extra" = yes ]; then
-        dr_warn "this VM has more than one snapshot, which dr-forge never makes."
-        dr_info "  Only the first captures the current state, so the rollback goes to it."
+        dr_warn "this VM has more than one snapshot."
+        dr_info "  Rollback uses the first snapshot because of the AppSandbox snapshot bug."
     fi
 
     dr_dep_report_others "vm:$vm" "$repo" VM || true
 
     printf '\n' >&2
-    dr_warn "all that was written since that baseline goes, and the cache too."
+    dr_warn "rollback discards all writes since the baseline, including the cache."
     dr_confirm "Roll back $vm? You cannot undo this." || dr_die "cancelled"
 
-    # The codes for "the second test disagreed with the first" have their own
-    # names. 21 and 22 both say that nothing changed. After a command that must
-    # discard a disk, that is important to know.
+    # Report if the baseline disappeared or the guest could not stop.
     rc=0
     dr_forge_snap rollback "$vm" | detail || rc=$?
     case "$rc" in
         0)  ;;
-        21) dr_die "'$vm' has no baseline. It went away between the two tests." ;;
-        22) dr_die "'$vm' did not stop, so nothing changed." ;;
+        21) dr_die "The baseline for '$vm' disappeared before the rollback." ;;
+        22) dr_die "'$vm' did not stop. Rollback stopped before replacing its branch." ;;
         *)  dr_die "the rollback did not finish (lib/forge/snap.ps1 exited $rc)." \
-                "This never touches the baseline, so you can run it again safely." ;;
+                "The baseline stays available. Inspect the VM with dr-forge status before retrying." ;;
     esac
     row VM 'rolled back, and running on a new branch'
     printf '\n' >&2
-    dr_info "for ssh, the guest is a new machine. dr-forge up does the rest: it starts the"
-    dr_info "tunnel, and proves that a command comes back through it."
+    dr_info "Run dr-forge up to start the tunnel and check SSH for the restored guest."
     exit 0
 fi
 
-# --- status ------------------------------------------------------------------------------
-# A description, not a judgment. It prints the state, and doctor answers "is
-# that wrong?". The two are separate, because "what happens?" is usually enough,
-# and it costs no ssh round trips.
+# --- Show Forge status --------------------------------------------------------
+# Report the host-side facts. Add guest checks on request with --deep.
 if [ "$action" = status ]; then
     dr_heading "forge $vm"
     row 'daemon' "$(dr_forge_fact daemon)$([ -n "$(dr_forge_fact daemon_version)" ] && printf '  (%s)' "$(dr_forge_fact daemon_version)")"
-    # A VM THAT IS NOT REGISTERED GETS A SENTENCE, not three fields of '?'. At
-    # its end, `dr-layer adopt` removes the registration of the VM that it made
-    # into a layer. Thus the name in DRAUGR_FORGE stops existing. "unknown
-    # running=? agent=?" makes that look like a failure of the tool. The known
-    # names come too, because the next step is to select one.
+    # List registered names when the configured one is unregistered.
+    # dr-layer adopt can remove a registration after creating its layer.
     if [ "$(dr_forge_fact vm_state unknown)" = unregistered ]; then
-        row 'vm' "not registered. The daemon knows no VM called '$vm'"
+        row 'vm' "not registered. AppSandbox has no VM named '$vm'."
         row '' "known: $(dr_forge_fact vms_known '(none)')"
     else
         row 'vm' "$(dr_forge_fact vm_state unknown)  running=$(dr_forge_fact vm_running '?')  agent=$(dr_forge_fact vm_agent '?')"
@@ -934,90 +742,72 @@ if [ "$action" = status ]; then
     [ -n "$(dr_forge_fact ssh_port)" ] && row 'ssh' "$(dr_forge_fact ssh_user forge)@127.0.0.1:$(dr_forge_fact ssh_port)  listening=$(dr_forge_fact ssh_listening '?')"
     row 'mound ports' "18888=$(dr_forge_fact port_18888 '?')  18445=$(dr_forge_fact port_18445 '?')"
 
-    # WHO HOLDS THE FORWARDS, read here because the two rows below need it. The
-    # same four facts are used after the rows, where they decide the warnings.
+    # Read the live tunnel assignment, the supervisor claim, and the task
+    # configuration for the report.
     fvm=$(dr_forge_fact fwd_vm)
     tvm=$(dr_forge_fact tunnel_vm)
     svm=$(dr_forge_fact sup_vm)
     spid=$(dr_forge_fact sup_pid)
 
-    # 18022 IS THE DATA PATH, and the only one of these tested by EFFECT. A
-    # listener is not a guest sshd, because the -L stays bound while the far end
-    # is gone. probe.ps1 reads the version line that sshd sends first, so this
-    # row tells "bound" from "answers". Before, the row left the port out
-    # altogether, and a bound-but-silent 18022 was invisible.
+    # probe.ps1 reads the SSH version line from the forward on port 18022.
+    # The port can listen while the server behind it fails to answer.
     p22=$(dr_forge_fact port_18022 '?')
     case "$(dr_forge_fact port_18022_far)" in
         '')       ;;
-        silent)   p22="$p22, FAR END SILENT" ;;
-        other:*)  p22="$p22, and the far end is not sshd: $(dr_forge_fact port_18022_far)" ;;
+        silent)   p22="$p22, guest SSH did not answer" ;;
+        other:*)  p22="$p22, unexpected response from the guest: $(dr_forge_fact port_18022_far)" ;;
         *)        p22="$p22 (guest sshd answered)" ;;
     esac
     row 'tunnel ports' "18765=$(dr_forge_fact port_18765 '?')  18000=$(dr_forge_fact port_18000 '?')  18022=$p22"
 
-    # ABSENT IS NOT A FAULT, and this row used to read as one. NOTHING IN DRAUGR
-    # REGISTERS THAT TASK: probe.ps1 only reads it, and every
-    # Register-ScheduledTask in the tree is guest-side. It is optional host
-    # setup, so that a supervisor can start before you log in. A forge started
-    # with dr-forge up has no task, for ever. A session read this row as the
-    # cause of a failure that was three steps away, so the row now joins the
-    # facts that do decide traffic. No new probe: the facts were already here.
+    # The optional logon task is independent of the live supervisor.
+    # dr-forge up starts a supervisor directly.
     task=$(dr_forge_fact tunnel_task absent)
     if [ "$task" = absent ]; then
         if [ -n "$fvm" ] && [ "$fvm" != unreadable ]; then
-            task="absent, which is normal. A supervisor holds the forwards, serving '$fvm'"
+            task="no logon task. The live supervisor serves '$fvm'."
         elif [ -n "$fvm" ]; then
-            task='absent, which is normal. A supervisor holds the forwards, in a session this code cannot read'
+            task='no logon task. The live supervisor serves an unknown VM.'
         elif [ -n "$svm" ]; then
-            task="absent, which is normal. A supervisor (pid $spid) claims '$svm' and holds no forward yet"
+            task="no logon task. Supervisor PID $spid claims the tunnel for '$svm'."
         else
-            task='absent, and nothing holds the forwards. THAT is the fault here, not the task'
+            task='no logon task. No supervisor holds the tunnel.'
         fi
     fi
     row 'tunnel task' "$task$([ -n "$tvm" ] && printf ', pinned to %s' "$tvm")"
     if [ -n "$deep" ]; then
         row 'guest ssh' "$(dr_forge_fact ssh_exec no)"
         row 'guest egress' "$(dr_forge_fact guest_egress no)  (proxy returned $(dr_forge_fact guest_proxy_code none))"
-        # The comparison IGNORES CASE. Windows reports COMPUTERNAME in upper
-        # case. A guest named ue-427-test answers UE-427-TEST, and an exact
-        # comparison reports a difference forever. Advice that you cannot follow
-        # is worse than no advice.
+        # Windows can report the same computer name in uppercase.
         gname=$(dr_forge_fact guest_name)
         [ -n "$gname" ] && row 'guest name' "$gname$([ "${gname,,}" != "${vm,,}" ] && printf ' (the VM is %s)' "$vm")"
     fi
-    # THE PIN OF THE TASK AND THE LIVE SUPERVISOR ARE DIFFERENT FACTS. Before,
-    # this said "no way out" because of the wrong one. A TEST SHOWED THIS: the
-    # task was registered for a layer that no longer existed. At the same time,
-    # the live supervisor served this VM, and the egress of the guest worked.
-    # Only the pin of the process that HOLDS the forwards decides about traffic.
-    # An old registration is a problem for the next logon. The code says that,
-    # and does not count it as a break.
+    # Use the live supervisor assignment to describe current traffic.
+    # The logon task controls the assignment after a later sign-in.
     if [ -z "$fvm" ] && [ "$svm" = "$vm" ]; then
-        # A WAIT IS NOT A BREAK. Between reconnects, a supervisor holds no port.
-        # Before, this reported nothing for it. That looks like a dead forge,
-        # and you then look at the guest. It tries again about each ten seconds.
-        dr_info "a supervisor for '$vm' (pid $spid) claims the forwards, but holds none yet. It is between reconnects."
+        # Between attempts, a supervisor can claim a port without listening.
+        # It retries about every ten seconds.
+        dr_info "Supervisor PID $spid holds the tunnel assignment for '$vm' and is between reconnects."
     elif [ -z "$fvm" ]; then
-        dr_warn "nothing holds the tunnel forwards. This forge has no way out."
+        dr_warn "nothing holds the tunnel forwards. The guest proxy is unavailable."
     elif [ "$fvm" = unreadable ]; then
-        dr_warn "the supervisor that holds the forwards runs where this code cannot read it. Its VM is unknown."
+        dr_warn "Draugr cannot identify the VM that the live tunnel serves."
     elif [ "$fvm" != "$vm" ]; then
-        dr_warn "the supervisor that holds the forwards serves '$fvm', not '$vm'. This forge has no way out."
+        dr_warn "The live tunnel serves '$fvm'. The proxy for '$vm' is unavailable."
     fi
     if [ -n "$tvm" ] && [ "$tvm" != "$vm" ]; then
-        dr_info "the logon task is registered for '$tvm', and starts a supervisor for it at EACH logon."
+        dr_info "The logon task will start a tunnel for '$tvm' at each sign-in."
     fi
     if [ "$(dr_forge_fact tunnel_mutex)" = other-session ]; then
-        dr_info "a second supervisor runs in another session. The guard of vm-tunnel.ps1 cannot see across sessions."
+        dr_info "A second tunnel supervisor is running in another Windows session."
     fi
-    [ -z "$deep" ] && dr_info "--deep also asks the guest if it can connect to the internet"
+    [ -z "$deep" ] && dr_info "Use --deep to test internet access from the guest."
     exit 0
 fi
 
-# --- doctor ------------------------------------------------------------------------------
-# Each link, in dependency order, with its own fix. The order makes the FIRST
-# failure the one to fix. All links below a broken link usually break too.
-# Nobody reads a report twice that lists six failures for one problem.
+# --- Check Forge connections --------------------------------------------------
+# Report each step in connection order. Start with the first failure
+# because later steps can depend on it.
 fail=0
 link() {
     local n=$1 what=$2 ok=$3 fix=$4
@@ -1034,53 +824,42 @@ dr_heading "forge $vm: doctor"
 
 link '1 AppSandbox daemon' "$(dr_forge_fact daemon)" \
     "$([ "$(dr_forge_fact daemon)" = up ] && echo yes || echo no)" \
-    "start it elevated: AppSandbox.exe --headless  ('stale' here means that the last one died, and did not exit)"
+    "Run AppSandbox.exe --headless as administrator. A stale record means the endpoint did not answer."
 
 link '2 VM running' "$(dr_forge_fact vm_state unknown)" \
     "$(dr_forge_fact vm_running no)" \
-    "$(printf 'start it, or look at the name. The known VMs are %s' "$(dr_forge_fact vms_known '(none reported)')")"
+    "$(printf 'Run dr-forge up for a registered VM. AppSandbox lists: %s' "$(dr_forge_fact vms_known '(none reported)')")"
 
 link '3 guest agent' "agentOnline=$(dr_forge_fact vm_agent no)" \
     "$(dr_forge_fact vm_agent no)" \
-    'the VM runs, but its boot is not complete. The first boot from a new layer is slow'
+    'Wait for the guest to finish booting. The first boot from a new layer can take longer.'
 
-# The code reports the relay port, and does not judge its number, because it
-# CHANGES. Two tests showed this. vms.cfg said 57351 while the guest used 54501.
-# The API answered 57351, and minutes later 57589, with sshState=2 all the time.
-# No field says that a port is final. Only a command that comes back is proof,
-# and that is link 5.
+# The relay port can change while the reported SSH state stays the same.
+# Only a guest command can prove that SSH works on the reported port.
 link '4 ssh relay bound' "port $(dr_forge_fact ssh_port none)" \
     "$(dr_forge_fact ssh_listening no)" \
-    'AppSandbox changes this port when it wants. If nothing listens, the relay never bound it'
+    'The AppSandbox SSH relay is not listening. Wait for the guest to finish starting.'
 
-# Links 5 and 8 cost an ssh round trip. When the code skips them, it reports
-# them as NOT TESTED, and does not skip them silently. A chain like this lies to
-# you when it shows an untested link as healthy.
+# Report when a guest probe needs --deep.
 if [ -n "$deep" ]; then
     link '5 sshd answers' "a command ran in the guest" \
         "$(dr_forge_fact ssh_exec no)" \
-        "$(printf 'ssh refused: %s' "$(dr_forge_fact ssh_error 'no detail reported')")"
+        "$(printf 'SSH probe failed: %s' "$(dr_forge_fact ssh_error 'no detail reported')")"
 else
     printf '  %s %-28s %s\n' '....' '5 sshd answers' 'not tested. Use --deep' >&2
 fi
 
 link '6 mound published' "18888=$(dr_forge_fact port_18888 '?')  18445=$(dr_forge_fact port_18445 '?')" \
     "$([ "$(dr_forge_fact port_18888)" = up ] && echo yes || echo no)" \
-    'the gateway mound does not run: run dr-up in the gateway project'
+    'Run dr-up in the gateway project. Make sure that it publishes port 18888.'
 
-# The code tests the supervisor for two things, because "running" and "running
-# for THIS VM" are different failures with the same symptom. Its VM tells the
-# cause in five seconds. Read it from the PROCESS THAT HOLDS THE FORWARDS, not
-# from the scheduled task. If a task lives longer than its layer, the two
-# disagree. A test showed this: this link failed on a forge whose egress worked.
+# Read the VM from the live supervisor. The logon task can still
+# name a VM that is no longer in use.
 tvm=$(dr_forge_fact tunnel_vm)
 fvm=$(dr_forge_fact fwd_vm)
-# "UNKNOWN" IS NOT "WRONG VM". The logon task starts a supervisor in session 0.
-# There, its command line reads as empty, so probe.ps1 uses the claim file. If
-# that is also missing, the answer is unknown. A failure on unknown reported a
-# working forge as broken (a test showed this, while links 8, 9, and 10 passed).
-# An unknown pin passes here, and the code says so below. Links 8 and 10 test
-# the effect, and find a tunnel that really serves the wrong VM.
+# An unreadable supervisor can be serving the right VM. Leave the host
+# check positive if the port is up. The deeper probes test the actual
+# connection before reporting success for the guest.
 link7=no
 if [ "$(dr_forge_fact port_18765)" = up ]; then
     case "${fvm:-}" in
@@ -1089,95 +868,69 @@ if [ "$(dr_forge_fact port_18765)" = up ]; then
 fi
 link '7 tunnel supervisor' "18765=$(dr_forge_fact port_18765 '?')${fvm:+, serving $fvm}" \
     "$link7" \
-    'dr-forge up  (it starts one, or names the pid of a supervisor for another VM)'
+    'Run dr-forge up. It starts the tunnel or reports which supervisor has the port.'
 
-# Only link 8 really tests the tunnel. All links above it can be healthy while
-# the guest still has no way out. That is the failure that link 8 finds.
+# Test the proxy from the guest with --deep.
 if [ -n "$deep" ]; then
     link '8 guest can reach out' "proxy returned $(dr_forge_fact guest_proxy_code none)" \
         "$(dr_forge_fact guest_egress no)" \
-        '000 = nothing answered (no tunnel, or no tinyproxy). 500 = tinyproxy refused it (policy or DNS)'
+        '000 means no response from the proxy. 500 can mean a proxy policy or DNS failure.'
 else
-    printf '  %s %-28s %s\n' '....' '8 guest can reach out' 'not tested. Use --deep. This is the important link' >&2
+    printf '  %s %-28s %s\n' '....' '8 guest can reach out' 'not tested. Use --deep' >&2
 fi
 
-# Links 9 and 10 are about the OTHER direction. Links 1 to 8 ask whether the
-# guest can connect out. These ask whether WSL can connect IN. The usual git and
-# data commands need that. The code and the data are in the VM, so dr-sync and
-# dr-data use it as their far end. Nothing in WSL can connect to the VM
-# directly, because AppSandbox binds the Windows loopback. Thus the route is an
-# ssh_config alias that jumps through the gateway mound. Without it, dr-sync
-# fails with "could not resolve hostname", three links away from the cause.
+# Check that Git and data commands can reach the guest from WSL.
+# The SSH alias routes through the gateway mound to the shared port
+# on Windows loopback.
 alias_cfg=$(dr_forge_ssh_alias "$vm" 2>/dev/null || true)
 a_host=$(printf '%s\n' "$alias_cfg" | sed -n 's/^hostname //p' | head -1)
 a_port=$(printf '%s\n' "$alias_cfg" | sed -n 's/^port //p' | head -1)
 a_proxy=$(printf '%s\n' "$alias_cfg" | sed -n 's/^proxycommand //p;s/^proxyjump //p' | head -1)
-# Defined means that it resolves to a name different from its own, AND has a
-# way through the mound. One of the two alone is a half-written block, and it
-# fails at connection time.
+# Require an alias that resolves to another hostname through a proxy.
 a_alias=$(dr_forge_alias_host "$vm")
 a_ok=no
 if [ -n "$a_proxy" ] && [ -n "$a_host" ] && [ "$a_host" != "$a_alias" ]; then a_ok=yes; fi
 link '9 ssh alias for git/data' \
-    "$(if [ "$a_ok" = yes ]; then printf '%s -> %s:%s via the mound' "$a_alias" "$a_host" "${a_port:-22}"; else printf 'nothing resolves %s' "$a_alias"; fi)" \
+    "$(if [ "$a_ok" = yes ]; then printf '%s -> %s:%s via the mound' "$a_alias" "$a_host" "${a_port:-22}"; else printf 'SSH has no route for %s' "$a_alias"; fi)" \
     "$a_ok" \
-    "dr-setup --forge    (one Host *.forge block serves each VM. See below)"
+    "Run dr-setup --forge to write the Host *.forge block."
 
-# Tested by USE, as links 5 and 8. An alias that resolves proves only that a
-# block exists, and three hops are between it and the guest.
+# Run a command over the SSH alias with --deep. Require the selected
+# VM to be running. If the live tunnel serves another VM, skip the
+# probe so it cannot report a success for that other guest.
 #
-# BEFORE, THE ADVICE SENT PEOPLE THE WRONG WAY. It said "check links 6 and 7",
-# but this link failed with 6 and 7 both green. The forward of the supervisor
-# was bound and answered, but the guest refused each channel through it. sshd
-# bound the permitopen of the tunnel key at authentication, and the list became
-# larger after that. No port test can see that. The proof is in the log of the
-# supervisor. Thus, after the links above pass, this one names the log, and does
-# not send you back to them.
-#
-# IT CANNOT PASS FOR A VM THAT IS NOT THE ONE ON 18022. That port is pinned on
-# purpose, so that the mound has one stable rule. Thus the alias of each VM
-# resolves to it, and the VM of the SUPERVISOR answers. A TEST SHOWED THIS: a
-# doctor run for a STOPPED 'ue-427-test' reported "ok 10 WSL reaches the VM - a
-# command ran over the alias", because the command ran in 'test'. A link that
-# passes for a VM that is off is worse than no link. It is the only effect test
-# in this direction, and it approved the wrong guest.
+# A stale permitopen can cause a failed channel while the listener
+# remains up. The supervisor log can identify this case.
 if [ -z "$deep" ]; then
-    # THE BANNER IS FREE, and it is the one host-side fact about this direction.
-    # A bound 18022 whose far end never answers cannot carry a command, and
-    # without this the report said nothing at all about it until --deep.
+    # Include the host-side SSH banner result even without --deep.
     if [ "$(dr_forge_fact port_18022_far)" = silent ]; then
         printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-            'not tested, but 18022 is bound and its far end is silent, so no command can arrive. Use --deep' >&2
+            'not tested. Port 18022 listens, but the guest SSH server did not answer. Use --deep.' >&2
     else
         printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' 'not tested. Use --deep' >&2
     fi
 elif [ "$(dr_forge_fact vm_running)" != yes ]; then
-    # Not a failure OF this link, because link 2 already reported that the VM is
-    # off. But do not test it, because what answers on 18022 is another VM.
+    # The VM state check already reports the stop.
     printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-        "not tested. '$vm' does not run, so what answers on 18022 is another VM" >&2
+        "not tested. '$vm' is stopped. Port 18022 can lead to another VM." >&2
 elif [ -n "${fvm:-}" ] && [ "$fvm" != unreadable ] && [ "$fvm" != "$vm" ]; then
     printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-        "not tested. The 18022 forward serves '$fvm', so a command runs THERE" >&2
+        "not tested. The 18022 forward serves '$fvm'." >&2
 else
     if [ "$link7" = yes ] && [ "$(dr_forge_fact port_18888)" = up ]; then
-        link10_fix='links 6 and 7 pass, so the forward is bound, but carries no traffic. Look for
-       "administratively prohibited" in %LOCALAPPDATA%\Draugr\forge-tunnel.log. sshd binds the
-       permitopen of the tunnel key when the supervisor authenticates. A larger list after that
-       does nothing until the supervisor connects again.'
+        link10_fix='The tunnel listens, but the SSH command failed. Look for "administratively prohibited"
+       in %LOCALAPPDATA%\Draugr\forge-tunnel.log. sshd reads permitopen when the supervisor signs in.
+       If the list changed later, the supervisor must reconnect before the new permissions apply.'
     else
-        link10_fix='the alias resolves, but the chain carried no traffic. Look at links 6 and 7, and make sure that the mound runs'
+        link10_fix='The SSH command failed. Check the gateway port and tunnel supervisor in steps 6 and 7.'
     fi
     link '10 WSL reaches the VM' 'a command ran over the alias' \
         "$(dr_forge_alias_works "$vm" && echo yes || echo no)" \
         "$link10_fix"
 fi
 
-# This check runs in the mound's shell and leaves a stopped mound alone.
-#
-# dr_mound_sh, not a bare dr_sbx exec. lib/common.sh says what it is for: "for
-# probes and lists. There, a failure is an answer and not a fault". That is
-# exactly this question, and it already discards the message of sbx.
+# Check for the Forge key inside a running mound. Leave stopped
+# mounds alone.
 # shellcheck disable=SC2016
 if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]] ]] &&
     [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] &&
@@ -1236,106 +989,63 @@ if [ -n "$repo" ] && dr_forge_publishes_proxy &&
     fi
 fi
 
-# A COMMAND, not a block to copy. Before, this printed the whole Host block
-# with the name of this VM. That was the best answer while a script in another
-# project wrote the alias for each VM. But a reader who used it got an alias
-# that nothing maintained after that. One `Host *.forge` block serves each VM,
-# so the fix is a command, and Draugr owns it.
+# Point the user to the command that writes the shared Host *.forge block.
 if [ "$a_ok" != yes ]; then
     printf '\n' >&2
-    dr_info "Nothing in WSL can connect to the VM. AppSandbox binds the Windows loopback, so the"
-    dr_info "route is an ssh_config block that jumps through the gateway mound. Write it with:"
+    dr_info "WSL reaches the guest through an SSH alias because AppSandbox listens on Windows loopback."
+    dr_info "Run dr-setup --forge to write that alias."
     printf '\n      dr-setup --forge\n\n' >&2
-    # The gateway mound is NOT always $DRAUGR_SANDBOX. A game project names the
-    # VM, and from that dr_sandbox_url knows that the far end is the forge. Thus
-    # the code shows the name only for a repo that is clearly not the forge. In
-    # other cases, dr-setup uses its default.
+    # Show a gateway name when the current project gives a possible choice.
+    # Leave the decision to the user.
     if [ -n "${DRAUGR_SANDBOX:-}" ] && [ "$DRAUGR_SANDBOX" != "$vm" ]; then
-        dr_info "  The mound of this repo is '$DRAUGR_SANDBOX'. If that is the gateway, name it:"
+        dr_info "  If '$DRAUGR_SANDBOX' is the gateway, name it in the setup command."
         dr_info "    dr-setup --forge-gateway $DRAUGR_SANDBOX"
     fi
-    dr_info "  Then authorize the key that it prints, inside the guest. docs/FORGE.md, \"The channel\"."
+    dr_info "  Authorize the key that it prints in the guest. See the connection section of docs/FORGE.md."
 fi
 
-# AFTER the links, and NOT counted as failures, because neither stops traffic
-# now. An old registration causes a problem at the next logon. A second
-# supervisor is a problem only for two that want the same forwards. If doctor
-# counts them, they hide the link that is really broken. That is the reason for
-# the order of the output of doctor.
-# AN ABSENT LOGON TASK IS NOT A FAULT, and nothing above said so. Draugr never
-# registers that task: dr-forge up starts the supervisor itself. A session read
-# "tunnel task absent" as the cause of a failure that was three steps away, so
-# doctor says it plainly whenever the supervisor link is green.
+# Report optional logon setup separately. It can affect a future
+# sign-in even if the current connection works.
 if [ "$(dr_forge_fact tunnel_task absent)" = absent ] && [ "$link7" = yes ]; then
-    dr_info "there is no 'Draugr forge tunnel' logon task, and nothing here needs one."
-    dr_info "  Draugr never registers it. dr-forge up starts the supervisor, and that is what"
-    dr_info "  holds the forwards. The task is optional host setup, for a supervisor that"
-    dr_info "  starts before you log in."
+    dr_info "The 'Draugr forge tunnel' logon task is optional. dr-forge up starts the supervisor."
 fi
 if [ -n "$tvm" ] && [ "$tvm" != "$vm" ]; then
-    dr_warn "the logon task is registered for '$tvm', not '$vm'."
-    # The old text was "at your next logon". People read it as a single event
-    # that a reboot removes. It is the opposite. A reboot runs the registered
-    # task again, so this happens at each logon until you register the task
-    # again. Until then, nothing is broken.
-    dr_info "  A REBOOT DOES NOT REMOVE THIS. It runs the task again. At each logon, it starts"
-    dr_info "  a supervisor for '$tvm' that can never serve '$vm', because -Vm is fixed at"
-    dr_info "  the start. That supervisor takes the forwards. dr-forge up then refuses for"
-    dr_info "  '$vm', and names its pid."
-    # Draugr does not own that task, and does not name a command to register
-    # it again. A scheduled task needs elevation for its registration, as the
-    # start of the daemon does. Draugr owns the supervisor, and `up` starts the
-    # correct one.
-    dr_info "  The task is host setup, registered elevated, outside Draugr. Change it to '$vm',"
-    dr_info "  or remove it. In both cases, dr-forge up starts the correct supervisor."
+    dr_warn "the logon task is registered for '$tvm'. The configured VM is '$vm'."
+    # The registered task runs at each sign-in, even after a reboot.
+    dr_info "  Each sign-in starts a tunnel configured for '$tvm'. A reboot leaves the task registered."
+    dr_info "  If that supervisor takes the port, dr-forge up stops and reports its PID."
+    # The user manages this task on the host. dr-forge up starts the live tunnel.
+    dr_info "  Change the Windows task to '$vm' as administrator, or remove it and run dr-forge up."
 fi
-# THE ALIAS POINTS ONLY WHERE THE SUPERVISOR POINTS. Say that clearly, because
-# the usual git and data commands go through it. 18022 is pinned, so that the
-# mound needs one stable rule. The cost is that the alias of EACH VM resolves to
-# it, and the VM of the supervisor answers. A TEST SHOWED THIS: a doctor run for
-# a stopped 'ue-427-test' showed link 10 green, because its command ran in
-# 'test'. The same error sends a dr-data push into the wrong guest. You must
-# not find that out later.
+# Report when the stable SSH port currently leads to another VM.
 if [ -n "${fvm:-}" ] && [ "$fvm" != unreadable ] && [ "$fvm" != "$vm" ]; then
-    dr_warn "127.0.0.1:18022 now serves '$fvm', not '$vm'."
-    dr_info "  That port is pinned, so the ssh alias of '$vm' also resolves to it. A command"
-    dr_info "  through it runs in '$fvm'. Until the supervisor serves '$vm', dr-sync,"
-    dr_info "  dr-send, dr-merge, and dr-data point at the WRONG VM."
-    dr_info "  dr-forge up  moves the supervisor to '$vm'."
+    dr_warn "127.0.0.1:18022 now serves '$fvm'."
+    dr_info "  The SSH alias for '$vm' uses that port too."
+    dr_info "  Wait to use dr-sync, dr-send, dr-merge, or dr-data until the tunnel serves '$vm'."
+    dr_info "  Run dr-forge up for '$vm'. It will identify any supervisor using the port."
 fi
-# A guest name that differs from the name of the VM. Not a failure,
-# because nothing breaks. But with several VMs on one stack, all answer
-# "layer-0". Only vms.cfg has the truth, and you cannot see it from the guest.
+# Compare the Windows name with the registered VM name. A layer can
+# give the same computer name to every child until each is renamed.
 gname=$(dr_forge_fact guest_name)
 if [ -n "$gname" ] && [ "${gname,,}" != "${vm,,}" ]; then
-    dr_warn "the guest calls itself '$gname', but the VM is '$vm'."
-    dr_info '  It comes from the layer below each VM. To give it its own name:'
-    # Only exec, so no file must go in. The old text named a script in the
-    # gateway project, and Draugr does not ship it. sshd gives an administrator
-    # a full token, so Rename-Computer has the rights that it needs
-    # (docs/FORGE.md, "What crosses").
+    dr_warn "the guest calls itself '$gname'. Its registered VM name is '$vm'."
+    dr_info '  To change the name that the guest inherited from its layer, run these commands.'
+    # The guest SSH session has the administrator token needed to rename it.
     dr_info "    dr-forge exec Rename-Computer -NewName $vm -Force"
     dr_info '    dr-forge down && dr-forge up'
-    dr_info '  The new name applies only at the next boot. The second line is for that.'
-    dr_info '  A NetBIOS name has 15 characters at most, and no dots. Windows refuses a'
-    dr_info '  longer VM name, and does not shorten it.'
+    dr_info '  Restart the VM to apply the new name. A NetBIOS name can use at most 15 characters and cannot contain a dot.'
 fi
 
-# Also not a failure. Two supervisors do no damage while only one of them has a
-# VM to serve. The code prints the test result for this state, because the
-# guard cannot report it.
+# Report a supervisor in another Windows session separately from
+# connection failures.
 if [ "$(dr_forge_fact tunnel_mutex)" = other-session ]; then
-    dr_warn 'a second supervisor runs in a session that this code cannot see.'
-    dr_info '  This code cannot open its mutex, and that is the meaning of this state. The'
-    dr_info '  single-supervisor guard in lib/forge/tunnel.ps1 does not work across sessions,'
-    dr_info '  so both ran. No damage while only one of them has a VM to serve.'
+    dr_warn 'another tunnel supervisor is running in a different Windows session.'
+    dr_info '  Its Windows session has a separate mutex. If both supervisors try the same ports, one cannot bind them.'
 fi
 
 printf '\n' >&2
 if [ "$fail" -eq 0 ]; then
-    # if/else, not A && B || C. If B fails, that form runs C, and here it then
-    # prints both messages. Only because dr_ok always works, it does no damage
-    # now.
+    # Choose the summary for the checks that ran.
     if [ -n "$deep" ]; then
         dr_ok 'each tested link is healthy.'
     else
