@@ -351,6 +351,18 @@ Run the full test suite and lint checks.
   repository tests passed. ShellCheck and all four lint checks passed.
   Resume at "Path translation". The private-file section had an earlier
   pass, as recorded above.
+- Reviewed Forge provisioning through the host requirements, including
+  guest script errors, reboot waits, and the .NET package check. Updated
+  matching assertions in tests/layer.bats. The Forge, layer, and repository
+  run passed 296 tests and skipped 81 that need Windows. Resume at
+  "secrets on the host". The rest of the provisioning script and the layer
+  test prose still need review.
+- Reviewed the Forge guide through "Which directories exist, and which of
+  them you keep". The headings and fenced examples match. All 34
+  documentation and repository tests passed. Resume at "An updates layer,
+  for when there are many project VMs".
+- Reviewed the kit test comments and names. The commands and assertions
+  match the previous revision. All 94 kit tests passed.
 
 ## Documentation and release notes
 
@@ -524,7 +536,7 @@ Run the full test suite and lint checks.
 - [x] `tests/harness.bats`
 - [x] `tests/helper.bash`
 - [x] `tests/incoming.bats`
-- [ ] `tests/kits.bats`
+- [x] `tests/kits.bats`
 - [ ] `tests/layer.bats`
 - [x] `tests/lint-comments.sh`
 - [x] `tests/lint-inverted.sh`

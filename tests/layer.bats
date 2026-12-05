@@ -863,7 +863,8 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q 'exit /b 127' "$DR_ROOT/lib/forge/guestexec.ps1"
     # Thrown, not returned. A return adds a code to fourteen call sites that
     # each judge \$rc differently, and one of them gets it wrong.
-    grep -q 'never ran. It is not at' "$DR_ROOT/lib/forge/provision.ps1"
+    grep -Fq 'the guest could not find $remote' "$DR_ROOT/lib/forge/provision.ps1"
+    grep -Fq '$Name did not run. Provisioning stopped here.' "$DR_ROOT/lib/forge/provision.ps1"
     grep -q 'if (\$rc -eq 127)' "$DR_ROOT/lib/forge/provision.ps1"
     # init.ps1 has no throw to catch, so it ends the run with its own Die.
     grep -q 'never ran: it is not at' "$DR_ROOT/lib/forge/init.ps1"
@@ -1290,7 +1291,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 @test "stage 2c: a file that is not a cab is refused here, not mistaken for a lost copy" {
     local ps="$DR_ROOT/lib/forge/provision.ps1"
     grep -q "if (\$f.Name -like '\*netfx3\*.cab')" "$ps"
-    grep -q 'that is not a NetFx3 cab' "$ps"
+    grep -Fq 'The file name does not match *netfx3*.cab' "$ps"
 }
 
 # --- U05: a scan is bounded by where it looks ---------------------------------------------

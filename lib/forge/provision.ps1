@@ -1,150 +1,109 @@
-# lib/forge/provision.ps1: build a forge base image from a new Windows 11 guest,
-# in one run.
+# Build a Forge base image from a new Windows 11 guest.
+# To start this script, run bin/dr-layer provision on the host.
 #
-# ==> YOU DO NOT TYPE THIS. bin/dr-layer provision is the front end. <==
+# The host starts the AppSandbox daemon, gateway mound, and SSH
+# tunnel. The guest has no network adapter. Once the tunnel is
+# ready, the host runs the guest setup over SSH.
 #
-# Adopted from a manually written earlier script. All tests in these comments
-# were made with it. See docs/FORGE.md, "Stage two: dr-layer provision".
+# Each phase checks the existing state before making a change.
+# You can repeat a phase after a failure or a reboot. To see the
+# state without making changes, pass -VerifyOnly.
 #
-# WHY THE HOST, and not the guest or the mound. The guest has no network
-# adapter. Until the host starts the gateway mound and the ssh tunnel, the guest
-# can reach nothing. Thus it cannot set itself up. That is a fact of principle,
-# not a preference. Three of the five links are also on the host side (the
-# AppSandbox daemon, the mound, the tunnel). Thus the host drives, and goes into
-# the guest through ssh for the half of the guest.
+# If you pass -IsoPath, phase 0 creates a VM and installs Windows
+# unattended. It sets the network to None and installs an SSH key.
+# If you omit -IsoPath, the command uses an existing VM.
 #
-# It is IDEMPOTENT everywhere. Each phase tests what is already true, and
-# reports it, and does not do it again. Thus it is safe to run again after a
-# failure, after a reboot, or only to see the state of a guest. -VerifyOnly
-# changes nothing.
+# Before the first run, install AppSandbox, enable the Windows
+# VirtualMachinePlatform feature, and obtain a Windows 11 ISO.
+# Windows requires a reboot after you enable the feature. Set the
+# network of an existing VM to None while the VM is stopped. The
+# script checks that value before it builds the image.
 #
-# IT CAN ALSO MAKE THE GUEST. Give -IsoPath, and phase 0 creates the VM and
-# installs Windows in it, unattended. The network is already None, and an ssh
-# key is already in place. Without -IsoPath, it never creates anything.
+# Set up Epic Games accounts, Unreal Engine, and Visual Studio
+# in a separate layer. See docs/FORGE.md, "What is a layer, not the base".
+# To install .NET Framework 3.5, pass -NetFxSource with the payload
+# from a Windows ISO that matches the guest build.
 #
-# WHAT IT CANNOT DO, and tells you to do:
-#   - install AppSandbox, turn on the VirtualMachinePlatform Windows feature (that one needs a
-#     reboot), or make a Windows 11 ISO. These three are all that a person must do before the
-#     first run.
-#   - set the network of an EXISTING VM to None. It reports the value, and refuses to continue
-#     if it is wrong. A provisioned guest that still has its own way out puts a hole into the
-#     base image. The API can change it (`edit`, while stopped), but this script does not. You
-#     open a forge to a network yourself. A script never does that for you.
-#   - sign in to anything. The Epic account, the engine, and Visual Studio are NOT part of a
-#     base, on purpose (docs/FORGE.md, "What is a layer, not the base").
+# Exit codes
+#   0  finished, possibly with warnings
+#   1  a phase failed. See the summary
+#   2  a requirement is missing or an argument is invalid
+#   4  the guest base is incomplete
+#   5  the guest cannot reach the network it needs for installation
 #
-# EACH PHASE IS HERE NOW, and exactly one is off until you ask for it.
-# -NetFxSource names the payload of `.NET Framework 3.5`. A person must take
-# that file from a Windows ISO, because no route from this guest can fetch it.
-# See that parameter.
-#
-# EXIT CODES:
-#   0   done, or done with warnings
-#   1   a phase failed. The summary tells which
-#   2   a precondition or an argument is wrong, and nothing was built
-#   4   the guest base is not complete, so the run stopped, and did not build on it
-#   5   the guest has no way out, so nothing below could install
-#
-# A guest script that never arrived throws, and does not return a code. See
-# Invoke-GuestScript, and the two defects in its header that tests found.
+# Invoke-GuestScript throws if the guest cannot find the copied script.
 
 param(
     [string]$Vm = 'UE5-Test',
-    # ---- phase 0, and ONLY phase 0. No -IsoPath, no VM creation. There is no default, on
-    # purpose. Nothing can create a VM by accident.
+    # Set -IsoPath to enable VM creation in phase 0.
     [string]$IsoPath,
-    # Sizes. You can edit three of these later on a STOPPED VM (`edit` takes
-    # ramMb, cpuCores, gpuMode, and networkMode), so a wrong value costs little.
-    [int]$Ram = 8192,               # for the BUILD. A working forge wants ~48 GB. Edit it later.
+    # After you stop the VM, you can change ramMb, cpuCores, gpuMode,
+    # and networkMode with edit.
+    [int]$Ram = 8192,               # RAM for the build. A working Forge can use about 48 GB.
     [int]$Cores = 8,
-    # ---- -DiskGb IS THE ONE NUMBER THAT YOU CANNOT TAKE BACK, and it binds each layer above it.
+    # Choose the disk capacity before you create the VM. edit does
+    # not accept hddGb. A larger base capacity requires a new disk.
     #
-    #   * Nothing can ever resize THIS disk. `edit` does not accept hddGb, and no route resizes
-    #     the own disk of a VM. A size that is too small costs a full new install.
-    #   * A CHILD inherits this capacity. It can only GROW, never shrink. Thus this number is a
-    #     FLOOR for each layer on top, not a ceiling. (From the source: vhdx_grow refuses a
-    #     smaller size with E_INVALIDARG, and makes a larger one with ResizeVirtualDisk.
-    #     create-from-template does exactly that to its child, and does not touch the parent.)
-    #   * The OWN snapshots and branches of AppSandbox take no size argument. Thus those
-    #     children keep exactly what they inherit.
+    # Each child inherits at least this capacity. create-from-template can
+    # grow the child with ResizeVirtualDisk and leaves the parent alone.
+    # vhdx_grow rejects a smaller size with E_INVALIDARG. AppSandbox
+    # snapshots and branches keep the capacity they inherit.
     #
-    # Thus: each descendant of this disk starts at least this large, and nothing
-    # ever shrinks. The VHDX expands dynamically (the core gives
-    # CREATE_VIRTUAL_DISK_FLAG_NONE). Thus the file holds only what was really
-    # written, and a large number costs nothing until use. 512 leaves space for
-    # UE5 (100+ GB), a project, a warm DDC, and the layer deltas.
+    # The VHDX grows as the guest writes data (CREATE_VIRTUAL_DISK_FLAG_NONE).
+    # At 512 GB, it can hold UE5 (100+ GB), a project, a populated DDC
+    # (Derived Data Cache), and changes in the child layers.
     [int]$DiskGb = 512,
-    # 0 none, 1 paravirtual, which is what a forge is for. THERE IS NO OTHER
-    # MODE: AppSandbox defines ASB_GPU_NONE 0 and ASB_GPU_DEFAULT 1, and its API
-    # refuses anything else with "gpuMode must be 0 (None) or 1 (Default GPU)."
-    # This comment offered a mode 2, and bin/dr-layer invited it in a message.
+    # AppSandbox accepts ASB_GPU_NONE (0) or ASB_GPU_DEFAULT (1).
+    # Default GPU gives the Forge paravirtual graphics acceleration.
+    # Other values produce "gpuMode must be 0 (None) or 1 (Default GPU)."
     [int]$GpuMode = 1,
-    # WHERE THE DISK GOES. Empty means the own default of the daemon, usually
-    # %ProgramData%\AppSandbox. The folder of the VM is <DiskDir>\<Vm>, and the
-    # disk is disk.vhdx in it. Put it on your FASTEST volume, not your largest.
-    # Reads walk the layer chain, so each parent is on the hot path.
+    # If empty, use the daemon default, usually %ProgramData%\AppSandbox.
+    # The disk path is <DiskDir>\<Vm>\disk.vhdx. Use a fast volume for
+    # disks that the VM reads up the layer chain.
     #
-    # FOR THE BUILD OF A BASE, DO NOT POINT THIS TO YOUR LAYER STORE. It looks
-    # tidy, but it is the wrong layout. The whole folder goes with the delete of
-    # the VM, and the last step of a base is the delete of the VM. Thus the one
-    # directory where a VM must never point is the one with your read-only
-    # layers. Build the base in the DEFAULT directory, which is clearly
-    # temporary, and move the finished disk out. On one volume, that is a
-    # rename, not a copy of 20 GB. The header of layer.ps1 next to this file has
-    # the sequence.
-    #
-    # A user raised this. The user read the delete warning, came to the correct
-    # conclusion, and saw that the advice above it disagreed with itself.
-    # -DiskDir selects the volume of the own disk of a VM. It is not the way to
-    # fill a layer store.
+    # Keep the VM folder outside the store of read-only layers.
+    # Deleting the VM deletes its whole folder. Build the base under
+    # the default path and move the completed disk out before you
+    # delete the VM. A move on the same volume avoids copying 20 GB.
+    # See the sequence at the start of layer.ps1.
     [string]$DiskDir = '',
-    # The guest inherits the time zone of the HOST, unless you give another. The
-    # unattended default of Windows is Pacific. Thus each local time stamp in
-    # the guest is hours away from the clock of the reader. That is true in each
-    # layer on this one, until somebody fixes it. (Children CAN fix it. A frozen
-    # parent does not prevent that, because the guest writes to the top layer.
-    # But a correct value once here is better than a wrong one everywhere.) ''
-    # does not touch the guest. 'UTC' is the other good answer.
+    # The default uses the host time zone. Use 'UTC' or another Windows
+    # time zone ID to choose a different one. Pass '' to keep the current
+    # guest time zone. The unattended Windows default is Pacific.
+    # A guest can change its time zone in the top layer later.
     [string]$TimeZone = (Get-TimeZone).Id,
     [string]$AdminUser = 'forge',
-    # The code ASKS for both passwords, with a generated default. It keeps them
-    # in files next to the ssh keys, never in your head, and never in the
-    # repository. Give them here to answer the questions first. -Yes takes the
-    # generated value without a question.
+    # Prompt for both passwords with generated defaults. Keep the saved
+    # values beside the SSH keys, outside the repository. Pass a password
+    # to supply it up front, or use -Yes to accept a generated value.
     [string]$AdminPass = '',
     [string]$AdminPassFile = "$env:USERPROFILE\.ssh\draugr_forge.pass",
-    [int]$TimeoutMin = 90,          # a Windows install from a cold ISO, with extra time
-    [switch]$Yes,                   # skip the one question before the creation of a VM
+    [int]$TimeoutMin = 90,          # Allow time for Windows to install from the ISO.
+    [switch]$Yes,                   # Skip the prompt before VM creation.
     [string]$AdminKey = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
     [string]$TunnelKey = "$env:USERPROFILE\.ssh\draugr_tunnel_ed25519",
     [string]$Proxy = '127.0.0.1:3128',
-    # The SECOND password, for VNC. Eight characters, because that is the auth
-    # key of the protocol, not a policy. See the credentials block for why it
-    # cannot be the Windows one. The code asks for it only for a run of the
-    # screen phase.
+    # The VNC protocol uses eight characters for its authentication key.
+    # Use a separate password from the Windows sign-in. The screen phase
+    # prompts for the VNC password when it needs it.
     [string]$VncPass = '',
     [string]$VncPassFile = "$env:USERPROFILE\.ssh\draugr_vnc.pass",
-    # Your own MSI, not the pinned TightVNC build. That is the supported way to
-    # UltraVNC, whose download no script can do. The header of
-    # lib/forge/screen-access.ps1 has the test and the comparison.
+    # Pass a local MSI to use a different server, such as UltraVNC.
+    # The default is the pinned TightVNC installer. See
+    # lib/forge/screen-access.ps1 for the comparison and test.
     [string]$VncMsi,
-    # BY DEFAULT, THE CODE DOES NOT INSTALL THE VIEWER OF THE HOST. That is a
-    # deliberate difference from the original script. The install elevates, and
-    # an unattended run of an hour must not stop for a UAC question. All
-    # questions come first for that reason. lib/forge/screen.ps1 works without
-    # one. It leaves the forward up, and says that each viewer that points to it
-    # works. See docs/FORGE.md, "2b's own five decisions".
+    # Pass -InstallViewer to install a host viewer. Its installer
+    # requires elevation, which can interrupt an unattended run.
+    # lib/forge/screen.ps1 can leave the forward running for a viewer
+    # you already have. See docs/FORGE.md, "2b's own five decisions".
     [switch]$InstallViewer,
-    # 8765 inside the guest, because lib/forge/tunnel.ps1 forwards host 18765 to
-    # exactly that port. NOT a dr-layer flag, on purpose. A move of the server
-    # moves it away from the tunnel that reaches it. The code gives it to the
-    # automation phase AND to the manifest, so that the two cannot become
-    # different silently.
+    # lib/forge/tunnel.ps1 forwards host port 18765 to guest port 8765.
+    # Keep the server on this guest port. The automation phase and the
+    # manifest use the same value. dr-layer does not expose a flag for it.
     [int]$McpPort = 8765,
-    # What the console window of the server does on the autologon desktop. Not
-    # only for looks. The window list of the agent and each screenshot that it
-    # takes include that window. Set-McpWindow in install-automation.ps1
-    # explains the cost of each choice.
+    # Set the console window state on the automatic sign-in desktop.
+    # The window can appear in the agent's window list and screenshots.
+    # See Set-McpWindow in install-automation.ps1 for the choices.
     [ValidateSet('Normal', 'Minimized', 'Hidden')]
     [string]$McpWindow = 'Minimized',
     [switch]$SkipGuestBase,
@@ -159,25 +118,14 @@ param(
     [switch]$SkipScreen,
     [switch]$SkipVault,
     [switch]$SkipVsCode,
-    # ---- .NET FRAMEWORK 3.5, THE ONE PHASE THAT IS OFF UNTIL YOU ASK FOR IT.
+    # If you need .NET Framework 3.5, set -NetFxSource to the CAB file
+    # from \sources\sxs on a Windows ISO. Use the same Windows build as
+    # the guest. If the builds differ, DISM can return 0x800f081f.
     #
-    # NOT A -SkipNetFx, as the original script had. The difference is not taste.
-    # NetFx3 is a Feature on Demand. Its payload is NOT on the installed system,
-    # and Windows fetches it from Windows Update. install-guest-base turns that
-    # off, and a guest with no adapter cannot reach it anyway. The payload
-    # exists in one place, \sources\sxs on a Windows ISO. It MUST match the
-    # build of the guest, or DISM fails with 0x800f081f and blames the source.
-    #
-    # Thus the precondition is a file that only a person can make. A phase that
-    # fails on each new machine teaches a reader to ignore the red row. Thus
-    # this parameter is the switch AND the precondition. With it, the phase is
-    # on, and its value makes the phase possible. No second flag exists that can
-    # disagree with it.
-    #
-    # It is a HOST path. The cab goes into the guest through ssh, and does not
-    # come from the vault. Thus the test can happen in the preconditions block,
-    # not after phase 11, and this works on a gateway that serves no vault.
-    # install-netfx3.ps1 keeps its vault route for manual runs.
+    # This is a path on the host. The script checks it before any phase
+    # runs and copies it over SSH. This works without a vault share.
+    # install-netfx3.ps1 can also use the vault when you run it directly.
+    # The guest cannot fetch the payload from Windows Update.
     [string]$NetFxSource = '',
     [switch]$SkipCleanup,
     [switch]$SkipManifest,
@@ -188,14 +136,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# The cmd.exe wrapper that proves a guest script is really the one just copied
-# in. It was written here first. The script init.ps1 ran the file directly and was able to run a
-# stale copy, so the line moved to one place. See guestexec.ps1.
+# Use the same guest command wrapper as init.ps1 so both callers
+# check the copied file before running it.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
-# How much RAM and how many cores a forge VM may have. These rules were three
-# lines below, here, when this was the only command that could set a size.
-# `dr-layer new` and `dr-layer set` apply the same ones now, and one copy of
-# "the API refuses an odd number of megabytes" is the point of the file.
+# Share the RAM and core limits with dr-layer new and dr-layer set.
+# For example, the AppSandbox API refuses an odd number of megabytes.
 . (Join-Path $PSScriptRoot 'sizing.ps1')
 
 $script:done = [ordered]@{}
@@ -206,114 +151,70 @@ function Warn($msg)  { Write-Host "  $msg" -ForegroundColor Yellow }
 function Fail($msg)  { Write-Host "  $msg" -ForegroundColor Red }
 
 # ---------------------------------------------------------------------------- guest ssh
-# Scripts are COPIED and run with -File, never piped into `powershell -Command
-# -`. That form runs stdin one line at a time, as typed text. Thus it reads a
-# multi-line block as not complete, and silently loses the rest, with exit code
-# 0 and no output. A test showed this, after three scripts "succeeded" that way.
-# $Dest defaults to the run directory of THIS run. A default is evaluated at the
-# call, so $script:gdir is already set by then. It is made directly after the
-# ssh port is known, above the first phase that copies anything.
+# Copy scripts and run them with -File. powershell -Command - reads
+# stdin as typed lines. In a test, it dropped parts of multi-line
+# scripts and returned 0 without output.
+#
+# By default, use the directory for this run. The caller sets
+# $script:gdir as soon as it knows the SSH port.
 function Copy-ToGuest([string[]]$Paths, [string]$Dest = "$($script:gdir.Scp)/") {
     Invoke-Native { & scp.exe -q -i $AdminKey -P $script:sshPort -o IdentitiesOnly=yes `
         -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm @Paths `
         "$($script:guestUser)@127.0.0.1:$Dest" 2>&1 } | ForEach-Object { Write-Host "  $_" }
     if ($LASTEXITCODE -ne 0) {
-        throw ("scp to the guest failed ($LASTEXITCODE). The destination is " +
-               "$Dest, which this run makes once, above phase 1, and the cleanup " +
-               'phase empties C:\Windows\Temp, so a phase after it re-makes it.')
+        throw ("scp could not copy files to $Dest in the guest (exit code $LASTEXITCODE). " +
+               'Read the scp output above for the cause.')
     }
 }
-# NOT named $Args. That is an automatic variable of PowerShell, and a parameter
-# with that name silently gets nothing. A test on the first run of this script
-# showed this. -VerifyOnly never reached the guest, and a read-only run changed
-# a value.
+# PowerShell reserves $Args. Use $ScriptArgs so parameters such as
+# -VerifyOnly reach the guest.
 function Invoke-GuestScript([string]$Name, [string[]]$ScriptArgs = @()) {
     $remote = "$($script:gdir.Win)\$Name"
-    # ============================ TWO DEFECTS FROM TESTS, BOTH FIXED HERE ================
-    # A TEST on the first run of this script that reached the
-    # guest. Each phase on the guest side failed, and each one reported `ok`.
+    # If WSL starts PowerShell, plain quotes can drop the backslashes
+    # in -File "C:\Windows\Temp\x.ps1". The guest received C:WindowsTempx.ps1.
+    # In a test from Windows PowerShell, all three forms below worked.
+    # From WSL, only the escaped and unquoted forms kept the backslashes.
+    #   -File "$remote"
+    #   -File \"$remote\"
+    #   -File $remote
     #
-    # 1. PLAIN DOUBLE QUOTES AROUND THE PATH LOSE THEIR BACKSLASHES, but only
-    # when
-    #    bin/dr-layer starts this script. `-File "C:\Windows\Temp\x.ps1"` arrived in
-    #    the guest as `C:WindowsTempx.ps1`. The same three forms, tested on the same guest:
-    #
-    #                        from Windows PowerShell | from WSL bash -> powershell.exe
-    #      -File "$remote"              intact       |   C:WindowsTempx.ps1   <- eaten
-    #      -File \"$remote\"            intact       |   intact
-    #      -File $remote                intact       |   intact
-    #
-    #    THAT CONTEXT IS WHY IT SURVIVED THE ADOPTION. The original script ran in a Windows
-    #    PowerShell, where the bug does not exist. bin/dr-layer runs it from bash in WSL,
-    #    where it does. A comment here said that plain quotes were safe "because that path has
-    #    no space for the quoting to matter to". That was true about spaces, but the
-    #    conclusion was wrong. Nothing below has quotes, and the path has no space.
-    #
-    # 2. `powershell -File <missing>` EXITS ZERO. It writes "The argument '...'
-    # to the -File
-    #    parameter does not exist" to stderr, and returns 0. Thus a path that never resolved
-    #    looks the same as a phase that worked. That made defect 1 into fourteen green rows,
-    #    not a visible failure. Real codes DO pass through: a guest script that exits 4
-    #    arrives as 4 (a test through this exact pipeline showed this). Thus the gap was only
-    #    this one case.
-    #
-    #    Thus the own cmd.exe of the guest decides, and a missing file gets its own code. 127
-    #    is the shell convention for "not found", and no guest script here uses it.
-    # ====================================================================================
-    # The wrapper itself now lives in guestexec.ps1, because init.ps1 ran the
-    # file WITHOUT it and so was able to run a stale copy and report its result. The
-    # reasoning above is kept there, where both callers can find it.
+    # powershell -File <missing> can return 0 even after printing
+    # "The argument '...' to the -File parameter does not exist".
+    # Exit codes from scripts that actually run still reach the caller.
+    # The wrapper in guestexec.ps1 checks the file and returns 127 if
+    # it is missing. Both init.ps1 and this script call it.
     $cmd = Get-GuestRunCommand $remote ($ScriptArgs -join ' ')
-    # The output of the guest goes to the console, and is NOT returned.
-    # Otherwise `$rc = Invoke-GuestScript` captures each line of the guest into
-    # $rc, with the exit code as the last element of an array of text. Thus the
-    # guest looked silent, and the code judged the phase on a string. The first
-    # run of this script found this the hard way.
+    # Send guest output to the console. Otherwise the caller receives
+    # text lines and the exit code together instead of a numeric result.
     Invoke-Native { & ssh.exe -n -i $AdminKey -p $script:sshPort -o IdentitiesOnly=yes `
         -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
         "$($script:guestUser)@127.0.0.1" $cmd 2>&1 } | ForEach-Object { Write-Host "  $_" }
     $rc = $LASTEXITCODE
-    # THROWN, not returned, and not reported as a phase failure. Copy-ToGuest
-    # already throws on a failure of scp. Thus 127 means that scp reported
-    # success, and the file is still not there. That is a defect of THIS script,
-    # not a state of the guest. A return puts one more code into fourteen calls,
-    # which each judge $rc differently. This must never again let "it never ran"
-    # look like a result.
+    # If scp reported success but the wrapper cannot find the script,
+    # stop the run. A phase exit code would imply that the script ran.
     if ($rc -eq 127) {
-        throw ("$Name never ran. It is not at $remote in the guest, although the copy " +
-               'reported success. Nothing below this point was tested.')
+        throw ("The copy reported success, but the guest could not find $remote. " +
+               "$Name did not run. Provisioning stopped here.")
     }
     return $rc
 }
-# An argument VALUE WITH A SPACE needs quotes with backslashes, not plain ones.
-# The command string of Invoke-GuestScript goes through four parsers: this
-# shell, the native-argument quotes of PowerShell, the argument join of ssh, and
-# the cmd.exe of the guest. Plain double quotes are lost on the way. A TEST on a
-# live guest, with the value "W. Europe Standard Time":
+# Use escaped quotes for an argument with spaces. The command passes
+# through the caller shell, PowerShell, SSH, and cmd.exe in the guest.
+# Tested with these forms.
 #
 #   -TimeZone "W. Europe Standard Time"     arrived as -TimeZone W.   + 3 loose words
 #   -TimeZone 'W. Europe Standard Time'     the same
 #   -TimeZone \"W. Europe Standard Time\"   arrived intact
 #   -TimeZone ""W. Europe Standard Time""   arrived intact
 #
-# THE WAY THAT IT FAILED IS THE LESSON. The loose words went to the next
-# parameters BY POSITION. Thus "Standard" went to [int]$CursorSize, and the
-# guest complained about a parameter that nobody gave. A quote bug does not say
-# that it is a quote bug.
-#
-# ONCE, A READER UNDERSTOOD THAT TABLE TOO NARROWLY. It says that plain quotes
-# are lost. A comment here concluded that -File "$remote" was still safe,
-# because the path has no space. But from WSL, the quotes are not only lost.
-# They take the BACKSLASHES of the path with them. Invoke-GuestScript above has
-# the test and the three forms. Quote a value because a test showed that the
-# quotes survive, never because the value looks safe.
+# With plain quotes, the remaining words went to later parameters.
+# For example, the guest tried to assign "Standard" to [int]$CursorSize.
+# Test quoting across the full path, even if an argument has no spaces.
 function Format-GuestArg([string]$Name, [string]$Value) {
     if ($Value -match '\s') { "$Name \`"$Value\`"" } else { "$Name $Value" }
 }
-# Each inline snippet goes as ONE base64 blob. A PowerShell snippet as a quoted
-# argument must survive this shell, the argument join of ssh, and the default
-# shell of the guest. Nested quotes do not survive. -EncodedCommand has no
-# such problem.
+# Pass an inline script as one base64 string with -EncodedCommand.
+# This keeps nested quotes intact across SSH and the guest shell.
 function Invoke-GuestPs([string]$Ps) {
     $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Ps))
     Invoke-Native { & ssh.exe -n -i $AdminKey -p $script:sshPort -o IdentitiesOnly=yes -o BatchMode=yes `
@@ -321,33 +222,26 @@ function Invoke-GuestPs([string]$Ps) {
         "$($script:guestUser)@127.0.0.1" `
         "powershell -NoProfile -EncodedCommand $b64" 2>&1 }
 }
-# After a phase that REBOOTS the guest. "Back" means that sshd answers a
-# command, not that the port accepts a connection. sshd listens again several
-# seconds before it can run a script. Thus a probe of only the connection gives
-# the next phase a guest that refuses it.
+# After a reboot, wait until SSH can run a command. The port
+# can accept connections before the guest can run a script.
 #
-# A TEST SHOWED THIS. install-vault-access.ps1 restarts the guest, so that
-# srv2/srvnet release port 445. The two phases after it ran directly into the
-# shutdown. cleanup died after its own banner, the manifest got "Connection
-# closed by remote host", and both were reported as FAILED. Nothing was wrong
-# with either of them.
+# install-vault-access.ps1 reboots the guest so srv2/srvnet release
+# port 445. In a test, cleanup and the manifest started during
+# shutdown. The manifest reported "Connection closed by remote host".
 function Wait-GuestBack([int]$TimeoutSec = 300) {
-    # The guest still runs for a few seconds after the reboot request. A probe
-    # that works on a guest that is about to go down is worse than no probe.
+    # Give the guest time to begin its shutdown before probing it.
     Start-Sleep 20
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
-        # A special token, not 'ok'. While the guest is down, the own failure
-        # text of ssh comes back. A match on text that can be in an error
-        # message says that the guest is up, in the middle of its reboot.
+        # Look for a token that SSH errors cannot contain.
         if ((Invoke-GuestPs 'Write-Output "GUEST-IS-BACK"') -match 'GUEST-IS-BACK') {
-            Note ("the guest is back after {0:n0}s" -f $sw.Elapsed.TotalSeconds)
+            Note ("The guest answered over SSH after {0:n0}s." -f $sw.Elapsed.TotalSeconds)
             return $true
         }
         Start-Sleep 5
     }
-    Warn ("the guest did not answer ssh within {0}s of the reboot. The phases below" -f $TimeoutSec)
-    Warn '  fail on a guest that is down. That is a symptom, not the cause.'
+    Warn ("The guest did not answer over SSH within {0}s after the reboot." -f $TimeoutSec)
+    Warn '  Later phases that need SSH can fail until the guest is ready.'
     return $false
 }
 function Invoke-Native([scriptblock]$Block) {
@@ -356,19 +250,13 @@ function Invoke-Native([scriptblock]$Block) {
     try { & $Block } finally { $ErrorActionPreference = $old }
 }
 
-# Test-SandboxdReachable: can the shell of THIS script talk to a sandboxd?
+# Return $true if this shell can reach sandboxd, $false if it
+# cannot, or $null if sbx.exe is missing from PATH.
 #
-# $true reachable, $false not, $null cannot tell (sbx.exe is not on the PATH of
-# the host).
-#
-# TESTED, because all three properties matter:
-#   - `sbx daemon status` always EXITS 0, so the text is the only signal.
-#   - Reachable prints "Status: running" and "(connected)". Not reachable prints
-#     "Status: stopped" and "(not connected)", on the same live daemon, from a shell that
-#     is not elevated. "stopped" here means "not reachable from here", not "not running".
-#   - It STARTS NOTHING. The sbx.exe pid list is the same before and after. This probe
-#     depends on that property. A probe that started the daemon makes exactly the mistake
-#     that the caller wants to prevent.
+# sbx daemon status exits 0 in both cases. When reachable, it
+# prints "Status: running" and "(connected)". An unelevated shell
+# can see "Status: stopped" and "(not connected)" even with a
+# live daemon. In a test, this probe started no sbx.exe process.
 function Test-SandboxdReachable {
     if (-not (Get-Command sbx.exe -ErrorAction SilentlyContinue)) { return $null }
     # 2>&1 on a native command needs the EAP guard. Under 'Stop', a line of
@@ -378,19 +266,19 @@ function Test-SandboxdReachable {
 }
 
 # ================================================================= preconditions
-Say 'preconditions'
+Say 'Host requirements'
 
 $asbDir = Join-Path $env:ProgramData 'AppSandbox'
 $hostJson = Join-Path $asbDir 'host.json'
 if (-not (Test-Path $asbDir)) {
     Fail "AppSandbox is not installed on this host ($asbDir is missing)."
-    Fail 'Install AppSandbox, turn on the VirtualMachinePlatform Windows feature (it needs'
-    Fail '  a reboot), start the daemon elevated, then run again with -IsoPath.'
+    Fail 'Install AppSandbox and enable the Windows feature VirtualMachinePlatform.'
+    Fail 'Restart Windows. Start the AppSandbox daemon as administrator, then run again with -IsoPath.'
     exit 2
 }
 if (-not (Test-Path $hostJson)) {
-    Fail "No headless daemon: $hostJson is missing."
-    Fail 'Start it elevated. That is the one step that no Draugr command can do:'
+    Fail "Draugr could not find $hostJson for the AppSandbox daemon."
+    Fail 'Run this command to start AppSandbox as administrator without a window.'
     Fail '    Start-Process AppSandbox.exe -ArgumentList ''--headless'' -Verb RunAs'
     exit 2
 }
@@ -399,67 +287,44 @@ $api = "$($hj.endpoint)/v1"
 $hdr = @{ Authorization = "Bearer $($hj.token)" }
 Note "AppSandbox $($hj.version), API $api"
 
-# NOTHING HERE STARTS A DAEMON OR A MOUND. That is the rule, not an accident.
+# bin/dr-layer starts the gateway through dr-dep from an ordinary shell
+# before it runs this script. An administrator can connect to sandboxd
+# started by an ordinary shell. An ordinary shell cannot connect to
+# sandboxd started by an administrator. The gateway's post-up process
+# keeps that daemon alive while the mound runs.
 #
-# THE PROCESS THAT STARTS sandboxd DECIDES WHO CAN USE IT. Integrity works in
-# ONE direction. An elevated client can use a daemon that an ordinary shell
-# started, but not the reverse. Thus an elevated dr-* command with no sandboxd
-# starts an ELEVATED one. The keeper of post-up pins it for the whole life of
-# the mound. Then each later command from an ordinary terminal fails in the
-# worst way.
+# In a test, sandboxd still returned HTTP 200 on /daemon/health. In an
+# ordinary terminal, dr-up reported "Status: stopped" and then
+# "previous sandboxd (PID 3700) did not exit within 10s".
 #
-# A TEST in the original script, which started the mound itself: sandboxd pid
-# 3700, started at 11:07:51 by exactly that path. It still served at 20:32, and
-# answered 200 on /daemon/health. At the same time, a `dr-up` that was not
-# elevated reported "Status: stopped", tried to start its own, found the lock
-# held, and said "previous sandboxd (PID 3700) did not exit within 10s". It said
-# that about a process that it was not able to see. From medium integrity, its
-# command line reads as DENIED, but the one of explorer.exe reads correctly.
-# Nothing looked broken, and nothing was. It cost an evening.
-#
-# WHAT CHANGED HERE. bin/dr-layer starts the gateway through dr-dep, in your
-# ordinary shell, before this script runs. This script only talks to the daemon
-# through HTTP, which needs no elevation. The token is in host.json, and each
-# other dr-* command does the same. Thus this script has nothing to start, and
-# there is no -AllowElevatedGateway to change that. The rest needs a report, not
-# an assumption. If no sandboxd is reachable, the gateway cannot run, and
-# nothing below can download anything.
+# Use the token in host.json to connect to AppSandbox over HTTP. That
+# request needs no elevation. Probe sandboxd separately for the gateway.
 if (-not $SkipGateway -and -not $VerifyOnly) {
     $sbxUp = Test-SandboxdReachable
     if ($null -eq $sbxUp) {
-        Note 'sbx.exe is not on the PATH of the host. Cannot test whether a sandboxd is reachable'
+        Note 'sbx.exe is missing from PATH. Draugr could not test the connection to sandboxd.'
     } elseif ($sbxUp) {
-        Note 'sandboxd is reachable, so the gateway mound can run'
+        Note 'Draugr can reach sandboxd for the gateway mound.'
     } else {
-        Warn 'no sandboxd is reachable from here, so the gateway mound cannot run, and the'
-        Warn '  guest has no other way out. From an ORDINARY (not elevated) WSL terminal, in'
-        Warn '  the project that names this forge:'
+        Warn 'Draugr could not reach sandboxd. The gateway needs it to give the guest network access.'
+        Warn '  Open an ordinary WSL terminal in the project that names this Forge. Run the command below.'
         Warn '    dr-forge up        # the gateway, the VM, and the tunnel, in order'
-        Warn '  If sbx says "running" in an elevated shell and "stopped" in an ordinary one,'
-        Warn '  an elevated daemon already runs. Stop the mound with dr-stop, and start it'
-        Warn '  again without elevation.'
+        Warn '  If sbx says "running" only in an elevated shell, the daemon is running with elevation.'
+        Warn '  Stop the mound with dr-stop. Start it again from an ordinary terminal.'
     }
 }
 
-# ---- the .NET 3.5 payload, tested HERE, because here is before the hour.
-# A folder, or the cab. Resolved now, so that each later use is an absolute
-# path. Refused now, so that a typo costs a second, not a Windows install.
+# Resolve the .NET 3.5 package on the host before starting Windows setup.
 if ($NetFxSource) {
     if (-not (Test-Path $NetFxSource)) {
         Fail "-NetFxSource does not exist: $NetFxSource"
-        Fail '  It is a path on THIS host: a folder with the NetFx3 cab, or the cab.'
+        Fail '  Give the path to the NetFx3 CAB file or its folder on this host.'
         exit 2
     }
     $NetFxSource = (Resolve-Path $NetFxSource).Path
-    # A glob, not a name. The cab has a suffix for the build and a locale. Thus
-    # one fixed name becomes "not found" after the next Windows release.
-    #
-    # THE CODE TESTS A FILE WITH THE SAME PATTERN AS THE CONTENTS OF A FOLDER,
-    # and that is important. Without a test, the wrong file goes in. The guest
-    # script then globs for *netfx3*.cab next to it, finds none, and exits 2.
-    # The phase below reports that as "the cab did not arrive in the guest". It
-    # arrived, but it is not a cab. One wrong word in a summary makes somebody
-    # debug scp.
+    # Use the same pattern for a file and a folder. The build and locale
+    # can change the name. If the guest finds no match, it reports a missing
+    # package even when the host copied a different file successfully.
     $netFxCab = if (Test-Path $NetFxSource -PathType Leaf) {
                     $f = Get-Item $NetFxSource
                     if ($f.Name -like '*netfx3*.cab') { $f } else { $null }
@@ -469,18 +334,15 @@ if ($NetFxSource) {
                 }
     if (-not $netFxCab) {
         if (Test-Path $NetFxSource -PathType Leaf) {
-            Fail "that is not a NetFx3 cab: $NetFxSource"
-            Fail '  The name must match *netfx3*.cab. The test is here, not in the guest,'
-            Fail '  where a wrong file looks like a file that never arrived.'
+            Fail "The file name does not match *netfx3*.cab: $NetFxSource"
         } else {
-            Fail "no *netfx3*.cab in $NetFxSource"
+            Fail "Draugr found no *netfx3*.cab in $NetFxSource."
         }
-        Fail '  Take it from the Windows ISO of the guest install. A cab from a different'
-        Fail '  build fails with 0x800f081f, and that looks like a missing file:'
+        Fail '  Use the Windows ISO that matches the guest build. A different build can give error 0x800f081f.'
         if ($IsoPath) {
-            Fail "    mount $IsoPath read-only and copy"
+            Fail "    Mount $IsoPath read-only and copy the file below."
         } else {
-            Fail '    mount the ISO read-only and copy'
+            Fail '    Mount the ISO read-only and copy the file below.'
         }
         Fail '    <iso>:\sources\sxs\microsoft-windows-netfx3-ondemand-package~*~amd64~~.cab'
         exit 2

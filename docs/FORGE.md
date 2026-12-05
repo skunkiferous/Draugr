@@ -707,8 +707,8 @@ versions so that you can build the same layer again.
 
 ### Layers stack, and only the top one is AppSandbox's
 
-The parent of a differencing disk can itself be a differencing disk. Thus the chain can be as deep
-as the design needs:
+A differencing disk can also be the parent of another disk. The
+diagram shows three read-only disks under the disk that the VM uses.
 
 ```text
 layer-0.vhdx               Windows, toolchain, screen, mounts, tunnel   read-only
@@ -717,65 +717,63 @@ layer-0.vhdx               Windows, toolchain, screen, mounts, tunnel   read-onl
               \__ layer-3.vhdx   empty on creation - the VM writes here
 ```
 
-**Layers have numbers, not names from their contents.** The number is the depth and nothing else.
-`layer-0` is the default base that this repository builds. Each layer above it holds what its owner
-decided to put there. That is the purpose. What belongs at layer 1 is a judgement, different for
-each person and each project. But *"layer 2 is a child of layer 1"* is structural, and cannot drift.
-Each layer below the top is read-only, and the numbers make that clear at once.
+The number in a layer name gives its depth. `layer-0` is the
+default base from this repository. You choose the contents of the
+other layers. Layer 2 is a child of layer 1 regardless of what the
+disks contain. Every layer below the top stays read-only.
 
-Two practical notes:
+Layers 0 and 1 are single disks in this layout. At layer 2, give each
+engine version its own name, such as `layer-2-ue553`. At layer 3,
+give each project its own name, such as `layer-3-tabulua`.
 
-- **Layers 2 and above have siblings**, one for each engine version and one for each project. Thus
-  the number alone is not a name: `layer-2-ue553`, `layer-3-tabulua`. Layers 0 and 1 are single.
-- **The 15-character limit is on VM names, not on disks.** The folder of a VM comes from its disk
-  path, not its name ([why](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name)).
-  Thus disk directories can have long names: `layer-2-ue-5.5.3\disk.vhdx` is fine. Only the guest
-  hostname must fit, and a frozen layer needs no VM. A VM exists only while the layer builds, and for
-  the layer-3 VMs that do the work.
+The 15-character limit comes from the Windows guest hostname. The disk
+path can use a longer name, such as `layer-2-ue-5.5.3\disk.vhdx`.
+[AppSandbox locates the VM folder from that path](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+You only need a VM while you build a layer or work in a project layer.
 
-The top disk is the only one that **AppSandbox ever points at**, and that is the purpose.
-`asb_vm_delete` removes the folder of the VM with all its contents. With a disposable top layer, a
-deletion can reach nothing that took an hour to build. All below it is fully outside the reach of
-AppSandbox. A ruined VM costs a `New-VHD -Differencing`, not a restore.
+AppSandbox uses the top disk. `asb_vm_delete` removes the whole
+VM folder. Keep every parent disk outside it so VM removal cannot
+delete a shared layer. To replace a disposable top disk, use
+`New-VHD -Differencing`.
 
-The cost, and the conditions:
+Build the chain from the bottom. Boot the layer you want to build
+as the top disk. Install its software and shut the guest down
+cleanly. After you create a child, keep the parent read-only.
 
-- **Each parent is frozen once a child exists.** To build a layer, boot it *as* the top, install,
-  shut down cleanly, then never write to it again. The chain is built once, from the bottom up.
-- **A four-level chain builds, and a child can be bigger than its parent** *(measured)*. We ran
-  `New-VHD -Differencing` three times over a 512 MB dynamic base, then `Resize-VHD` on the **top**
-  disk to 1 GB. It reports `VhdType: Differencing`, `Size: 1073741824`, `ParentPath: L2.vhdx`, and
-  all four files are at 4 MB on disk. Thus depth is real, thin provisioning holds at each level, and
-  the normal cmdlet can grow a layer above an unchanged parent. That does not need the API that
-  AppSandbox uses for template instances.
-- **What that does *not* prove**: that HCS boots a guest from four levels, or the cost of reads that
-  walk the full chain. Keep the volatile layers near the top until a real guest ran on one.
-- **Children share one Windows identity**: the same SID, the same hostname. With no network adapter,
-  that is mostly not important. But two children that run at the same time reach the SMB share of the
-  mound as the same machine. Measure that before you depend on it.
+In a test, three `New-VHD -Differencing` calls made a four-level
+chain from a 512 MB dynamic base. `Resize-VHD` increased the top
+disk's capacity to 1 GB. The report showed `VhdType: Differencing`,
+`Size: 1073741824`, and `ParentPath: L2.vhdx`. Each file still
+used 4 MB on disk. The PowerShell cmdlet grew the child without
+changing the parent or calling the AppSandbox template API.
 
-`dr-forge` must manage this shape, and it is more than `base` and `rollback` can carry. It must
-create a child, freeze a layer, list a chain, discard and recreate the disposable top, and merge a
-layer down when it earned permanence. **None of it is proven.** The first test is a two-level chain
-on a test VM, which costs almost nothing.
+The test measured disk creation and resize. Booting a four-level
+guest through HCS and measuring reads through the chain still need
+tests. Keep layers that change often near the top. Children also
+inherit the same Windows security identifier (SID) and hostname.
+If you plan to run children at the same time, test how the shared
+SMB service handles their identities.
+
+The planned workflow includes creating, freezing, listing, replacing,
+and merging layers. A two-level chain on a test VM is the first
+test for that workflow.
+
 ### Which disks difference from this one, and why a scan is not enough
 
-`dr-layer thaw` and `dr-layer drop` both refuse for a layer that another layer differences from.
-That guard is the reason the read-only attribute exists: **a write to the parent of a differencing
-child damages the child, silently, and nothing in the stack reports it.** It shows up later as a
-guest that boots wrong.
+`dr-layer thaw` and `dr-layer drop` stop when the target has a
+differencing child. A write to the parent can damage the child
+without an error. The damage can appear later when the child boots.
 
-The guard used to answer that question by **scanning**: the layer root of this run, the `ForgeLayers`
-of every fixed drive, and each `VhdxPath` in `vms.cfg`. That is wide, and it is the layout people
-actually have: a base on the fast disk and the engine layers on the large one. But a scan is bounded
-by where it looks, and a child outside all three was invisible. `dr-layer new --root <somewhere
-else> --keep-registered` leaves exactly that: a disk in no scanned store and in no `vms.cfg`.
+The old check scanned the current layer root, each fixed drive's
+`ForgeLayers` directory, and each `VhdxPath` in `vms.cfg`.
+That covers a base on one drive and engine layers on another. It can
+miss a disk outside those paths. For example, `dr-layer new --root
+<somewhere else> --keep-registered` can create a disk that the scan
+does not find.
 
-**A parent cannot be asked for its children** *(measured)*. `Get-VHD` exposes no such property, on
-either side of a chain, so discovery is a scan or it is nothing. That is what makes a record the
-only robust answer, rather than a wider glob.
-
-Thus `new` writes the edge down where it is made, into one machine-wide file:
+`Get-VHD` reports a disk's parent. It has no property that lists
+that disk's children. To find children outside the scan, `new`
+records each relationship in one file for the machine.
 
 ```text
 %ProgramData%\Draugr\forge-parents.json
@@ -784,40 +782,35 @@ Thus `new` writes the edge down where it is made, into one machine-wide file:
                                  "id": "7B02A3FF-..." } ] }
 ```
 
-**An entry is a pair, and a disagreement inside the pair is the alarm.** `ParentPath` is exact about
-which disk an edge points at, and is a path. `DiskIdentifier` is immune to the spelling of a path,
-but it identifies the **chain**, not the edge: a parent, its child and its grandchild all report the
-same value *(measured)*. And `Set-VHD -ParentPath -IgnoreIdMismatch` moves a child to another chain
-without updating it *(measured)*, so it can be left naming a chain the child no longer sits on.
-Neither key is enough alone.
+`ParentPath` names the specific parent. `DiskIdentifier`
+identifies the chain. In tests, the parent, child, and grandchild
+reported the same identifier. `Set-VHD -ParentPath -IgnoreIdMismatch`
+moved a child to another chain and left the identifier unchanged.
+Read both values to see whether the current parent and chain agree.
 
-Thus a re-check asks three questions, and `dr-layer` acts on the answers:
-
-| what the child says now | what the verb does |
+| What the child reports | What dr-layer does |
 |---|---|
-| it still names this disk, with the recorded chain | **refuses.** `thaw` takes `--force`, and `drop` does not |
-| it still names this disk, with another chain | **refuses**, and says which chain it expected |
-| it is there and will not answer (a running VM, no elevation) | **refuses.** "Cannot be asked" is not "not a child" |
-| it names another disk, which agrees with it | prunes the record, and carries on |
-| it names another disk, which does **not** agree | **warns loudly**, and carries on: a write here cannot reach it |
-| the file is gone | prunes the record, and carries on |
+| It names the same parent and chain. | Stops. `thaw` accepts `--force`. `drop` has no such override. |
+| It names the same parent with a different chain. | Stops and reports the expected chain. |
+| The file exists but the command cannot read it, for example because the VM is running or the shell lacks elevation. | Stops. |
+| It names a different parent and the chain agrees. | Removes the stale record and continues. |
+| It names a different parent and the chain disagrees. | Warns and continues. The current disk is no longer the child's parent. |
+| The file is missing. | Removes the stale record and continues. |
 
-**The index can only ever add a refusal.** Nothing in it authorizes a delete, a write or a
-publication. `drop` still resolves its target from `-Name` and `-Root`, through the same two
-checks as before. Thus if it is ever corrupt, `thaw` and `drop` refuse (an error that arrives as a
-reassuring answer is the bug this closes), and **deleting the file is safe**: the scan still runs,
-and what is lost is the record of children outside the places it looks. `dr-layer list` prints the
-file and every record, and needs no elevation to do it.
+The index can block an operation. `drop` still uses `-Name`
+and `-Root` with its usual target checks. If the index is corrupt,
+`thaw` and `drop` stop. Deleting the index leaves the disk files
+and scan in place, but loses records for children outside the
+scan. Run `dr-layer list` to see the file and its entries.
+The list needs no elevation.
 
 ### One forge per project, which the layers decided
 
-This was [open question 1](#open-questions) while a forge cost 100+ GB. **The only reason to share
-one forge between projects was its size**, and it was a strong reason. A dozen projects, each with
-its own Windows, Visual Studio and engine, is a terabyte of almost identical disk. Against it was
-the isolation that *one mound, one repo* exists to give. With a shared forge, the agents of two
-projects can read the code of each other.
-
-The layers fully remove the cost reason. Thus the isolation reason wins with no contest:
+[Open question 1](#open-questions) considered sharing a Forge
+because each one took over 100 GB. A dozen full copies would take
+over a terabyte. A shared Forge also lets agents from different
+projects reach each other's code. Read-only layers let the projects
+share installed software and keep separate work disks.
 
 ```text
 layer-0  Windows + the default base        ~35 GB    shared, read-only
@@ -826,86 +819,76 @@ layer-2  one engine version               ~100 GB    shared, read-only
 layer-3  one project                     the delta   per project, writable
 ```
 
-Three projects on one engine cost **one** copy of the 160 GB, not three. A forge for each project
-now costs little more than the own size of the project. That is the right cost for anything that
-exists once for each project.
+Three projects on the same engine use one copy of the 160 GB in
+layers 0 through 2. Each project adds its own writable changes.
 
-**How disposable layer 3 is depends on the place of the project, and the user decides that, not
-we.** Draugr puts the clone of a repo *inside* the mound, not on a host mount. The reason applies
-here unchanged. If the agent can reach a source of truth directly, the agent can rewrite its history
-with nobody noticing. By that reason, the clone belongs on the own disk of the VM:
-`DRAUGR_FORGE_DIR=D:\work\MyGame`, where `D:` is layer 3. The repository of the host is out of
-reach, and the agent pushes for review as each other contributor does.
+`DRAUGR_FORGE_DIR` sets the location of the working tree. A clone
+at `DRAUGR_FORGE_DIR=D:\work\MyGame` uses the VM's own disk.
+The agent works on its copy and pushes changes for review. The
+host repository and its history stay outside the agent's reach by
+this path. For large assets, one copy can save disk space. You can
+place the tree on the writable scratch share. The `V:` vault is
+read-only.
 
-The counterweight is specific to games. A project with many binary assets is expensive to hold two
-times, and `DRAUGR_FORGE_DIR` also accepts a mount (`V:` is the vault, read-only. `S:` is scratch).
-Thus the key takes either, and this page gives the trade-off, but does not decide it:
-
-| `DRAUGR_FORGE_DIR` | what it costs | what it buys |
+| `DRAUGR_FORGE_DIR` | Storage | Review |
 |---|---|---|
-| `D:\…`: the own disk of the VM | the project is held two times, which hurts most with large binary assets | your repository and its history stay outside the reach of the agent |
-| `S:\…`: the scratch mount | the agent works in your tree, with its history | one copy, and no push-to-review round trip |
+| `D:\…` on the VM disk | Each side has a copy, including large binary assets. | The agent pushes for review. |
+| `S:\…` on the scratch share | The host and the agent share one working tree and its history. | The agent's changes appear directly in that tree. |
 
-In both cases, what you can make again is disposable. You can always rebuild the DDC, `Saved\`,
-`Intermediate\` and cooked output, and with them on `S:`, layer 3 stays small for either choice. But
-with a clone on `D:`, layer 3 holds important work until it is pushed. Thus **a new fork is not free,
-and must not be automatic.** That is the cost of layers that comes back. **Nothing can write to a
-parent after it has children.** Thus an update of Visual Studio or a patch of an engine means a new
-layer beside the old one, and a new fork of each project onto it, after each project pushed.
+You can rebuild the DDC, `Saved\`, `Intermediate\`, and cooked
+output. If you put them on `S:`, they take no space in layer 3.
+A clone on `D:` holds the changes until the agent pushes them.
+Before replacing a project disk, make sure that its work is saved.
+For a Visual Studio update or an engine patch, build a new layer
+beside the old one. Move each project to it after you save its work.
 
-What this decision does *not* change, and one thing that it retires:
+Plan the RAM budget for one running Forge at a time. Each child
+inherits the SID and hostname from layer 0. With one Forge at a
+time and no direct network adapter, the guests do not use that
+identity at the same time.
 
-- **RAM does not change.** A running forge is a running forge, so the budget still says one at a
-  time. Forges for each project are *defined* in parallel, and *run* one at a time. That is how
-  people work on a project anyway.
-- **Children share one Windows identity**: the same SID and hostname as layer 0. With one forge
-  running at a time and no network adapter, this is no longer worth a measurement.
-- **The run-state lock is no longer on the critical path.** A shared forge needed it. One desktop,
-  one cache and one editor between two agents at the same time is a risk that must be impossible,
-  not only documented. Forges for each project never create that case. Thus the lock is a useful
-  extra, not a condition for a release. It is still useful where a tree has more than one writer.
-  The `S:` choice above creates that case, because the agent in the VM and you on the host then
-  both work on the same files.
+A run-state lock prevents two agents from using one desktop, cache,
+and editor together. Separate project VMs remove that case. The lock
+can still help when a shared working tree has more than one writer,
+such as a user on the host and an agent on the `S:` share.
 
 ### Which directories exist, and which of them you keep
 
-*(decided)* One forge for each project settles how many **VMs** exist. The number of *directories*
-is a different count, because the gateway is not a project that you keep.
+Use one Forge VM per project. Draugr generates a separate gateway
+directory for the current network configuration.
 
-| Directory | How many | Pushed | Holds |
+| Directory | How many | Where to push | Contents |
 |---|---|---|---|
-| **Draugr** | one | publicly | the mechanism: `dr-forge`, `dr-layer`, layer-0, and the gateway template |
-| **your forge project** | one | privately | the allowlist, the build logic of layer 1 and up, which layer-0 components to enable |
-| **a game project** | one for each game | where that game lives | the mound of the agent, `DRAUGR_FORGE`, and where the git loop arrives |
-| **a gateway** | one at a time, generated | never | made from the template and that allowlist |
+| Draugr | One | Public repository | `dr-forge`, `dr-layer`, layer 0, and the gateway template. |
+| Your Forge project | One | Private repository | The allowlist, build steps for layer 1 and above, and the enabled layer-0 components. |
+| Game project | One per game | The game's repository | The mound, `DRAUGR_FORGE`, and the Git checkout that receives the agent's work. |
+| Gateway | One active generated directory | Local only | The template with the current allowlist. |
 
-**Only one gateway can run, and that is a limit, not a preference.** `DRAUGR_WIN_PUBLISH` publishes
-the fixed **Windows** ports `18888` and `18445`. `18022` is
-[pinned](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up). The
-supervisor holds one mutex, `Global\Draugr.forge.tunnel`. Thus with any number of gateway
-directories, only one can be up, and thus only one forge VM is reachable at a time. A gateway for
-each VM is a set of directories that exclude each other: all of the maintenance, none of the
-concurrency.
+`DRAUGR_WIN_PUBLISH` publishes Windows ports `18888` and
+`18445`. The SSH port `18022` is
+[fixed](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up).
+The supervisor also uses one mutex, `Global\Draugr.forge.tunnel`.
+Even if you have several gateway directories, only one gateway
+can run and make a Forge reachable at a time.
 
-**Thus Draugr makes the gateway, and nobody maintains it.** It is almost all mechanism: tinyproxy,
-samba, the denied `sbx` defaults. Only its allowlist is personal. Draugr creates it in a local
-directory under `DRAUGR_ON_MISSING_REPO=create-data-only`, which makes a repository whose
-`.gitignore` is `*`. Each Draugr command works, nothing is tracked, and there is nothing to push or
-keep in step. The allowlist changes **by the kind of work, not by VM**. The hosts of Epic are the
-same for 4.27 as for 5.8. Thus you make it again when the work changes, not when the VM changes. A
-narrower list is also safer, not only tidier. A gateway made for one job is better than one that
-holds the union of all jobs.
+Draugr generates the gateway with Tinyproxy, Samba, and a default
+deny policy for sbx. Supply the allowlist for the job. The hosts
+that Epic uses for 4.27 and 5.8 are the same. Generate a new gateway
+when a job needs different hosts. Keep the list as narrow as the
+job allows.
 
-**The gateway holds no clone, and never did.** [What crosses](#what-crosses) says it clearly. The
-code and the data are in the VM, and the gateway controls what the VM can *reach*. Work comes back
-in two ways that already exist. One is the git loop, with the VM as its far end, into the game
-project on the host. The other is `S:`, the writable scratch share. The vault beside it is mounted
-`:ro`. Thus scratch is the only path that the guest can write to, and that is the full reason why
-there are two.
+Draugr uses `DRAUGR_ON_MISSING_REPO=create-data-only` for the
+generated directory. Its `.gitignore` contains `*`. You can
+run Draugr commands there without tracking or pushing the files.
 
-**This topology follows from the pin.** Without the pin on `18022`, several forge VMs can run at the
-same time, but with a mound rule for each VM. Then a gateway for each VM is real. The pin gives one
-stable rule, and this is the other half of that trade.
+Game code and data live in the VM. The gateway controls what the VM
+can reach. Git brings commits back to the game project on the host.
+The `S:` scratch share is writable. The vault mount uses `:ro`.
+See [What crosses](#what-crosses).
+
+A different SSH port per VM would let several Forges run at once,
+with a separate mound rule and gateway for each VM. The fixed
+`18022` port gives one stable rule for the current design.
 
 ### An updates layer, for when there are many project VMs
 
