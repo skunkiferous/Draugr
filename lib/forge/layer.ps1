@@ -1,109 +1,78 @@
-# lib/forge/layer.ps1: build and manage the disk layers of the forge.
+# Build and manage Forge disk layers. Run bin/dr-layer to call this
+# script with -Mode and the matching flags. See docs/FORGE.md,
+# "The layer mechanism as a command".
 #
-# ==> YOU DO NOT TYPE THIS. bin/dr-layer is the front end, and gives -Mode and the flags. <==
-#
-# Adopted from a manually written earlier script. All tests in these comments
-# were made with it. See docs/FORGE.md, "The layer mechanism as a command".
-#
-# WHAT A LAYER IS. A differencing VHDX whose parent is the layer below it. Only
-# the TOP disk is ever registered as a VM, so AppSandbox cannot reach the disks
-# below. That is important, because a VM delete removes its folder recursively.
+# A differencing VHDX stores changes to its parent. AppSandbox uses
+# the top disk. Keep the parents outside the VM folder because
+# deleting the VM removes that whole folder.
 #
 #   layer-0\disk.vhdx              Windows + the default base
 #     \__ layer-1\disk.vhdx        accounts, Visual Studio       frozen
 #           \__ layer-2-ue427\disk.vhdx   one engine version     frozen
 #                 \__ layer-3-tabulua\disk.vhdx   the work       the VM points here
 #
-# Layers have NUMBERS, not names for their contents. The number is the depth,
-# which is part of the structure. What belongs in each layer is a judgment that
-# differs for each person.
+# The layer number gives its depth. The person who builds the
+# layer decides what it contains.
 #
-# HOW A FINISHED BASE BECOMES layer-0. Nobody can guess this part. The last
-# step of the build of a base is the DELETE of the VM. The folder of the VM goes
-# with it, recursively. Thus build the base where that does no
-# damage, and move the disk out before the delete. Never build it in the layer
-# store. A VM that points there is one delete from losing all.
+# Build a base VM with provision and leave its disk outside the
+# layer store. Stop the VM and close AppSandbox. Then run
+# dr-layer adopt layer-0.
 #
-#   1. build the VM (stage two: `provision`), leaving its disk in a disposable folder
-#   2. stop the VM, close AppSandbox
-#   3. dr-layer adopt layer-0
+# adopt saves the VM configuration before it moves the disk.
+# It checks that the moved disk is readable and makes it read-only.
+# Then it removes the VM registration, which leaves the disk files
+# in place. It removes the empty VM folder last.
 #
-# `adopt` is one verb, because the order is the whole difficulty, and nobody can
-# guess it. First capture the configuration, while the VM block still exists.
-# Then move the disk, prove that it still reads, and freeze it. THEN remove the
-# registration. Only after that, remove the empty VM folder. A manual run in the
-# wrong order loses the configuration that a child needs, or leaves a VM that
-# points into the layer store. That is one delete from losing each layer.
+# AppSandbox's first snapshot captures the current VM state. A later
+# snapshot can point to the first baseline instead of the previous
+# snapshot. See issue #152 and PR #199. Build layers directly until
+# the fix ships.
 #
-# The removal of a registration is not a delete. The VM block goes, and each
-# file stays. AppSandbox only stops knowing that the disk is there. That ends
-# the exposure for good.
+# A child starts at the parent's capacity. Use -DiskGb with new to
+# grow a child. The command rejects a capacity below its parent's.
 #
-# WHY NOT APPSANDBOX SNAPSHOTS. Only the FIRST snapshot captures the current
-# state of a VM. Each later one is a differencing child of the baseline of the
-# first snapshot. Thus a chain of three snapshots is silently three children of
-# one baseline. Reported as issue #152, with a fix in PR #199. Until a fix
-# ships, layers are made by hand, here.
+# In a test, three New-VHD -Differencing calls used a 512 MB dynamic
+# base. Resize-VHD grew the top disk to 1 GB. It reported Differencing,
+# Size 1073741824, and parent L2.vhdx. Each file used 4 MB on disk.
+# The test covered disk creation and resize. Booting with HCS and
+# measuring reads across four levels still need tests.
 #
-# SIZE, BECAUSE YOU CANNOT UNDO IT. A child inherits the capacity of its parent.
-# It can GROW, but never SHRINK. Thus the size of a parent is a FLOOR for each
-# layer above it. -DiskGb on `new` makes the child larger. The code refuses each
-# size smaller than the parent.
-#
-# A TEST: three New-VHD -Differencing over a dynamic base of 512 MB, then
-# Resize-VHD on the TOP disk to 1 GB. It reports Differencing, Size 1073741824,
-# parent L2.vhdx, and all four files are 4 MB on the disk. Thus four levels
-# build, thin provisioning holds at each level, and a layer grows without a
-# change of its parent. Still not proved: whether HCS BOOTS a guest four levels
-# deep, and the cost of reads there.
-#
-# EXIT CODES, because a front end must know a refusal from a failure:
-#   0   done
-#   2   the arguments are wrong
-#   3   AppSandbox runs, so nothing changed
-#   20  a guard stopped it: a writable parent, a layer with children, a name or port in use, a
-#       size below the size of the parent
-#   21  something that you named does not exist
-#   24  elevation was refused
+# Exit codes
+#   0   finished
+#   2   invalid arguments
+#   3   AppSandbox is running
+#   20  a check stopped the action, for example a writable parent,
+#       dependent layer, name or port in use, or a child size below its parent
+#   21  a named item is missing
+#   24  the user declined elevation
 
 param(
-    # -Mode, not a positional verb, for the same reason as each lib/forge/*.ps1.
-    # The caller is bin/dr-layer, and a named parameter cannot change position
-    # silently.
+    # bin/dr-layer passes the operation as a named parameter.
     [ValidateSet('list', 'adopt', 'new', 'freeze', 'thaw', 'drop', 'set')]
     [string]$Mode = 'list',
 
     [string]$Name,                          # the layer, e.g. layer-1. Also the VM name.
     [string]$Parent,                        # a layer name under -Root, or a full .vhdx path
-    # WHERE LAYERS LIVE. It must be your FASTEST disk, not your largest. Reads
-    # walk the chain. What the top layer does not hold comes from its parent,
-    # and so on. Thus the frozen parents are the HOT read path. They hold
-    # Windows, Visual Studio, and the engine. On a spinning disk, to save space
-    # on an SSD, they slow each read of the project. Archives are the opposite
-    # case, and belong on the large slow disk, because nothing reads them until
-    # a restore. It must also be outside the own tree of AppSandbox. But NOT
-    # because that keeps a layer from a delete. A VM delete removes <the folder
-    # of its disk> recursively. Thus the risk follows the VM REGISTRATION, not
-    # the path. A base under C:\ForgeLayers with a VM that still points to it is
-    # as deletable as one under ProgramData. `freeze -Unregister` ends that. It
-    # removes the VM block, and keeps the file. Outside the tree of AppSandbox
-    # gives something different and useful. Nothing that AppSandbox does to its
-    # OWN directory (uninstall, reset, a future clean-up) can reach a layer that
-    # was never in it. This usually comes from DRAUGR_FORGE_LAYERS. bin/dr-layer
-    # gives it as -Root only for a set key. Thus the code reports an unset key
-    # as the default.
+    # Put parent disks on fast storage. Reads from the top disk can
+    # pass through several parents to reach Windows, Visual Studio,
+    # or the engine. Archives can use slower storage until a restore.
+    #
+    # Keep the layer store outside the AppSandbox directory to
+    # protect it from an uninstall or reset. A registered VM's disk
+    # folder can still be deleted regardless of where it lives.
+    # freeze -Unregister removes the registration and keeps the files.
+    #
+    # bin/dr-layer passes -Root if DRAUGR_FORGE_LAYERS is set.
+    # Otherwise use and report the default below.
     [string]$Root = 'C:\ForgeLayers',
     [string]$From,                          # the VM block for RAM/cores/GPU/network
     [int]$DiskGb = 0,                       # 0 = the capacity of the parent
     [int]$SshPort = 0,                      # 0 = one above the highest in vms.cfg
-    # 0 MEANS NOT GIVEN for both of these, and the layer keeps what it
-    # inherited. `new` and `set` take them, and lib/forge/sizing.ps1 holds the
-    # rules, because provision.ps1 applies the same ones.
+    # Use 0 to keep inherited RAM and CPU values. new and set share
+    # the rules in sizing.ps1 with provision.ps1.
     #
-    # They exist because a child INHERITS RamMB and CpuCores from its parent
-    # (see $script:carried in vmscfg.ps1), so the 8192 MB that provision uses
-    # for the build propagated down a whole chain with nothing able to change
-    # it. A working forge wants about 48 GB.
+    # A child inherits RamMB and CpuCores. Provisioning uses 8192 MB
+    # for the build. A working Forge can use about 48 GB.
     [int]$Ram = 0,                          # megabytes, a multiple of 2, 512 or more
     [int]$Cores = 0,
     [switch]$Unregister,                    # freeze: also remove the VM block
@@ -112,9 +81,7 @@ param(
     [switch]$KeepRegistered,                # new: create the disk, but add no VM block
     [switch]$KeepVmFolder,                  # adopt: keep the empty VM folder
     [switch]$NoElevate,
-    # ONLY the elevated restart of this script sets it, never a person. The
-    # elevated child writes all its output here, so that the parent can show it.
-    # See the elevation block for why that is necessary.
+    # The elevated child writes its output here for the parent shell.
     [string]$TranscriptTo = '',
     [switch]$WhatIfOnly
 )
@@ -122,26 +89,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# All the code that knows the vms.cfg format, also $cfgPath and $script:carried.
+# Load the vms.cfg format, path, and settings that children inherit.
 . (Join-Path $PSScriptRoot 'vmscfg.ps1')
-# The host key that a VM without a registration leaves, shared with rm.ps1.
-# adopt, drop, and rm all leave the same `draugr-<name>` entry, and people use
-# layer names again.
+# Share the SSH host key cleanup with rm.ps1. A user can reuse a layer name.
 . (Join-Path $PSScriptRoot 'hostkey.ps1')
-# Test-LayerName and Test-UnderRoot: what -Name can be, and whether a path is
-# really inside the layer root. `drop` deletes a directory recursively, so
-# both are load-bearing. They are a separate file so that a test can run them.
+# Check the layer name and resolved location before drop can delete it.
 . (Join-Path $PSScriptRoot 'layerpath.ps1')
-# The sizing rules, shared with provision.ps1 so that there is one copy of "the
-# API refuses an odd number of megabytes" rather than three.
+# Use the same RAM and CPU limits as provision.ps1.
 . (Join-Path $PSScriptRoot 'sizing.ps1')
-# The parent index and the verdicts of the child guard. A scan is bounded by
-# where it looks, so `thaw` and `drop` could not see a child outside the three
-# places they search (U05 of the security review). Separate file for the same
-# reason as layerpath.ps1: the decisions in it are what a test must execute.
+# The parent index helps thaw and drop find children outside scanned
+# stores. Tests can run the index checks directly.
 . (Join-Path $PSScriptRoot 'parents.ps1')
-# Resolved once, so that every verb in this run reads and writes the same file,
-# and so that the path appears in a message even when it does not exist yet.
+# Resolve the index path once so every operation reports the same path.
 $script:parentIndex = Get-ParentIndexPath
 
 function Say($m)  { Write-Host "`n=== $m ===" -ForegroundColor Cyan }
@@ -150,46 +109,34 @@ function Warn($m) { Write-Host "  $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "  $m" -ForegroundColor Red }
 
 
-# WAS -Root REALLY GIVEN? Captured here, at script scope, because
-# $PSBoundParameters inside a function belongs to that FUNCTION. There, the
-# answer is always "no", for each call of the script. Only here is the truth
-# available.
+# Record -Root at script scope. Inside a function, $PSBoundParameters
+# contains the arguments for that function.
 $script:rootGiven = $PSBoundParameters.ContainsKey('Root')
 
-# The console of the elevated child is a SEPARATE WINDOW that closes when the
-# script ends. Thus its output, a refusal most of all, dies with it. A
-# transcript is the only way back to the parent, because Start-Process does not
-# accept -RedirectStandardOutput with -Verb RunAs.
-#
-# NOT stopped anywhere, on purpose. At the exit of the process, PowerShell
-# flushes and closes an open transcript, and this script exits through `exit` in
-# a dozen places. A Stop-Transcript at each is a dozen chances to forget one.
+# The elevated process opens a separate window that closes at exit.
+# Start-Process cannot combine -RedirectStandardOutput with -Verb RunAs,
+# so use a transcript to bring its output back to the caller.
+# PowerShell closes and flushes the transcript when the process exits.
 if ($TranscriptTo) { try { Start-Transcript -Path $TranscriptTo -Force | Out-Null } catch { } }
 
 # ------------------------------------------------------------------- AppSandbox must be off
-# It rewrites vms.cfg at each change. Thus an edit while it runs is lost at its
-# next save. When it is closed, each VM is also stopped, because the daemon owns
-# them. A freeze needs exactly that anyway.
+# Stop before editing vms.cfg if AppSandbox can overwrite the edit.
+# Freezing a disk also requires a stopped VM.
 function Assert-AppSandboxClosed {
     $p = @(Get-Process -Name 'appsandbox' -ErrorAction SilentlyContinue)
     if (-not $p.Count) { return }
 
-    Fail "AppSandbox runs (pid $($p[0].Id)), and overwrites this edit."
-    Fail '  Close it, and run this again. The GUI has a window. THE HEADLESS DAEMON HAS NONE.'
-    Fail '  That is the difficulty. Its own API shuts it down.'
+    Fail "AppSandbox is running (PID $($p[0].Id)). It can overwrite changes to vms.cfg."
+    Fail '  Close the AppSandbox window or stop the headless daemon. Then run this command again.'
     Write-Host ''
 
-    # THE DAEMON HAS NO WINDOW, so nobody can follow "close it". The code prints
-    # the commands, and does not run them. The stop of a guest is the decision
-    # of the user. This script must refuse an edit of vms.cfg below a running
-    # daemon. It does not decide the time of a VM stop. A user asked for this,
-    # after the close of the only window, with no way to continue.
+    # Report how to stop AppSandbox without stopping it here. The user
+    # chooses when to shut down the VMs. The daemon can run without a window.
     #
-    # THE ORDER MATTERS, and the API enforces it. POST /v1/shutdown is REFUSED
-    # WITH 409 while a VM runs, unless {"force":true}, and that TERMINATES the
-    # guests, and does not shut them down. For a disk that becomes a frozen
-    # base, a terminated guest is a dirty one. Thus the VMs shut down gracefully
-    # first, and then the daemon. See headless-api\asb.py, shutdown_daemon().
+    # POST /v1/shutdown returns HTTP 409 while a VM runs. The force flag
+    # terminates guests, which can leave the disk dirty. Shut down the VMs
+    # gracefully before stopping the daemon. See shutdown_daemon() in
+    # headless-api/asb.py.
     $hostJson = Join-Path $env:ProgramData 'AppSandbox\host.json'
     $running = @()
     $endpoint = 'http://127.0.0.1:8787'
@@ -203,43 +150,34 @@ function Assert-AppSandboxClosed {
         } catch { }
     }
 
-    # ONE COMMAND, not a recipe. Before, this printed six lines to paste into an
-    # elevated PowerShell, and a seventh to undo it. That was tedious, and WRONG
-    # about the elevation. The headless API puts the gate on the run of the
-    # daemon, not on a call to it. Thus each shutdown step here needs no
-    # elevation. Only the --headless restart does. See lib/forge/daemon.ps1, and
-    # docs/FORGE.md, "Taking the daemon down is a command".
-    Note 'Take it down with:'
+    # The stop command can call the API without elevation. A later start
+    # of AppSandbox with --headless requires it. See lib/forge/daemon.ps1.
+    Note 'To stop the headless daemon, run the command below.'
     Write-Host ''
     Note '  dr-forge daemon stop'
     Write-Host ''
     if ($running.Count) {
-        Note ("{0} runs, and the API refuses a daemon shutdown while a VM runs. Thus that" -f ($running -join ', '))
-        Note 'command shuts them down gracefully first, and waits for each one.'
+        Note ("Running VMs: {0}" -f ($running -join ', '))
+        Note 'The command waits for each VM to shut down before stopping the daemon.'
     } else {
-        Note 'no VM runs, so the daemon stops directly.'
+        Note 'The command checks for running VMs before it stops the daemon.'
     }
     Write-Host ''
 
-    # ASKED OF THE PROCESS, not guessed from a list of probable directories. The
-    # daemon runs now ($p[0] above is it), so its own image path is the answer.
-    # That is also correct on a machine where AppSandbox is in an unexpected
-    # place. For a process that this account cannot open, .Path can be empty, so
-    # the default install is the fallback. A list of local paths is neither.
+    # Use the running executable's path. If access to the process
+    # hides its path, try the default installation.
     $exe = $p[0].Path
     if (-not $exe -or -not (Test-Path $exe)) {
         $exe = @('C:\AppSandbox\AppSandbox.exe') |
                Where-Object { Test-Path $_ } | Select-Object -First 1
     }
-    # The code still finds the exe here, but only to say whether the way back
-    # exists. You must know about a host without a findable AppSandbox BEFORE
-    # the daemon stops.
+    # Report the restart instructions before the user stops the daemon.
     if ($exe) {
-        Note 'and to start it again after you finish here:'
+        Note 'When you finish, restart the daemon with the command below.'
         Note '  dr-forge daemon start'
-        Note "  ($exe --headless, the one step that shows a UAC question)"
+        Note "  Windows asks for administrator permission to run $exe --headless."
     } else {
-        Warn 'this code cannot find AppSandbox.exe, so its next start needs a path.'
+        Warn 'Draugr could not find AppSandbox.exe. Give its path when you restart the daemon.'
     }
     exit 3
 }

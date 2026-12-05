@@ -1156,209 +1156,219 @@ guest a path that the gateway cannot control.
 
 ## The backend: AppSandbox
 
-[AppSandbox](https://github.com/jamesstringer90/appsandbox) is a headless daemon with an HTTP/JSON
-API and a Python SDK, built directly on HCS/HCN (the layer that WSL2 uses). For this feature, **the
-API is more important than all other properties**, because a GUI cannot be part of a loop that an
-agent controls:
+[AppSandbox](https://github.com/jamesstringer90/appsandbox) runs
+without a window. It exposes an HTTP/JSON API and a Python SDK.
+It uses HCS and HCN, the Windows services that WSL2 uses for
+virtual machines and networking. Draugr uses the API to control
+the Forge.
 
-- **The GPU is one parameter.** `gpuMode=1` does the work of registry preparation, MMIO sizing and
-  the injection of the host driver into the guest, and does it again after each driver update.
-  (`0` is none, `2` tries each adapter.)
-- **Snapshots are an API** (refer to [Backup and rollback](#backup-and-rollback), and its bug).
-- **Network isolation is one parameter.** `networkMode=0` means no network adapter (`1` is NAT, `2`
-  external, `3` internal). You can change it and `gpuMode` on a stopped VM.
-- **No Hyper-V role.** It runs on each Windows 11 edition, also Home (*read*).
-- **MIT licence**, as Draugr.
+- `gpuMode=1` gives the VM the default GPU. AppSandbox prepares
+  the registry, sizes MMIO, and installs the host driver in the
+  guest. It updates that driver after the host driver changes.
+  The Forge commands accept `0` for none and `1` for the
+  default GPU.
+- AppSandbox exposes snapshots through the API. See the limitation
+  in [Backup and rollback](#backup-and-rollback).
+- `networkMode=0` gives the VM no adapter. The other modes are
+  `1` for NAT, `2` for external, and `3` for internal.
+  You can change `networkMode` and `gpuMode` on a stopped VM.
+- AppSandbox supports Windows 11 editions including Home and
+  needs no Hyper-V role.
+- AppSandbox uses the MIT license.
 
-ExHyperV was the alternative, and we dropped it. It is a GUI with no CLI, GPL-3.0, and built on the
-Hyper-V role, which forbids checkpoints on a VM with a GPU partition. It is still the better tool
-for a human at a desk. It is not an option for a loop.
+ExHyperV uses the Hyper-V role and provides a GUI under GPL-3.0.
+It has no CLI for the agent to call. The Hyper-V role also
+prevents checkpoints on a VM with a GPU partition.
 
 > ### The cost of this choice, stated plainly
-> AppSandbox is **the project of one person**, released at 0.1.14, with upstream `main` a further
-> twenty commits past that tag. This host runs 0.1.8, and the section below says what the difference
-> is. Its author treats
-> pull requests as "suggestions and examples of possible solutions", which the author is "unlikely to
-> formally review or merge", and uses them as a reference for their own fix (*read*: the PR template
-> of the repository). Thus the author fixes a bug that we find on their schedule, not ours. Draugr
-> must work on **released** versions, never on a patched build that nobody else has.
 >
-> Two facts make that acceptable. The surface of `dr-forge` is *verbs* (`up`, `down`, `exec`,
-> `snapshot`, `rollback`), so you can replace the backend. And the full feature is not visible
-> unless `DRAUGR_FORGE` is set. This belonged in the **Standing risks** of `docs/DESIGN.md`, in
-> words at least this strong, and **it is there now** *(written)*. It is a decision of its own, with
-> the age of the backend and the snapshot bug as the two standing risks under it
-> ([DESIGN.md](DESIGN.md#standing-risks)).
+> At the time of this review, one person maintained AppSandbox.
+> The latest release was 0.1.14, and upstream `main` was twenty
+> commits ahead. The test host ran 0.1.8.
 >
-> One fact points the other way. AppSandbox ships **EV-Authenticode-signed binaries, with drivers
-> signed by Microsoft attestation**. That does not make it mature. But it means that the maturity
-> risk is about API changes and bugs, not about whether somebody is active.
+> The upstream pull request template describes contributions as
+> "suggestions and examples of possible solutions" that the author
+> is "unlikely to formally review or merge". The author uses them
+> as a reference for their own fixes. Keep Draugr compatible with
+> released versions.
+>
+> `dr-forge` gives callers commands such as `up`, `down`,
+> `exec`, `snapshot`, and `rollback`. Draugr can implement
+> them with a different backend. Forge requires an explicit
+> `DRAUGR_FORGE` value. See the
+> [standing risks](DESIGN.md#standing-risks) for the backend and
+> snapshot bug.
+>
+> AppSandbox releases use EV Authenticode signatures for the
+> binaries and Microsoft attestation for the drivers. API changes
+> and bugs remain risks even when the release files are signed.
 
 ### AppSandbox 0.1.14: what it changes for Draugr
 
-*(read from the source of the tag, not measured. This host runs 0.1.8.)* One hundred and eight
-commits separate 0.1.8 from 0.1.14. This is what they mean here, in three groups: what is
-confirmed unchanged, what is worth having, and what must be measured before the forge moves onto
-it. **Nothing in Draugr needs to change to keep working on 0.1.14**, with the two exceptions in the
-third group.
+The source comparison covered 108 commits between 0.1.8 and
+0.1.14. The test host still ran 0.1.8. The comparison found two
+configuration fields to test before moving to 0.1.14.
 
 #### Confirmed unchanged, which is the important part
 
-- **The snapshot bug is still there.** `src/backend_win/snapshot.c` is byte-identical from 0.1.8 to
-  0.1.14 *and* to upstream `main`. [#152](https://github.com/jamesstringer90/appsandbox/issues/152)
-  was never fixed, [#199](https://github.com/jamesstringer90/appsandbox/pull/199) was never merged,
-  and the layer mechanism that works around it stays exactly as it is. `lib/forge/vmscfg.ps1` does
-  not get deleted.
-- **A VM is still addressable by name.** 0.1.14 gives every VM an id and adds `/v1/vm-ids/{id}`
-  routes, but its own README says: *"VM subroutes also accept `/vms/{name}` in place of
-  `/vm-ids/{vm_id}`"*. Every `dr-forge` call addresses by name, so none of them break.
-- **The `vms.cfg` block format is the same shape**, same keys, same parser, plus the two new keys
-  below. `Read-Cfg` keeps every block as its raw lines, so an unknown key survives a round trip
-  untouched.
-- **The relay port still moves.** `sshInfo` is the same sub-resource, and nothing in the diff
-  promises a stable port. The pin on `18022` stays the answer.
+- `src/backend_win/snapshot.c` matches across 0.1.8, 0.1.14,
+  and upstream `main`. The snapshot bug in
+  [#152](https://github.com/jamesstringer90/appsandbox/issues/152)
+  remains, and [#199](https://github.com/jamesstringer90/appsandbox/pull/199)
+  did not merge. Draugr still uses the disk layer workflow and
+  `lib/forge/vmscfg.ps1`.
+- 0.1.14 gives each VM an ID and adds `/v1/vm-ids/{id}`.
+  Its README says *"VM subroutes also accept `/vms/{name}` in
+  place of `/vm-ids/{vm_id}`"*. That keeps the VM name routes
+  that `dr-forge` uses.
+- `vms.cfg` keeps its block format and adds two fields.
+  `Read-Cfg` keeps the raw lines so unknown fields survive
+  a read and write.
+- `sshInfo` still reports the relay port. The source comparison
+  found no stable relay port, so Draugr keeps the forward on `18022`.
 
 #### Worth having, and none of it is reachable from WSL
 
-The daemon's API binds the Windows loopback, so all of this is usable only from the Windows side —
-which is where `lib/forge/*.ps1` already lives.
+The API listens on the Windows loopback. Forge PowerShell
+scripts under `lib/forge/*.ps1` already run on Windows.
 
-- **A real screenshot and input API, which 0.1.8 does not have at all.**
-  `POST /vms/{name}/screenshot` returns a native-resolution PNG with its metadata, and
-  `/vms/{name}/input` sends batches of mouse and keyboard actions. Input goes through a **control
-  session**: an agent claims control with an identity, vendor, model and purpose, can wait for it,
-  and the claim can be cancelled, which the status reports. The README states that *"screenshot
-  capture, SSH, and desktop input can be used with the viewer open or closed"*. That is the
-  interesting half: `lib/forge/screen.ps1` exists because `open_display` **crashes the daemon** for a
-  GPU-PV VM, measured on 0.1.4 and again on 0.1.8. A capture path that needs no viewer would retire
-  that workaround — on a GPU-PV guest, which is the case that crashed, so it is a measurement and
-  not a reading.
-- **An SSH session API.** `POST /vms/{name}/ssh/sessions` opens a session with an optional command,
-  and the session can be read, written to and closed. Today `dr-forge exec` reaches the guest
-  through the pinned forward, an `ssh_config` alias, the gateway mound and a base64 wrapper across
-  five parsers. For a command issued from the Windows side, this is a shorter road. It is not a
-  replacement for the tunnel: the mound's git and data path needs a route from **Linux**, and this
-  API has none.
-- **A discoverable contract.** `GET /v1/operations` returns every operation with its HTTP method,
-  path and input schema, and `GET /v1/version` now carries a `capabilities` list (`snapshots`,
-  `templates`, `screenshots`, `input`, `sshSessions`, `gpuSelection`, `guestOs`,
-  `templateGuestOs`). That answers the thing that cost real time here: the endpoints were not
-  guessable and the errors did not reveal them. `dr-forge doctor` could report a capability
-  mismatch instead of failing three steps later.
-- **Disk growth on a stopped VM**, and `POST /vms/{name}/sas` for Ctrl+Alt+Del. See `dr-layer set`
-  above for why growth still does not reach a layer.
+- `POST /vms/{name}/screenshot` gives a PNG at the guest's
+  resolution and includes metadata. `/vms/{name}/input` sends
+  mouse and keyboard actions. An agent claims a control session
+  with its identity, vendor, model, and purpose. It can wait
+  for a session, and the status can report a canceled claim.
+  The upstream README says *"screenshot capture, SSH, and desktop
+  input can be used with the viewer open or closed"*. Test that
+  on a GPU-PV guest before retiring `lib/forge/screen.ps1`.
+  On 0.1.4 and 0.1.8, `open_display` crashed the daemon for
+  that kind of guest.
+- `POST /vms/{name}/ssh/sessions` opens an SSH session with
+  an optional command. The API can read, write, and close it.
+  `dr-forge exec` currently uses the pinned forward, an
+  `ssh_config` alias, the gateway mound, and a base64 wrapper
+  across five parsers. The session API can simplify Windows-side
+  commands. Git and data transfers from Linux still need the tunnel.
+- `GET /v1/operations` lists the HTTP method, path, and input
+  schema for each operation. `GET /v1/version` lists
+  `capabilities`, which includes `snapshots`, `templates`,
+  `screenshots`, `input`, `sshSessions`, `gpuSelection`,
+  `guestOs`, and `templateGuestOs`. `dr-forge doctor`
+  could use the list to report a missing capability before a command runs.
+- The API can grow the disk of a stopped VM. `POST /vms/{name}/sas`
+  sends Ctrl+Alt+Del. See `dr-layer set` for the constraints
+  on a disk that is part of a layer chain.
 
 #### What must be measured before the forge moves onto it
 
-Each of these is a Draugr assumption that a commit in that range touches. None is a reason not to
-upgrade; each is a reason not to assume.
+Test the following behavior on 0.1.14 before using it for the
+regular Forge workflow.
 
-| what | why it is in doubt |
+| Test | Source change |
 |---|---|
-| `dr-layer provision --iso` | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document entirely. Phase 0 installs Windows from an ISO |
-| `dr-layer thaw` | *"Preserve Hyper-V VM state files across starts"* rewrites the state-file handling that `thaw` restores |
-| the gateway's network | *"Improve HCS VM startup and HCN switch selection"* and *"Support existing external switches"* touch the switch selection under `NetworkMode` |
-| the clipboard section of `docs/SECURITY.md` | *"Improve clipboard transfers and add per-VM sharing controls"* and *"Harden clipboard validation"* change the thing those paragraphs measured |
-| GPU-PV | *"Keep NVIDIA CUDA compatibility working across driver updates"* and the shim changes sit under the one feature the forge exists for |
+| `dr-layer provision --iso` | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document. Phase 0 uses an ISO to install Windows. |
+| `dr-layer thaw` | *"Preserve Hyper-V VM state files across starts"* changes how AppSandbox handles the files that `thaw` restores. |
+| Gateway network | *"Improve HCS VM startup and HCN switch selection"* and *"Support existing external switches"* change switch selection under `NetworkMode`. |
+| Clipboard behavior in `docs/SECURITY.md` | *"Improve clipboard transfers and add per-VM sharing controls"* and *"Harden clipboard validation"* change the behavior that guide describes. |
+| GPU-PV | *"Keep NVIDIA CUDA compatibility working across driver updates"* and the shim changes affect the guest GPU. |
 
-**And two findings on Draugr's own side, both from the new `vms.cfg` keys.** 0.1.14 writes `Id=`
-and `DiskResizeSupported=1` into each VM block. `New-VmBlock` writes a **fixed list of fourteen
-keys**, so a block that `new` or `thaw` writes has neither:
+0.1.14 writes `Id=` and `DiskResizeSupported=1` into each
+VM block. `New-VmBlock` writes fourteen fixed keys, so
+`new` and `thaw` omit these two.
 
-- `Id=` absent is handled by AppSandbox — the parser leaves the record empty and loads an identity
-  for it, so one gets assigned. For `new` that is correct and must stay: a new VM must not inherit
-  its parent's identity. For `thaw` it means the same layer comes back with a **new id**, which
-  matters to anything that keys on the id rather than the name. Draugr does not.
-- `DiskResizeSupported=1` is the exact flag that gates disk growth, and a `thaw` would drop it. That
-  is the same shape of bug as the `RamMB` one this release fixed: a value that is right until an
-  unrelated command runs.
+- If `Id=` is missing, AppSandbox assigns an ID on load.
+  `new` needs a fresh identity. `thaw` restores the layer
+  under a new ID, which matters to callers that identify VMs by ID.
+  Draugr uses the name.
+- `DiskResizeSupported=1` allows the API to grow the disk.
+  The block that `thaw` writes loses this value.
 
-The structural answer is for `freeze` to record the whole source block and for `thaw` to write it
-back, instead of both working from a fixed key list. It is deliberately **not** done here: writing
-back a key such as `Id` would restore a stale identity, and the only way to tell which keys may be
-restored is to run it. That is the first item for the measuring session, not a guess to ship.
+One option is for `freeze` to save the complete source
+block and for `thaw` to restore compatible fields. Test which
+fields can be restored first. Copying `Id` back blindly could
+reuse a stale identity.
 
 ### Getting it: the release zip
 
-Use the release zip, not a build from source. It has three drivers: `AppSandboxVDD`, the display
-driver, `AppSandboxVAD`, the audio driver, and `AppSandboxSHM`, a transport used only for Windows
-guests on a Mac host. Those need Microsoft attestation, which needs an EV certificate on a hardware
-token and a Partner Center Hardware account. A build without them makes test-signed drivers, which
-retail Windows refuses to load. The release zip also has the SDK (`headless-api\asb.py`) at its
-root.
+Install from the release zip. It includes the display driver
+`AppSandboxVDD`, the audio driver `AppSandboxVAD`, and
+`AppSandboxSHM`, a transport for Windows guests on a Mac host.
+The Microsoft attestation process requires an EV certificate on
+a hardware token and a Partner Center Hardware account. A regular
+local build produces test-signed drivers that retail Windows
+does not load. The zip also includes the SDK at `headless-api\asb.py`.
 
-If you ever need to patch AppSandbox itself, **rebuild only the user-mode parts, and use the signed
-drivers of the release.** That is the own advice of the author: *"For regular app changes, reuse
-the released drivers; don't rebuild them or install the WDK"*. It works because `AppSandbox.exe`
-and `appsandbox_core.dll` have only a publisher signature, which Windows does not enforce for
-user-mode code (*read*: `tools/sign/SIGNING.md` and the vcxproj files). The snapshot fix below is
-that kind of change.
+If you need to patch AppSandbox, rebuild the user-mode parts and
+reuse the signed release drivers. The upstream author says
+*"For regular app changes, reuse the released drivers; don't rebuild
+them or install the WDK"*. `AppSandbox.exe` and
+`appsandbox_core.dll` have publisher signatures. Windows does
+not enforce those for user-mode code. See `tools/sign/SIGNING.md`
+and the project files. The snapshot change described below is
+a user-mode change.
 
-Keep a clone of the source anyway. Read `src/` when the API surprises you, as when we found the
-snapshot bug. Also use it to pin the version that a test passed on. `dr-forge` never calls it.
+Keep a source clone for reference. Read `src/` if an API call
+behaves differently from the documentation. Use the clone to
+record the version you tested. `dr-forge` uses the installed
+AppSandbox.
 
 ---
 ## Network: no adapter, and egress through a gateway
 
-**This is the main point, and it reverses the first draft of this plan.** That draft described the
-forge as "not a mound, no default-deny egress". It planned a *maintenance mode* that changed the VM
-to NAT for each install.
+Keep the guest's network mode at `networkMode=0`. For internet
+access, use an SSH reverse tunnel into a gateway mound. The gateway's
+sbx kit sets the destinations that the guest can reach. Run
+`dr-policy --denied` to see blocked destinations.
 
-In its place, the VM has **no network adapter** (`networkMode=0`). It reaches the internet only
-through an SSH reverse tunnel into a **gateway mound**, whose `sbx` policy is the allowlist. Thus the
-same rules and the same tools filter the forge as a mound. `dr-policy --denied` shows what the VM
-tried to reach, and a kit says what it can reach. Measured end to end: the Epic Games Launcher, Fab,
-a 131 MB project download, the self-update of Visual Studio and Windows Update all went through it,
-at full line speed. An administrator in the guest found no other way out.
+In an end-to-end test, the Epic Games Launcher, Fab, a 131 MB
+project download, the Visual Studio updater, and Windows Update
+used the gateway at full line speed. The guest administrator
+found no direct internet route. The gateway template contains
+the test allowlist in `kits/unreal`.
 
-The allowlist of this test ships as `kits/unreal` in the gateway template. Two results for the
-forge as a whole:
-
-- **Maintenance mode mostly disappears.** Updates, downloads and installs go through the gateway.
-  Nobody measured whether a first engine install of ~100 GB must also go through it. Thus to set up
-  a new base over NAT stays the known-good path.
-- **The gateway is optional inside an optional feature.** A forge without one has **no egress**.
-  That is the most locked-down configuration possible, and sufficient for a pure build loop after
-  the engine install. Start with it.
+Updates and downloads can use the gateway. An initial engine
+install of about 100 GB still needs a test over the gateway.
+The prior setup tested that installation with NAT. After setup,
+a Forge with no gateway can run builds that need no internet access.
 
 ### Two mounds, two policies
 
-**The gateway is not the mound of the agent.** The agent works in the mound of the game project.
-The gateway is a second mound that runs no agent, and only carries the traffic of the VM. One merged
-mound looks simpler, but it costs three things:
+The agent runs in the game project's mound. The gateway runs in
+a separate mound without an agent. Its policy controls guest traffic.
 
-- **Least privilege, in both directions.** The policy of each mound covers only its own traffic, and
-  the rules of a kit stay with the sandbox that uses it *(measured: `kits/unreal` allows
-  `docs.unrealengine.com` on the gateway, but a project mound gets a refusal)*. In one merged mound,
-  the agent can reach all that the VM needs: the account and store services of Epic, Fab purchases,
-  CDNs. The VM can reach all that the agent needs, starting with the AI endpoints.
-- **Lifetimes.** The gateway must be up while the VM is up. The mound of the agent is stopped,
-  recreated when its kit changes, and removed. As the gateway, each of those cuts the network of the
-  VM, possibly during a build.
-- **One forge, several projects.** A shared forge ([open question 1](#open-questions)) needs one
-  gateway, for the agent of each project.
+- Each mound gets the network access it needs. In a test, the
+  gateway's `kits/unreal` allowed `docs.unrealengine.com`.
+  The project mound blocked it.
+- The gateway needs to run while the VM uses it. You can stop,
+  recreate, or remove the project mound without interrupting
+  the gateway.
+- If several projects use one Forge, they can use the same
+  gateway. See [open question 1](#open-questions).
 
-The cost is one more mound, 2 GiB of RAM, and one more thing to keep running. That is why
-[`dr-up` in the project starts it](#commands).
+The gateway needs a separate mound and 2 GiB of RAM.
+[`dr-up` in the project](#commands) starts it.
 
-**The project mound controls what the agent can read, not the gateway.** A project mound gets only
-the defaults of `sbx` and its own kits. Those do not include the documentation of Epic, its forums,
-Microsoft Learn or Stack Overflow *(measured: all four denied)*. Thus Unreal work needs two kits in
-the project, and neither belongs to the gateway:
+The project mound starts with sbx defaults and its own kits.
+The default policy blocked Epic documentation and forums,
+Microsoft Learn, and Stack Overflow in a test. Give the
+project mound the reference kits that its agent needs.
 
-- **Unreal reference**, on by default for a forge project: `dev.epicgames.com`,
-  `docs.unrealengine.com`, `forums.unrealengine.com`, and `learn.microsoft.com` with
-  `docs.microsoft.com`, which redirects to it. That covers Visual Studio, the compiler and linker
-  errors of MSVC, and the Windows APIs.
-- **Coding guides**, generic, and in the kit library for any project: Stack Overflow and similar.
+- The design includes the Unreal reference kit by default for Forge
+  projects. It covers `dev.epicgames.com`,
+  `docs.unrealengine.com`, `forums.unrealengine.com`,
+  and `learn.microsoft.com`. It also covers
+  `docs.microsoft.com`, which redirects to Microsoft Learn.
+  These sites document Unreal, Visual Studio, MSVC errors,
+  and Windows APIs.
+- The general coding guides kit can include Stack Overflow and
+  applies to other projects too.
 
-The agent reads them from its mound, not through a browser in the VM. That is faster, and it keeps
-the look-ups inside the boundary that has the credential scan.
+The agent reads these references from its mound. This keeps
+the requests inside the mound that has the credential scan.
 
-> **The allowlist works by name in the rule, but by address in practice.** A name that shares an IP
-> with an allowed name resolves and connects, while `sbx policy check` reports it denied
-> (*measured*). This is true of each mound, not only the gateway. Thus the corrections are fixes for
-> all of Draugr, not only the forge.
+> In tests, two names that shared an IP address could both
+> connect even though `sbx policy check` reported one as
+> denied. The result applied to both the gateway and the
+> project mound.
 
 ---
 

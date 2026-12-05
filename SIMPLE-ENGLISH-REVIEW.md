@@ -377,6 +377,18 @@ Run the full test suite and lint checks.
   update layers, asset migration, VNC, and clipboard failures. Its
   headings and fenced examples match. All 34 documentation and
   repository tests passed. Resume at "The backend: AppSandbox".
+- Reviewed Forge PowerShell test names and comments. The commands,
+  fixtures, and assertions match the previous revision. The Forge, layer,
+  and repository run passed 296 tests and skipped 81 that need Windows.
+- Reviewed the secrets and password prompts in Forge provisioning.
+  Resume at "0. create the VM, if asked to". Reviewed the start of
+  lib/forge/layer.ps1 through its AppSandbox shutdown message. Resume at
+  "elevation". The Forge, layer, and repository tests passed, and all four
+  repository lint checks passed.
+- Reviewed the AppSandbox backend and gateway network sections of the
+  Forge guide. The text now describes the GPU modes that Forge accepts.
+  All 34 documentation and repository tests passed. Resume at "The
+  channel: how the mound reaches the forge".
 
 ## Documentation and release notes
 
@@ -544,7 +556,7 @@ Run the full test suite and lint checks.
 - [x] `tests/exposure.bats`
 - [x] `tests/forge-api.bats`
 - [x] `tests/forge-gateway.bats`
-- [ ] `tests/forge-ps.bats`
+- [x] `tests/forge-ps.bats`
 - [ ] `tests/forge.bats`
 - [x] `tests/guards.bats`
 - [x] `tests/harness.bats`

@@ -6,8 +6,8 @@
 # ready, the host runs the guest setup over SSH.
 #
 # Each phase checks the existing state before making a change.
-# You can repeat a phase after a failure or a reboot. To see the
-# state without making changes, pass -VerifyOnly.
+# You can repeat a phase after a failure or a reboot. To run the
+# checks without installing or configuring software, pass -VerifyOnly.
 #
 # If you pass -IsoPath, phase 0 creates a VM and installs Windows
 # unattended. It sets the network to None and installs an SSH key.
@@ -351,17 +351,15 @@ if ($NetFxSource) {
 }
 
 # ------------------------------------------------------------------- secrets on the host
-# The alphabet removes the characters that people read wrongly from a screen:
-# l, I, 1, O, 0. A person types the VNC password into a viewer question.
+# Omit l, I, 1, O, and 0 so the user can read a password from the screen.
 function New-Secret([int]$Length) {
     $alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
     $bytes = New-Object byte[] $Length
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     -join (0..($Length - 1) | ForEach-Object { $alphabet[$bytes[$_] % $alphabet.Length] })
 }
-# Order: the value from the command line, then the value already on the disk,
-# then a new one, as the default of a question. Thus a second run never silently
-# invents a new password for an account that already has one.
+# Use the password from the command line or the saved file, in that order.
+# If neither supplies a password, generate one and offer it in the prompt.
 function Get-Secret([string]$Given, [string]$File, [int]$Length, [string]$What,
                     [string]$Hint = '', [int]$MaxLength = 0) {
     $fromFile = $false
@@ -370,7 +368,7 @@ function Get-Secret([string]$Given, [string]$File, [int]$Length, [string]$What,
     } elseif (Test-Path $File) {
         $pw = (Get-Content $File -Raw).Trim()
         $fromFile = $true
-        Note "reusing the $What already in $File"
+        Note "Using the $What saved in $File."
     } else {
         $pw = New-Secret $Length
         if (-not $Yes) {
@@ -378,70 +376,44 @@ function Get-Secret([string]$Given, [string]$File, [int]$Length, [string]$What,
             if ($typed) { $pw = $typed }
         }
     }
-    # The auth key of VNC is EIGHT BYTES. TightVNC takes a longer password, cuts
-    # it to 8, and says nothing. Thus you believe in a password that was never
-    # set. Do the same cut, with a message, and write the cut value back. Thus
-    # the file and the server always agree about the real password.
+    # TightVNC silently uses the first eight bytes of a longer password.
+    # Report the limit and save the value that the installer receives.
     if ($MaxLength -and $pw.Length -gt $MaxLength) {
-        Warn "that $What is longer than $MaxLength characters, and the VNC protocol cannot carry that."
+        Warn "VNC accepts at most $MaxLength characters. The $What is longer."
         $pw = $pw.Substring(0, $MaxLength)
-        Warn "  cut to '$pw'. That is the real password, and the code saves it."
+        Warn "  Draugr shortened it to '$pw' and will save that value."
         $fromFile = $false
     }
     if ($fromFile) { return $pw }
     $dir = Split-Path $File -Parent
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     [IO.File]::WriteAllText($File, $pw)
-    # The same treatment as a private key: only this account, inheritance off.
+    # Keep the password file private like the SSH key. Remove inherited
+    # permissions and grant access to this account.
     icacls $File /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
     Note "$What saved to $File"
     return $pw
 }
 
-# The commands of Draugr are bash, so they run in WSL. They can be on the PATH
-# there (install.sh links them into ~/.local/bin), or not. Thus resolve it once,
-# and do not assume. A plain `dr-up` that is not found looks the same as a
-# gateway that failed.
-#
-# RESOLVED HERE, ABOVE PHASE 0, because it can set $SkipGateway, and the create
-# decision below must know whether something starts the mound. NOTHING HERE
-# LOOKS FOR DRAUGR IN WSL NOW, on purpose. The original script had to find dr-up
-# (on the PATH, or "beside the gateway repo"), because its phase 4 ran it. Phase
-# 4 now only tests (see there), and bin/dr-layer starts the gateway through
-# dr-dep before it calls this script. Thus there is nothing to resolve, and no
-# guess that can be wrong.
+# bin/dr-layer starts the gateway through dr-dep before it calls this
+# script. Phase 4 only checks the gateway, so it has no WSL command to find.
 
 # ================================================================= credentials, up front
-# The code asks each question for a person HERE, in one place, before a slow
-# step starts. Thus a Windows install of an hour can never stop in the middle
-# to ask something.
+# Ask for credentials before Windows setup so the install can run unattended.
+# The passwords let the user connect to the desktop and sign in if it locks.
+# The agent signs in with an SSH key. ssh_info() gives it the user name.
+# In a test, its SSH session could write to System32, read HKLM, and control
+# services without a prompt. The VM creation request below uses adminPass.
 #
-# BOTH PASSWORDS ARE FOR THE PERSON. The agent needs NEITHER of them. It
-# authenticates with an ssh key, and that session is already elevated, with a
-# full token (a test showed this: it writes System32, reads HKLM, and controls
-# services, with no question). It does not even need the user name, because
-# ssh_info() reports it. Only one place in this whole repository uses adminPass,
-# the create body below. They are for a bad day: autologon breaks, or the
-# desktop locks, and you look at a login prompt, where ssh does not help. Keep
-# them for that.
+# Keep the Windows and VNC passwords separate. TightVNC uses eight bytes
+# for its password and silently shortens a longer one. It stores the result
+# under HKLM\SOFTWARE\TightVNC\Server with a published DES key.
+# Administrators and SYSTEM could read those bytes in a test. Reusing the
+# password would expose the Windows sign-in through the VNC value too.
 #
-# THE TWO ARE NOT THE SAME, on purpose, and not only for caution:
-#
-#   - The auth of VNC takes a key of EIGHT BYTES. TightVNC cuts a longer one with no
-#     message. Thus "the same password" silently becomes "its first 8 characters". That is
-#     the worst of both. It is not really shared. Also, a manual match limits the Windows
-#     account to 8 characters.
-#   - TightVNC stores it in HKLM\SOFTWARE\TightVNC\Server as 8 bytes of DES, under the
-#     fixed, published VNC key (a TEST in the guest: an 8-byte Byte[], readable by
-#     Administrators and SYSTEM). That is plain text with extra steps.
-#   - The ssh sessions of this script are ELEVATED, so the agent can read that value at any
-#     time. A shared secret gives the agent the Windows account.
-#
-# The Windows password can be recovered separately inside the guest anyway. The
-# autologon of AppSandbox writes it to Winlogon\DefaultPassword as a plain text
-# string (a test showed this). Thus a shared secret makes one recoverable secret
-# into two, and gives nothing. Nobody types either one from memory, and both are
-# in files on the host.
+# AppSandbox automatic sign-in also writes the Windows password as plain
+# text in Winlogon\DefaultPassword. Keep both saved host files so the user
+# can recover the session without remembering the passwords.
 $existingVm = $null
 try {
     $existingVm = (Invoke-RestMethod -Uri "$api/vms" -Headers $hdr -TimeoutSec 15).vms |
@@ -449,29 +421,25 @@ try {
 } catch { }
 
 $willCreate = ($IsoPath -and -not $existingVm -and -not $VerifyOnly)
-# Asked ONLY for a screen phase that really installs something, with no password
-# on the disk yet. A question for a secret that nothing sets makes a person
-# believe that a password was configured.
+# Ask for the VNC password only if this run sets up the screen and has
+# no saved password to reuse.
 $willScreen = (-not $SkipScreen -and -not $VerifyOnly -and -not (Test-Path $VncPassFile))
 
 if ($willCreate -or $willScreen) {
-    Say 'credentials'
-    Note 'These are for YOU, not for the agent. It logs in with an ssh key, and its session'
-    Note 'is already elevated. A password matters on the day when autologon breaks, or the'
-    Note 'desktop locks, and you see a login prompt, which ssh cannot answer.'
+    Say 'Desktop passwords'
+    Note 'Use these passwords to connect to the desktop and sign in if it locks.'
+    Note 'The agent signs in with its SSH key.'
     Note ''
-    Note 'The questions are separate, because VNC cannot carry the same secret. Its auth key'
-    Note 'is EIGHT characters, and TightVNC cuts a longer one with no message.'
+    Note 'Use a separate VNC password. TightVNC uses only the first eight characters.'
     Note ''
-    Note 'Press Enter to accept the generated value, or type your own.'
+    Note 'To use a generated password, press Enter. To use your own, type it at the prompt.'
 }
 if ($willCreate) {
     if (-not $Yes) {
         $typedUser = Read-Host "  Windows account name [$AdminUser]"
         if ($typedUser) { $AdminUser = $typedUser }
     }
-    # 20 characters. Nothing cuts it, and nobody has to type it. Autologon uses
-    # it.
+    # Generate a 20-character password for automatic Windows sign-in.
     $AdminPass = Get-Secret $AdminPass $AdminPassFile 20 'Windows password'
 }
 if ($willScreen) {
