@@ -809,7 +809,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # state. Warn and continue. The identity broker can still fail.
 @test "live 2026-10-29: warns and continues if Windows does not report internet access" {
     local ps="$DR_ROOT/lib/forge/provision.ps1"
-    grep -q 'applied, but not online-looking yet' "$ps"
+    grep -Fq 'applied, waiting for Windows to report internet access' "$ps"
     grep -q 'elseif (\$rc -eq 4)' "$ps"
     # Continue after this report. Failure of the egress check is fatal.
     run grep -c 'exit 5' "$ps"
@@ -1107,7 +1107,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q "Phase 'netfx3' 'not requested'" "$ps"
     # Exit 2 means the copied payload was missing. Report this
     # separately from a DISM failure.
-    grep -q 'the cab did not arrive in the guest' "$ps"
+    grep -Fq 'CAB file missing in the guest' "$ps"
 }
 
 # Check the file extension on the host. A wrong file that copies

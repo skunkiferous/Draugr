@@ -1374,99 +1374,89 @@ the requests inside the mound that has the credential scan.
 
 ## The channel: how the mound reaches the forge
 
-AppSandbox gives no VM IP. With `sshEnabled` and `sshDeployKey` set at create, the daemon makes an
-ed25519 key pair, and the guest agent installs the public key (*read*). The `sshd` of the guest is
-then reached through a **loopback port on the Windows host** (`ssh_info(name)` reports it), carried
-over Hyper-V sockets. That is why `networkMode=0` and working SSH can exist together.
+AppSandbox connects SSH through Hyper-V sockets. If you set
+`sshEnabled` and `sshDeployKey` at creation, the daemon
+makes an Ed25519 key pair. The guest agent installs its public
+key. `ssh_info(name)` reports the relay port on Windows
+loopback. This connection works with `networkMode=0` and
+requires no guest IP address.
 
-**The measured path, with no `netsh`, no WSL address and no administrator rights on the host:**
+The project mound connects to Windows loopback through its proxy.
+In the test, this needed no `netsh`, WSL address, or administrator
+permissions on the host.
 
-- On the mound of the agent: a `localhost:<SshPort>` rule. Put
-  [`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach)`="18022"` in the `.draugr.conf` of that project
-  and `dr-up` writes it at each start. `dr-reach win 18022` writes it in a mound that is already
-  running, and `sbx policy allow network --sandbox <agent-mound> localhost:18022` is the same rule
-  by hand.
-- From inside it:
-  `ssh -o ProxyCommand='socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' -p <SshPort> <user>@host.docker.internal`
+- Set [`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach)
+  to `18022` in the project's `.draugr.conf`. `dr-up`
+  applies the `localhost:18022` rule at each start.
+  Use `dr-reach win 18022` to add it to a running mound.
+  The equivalent manual rule is
+  `sbx policy allow network --sandbox <agent-mound> localhost:18022`.
+- From inside the mound, connect through its proxy with
+  @@ssh -o ProxyCommand='socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' -p <SshPort> <user>@host.docker.internal`.
 
-The full SSH handshake got through, and the test stopped at authentication on purpose. With a
-`localhost:<port>` rule, `host.docker.internal` reaches a service bound to **Windows** `127.0.0.1`
-through the proxy of the mound. Raw direct TCP does not.
+The test reached SSH authentication. The rule lets
+`host.docker.internal` reach a service bound to Windows
+`127.0.0.1` through the mound's proxy. A direct TCP
+connection cannot use this route.
 
-**The key came after the measurement, and this is what it corrected.** The first draft planned
-`netsh interface portproxy` into WSL, then the key that is now `DRAUGR_WSL_REACH`, "with no changes
-at all". Both halves were wrong: the path above needs no `netsh`, and that key opens the address of
-the **WSL** machine, never Windows loopback, so it could not reach this port at all. For one release
-there was no key that could, which is why the step above used to be a hand-run `sbx policy allow`.
-`DRAUGR_WIN_REACH` is the correction: it is the one key whose rule is `localhost:<port>`, and the
-"the service must listen on `0.0.0.0`" advice in `CONFIG.md` and `SECURITY.md` now belongs to
-`DRAUGR_WSL_REACH` alone, because only that side names an address.
+Use `DRAUGR_WSL_REACH` for a service that listens on a WSL
+address such as `0.0.0.0`. Windows loopback needs
+`DRAUGR_WIN_REACH`. Earlier versions needed a manual rule
+for Windows loopback.
 
-Rules that go with it:
+Give the mound access only to the Forge SSH port. Keep the
+AppSandbox API on the host. Require public-key authentication
+before you add the SSH rule because Windows sshd accepts
+passwords by default.
 
-- **Only the SSH port, never the AppSandbox API.**
-- **Password logins off first.** The `sshd` of the guest accepts passwords by default. Without that
-  step, a mound with this rule can try to guess the password of the administrator.
-- **Never write the relay port into a rule.** This page said that the port "has stayed constant
-  across VM restarts, VM replacement and a host reboot (*measured*)". **That is no longer true, as
-  measured two times in one day.** `vms.cfg` said 57351 while the guest was on 54501. The API itself
-  answered 57351, then 57589 a few minutes later, with `sshState: 2` all the time. A rule with that
-  port is old within the hour, and the clean-up of old `localhost:` rules is work that must not
-  exist.
+Use the fixed host port `18022` in the rule. The AppSandbox
+relay port can change while SSH reports the same ready state.
+In one test, `vms.cfg` held 57351 while the guest used 54501.
+The API later changed from 57351 to 57589 with `sshState: 2`
+throughout. The supervisor reads the current relay on each
+reconnect and uses `-L 127.0.0.1:18022:127.0.0.1:22` for
+the stable host port. The other fixed ports are 18888 for the
+proxy and 18445 for SMB.
 
-  Thus the port is **pinned on the host**: one `-L 127.0.0.1:18022:127.0.0.1:22` on the ssh of the
-  supervisor, which already reads the relay port again on each reconnect. 18022 then never moves,
-  the mound gets one rule (`localhost:18022`), and nothing must stay in sync. The number fits the
-  existing scheme: 18888 proxy, 18445 SMB, 18022 ssh.
+Old relay numbers in a host log can be out of date by the time
+an agent reads them. `tests/skills.bats` keeps numbers from
+the dynamic port range, starting at 49152, out of `share/skills/`.
+The mound gets the allowed fixed ports from its kit.
 
-  **The moving port is also why no relay port number appears under `share/skills/`.** A session
-  read one out of a copied host log, dialled it from its own mound, and timed out — the number was
-  stale, and no number would have worked, because the only route in is the gateway mound. A port in
-  a file that every mound reads is a port an agent can dial, so `tests/skills.bats` refuses any
-  number in the dynamic range (49152 and above) in those files. The pinned forwards are all below
-  it, and a mound learns them from its kit.
-
-**Measured, hop by hop:**
-
-| Hop | |
+| Hop | Test result |
 |---|---|
-| WSL → mound | works. `*.sbx` is an ssh_config `ProxyCommand "sbx.exe ssh proxy %n"`, so the mound has **no IP**, and nobody can connect to a listener in it |
-| mound carries a connection | works: `ssh -W localhost:12345` through the mound returned the answer of the far end. `socat` is also present |
-| mound → Windows loopback | **closed until a rule says otherwise.** 18888, 18445 and 19999 all refused from inside the mound, with no kit holding a `localhost:` rule and no `DRAUGR_WIN_REACH` set. Raw TCP never works here. It goes through the own proxy of the mound, as in the `socat ... PROXY:gateway.docker.internal` line above |
-| loopback 18022 → `sshd` of the guest | works: a test `-L` returned `SSH-2.0-OpenSSH_for_Windows_10.0` from 127.0.0.1:18022, which only the sshd of the guest can send |
-| the end of the guest | `git 2.56.0`, `rsync` and `bash` are on the ssh PATH from `C:\msys64\usr\bin`. `git -C /c/Users` answered *"not a git repository"*, not *"cannot change to"*. Thus `/c/...` resolves to `C:\...`, and the mound-path convention applies to the VM unchanged |
+| WSL → mound | The SSH configuration for `*.sbx` uses `ProxyCommand "sbx.exe ssh proxy %n"`. The host can attach by name without a mound IP. |
+| Mound carries a connection | `ssh -W localhost:12345` returned the far end's reply. The mound also had `socat`. |
+| Mound → Windows loopback | Ports 18888, 18445, and 19999 refused the request without a `localhost:` rule. A connection with a rule used the mound proxy. |
+| Windows loopback 18022 → guest sshd | A test forward returned `SSH-2.0-OpenSSH_for_Windows_10.0` from 127.0.0.1:18022. |
+| Guest tools and paths | SSH found `git 2.56.0`, `rsync`, and `bash` under `C:\msys64\usr\bin`. `git -C /c/Users` returned *"not a git repository"*. The path resolved to the Windows directory. |
 
-**That banner test is now part of the report.** It was a measurement made once, by hand, and
-`18022` was missing from `probe.ps1` altogether, so the one port that carries the data path was
-the one port the report could not show. `dr-forge status` now reads that line on every run and
-gives three answers for it: the guest `sshd` answered, the far end was **silent**, or something
-that is not `sshd` answered. The first two differ in exactly the way that matters — the `-L` stays
-bound while the far end is gone, so an open port on this side proves only that the supervisor runs.
-The read sends nothing, authenticates nothing, and is bounded at two seconds for the connect and
-two for the line, because this is the screen you read when the channel is in doubt.
+`dr-forge status` reads the SSH banner on port 18022. It
+reports a guest SSH banner, a connection with no response,
+or a different response. The supervisor can hold the port
+open after its connection to the guest is gone. Reading the
+banner uses two seconds for the connect and two for the line.
+It sends no data and performs no authentication.
 
-**The password rule came first, then the rule.** Measured: the `sshd` of the guest reported
-`passwordauthentication yes`. Thus it was turned off before the mound got anything, and it now
-offers only `publickey`. Three traps on the way:
+In the test, the guest initially reported
+`passwordauthentication yes`. The guest offered only
+`publickey` after the configuration and restart took effect.
 
-- **An addition at the end of `sshd_config` does nothing.** The default file of Windows ends with
-  `Match Group administrators`, and all after a `Match` line depends on it. The added directives
-  applied only to administrators. `sshd -T`, which reports the *global* configuration, still
-  answered `passwordauthentication yes`, and the server still offered it. The directives go
-  **above the first `Match` block**.
-- **The listener holds the configuration.** A new connection does not read it again, so sshd needs a
-  restart. A restart from a session that sshd serves can kill the restart halfway, and leave the
-  guest with no sshd. Thus a one-shot SYSTEM scheduled task does the restart.
-- **The restart is asynchronous, and the old listener answers while it waits.** Measured on the
-  first provision of a new VM. The file was rewritten, `sshd -T` agreed, and the task started. But
-  the next test still read `publickey,password,keyboard-interactive`, because the scheduler did not
-  start the task yet. The listener restarted seconds later, and the guest accepted only keys.
-  Nothing was wrong except the measurement. The same race was also able to *delete* the task, because the
-  host removed it right after that single test returned. Thus the test polls for the **effect**, and
-  accepts **only positive evidence**. During the restart, the connection is refused, and nothing is
-  offered. "Nothing offered" must never mean "passwords are off".
+- Add global directives above the first `Match` block in
+  `sshd_config`. The default Windows file ends with
+  `Match Group administrators`. Statements below it
+  apply only to that group. `sshd -T` reports the global
+  setting.
+- Restart sshd so the listener reads the new file. Use a
+  one-shot scheduled task as SYSTEM. Restarting from the
+  SSH session itself can interrupt the restart.
+- Poll for a reply that offers only `publickey`. The old
+  listener can still offer `publickey,password,keyboard-interactive`
+  while the task waits to run. The listener can also refuse
+  connections during the restart. A failed connection gives
+  no evidence that passwords are off.
 
-**The recipe, working and measured end to end:**
+The following SSH configuration worked in a live test.
 
 ```sshconfig
 Host <vm name>
@@ -1478,92 +1468,93 @@ Host <vm name>
     ProxyCommand ssh -o BatchMode=yes <mound>.sbx socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128
 ```
 
-The mound needs the rule as well as the block: `DRAUGR_WIN_REACH="18022"`, which is a port on
-**Windows**, not in WSL and not in the mound. The alias has the name of the VM, because
-`dr_sandbox_url` puts that in the URL. `socat` does the CONNECT through the own proxy of the mound. Raw TCP to `host.docker.internal` does not work, and
-`ProxyJump` tries exactly that. A **separate key**, made in WSL. ssh refuses a key read from
-`/mnt/c`, where Windows files look world-readable. A second credential can also be revoked without
-a change to the admin key on the Windows side.
+Set `DRAUGR_WIN_REACH="18022"` in the project mound as
+well. Set the alias to the VM name that `dr_sandbox_url`
+uses. The command uses `socat` to send CONNECT through the
+mound proxy. `ProxyJump` would try a direct TCP connection.
 
-With that in place, `git push ssh://<vm>/c/Temp/x.git` put commit `a088b64` into the guest, and the
-own git of the guest read it back, SHA for SHA. Thus the mound-path convention applies, and the
-normal git loop needs nothing special for the forge.
+Keep a separate SSH key in WSL for this route. SSH can refuse
+a private key in `/mnt/c` because the file looks readable
+by other users. A separate key lets you revoke the mound's
+access independently of the Windows admin key.
 
-**Neither key stays after a VM start.** The daemon rewrites `administrators_authorized_keys` when
-it starts a VM, and keeps only its own deploy key. The technique notes
-[above](#technique-notes-that-cost-hours-to-find) give the details and the measurement. Thus the two
-keys below are not installed once for each guest, but **installed again on each start**, by
-`vm.ps1 -Mode keys` through the deploy key. That is the one credential that a just-started guest
-always accepts. `-Mode start` runs it before anything waits for the admin key. `-Mode tunnel` runs
-it before it starts or prods a supervisor. A long-lived supervisor retries on its own schedule, and
-can arrive between a VM start and the key install. The log shows that as `Permission denied`, and
-`up` reports it three steps later as a forward that never carried. `dr-layer provision` uses the
-same mode for its own bootstrap. You can repair a guest by hand in the same way, with no full
-provision run:
+In the test, `git push ssh://<vm>/c/Temp/x.git` sent commit
+`a088b64`. Git in the guest read back the same SHA.
+Guest paths use the mound path convention.
+
+AppSandbox rewrites `administrators_authorized_keys` at
+VM startup and keeps its deploy key. Draugr reinstalls the
+admin and tunnel keys through `vm.ps1 -Mode keys`. Both
+`-Mode start` and `-Mode tunnel` restore keys before
+they depend on them. `dr-layer provision` uses the same
+entry point. See the [measurements](#technique-notes-that-cost-hours-to-find).
+
+A supervisor can try to reconnect before the keys return.
+Its log then reports `Permission denied`. A later check
+in `up` can report that the forward failed. Run the
+following from the host to restore the keys on an existing
+VM without starting a full provision.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File lib\forge\vm.ps1 -Mode keys -Vm forge-0
 ```
 
-The useful result for layers: **a frozen base does not need working keys in it**, because the start
-replaces the contents of that file.
+The frozen base can leave these keys unset. They are restored
+when each VM starts.
 
-**A live supervisor does not see a wider `permitopen`.** The tunnel key is restricted:
-`restrict,port-forwarding`, and one `permitopen` for each destination. `sshd` reads those options
-at **authentication time**, and keeps them for the life of the session. Thus a wider list does
-nothing for a tunnel that is already connected. Measured on a VM built from a layer that was frozen
-before `127.0.0.1:22` joined the list. The supervisor connected, the provision added the port, and
-the session still refused it for forty minutes:
+The tunnel key has `restrict,port-forwarding` and one
+`permitopen` entry per destination. SSH reads those options
+when a session authenticates. An existing session keeps the
+old options. In a test, provisioning added `127.0.0.1:22`
+while the supervisor was connected. The tunnel refused that
+destination for forty minutes.
 
 ```text
 ssh: channel 7: open failed: administratively prohibited: open failed
 ```
 
-During that time, the listener stayed bound, and each test based on the port passed.
-`dr-forge doctor --deep` reported **9 of 10 links green**, and blamed the mound. The answer was only
-in the own log of the supervisor, `%LOCALAPPDATA%\Draugr\forge-tunnel.log`. Two results to keep:
+The port stayed bound throughout. `dr-forge doctor --deep`
+reported 9 of 10 working links and pointed to the mound.
+The supervisor log, `%LOCALAPPDATA%\Draugr\forge-tunnel.log`,
+held the error.
 
-- **A restart of the `sshd` of the guest does not clear it.** Windows OpenSSH serves each
-  connection from its own `sshd.exe`, and `Restart-Service sshd` leaves those children running. This
-  session stayed through three restarts, with its old options intact.
-- **An end of the `ssh` child of the supervisor clears it**, and that is the own recovery path of
-  the supervisor. The loop logs `ssh exited`, reconnects within ten seconds, and authenticates again
-  against the current file. `forge-vm-setup.ps1` does this itself, but only when the options really
-  changed, and only for a supervisor that serves the VM under provision.
+Windows OpenSSH starts a separate `sshd.exe` for each
+connection. `Restart-Service sshd` can leave those
+processes running. The stale options survived three restarts
+in the test.
+
+Ending the supervisor's SSH child makes the supervisor
+reconnect and read the new options. It logs `ssh exited`
+and reconnects within ten seconds. `forge-vm-setup.ps1`
+does this when the options change and the supervisor serves
+the VM that the script is provisioning.
 
 ### Control plane and data plane, split
 
-The API of the daemon is on host loopback, behind a **random bearer token in a discovery file**.
-That token must never enter the mound:
+The AppSandbox API uses Windows loopback and a random bearer
+token from a discovery file. Keep that token on the host.
 
-| | Who holds it | What it can do |
+| Access | Who uses it | Actions |
 |---|---|---|
-| **Control plane** | Draugr, on the host, in WSL | create, start, stop, snapshot, branch, delete VMs |
-| **Data plane** | the agent, in the mound | one ssh channel to one port |
-
-The agent can build, test and read results. It cannot create a VM, delete one, roll one back, or
-ask the daemon anything. That is the same division that Draugr already makes around `sbx`, which the
-agent never had a way to run either.
+| Control plane, the VM management API | Draugr on the host | Create, start, stop, snapshot, branch, and delete VMs. |
+| Data plane, the SSH connection to the guest | The agent in the mound | Build, test, and read results over the guest's SSH port. |
 
 ### What crosses
 
-| | |
+| Command | Action |
 |---|---|
-| `dr-forge exec '<cmd>'` | run it in the guest, with the output streamed back |
-| `dr-sync`, `dr-send`, `dr-merge`, `dr-status` | the git loop, unchanged, with the VM as the far end |
-| `dr-data push` / `pull` | the file loop, same far end: logs, cooked artifacts, screenshots |
+| `dr-forge exec '<cmd>'` | Run a command in the guest and stream its output back. |
+| `dr-sync`, `dr-send`, `dr-merge`, `dr-status` | Review and transfer commits with the VM as the remote end. |
+| `dr-data push` or `dr-data pull` | Transfer data such as logs, cooked artifacts, and screenshots when the data command can address the guest. |
 
-Draugr already runs a git loop and an rsync loop over ssh to a different machine. The forge is
-another far end, not another mechanism. **The code and the data are in the VM.** Thus these are the
-normal commands, not special forge commands. `dr-forge` owns only what is specific to the VM: its
-state, its liveness chain, its layers, and a command run inside it.
+The code and data live in the VM. The transfer design uses the existing
+Git and rsync over SSH. Forge commands manage the VM and its connection.
 
-`dr-forge push` and `pull` exist, but as the **file-level tool** under that, not as the data loop.
-They move one path in or out, over the same ssh relay. `dr-data` will use them when it can address
-the VM. They are useful meanwhile, because nothing else can move a file. If you want them to move a
-repository, use the git loop.
+Use `dr-forge push` or `dr-forge pull@@ to move one path over the
+SSH relay. Use Git to transfer a repository and its history.
 
 ---
+
 ## How the agent works the UI
 
 ### Most of the loop needs no UI at all

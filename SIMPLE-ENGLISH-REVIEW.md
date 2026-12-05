@@ -399,6 +399,15 @@ Run the full test suite and lint checks.
   layer, documentation, and repository run passed 316 tests and skipped
   81 that need Windows. The separate layer run passed all 114 tests.
   All four lint checks passed.
+- Finished the Forge provisioning script, including VM creation, guest
+  setup, gateway checks, and the final instructions. Updated the status
+  checks in tests/layer.bats. The Forge, layer, documentation, and
+  repository run passed 316 tests and skipped 81 that need Windows.
+  All four lint checks passed.
+- Reviewed the Forge guide from "The channel: how the mound reaches the
+  forge" through "What crosses". Its headings and fenced examples match.
+  All 34 documentation and repository tests passed. Resume at "How the
+  agent works the UI".
 
 ## Documentation and release notes
 
@@ -509,7 +518,7 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/layerpath.ps1`
 - [x] `lib/forge/parents.ps1`
 - [x] `lib/forge/probe.ps1`
-- [ ] `lib/forge/provision.ps1`
+- [x] `lib/forge/provision.ps1`
 - [x] `lib/forge/rm.ps1`
 - [x] `lib/forge/screen-access.ps1`
 - [x] `lib/forge/screen.ps1`
