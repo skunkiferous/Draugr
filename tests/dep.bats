@@ -130,7 +130,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     export DR_MOCK_FAIL=ls
     run dr_dep_claim gwmound "$REPO" draugr-app true
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot be established"* ]]
+    [[ "$output" == *"could not check whether another project uses it"* ]]
 }
 
 # dr-forge checks for other users before stopping, deleting, or

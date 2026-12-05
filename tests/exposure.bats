@@ -198,7 +198,7 @@ clone_pty() {
 
     DR_MOCK_STATE=running run dr-up
     [ "$status" -ne 0 ]
-    [[ "$output" == *"a hook that is not trusted"* ]]
+    [[ "$output" == *"Draugr skipped a hook because it is not trusted"* ]]
     # Check that the hook never ran on the host.
     [ ! -f "$DR_TMP/HOOK-RAN" ]
 }
