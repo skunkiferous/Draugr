@@ -571,8 +571,8 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     run dr_trust_add "$repo/.draugr.conf"
     [ "$status" -eq 0 ]
     [[ "$output" == *"the trust file is not private"* ]]
-    # Report that Draugr will skip a recorded approval if it cannot trust the file.
-    [[ "$output" == *"not a decision only you can make"* ]]
+    # Report that other writers can approve a configuration.
+    [[ "$output" == *"Anyone who can edit the trust file can approve configurations"* ]]
 }
 
 # --- Retired configuration keys ----------------------------------------------

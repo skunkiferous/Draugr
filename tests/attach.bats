@@ -433,7 +433,7 @@ go_pty() {
     DR_MOCK_STATE=absent run dr-go
     [ "$status" -ne 0 ]
     [[ "$output" == *"DRAUGR_AGENT_CONTINUE is '--continue'"* ]]
-    [[ "$output" == *"true/false key"* ]]
+    [[ "$output" == *"Set DRAUGR_AGENT_CONTINUE=true to resume or false to start a new session."* ]]
     [ -z "$(calls create)" ]
 }
 

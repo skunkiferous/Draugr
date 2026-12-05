@@ -1729,297 +1729,253 @@ find the steps again.
 
 ### Technique notes that cost hours to find
 
-- **`StrictHostKeyChecking=accept-new` accepts an UNKNOWN host, and correctly refuses a CHANGED
-  one. A pinned port always gives a changed one** *(measured)*. `127.0.0.1:18022` is pinned on
-  purpose, so that the mound has one rule, not one for each VM
-  ([above](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up)). Thus each
-  guest that was ever served shows a different host key at the same address, one after the other.
-  `known_hosts` keeps one entry for each address, so the second guest fails:
+- `StrictHostKeyChecking=accept-new` accepts an unknown host and
+  rejects a changed key. The pinned `127.0.0.1:18022` address
+  can serve a different VM with a different key. Using only the
+  address as the key in `known_hosts` makes that look like the
+  first guest changed its identity.
 
-  | connected to | result |
+  | Connection | Test result |
   |---|---|
-  | `127.0.0.1:18022`, as `Test-Forward` does it | **rc=255**, `REMOTE HOST IDENTIFICATION HAS CHANGED!` |
-  | `127.0.0.1:<relay>`, same guest, same key | rc=0 |
+  | `127.0.0.1:18022` through `Test-Forward` | `rc=255`, `REMOTE HOST IDENTIFICATION HAS CHANGED!` |
+  | `127.0.0.1:<relay>`, same guest and key | rc=0 |
   | `127.0.0.1:18022` with `-o HostKeyAlias=draugr-forge-0` | rc=0 |
 
-  **The forward carried all the time.** `dr-forge up` waited its full 300 s, and reported *"the
-  forward never carried"*. But the own log of the supervisor showed that it connected at
-  `10:03:53`, and held the forwards until the next stop of the VM. The tested part was healthy. The
-  **test** was broken, and it reported its own failure as a failure of the far end. We spent two
-  days on the keys before this. They were a real and separate fault. A pinned port makes an
-  unrelated defect and this one give the same sentence.
+  The supervisor log showed that it connected at `10:03:53`.
+  The forward stayed open until the VM stopped. The check still
+  waited 300 s and reported *"the forward never carried"*.
+  Use `HostKeyAlias` with the name `draugr-<vm>` for both
+  the stable port and the dynamic relay. This lets SSH report
+  a real change to that VM's key.
 
-  The fix is `HostKeyAlias`. It keys the host-key memory by a name that Draugr selects,
-  `draugr-<vm>`, not by a socket address. That also settles the RELAY port, whose number the daemon
-  changes, and which `probe.ps1` already ignored: *"the relay port moves, so a pinned key for
-  127.0.0.1:<port> is wrong more often than it is right"*. With an alias, neither port needs that
-  excuse. **The purpose is not to silence the warning, but to give it a meaning.** Today a real key
-  change at `18022` looks the same as "the forward serves a different VM". Thus the only way past it
-  is to stop the test, and `no` hides this case and each real one with it.
-- **AppSandbox rewrites the `administrators_authorized_keys` of the guest at each VM start, and
-  keeps only its own deploy key** *(measured)*. Three keys were in that file: `appsandbox`,
-  `draugr_admin_ed25519`, `draugr-tunnel`. One stop and start through the daemon left one:
+- AppSandbox can rewrite `administrators_authorized_keys`
+  at startup and keep only its deploy key. The test recorded
+  these contents.
 
-  | | bytes | lines | file mtime |
+  | When | Bytes | Keys | File time or result |
   |---|---|---|---|
-  | after the boot in the morning | 93 | `appsandbox` | boot **+8 s** |
-  | our two keys put back by hand | 292 | `appsandbox, draugr_admin_ed25519, draugr-tunnel` | admin key accepted |
-  | after one stop and start | 93 | `appsandbox` | boot **+7 s** |
+  | After the morning boot | 93 | `appsandbox` | Boot +8 s |
+  | After restoring two keys | 292 | `appsandbox, draugr_admin_ed25519, draugr-tunnel` | SSH accepted the admin key |
+  | After one stop and start | 93 | `appsandbox` | Boot +7 s |
 
-  Thus a VM that just started trusts the key of the daemon, and nothing else. Three results follow,
-  and the third is the important one for layers:
+  This made both admin access and the forwards on `18765`
+  and `18000` fail after startup. Installing the keys in a
+  frozen layer could not prevent AppSandbox from rewriting them.
+  `vm.ps1 -Mode keys` tries the admin key first and then the
+  deploy key. It uses `guest/authorize-key.ps1` and
+  `guest/install-tunnel-key.ps1` to restore the keys.
 
-  * **`dr-forge up` did not work on a stopped VM**, and after a host reboot, each VM is stopped.
-    Nothing in that path put our keys back. It stayed hidden for a month, because
-    `dr-layer provision` runs its keys phase on *each* call, and repaired this each time. `up` was
-    only the first path that started a VM with no provision behind it.
-  * **The tunnel was collateral damage, not a second fault.** `18765` and `18000` were down,
-    because the supervisor authenticates with the key that the same rewrite removes. One cause,
-    three symptoms. If you chase them separately, you lose an afternoon.
-  * **Keys in a frozen layer give nothing**, because the start rewrites the file. A base image does
-    not need working keys in it, and each boot of each layer above it needs the same bootstrap. That
-    is at least uniform, and much better to know before a freeze.
+  VMs from `dr-layer new` can have no deploy key because
+  `New-VmBlock` leaves out `SshDeployKey` and
+  `SshPubKey`. An earlier check waited 300 s for that key
+  before trying an admin key that already worked.
+  `-Mode start` and `provision.ps1` both use the shared
+  key setup.
 
-  The fix: the start path installs them. `vm.ps1 -Mode keys` waits for **the credential that the
-  guest accepts**, and runs `guest/authorize-key.ps1` and `guest/install-tunnel-key.ps1` through
-  that one. Both already existed for this. In each round, it tries the admin key before the deploy
-  key. If the admin key answers, nothing was removed, and there is nothing to restore.
+- Keep the last SSH reply in `Wait-GuestCommand`. An earlier
+  check ran `cmd /c echo DRAUGR_OK` and kept only whether
+  the token appeared. Sixty replies of
+  `Permission denied (publickey,password,keyboard-interactive)`
+  became *"the VM did not answer a command within 300 s (state: online)"*.
+  `fsutil dirty query C:` showed that the guest disk was clean.
+  The report now distinguishes a rejected key, a refused
+  connection, and missing output.
 
-  **A wait for only the deploy key was wrong, and the first version did exactly that.** A VM made by
-  `dr-layer new` from a frozen layer has no deploy key. `New-VmBlock` writes neither `SshDeployKey`
-  nor `SshPubKey`. Thus that wait always timed out: **the full 300 s on each `dr-forge up`**, before
-  it fell through to an admin key that worked all the time. Each VM built on the engine layers paid
-  it. `-Mode start` calls it before it waits for the admin key. `provision.ps1` uses it, and does not
-  keep the second copy of append-plus-`icacls` that it had inline before.
-- **A wait that discards its own diagnosis misleads its reader** *(measured, same incident)*.
-  `Wait-GuestCommand` ran `cmd /c echo DRAUGR_OK`, matched the output for that token, and dropped
-  all else. Thus sixty refusals over five minutes were reported as **"the VM did not answer a
-  command within 300 s (state: online)"**. That sentence describes a guest that does not answer. The
-  guest answered each time, and said `Permission denied (publickey,password,keyboard-interactive)`.
-  The reader then examined the VM state, the disk and whether `chkdsk` ran. None of those was
-  involved, and `fsutil dirty query C:` said that the volume was clean. The necessary sentence was
-  in a variable that it threw away. It now keeps the last reply, and says which case happened:
-  *refused the key*, *did not accept a connection* or *said nothing at all*. **A timeout is a shape
-  of failure, not a cause. A report of a timeout in place of the cause sends people to the wrong half
-  of the system.**
-- **In a `Stop` script, a redirect of the stderr of a native command makes each stderr line a
-  terminating error** *(measured)*. `install-shot.ps1` asked
-  `schtasks /query /tn draugr-shot /fo list 2>$null` whether the task already existed, to register
-  it **only when absent**. On a guest without it (each first install), `schtasks` wrote *"ERROR:
-  The system cannot find the file specified."* to stderr. PowerShell 5.1 wrapped that line as a
-  `NativeCommandError`, and `Stop` made it terminating. **The guard that exists to find "not there
-  yet" did not run when the thing was not there.** Measured in the guest, task absent, `Stop` in
-  force:
+- Windows PowerShell 5.1 can turn redirected native stderr into
+  `NativeCommandError`. With `Stop`, that can end the
+  script. In a guest with no screenshot task yet, a task query
+  printed *"ERROR: The system cannot find the file specified."*.
 
-  | form | result |
+  | Command | Result with the task absent |
   |---|---|
-  | `schtasks /query /tn draugr-shot /fo list 2>$null` | **THREW**: `NativeCommandError` |
-  | `Get-ScheduledTask -TaskName draugr-shot -ErrorAction SilentlyContinue` | `$null`, no error |
+  | `schtasks /query /tn draugr-shot /fo list 2>$null` | Threw `NativeCommandError` |
+  | `Get-ScheduledTask -TaskName draugr-shot -ErrorAction SilentlyContinue` | Returned `$null` without an error |
 
-  The *redirect* causes it. Native stderr with no redirect passes through with no harm. Eight
-  places in `lib/forge` redirect native stderr with `Stop` in force. The three of `provision.ps1`
-  are already safe, because they are inside its own `Invoke-Native` helper. That helper saves the
-  preference, sets `Continue`, runs the block, and restores it. The other five were not safe. Three
-  more files each met this separately, and fixed it in place: `mount-vault.ps1`,
-  `install-netfx3.ps1` and `install-vscode.ps1` all have their own save and restore, and one has a
-  comment that explains the full mechanism. **A lesson learned three times in three files is a rule
-  that does not exist.** Thus it is a rule now: `tests/lint-native-stderr.sh`. Two of the five
-  needed no guard. A cmdlet answered the question that a native command had to answer.
-- **`uv python install` with no version takes the newest CPython, which has the fewest wheels**
-  *(measured)*. `install-automation.ps1` asked for an interpreter with no pin, and got **3.15.2**.
-  `uv tool install windows-mcp` then resolved `pyyaml==6.0.3`, found no `cp315` wheel, tried to
-  build it from source, and stopped on *"Microsoft Visual C++ 14.0 or greater is required"*. The
-  guest has no compiler, on purpose. On PyPI that day, PyYAML 6.0.3 had `cp313` and `cp314` Windows
-  wheels, and **no `cp315`**. The own comments of the script record `CPython 3.14` and
-  `Python 3.14.8` as measured. Thus it worked until the release of 3.15, then broke with no change
-  on this side. An interpreter with no pin in a base image is **a build that breaks on a date that
-  somebody else selects**. Thus the request is pinned to **3.14**: the newest with wheels. A frozen
-  base also wants a repeatable interpreter. The pin is one variable at the top of the script,
-  because the next CPython makes it wrong in the other direction. Look at a pin again later, and do
-  not forget it.
-- **A test after the reboot that it documents reads a guest that shuts down** *(measured)*.
-  `vault-access.ps1` restarts the guest, for its own reason: `srv2` and `srvnet` hold port 445
-  until a restart. Seven lines later, it asked that guest over ssh whether `EnableLinkedConnections`
-  was set. The answer was empty, and the script printed **"EnableLinkedConnections is not set in
-  this guest ('')"**, about a guest where it was `1`. `install-guest-base.ps1` set it earlier in the
-  same run. The same command on the same guest while it is up returns `1`, and so does an
-  `-EncodedCommand` form. Thus the shape of the command was correct, but the order was wrong.
-  **Read a fact before the restart that makes it true, and treat an unreadable answer as
-  unreadable.** `''` is not `0`. A test that cannot pass costs exactly as much as a test that
-  cannot fail, in the opposite direction. This one sent a reader to fix a value that was already
-  correct.
-- **Plain double quotes around a remote path lose their BACKSLASHES, but only when the script
-  starts from WSL** *(measured)*. `provision.ps1` sent `-File "C:\Windows\Temp\x.ps1"` over ssh,
-  and the guest got `C:WindowsTempx.ps1`. The same three forms, same guest, two launch contexts:
+  The test reproduced the exception with redirection. The same
+  native stderr without redirection did not stop the script.
+  The `Invoke-Native` helper in `provision.ps1` temporarily
+  sets `Continue` and restores the preference when the block
+  finishes. `mount-vault.ps1`, `install-netfx3.ps1`, and
+  `install-vscode.ps1` also save and restore the preference
+  around native calls. `tests/lint-native-stderr.sh` checks
+  this pattern. Use a cmdlet for a query when it gives the
+  required result directly.
 
-  | form | from Windows PowerShell | from WSL bash → `powershell.exe` |
+- Pin the CPython series for the automation tools. An unpinned
+  `uv python install` selected 3.15.2. Then
+  `uv tool install windows-mcp` resolved `pyyaml==6.0.3`
+  and found no Windows `cp315` wheel. The source build
+  failed with *"Microsoft Visual C++ 14.0 or greater is required"*.
+  PyPI had `cp313` and `cp314` wheels at that time.
+  The guest base has no compiler. The installer uses a
+  `CPython 3.14` pin and the tested version was `Python 3.14.8`.
+
+- Read `EnableLinkedConnections` before rebooting the guest.
+  `vault-access.ps1` reboots it to release port 445 from
+  `srv2` and `srvnet`. The former check ran during shutdown
+  and printed *"EnableLinkedConnections is not set in this guest ('')"*.
+  The setting was `1` before the reboot. Both the original
+  command and `-EncodedCommand` read `1` from a running
+  guest. A missing reply means the check could not read the value.
+
+- Test how a remote path crosses each shell. In one run from WSL,
+  `-File "C:\Windows\Temp\x.ps1"` reached the guest as
+  `C:WindowsTempx.ps1`. The same forms behaved differently
+  when launched in Windows PowerShell.
+
+  | Form | From Windows PowerShell | From WSL Bash through `powershell.exe` |
   |---|---|---|
-  | `-File "$remote"` | intact | `C:WindowsTempx.ps1`: **eaten** |
-  | `-File \"$remote\"` | intact | intact |
-  | `-File $remote` | intact | intact |
+  | `-File "$remote"` | Kept the path | Received `C:WindowsTempx.ps1` |
+  | `-File \"$remote\"` | Kept the path | Kept the path |
+  | `-File $remote` | Kept the path | Kept the path |
 
-  **The launch context is why it survived the adoption.** The copy of the gateway was typed in a
-  Windows PowerShell, where the bug does not exist, and `bin/dr-layer` runs it from bash. A comment
-  in `provision.ps1` said that the plain quotes were safe *because the path has no space in it*.
-  That is true about spaces, but the wrong conclusion. **Quote because a measurement shows that the
-  quoting survives, never because the value looks harmless.**
-- **`powershell -File <missing>` exits 0** *(measured)*. It writes *"The argument '…' to the -File
-  parameter does not exist"* to stderr, and returns zero. Thus a path that never resolved looks the
-  same as a phase that worked. That made the quoting bug above into **fourteen green rows** in a
-  summary. Real codes do pass through: a guest script that exits 4 arrives as 4 through the same
-  pipeline. Thus the gap was only this one case. `Invoke-GuestScript` now lets the own `cmd` of the
-  guest decide with `if exist`. It gives absence the code **127**, and throws on it, and does not
-  return it.
+  The lack of spaces in the path does not protect its backslashes.
 
-  **And it took a security review to notice that only two of the three copies had it.**
-  `provision.ps1` and `vm.ps1` had the wrapper. `init.ps1` ran the file directly, with no
-  `if exist` and with the status of its `scp` discarded. The wrapper is one function now,
-  `Get-GuestRunCommand` in `lib/forge/guestexec.ps1`, and all three callers use it.
-  **A note in one file is not a rule. A shared function is.**
+- `powershell -File <missing>` returned 0 and wrote
+  *"The argument '…' to the -File parameter does not exist"*.
+  The path problem above made fourteen phases look successful.
+  A script that ran and exited 4 still returned 4. The shared
+  `Get-GuestRunCommand` in `lib/forge/guestexec.ps1` checks
+  the file with `if exist` and returns 127 if it is missing.
+  Use it from `provision.ps1`, `vm.ps1`, and `init.ps1`.
+  `Invoke-GuestScript` stops on 127 instead of returning a
+  phase result for a script that never ran.
 
-- **A run owns a directory in the guest, and the destination is no longer fixed** *(measured, and
-  then redesigned)*. The destination used to be `C:\Windows\Temp\<name>` for every run of every VM.
-  `if exist` cannot see the difference that makes: it answers "is something there", never "is the
-  **right** thing there", so a copy that failed left an older file under the name the run was about
-  to use, and the wrapper ran it and reported its result. The data files were worse than the
-  scripts, because no wrapper touches them at all. They are read as an argument by a script that
-  *is* run, and two of them are **public keys that the guest then authorizes**. A failed copy of
-  `draugr_tunnel.pub` made it possible to authorize the key of an earlier run, or of another VM, with
-  the `permitopen` of the tunnel, and for the phase to report `permitopen set`.
+- Stage each run's guest files in its own directory. A failed
+  copy to the old fixed path could leave a script or public
+  key from an earlier run at the destination. An existence
+  check alone could accept that file.
+  `New-GuestRunDir` creates `C:\Windows\Temp\draugr-<id>\`.
+  Each caller checks its `scp` status and removes its staging
+  directory after use.
 
-  So each run now makes `C:\Windows\Temp\draugr-<id>\` (`New-GuestRunDir`), copies everything into
-  it, and removes the whole directory at the end. The directory is empty until this run fills it, so
-  `if exist` on a path inside it is a true answer to "did my copy arrive", and a forgotten status
-  check is no longer a stale file running under a name that looks right. The callers still check
-  their `scp` status, because that is the earliest and clearest place to say what went wrong.
+  Use backslashes for `cmd.exe`, `-File`, and
+  `-PubKeyFile`. Use forward slashes for the `scp`
+  destination. During provisioning, cleanup empties
+  `C:\Windows\Temp`, so the script recreates its run
+  directory before copying the manifest script.
 
-  Two details worth knowing before you touch this. The directory has **two spellings**: backslashes
-  for `cmd.exe`, `-File` and `-PubKeyFile`, forward slashes for the destination of `scp`, which
-  splits on `:` and loses backslashes. This is the same hazard as the three names of a repository
-  in `lib/common.sh`. And the **cleanup phase empties `C:\Windows\Temp`**, the directory of this run
-  included, so `provision.ps1` makes it again before the manifest phase copies anything else in.
-- **A Cygwin `curl` eats the braces out of `-w '%{http_code}'`** *(measured)*. That killed the one
-  test that proves that the guest can reach the internet:
+- Use the Windows curl by its full path when parsing a status
+  code. The MSYS2 bin directory precedes System32 on PATH.
+  Calling `curl.exe` by name can select a Cygwin build.
 
-  | `curl.exe` | `-w '%{http_code}'` returns |
+  | `curl.exe` | Result of `-w '%{http_code}'` in the test |
   |---|---|
-  | `C:\Windows\System32\curl.exe` (Windows 8.18.0) | `500`: a real code |
+  | `C:\Windows\System32\curl.exe` (Windows 8.18.0) | `500` |
   | `C:\msys64\usr\bin\curl.exe` (Cygwin 8.22.0) | `%http_code` |
 
-  Bare `curl.exe` resolves to the Cygwin build, because `install-base-tools.ps1` puts
-  `C:\msys64\usr\bin` on the machine PATH just before `System32`. The own comment of that decision
-  reasons carefully about `find`, `sort`, `link` and `ssh`, and **does not mention `curl`**. Thus
-  `preflight.ps1` compared the literal string `%http_code` with `000`, which never matches. It
-  reported **egress OK against a proxy on port 9**. The `exit 5` of phase 6 of `provision`, the
-  guard that stops an hour of downloads, was dead from the time that MSYS2 reached the PATH. The
-  rule for all else in the guest: **if the output format is important, name the binary by absolute
-  path.** The `curl.exe` of `post-up` has no problem. It runs on the host in WSL, where MSYS2 is not
-  on PATH, and it returned a real `403` in the same run.
-- **A test that cannot fail is worse than no test**, and two of the three above have that shape.
-  `preflight.ps1` now makes sure that the answer *looks like* a status code before it believes it.
-  It reports a broken probe (**exit 3**) separately from no egress (exit 1), because the first is
-  the fault of this project, and the second is not.
-- **`cmd /c echo %VAR%` over ssh comes back with a trailing `"`** *(measured)*. Windows OpenSSH
-  quotes the command line again when it sends it, so the remote `cmd` gets a stray quote. `echo`
-  prints its argument literally, junk included. The name of the guest read back as `TEST"`, and
-  `init` reported a rename that clearly worked as one that did not. Each command that **parses** its
-  arguments has no problem. Thus `cmd /c hostname` answers cleanly, and so does
-  `powershell -Command`. The `cmd /c echo DRAUGR_*` probes in other places in `lib/forge` are safe
-  only because they **match a marker as a substring**, and do not capture a value. To read a value
-  back, you need the other form.
-- **`return @($x)` does not survive the return** *(measured)*. PowerShell unrolls an array with one
-  element on the way out of a function. Thus the caller gets the bare element, and its `.Count` is
-  **empty, not 1**. Two or more elements stay an `Object[]` and count correctly, and that hides the
-  bug. It breaks only with one element, which is the normal case for one baseline with one branch.
-  Callers must wrap it again: `@(Real ...)`.
-- **Do not call `FindAll(TreeScope::Descendants)`** on an unknown window. On XAML Notepad, it threw
-  `E_UNEXPECTED`, and returned nothing. Walk with `TreeWalker::ControlViewWalker` and a depth limit.
-  The depth limit also stops the tree of Visual Studio from taking a minute.
-- **Each P/Invoke string needs `CharSet = CharSet.Unicode`.** Without it, `GetWindowTextW` and
-  `GetClassNameW` marshal as ANSI, and each title comes back as a single character. That is a wrong
-  answer that looks like a working probe.
-- **A transient scheduled task reaches session 1 of the guest** (`schtasks /create /it` → `/run` →
-  wait → `/delete`), started from the ssh session in session 0. The MCP server needs this mechanism
-  anyway. `windows-mcp install` registers exactly such a task itself, and that is most of the reason
-  why we selected it.
-- **`powershell -Command -` runs stdin line by line**, as if typed at a prompt. Thus a multi-line
-  `foreach (...) {` block reads as incomplete, and the rest of the script disappears: exit code 0,
-  no output, nothing to read. Three scripts "succeeded" that way before we saw it. Control the guest
-  with `-EncodedCommand` (one UTF-16LE base64 blob) or `-File`, never with piped stdin.
-- **A port that WSL can bind is not always a port that Windows can reach** *(measured)*. Hyper-V
-  reserves blocks of the dynamic range of Windows. `netsh int ipv4 show excludedportrange
-  protocol=tcp` listed about 1260 ports on this machine, in blocks of a hundred from 49684 up.
-  Nothing on Windows can bind one, so the localhost relay of WSL2 never publishes it. Inside WSL, the
-  port is perfect: the listener binds, and `curl` on the same side answers. From Windows, `connect`
-  fails. It takes ~2.1 s to say so, because Windows retries the SYN. A published port answers within
-  40 ms of its answer on the WSL side. `netstat -ano` shows **no socket**, because the relay never
-  bound it, so there is nothing to find. WSL cannot see the exclusions, so **no picker there can
-  avoid them**. Probe the port from the side that connects to it, and discard a port that does not
-  answer. Do not wait for it. This cost a day as a flake in `tests/forge-api.bats`. Three of ten
-  tests failed in about one of two full-suite runs, and none failed when the file ran alone. The
-  mock bound a port, answered the readiness probe on the WSL side, and then `powershell.exe` did
-  not reach it. `snap.ps1` reports that as exit 10, "nothing answers". The wrong diagnoses that it
-  invites all sound reasonable: the daemon died, the client timeout is too short, the relay is late
-  after the bind.
-- **Windows lets a second process bind a port that is already bound.** `ssh` sets `SO_REUSEADDR`.
-  Thus a second tunnel supervisor takes the same `-L` port with no error, and the two take turns to
-  answer. Measured with two identical supervisors that held one forward. A named mutex in the
-  supervisor is the only part that notices, **and it does not notice across sessions.** Measured:
-  the logon task runs its supervisor in session 0, and creates `Global\Draugr.forge.tunnel` there.
-  The default DACL of a token allows its own *logon SID*, and logon SIDs are different in each
-  session. Thus the same user gets a refusal when that user opens that mutex from an interactive
-  session. `vm-tunnel.ps1` reads the refusal as "guard unavailable", and continues. That leaves two
-  supervisors running, which is the one state that the mutex exists to prevent. The refusal is worth
-  more than it looks. A mutex exists only while a process holds a handle. Thus a refusal is
-  *positive* evidence of a second supervisor, and it is now the single case that the guard ignores.
-  `dr-forge` reports it as `tunnel_mutex=other-session`. The fix in the supervisor is an explicit
-  DACL for the current user, and a separate catch of `UnauthorizedAccessException`, apart from
-  "cannot create it at all".
-- **A "stopped" server that still holds its log files stops the next one from starting.**
-  `windows-mcp uninstall` printed *"Stopped the running server"*, and left it running. The
-  `start-server.cmd` of the replacement did not open its `>>` redirects. cmd exited 1, and nothing
-  wrote a message about it in any place. Meanwhile, the old server still answered on the old port.
-  Stop servers by process path, and make sure that the port is free before you start another.
+  The old preflight compared `%http_code` to `000` and
+  reported network access with a closed proxy port. The same
+  gateway hook in WSL reported a real `403`. Validate the
+  output format before treating it as a status. `preflight.ps1`
+  returns 3 for a broken check and 1 when the guest cannot connect.
+
+- Windows OpenSSH can add a trailing quote to
+  `cmd /c echo %VAR%`. In the test, the renamed guest
+  returned `TEST"`. Use `cmd /c hostname` or
+  `powershell -Command` to read the value. The
+  `cmd /c echo DRAUGR_*` checks search for a marker within a
+  reply and do not use the whole text as a setting.
+
+- PowerShell can turn a one-element array into the element
+  itself when a function returns it. The caller can then get
+  an empty `.Count`. Wrap the call in `@(Real ...)` when
+  you need an array, such as a snapshot list.
+
+- For an unfamiliar window, walk UI Automation elements with
+  `TreeWalker::ControlViewWalker` and set a depth limit. A
+  `FindAll(TreeScope::Descendants)` call threw `E_UNEXPECTED`
+  on XAML Notepad. The depth limit also keeps the Visual Studio
+  walk from taking a minute.
+
+- Use `CharSet = CharSet.Unicode` for P/Invoke strings
+  passed to `GetWindowTextW` and `GetClassNameW`. Default
+  ANSI marshaling returned one character per title in the test.
+
+- From SSH in session 0, use a temporary interactive scheduled
+  task to reach session 1. The test used `schtasks /create /it`,
+  `/run`, waited, and then used `/delete`.
+  `windows-mcp install` registers an interactive task itself.
+
+- `powershell -Command -` processes standard input as typed
+  lines. It can drop part of a multi-line `foreach (...) {`
+  block and return 0 without output. Use `-EncodedCommand`
+  with UTF-16LE base64 or run a copied script with `-File`.
+
+- Check a WSL listener from Windows when Windows will connect.
+  Hyper-V can reserve ports in the dynamic range.
+  `netsh int ipv4 show excludedportrange protocol=tcp` listed
+  about 1,260 excluded ports in blocks of a hundred starting
+  at 49684. WSL could bind and use those ports locally, but its
+  Windows relay could not publish them. From Windows, a failed
+  connect took about 2.1 s. A published port answered within
+  40 ms of the WSL side. `netstat -ano` showed no Windows
+  socket for the excluded port.
+
+  In `tests/forge-api.bats`, three of ten tests failed in
+  about half of the full runs even though the same file passed
+  alone. The local mock answered WSL but not `powershell.exe`.
+  `snap.ps1` returned 10 for the failed connection. Select a
+  different test port when the Windows probe cannot reach it.
+
+- A second SSH process can bind the same Windows local forward
+  with `SO_REUSEADDR`. Two supervisors shared a port in a
+  test. The supervisor uses the named mutex
+  `Global\Draugr.forge.tunnel` to limit it to one owner.
+  A default access list can name the logon SID, which differs
+  between session 0 and an interactive session for the same
+  user. The older code treated access denied as an unavailable
+  check and allowed a second supervisor.
+
+  Use an explicit access list for the current user. Handle
+  `UnauthorizedAccessException` separately from failure to
+  create the mutex. A process must hold a handle for the mutex
+  to exist. The probe reports an inaccessible owner as
+  `tunnel_mutex=other-session`.
+
+- Check that the old server has released its log files and port
+  before starting another. `windows-mcp uninstall` once
+  printed *"Stopped the running server"* while the process
+  still answered. The next `start-server.cmd` failed to open
+  its `>>` redirects and exited 1. Use the process path to
+  identify the server to stop.
+
 ### Which server, then
 
-A tree-based server is sufficient for what the tree can see. Screenshots of a Slate window give
-nothing that a coordinate script cannot do more cheaply. Thus the list of requirements becomes
-short: run in session 1, expose the UIA tree, send clicks and keys to a named window, and take a
-screenshot on request. The own MCP plugin of the editor serves the editor beside it, not through the
-desktop.
+For the UI Automation tasks, use a server in session 1 that
+can list controls, send input to a named window, and take a
+screenshot on request. For Slate windows with no tree, a
+script can use coordinates. The editor's own MCP plugin
+can do some work directly inside the editor.
 
 ### An optimisation, not the target: Unreal's own MCP plugin
 
-UE 5.8 ships an official **Unreal MCP** plugin (*Experimental*). It is an MCP server inside the
-editor process, at `http://127.0.0.1:8000/mcp`, with tools for actors, lighting, materials, Slate
-widget inspection and automation tests (*read*: [the documentation of
-Epic](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor)). Where it
-covers a task, it is better than clicks. It needs no pixels, and it runs inside the editor, so it is
-in the session of the user by design. It does not reach the Launcher, and it is off by default.
+Unreal Engine 5.8 includes an experimental Unreal MCP plugin.
+It runs in the editor process at `http://127.0.0.1:8000/mcp`.
+It can work with actors, lighting, materials, Slate widgets, and
+automation tests. See [Epic's Unreal MCP documentation](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor).
+Enable it in the editor for tasks it supports. It starts off
+and cannot control the Launcher.
 
-It has **no authentication**, and Epic says that it is "not safe to expose beyond the local
-machine". An ssh forward that only the authenticated channel of the agent can reach is the right
-shape for it. A published port is not. The `lib/forge/tunnel.ps1` of Draugr already carries host
-`18000` → guest `8000` for it, and the desktop MCP server moved to 8765, so that the two never
-collide. A local forward costs nothing while no editor runs, because `-L` connects to the target
-only when a client connects.
+The endpoint has no authentication. Epic calls it
+"not safe to expose beyond the local machine". Keep access
+on the authenticated SSH channel. `lib/forge/tunnel.ps1`
+forwards host `18000` to guest `8000`. The desktop
+MCP server uses guest port 8765. An SSH `-L` forward
+connects to the target when a client uses it.
 
 ### Considered: Claude Desktop's computer use
 
-Claude Desktop can now control a Windows desktop. It does not fit here (*read*: [the help article
-of Anthropic](https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork)):
+The design considered computer use in Claude Desktop.
+[Anthropic's help article](https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork)
+described a beta for Claude Pro and Max. The feature runs on
+the computer that hosts the app. It has no documented API or
+MCP interface for the agent in the mound to call. It also
+asks for permission for each new application.
 
-- **It controls only the machine where it runs**, from the Desktop app, with no API or MCP interface
-  for another process. It must run *inside* the VM. That is a second agent, signed in to your Claude
-  account in the guest, that the agent in the mound cannot control. An agent inside the forge is
-  already [rejected](#considered-and-rejected).
-- **It asks for permission for each new application**, with no documented pre-approval. That needs
-  a human at the screen.
-- **It is beta, only on Pro and Max plans**, and only for Claude. That is against the design of
-  Draugr, which works for each agent.
-
-What it gives (work from screenshots) is a capability of the *model*, not the app. A Windows MCP
-server that returns screenshots gives the same thing to the agent in the mound.
+Using it in the guest would require another signed-in agent.
+The [design keeps the agent in the mound](#considered-and-rejected).
+A Windows MCP server can return screenshots to that agent.
 
 ---
 

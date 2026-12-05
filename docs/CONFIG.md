@@ -51,9 +51,9 @@ Draugr showed the mount and kit from the user settings and the default
 Draugr shows the settings in force and their sources.
 
 ```
-dr-status: did not source /mnt/c/src/myproject/.draugr.conf, because it is not trusted
-  This file is shell code. To source it is to run it.
-  Read it, then run:  dr-trust /mnt/c/src/myproject/.draugr.conf
+dr-status: Draugr skipped /mnt/c/src/myproject/.draugr.conf because it is not trusted.
+  Approving this file lets Draugr run its shell code.
+  Read the file. If you trust it, run dr-trust /mnt/c/src/myproject/.draugr.conf
 dr-status: 3 setting(s) that decide what the mound may reach are NOT what the project asked for:
     DRAUGR_EXCLUSIVE       in force: false                        from built-in default
     DRAUGR_KIT             in force: .draugr/kit vim              from ~/.config/draugr/config

@@ -420,6 +420,15 @@ Run the full test suite and lint checks.
   "Discovery is expensive; repetition should not be". Its headings and
   fenced examples match. All 34 documentation and repository tests passed.
   Resume at "Technique notes that cost hours to find".
+- Reviewed the Forge technique notes through "Considered: Claude
+  Desktop's computer use". All 34 documentation and repository tests
+  passed. Resume at "Backup and rollback".
+- Reviewed trust and private-file comments and output in lib/common.sh.
+  Updated the configuration guide example and the trust warning test.
+  All 239 targeted tests passed. Resume at "The shared preamble".
+- The full suite at `9bd8f66` found an outdated assertion for invalid
+  DRAUGR_AGENT_CONTINUE values. Updated it to match the current message.
+  The baseline path-case test still failed.
 
 ## Documentation and release notes
 

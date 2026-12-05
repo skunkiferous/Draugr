@@ -1477,14 +1477,13 @@ dr_is_true() {
 # ---------------------------------------------------------------------------
 # Trust
 #
-# To source a file from a cloned repository is to run its code. The first time
-# that you accept a project configuration, Draugr records its hash. Draugr does
-# not source a file that it did not record. direnv does the same, for the same
-# reason.
+# Sourcing a project file runs its code. When the user approves
+# a file, Draugr records its SHA-256 hash and path. Draugr checks
+# the record before loading that file.
 # ---------------------------------------------------------------------------
 
-# The SHA-256 of a file, with no other text. Linux has sha256sum, and macOS has
-# shasum. The code uses the one that exists. Both give the same hash format.
+# Print only the SHA-256 hash. Use sha256sum on Linux or
+# shasum on macOS, whichever is available.
 _dr_hash() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | cut -d' ' -f1
@@ -1495,82 +1494,56 @@ _dr_hash() {
     fi
 }
 
-# Trust is for the CONTENT, not for the path. The record is "<hash>  <path>". A
-# change to a trusted file changes its hash. The file is then not trusted, with
-# no message, until you accept it again.
+# Approval matches both the content hash and path. If the file
+# changes, the user must approve the new contents.
 dr_trust_is_trusted() {
     local file=$1
     dr_trust_holds "$file" "$(_dr_hash "$file")"
 }
 
-# dr_trust_holds <file> <hash>: is THIS content accepted for that path?
-#
-# Separate from dr_trust_is_trusted so that a caller which already holds the
-# bytes can ask about those bytes instead of about whatever is at the path now.
-# A command that reads a file, changes it and then accepts the result has two
-# moments where another writer can get in: between the test and the read, and
-# between the write and the record. Re-reading the path at each step is what
-# makes those moments exploitable; asking about a known hash removes them. See
-# dr-migrate, which is the one command that edits a file it then re-trusts.
+# dr_trust_holds <file> <hash>: find approval for contents already read.
+# Callers such as dr-migrate can check and record the hash of the
+# bytes they handle. Reading the path again could see a different
+# version if another process wrote to it in the meantime.
 dr_trust_holds() {
     local file=$1 hash=$2
     [ -f "$DR_TRUST_FILE" ] || return 1
-    # Both parts of the record must be canonical. If not, the lookup misses a
-    # file that it saw before (see dr_path_canon_case). dr_repo_root changes
-    # the usual path. But a file from the command line has the case as typed.
+    # Use the same on-disk letter case as the saved path, even when
+    # a caller passes a file name exactly as the user typed it.
     file=$(dr_path_canon_case "$file")
     grep -qxF "$hash  $file" "$DR_TRUST_FILE" 2>/dev/null
 }
 
-# dr_file_mode <file>: the octal mode, or nothing when it cannot be read. It is
-# one line and its own function so that a test can answer for it: no filesystem
-# reachable from CI reports a mode that did not take.
+# Print the file mode in octal, or nothing if stat cannot read it.
+# Tests can replace this function to represent filesystems where
+# chmod did not take effect.
 dr_file_mode() { stat -c %a -- "$1" 2>/dev/null; }
 
-# dr_private_file <file> <what it is>: make it readable by this user alone, and
-# SAY SO WHEN THAT DID NOT HAPPEN. Returns 1 then, so the caller decides what it
-# costs. Nothing here calls chmod and walks away.
+# dr_private_file sets mode 600 and warns if that cannot make
+# the file private. dr_private_why checks the same requirements
+# without writing so dr-doctor can report the current state.
 #
-# WHY A CHMOD IS NOT ALWAYS A PERMISSION. Measured on this machine
-# (tmp/h5-measure.log): under WSL 2 a Windows drive arrives as a 9p mount with
-# no `metadata` option, and there chmod is not weakened, it is INERT. A new file
-# reports 777 before and after `chmod 600`, a directory stays 777 after
-# `chmod 700`, and a file chmodded 644 is still executable to the kernel. The
-# file keeps whatever NTFS hands down from its parent instead, and a new file
-# under `C:\Temp` inherits `Authenticated Users:(M)`, which is every
-# authenticated account on the machine, with WRITE (tmp/h5-acl.log).
+# Windows files use NTFS permissions for access by Windows processes.
+# In a test on WSL 2 without the metadata mount option, chmod
+# left files and directories at mode 777. The files inherited
+# NTFS permissions. Under C:\Temp those permissions included
+# Authenticated Users:(M), which lets authenticated users modify files.
 #
-# TWO QUESTIONS, because either one alone misses a real case:
+# Check the path even when it reports mode 600. WSL can show that
+# mode with metadata enabled while Windows still follows NTFS.
+# For other filesystems, check that the requested mode took effect.
 #
-#   - Is the path on a Windows drive at all? Then a mode is not a boundary
-#     there however it reports, because a Linux mode binds Linux processes and
-#     every Windows process reads the NTFS permissions instead. With
-#     `options = "metadata"` in /etc/wsl.conf the mode even reports 600 and
-#     still keeps nothing out, which is the case the mode test alone misses.
-#   - Did the chmod take? That catches every other filesystem, including ones
-#     nobody has measured, without naming any of them.
+# A line in the trust file allows Draugr to run a configuration.
+# If another user can edit the trust file, that user can grant approval.
 #
-# WRITE IS THE HALF THAT MATTERS for the trust file: a line in it is permission
-# for Draugr to SOURCE a .draugr.conf, which is to run shell code without
-# asking. Anyone who can add a line can have anything sourced.
-#
-# THE QUESTION AND THE CHMOD ARE SEPARATE FUNCTIONS, because dr-doctor has to
-# ask it and must change nothing while it reports: a chmod is a write, and a
-# command you run to look at the state may not alter the state it shows you.
-#
-# dr_private_why <file>: nothing and 0 when the file is private, and one short
-# reason and 1 when it is not.
+# dr_private_why <file>: return 0 for a private file. Otherwise
+# print a reason and return 1.
 dr_private_why() {
     local f=$1 real=$1 mode=
-    # Resolved first, because HOME itself can be a link onto a Windows drive,
-    # and then the path as written says nothing about where the bytes are.
-    #
-    # -m, NOT -f. -f fails on a path whose last components do not exist, and
-    # then the fallback below judges the path as written, which is the link,
-    # not where it points. A test showed that: a link to /mnt/d/elsewhere/
-    # was reported as a mode problem instead of a Windows drive. -m answers for
-    # any path. Where readlink has no -m (macOS), it fails and the path as
-    # written is used, which is the old behavior and not worse.
+    # Resolve links before checking the filesystem. HOME can
+    # point to a Windows drive. readlink -m also resolves a target
+    # that does not exist. Use the original path if the tool
+    # does not support -m.
     if command -v readlink >/dev/null 2>&1; then
         real=$(readlink -m -- "$f" 2>/dev/null) || real=$f
     fi
@@ -1580,8 +1553,7 @@ dr_private_why() {
     fi
     mode=$(dr_file_mode "$f")
     if [ "$mode" = 600 ]; then return 0; fi
-    # Reported apart, because "the mode is 777" and "I could not read the mode"
-    # send you to look at different things, and neither one is "it is private".
+    # Distinguish an unreadable mode from a mode that allows access.
     if [ -n "$mode" ]; then
         printf 'the file has mode %s. Draugr requires mode 600' "$mode"
     else
@@ -1593,9 +1565,8 @@ dr_private_why() {
 dr_private_file() {
     local f=$1 what=$2 why=
     chmod 600 "$f" 2>/dev/null || :
-    # An `if`, not `&&`: an assignment from a failing command substitution is a
-    # failing command, and under set -e that ends the script instead of the
-    # function.
+    # Test the assignment in an if so set -e does not exit when
+    # the privacy check returns a reason.
     if why=$(dr_private_why "$f"); then return 0; fi
     dr_warn "$what is not private: $f"
     dr_warn "  $why"
@@ -1626,7 +1597,7 @@ dr_replace_private() {
     tmp=$(mktemp "$dir/.tmp.XXXXXXXX") || return 1
     chmod 600 "$tmp" 2>/dev/null || :
     cat > "$tmp" || { rm -f -- "$tmp"; return 1; }
-    # mv keeps the mode of the SOURCE, so the published file is the 600 one.
+    # The renamed file keeps the temporary file's mode.
     mv -- "$tmp" "$file" || { rm -f -- "$tmp"; return 1; }
     return 0
 }
@@ -1641,48 +1612,40 @@ dr_text_printable() {
 
 # dr_trust_add <file> [hash]
 #
-# With a hash, record THAT and do not read the path. A caller that just wrote
-# the file knows the bytes it wrote, and re-reading the path would record
-# whatever a concurrent writer put there instead. Without one, read the path, so
-# that the ordinary `dr-trust <file>` is unchanged.
+# Use a supplied hash without reopening the file. A caller that
+# just wrote the file can pass the hash of its own bytes.
+# If there is no hash, read it from the path.
 dr_trust_add() {
     local file=$1 hash=${2:-}
-    # Record the canonical path, so that the lookup above finds it. See
-    # dr_path_canon_case.
+    # Record the canonical path so the lookup uses the same spelling.
     file=$(dr_path_canon_case "$file")
     [ -n "$hash" ] || hash=$(_dr_hash "$file")
     mkdir -p "$DR_CONFIG_USER"
-    # Remove the old entries for this path, then record the current hash.
-    #
-    # Use dr_replace_private to replace the trust file with a private copy.
-    #
-    # Keep || : inside the braces. Under pipefail, grep's status 1 for
-    # no matching lines would otherwise report failure after a valid rewrite.
+    # Rewrite the private record without the old entries for this path.
+    # With pipefail, ignore grep's status 1 when no lines remain.
     if [ -f "$DR_TRUST_FILE" ]; then
         { grep -vF "  $file" "$DR_TRUST_FILE" 2>/dev/null || :; } |
             dr_replace_private "$DR_TRUST_FILE" || \
             dr_die "could not rewrite the trust file $DR_TRUST_FILE"
     fi
     printf '%s  %s\n' "$hash" "$file" >> "$DR_TRUST_FILE"
-    # Not a bare chmod. A line in this file is permission for Draugr to SOURCE
-    # a configuration, and where the mode is inert that permission belongs to
-    # anything that can write the file. See dr_private_file.
+    # Check that the trust file is private after the write.
+    # This file grants permission to run project configuration.
     if ! dr_private_file "$DR_TRUST_FILE" 'the trust file'; then
-        dr_warn '  So this record is not a decision only you can make. dr-doctor repeats this.'
+        dr_warn '  Anyone who can edit the trust file can approve configurations. dr-doctor also reports this.'
     fi
 }
 
-# The configuration of the user needs no trust. The user wrote it. A prompt
-# for it teaches users to accept each prompt.
+# The user's own configuration directory does not require approval.
 dr_trust_check() {
     local file=$1
     case "$file" in
         "$DR_CONFIG_USER"/*) return 0 ;;
     esac
     dr_trust_is_trusted "$file" && return 0
-    dr_warn "did not source $file, because it is not trusted"
-    printf '  %sThis file is shell code. To source it is to run it.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sRead it, then run:  dr-trust %s%s\n' "$_DR_DIM" "$file" "$_DR_OFF" >&2
+    dr_warn "Draugr skipped $file because it is not trusted."
+    printf '  %sApproving this file lets Draugr run its shell code.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sRead the file. If you trust it, run dr-trust %q%s\n' "$_DR_DIM" "$file" "$_DR_OFF" >&2
     return 1
 }
 
