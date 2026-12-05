@@ -1,17 +1,13 @@
 #!/usr/bin/env bats
-# dr-forge: the opt-in gate, the liveness chain, and the three verbs that reach
-# into the guest.
+# Tests for dr-forge commands, guest connections, and the optional Forge configuration.
 #
-# ALL TESTS HERE RUN WITHOUT WINDOWS. dr-forge reaches the Windows side only
-# through powershell.exe. Tests showed this limit, and the full bridge is built
-# on it. Thus tests/mocks/powershell.exe can drive all of it, also the base64
-# that crosses five parsers.
+# dr-forge calls the Windows side through powershell.exe. The mock
+# receives those calls and their arguments, so this suite runs without
+# Windows. It also checks the encoding for commands that cross several shells.
 #
-# setup sets WSL_DISTRO_NAME, so that dr_forge_win_path has an answer on a
-# machine with no Windows drive. That is not a test backdoor. dr_path_win_kit
-# makes that \\wsl.localhost spelling for a checkout on the own ext4 of WSL, and
-# the mock accepts each spelling of the script path. paths.bats unit-tests the
-# path translation against literal strings.
+# Set WSL_DISTRO_NAME to exercise the \\wsl.localhost path for a Linux
+# checkout. The mock accepts the same Windows path forms as the real
+# bridge. tests/paths.bats checks the conversions directly.
 
 load helper
 
@@ -19,25 +15,20 @@ setup() {
     dr_test_setup
     export WSL_DISTRO_NAME=Test
     export DRAUGR_FORGE=mock-vm
-    # An ssh_config alias for the forge. Links 9 and 10 of doctor need it.
-    # Without one, there is no route from WSL to the VM, so a healthy chain must
-    # include it. Tests about its absence unset this.
+    # Give doctor an SSH alias for checks 9 and 10. Tests for a
+    # missing alias unset it.
     export DR_MOCK_SSH_ALIAS=host.docker.internal:18022
-    # Outside all git repositories, so that no project configuration applies,
-    # unless a test makes one.
+    # Start outside Git so no project configuration applies by default.
     cd "$DR_TMP" || return 1
 }
 
 teardown() { dr_test_teardown; }
 
-# A probe answer with one or two facts changed. If each test writes the full
-# set, a test asserts facts that are not important to it.
-#
-# AN OVERRIDDEN KEY IS REMOVED FROM THE TEMPLATE, and not only followed by a new
-# value. dr-forge reads these into an associative array, where the last value
-# wins. But dr_forge_far_end_running matches a WHOLE LINE. Thus a file with both
-# vm_running=yes and vm_running=no answers "yes" to it. That gave a false pass
-# here. A test asserted that the VM was absent, and saw it reported as present.
+# Copy the probe fixture and change only the facts relevant to a test.
+# Remove old facts for overwritten names. dr-forge reads the last
+# value in an array, but dr_forge_far_end_running looks for a whole
+# line. Leaving both vm_running=yes and vm_running=no can give
+# callers different answers.
 probe_with() {
     DR_MOCK_PROBE="$DR_TMP/probe.txt"
     export DR_MOCK_PROBE
@@ -71,17 +62,16 @@ EOF
 
 # --- the opt-in gate --------------------------------------------------------
 
-@test "dr-forge: with no forge configured it refuses, and exits 1" {
+@test "dr-forge: returns status 1 without a configured VM" {
     run env -u DRAUGR_FORGE dr-forge
     [ "$status" -eq 1 ]
     [[ "$output" == *"no forge is configured"* ]]
     [[ "$output" == *DRAUGR_FORGE* ]]
 }
 
-# The fault that this guards against cost an evening. The key WAS set, in
-# .draugr.conf, but dr-forge reported it as unset. Thus the reader looks at
-# their own spelling, not at the trust.
-@test "dr-forge: an untrusted project config is named, not reported as an empty key" {
+# Report an untrusted file that sets DRAUGR_FORGE. Treating the
+# skipped setting as unset sends the user to the wrong place.
+@test "dr-forge: names the untrusted file that sets DRAUGR_FORGE" {
     local repo
     repo=$(dr_make_repo forgerepo)
     printf 'DRAUGR_FORGE=from-the-conf\n' > "$repo/.draugr.conf"
@@ -261,12 +251,9 @@ EOF
     [[ "$output" == *"each link on the host side is healthy"* ]]
 }
 
-# REGRESSION. doctor called a working forge broken, because the scheduled task
-# was registered for a layer that did not exist now. But the live supervisor
-# served this VM, and the egress of the guest worked. The pin of the task is a
-# registration. Only the process that holds the forwards decides whether traffic
-# flows.
-@test "dr-forge doctor: a stale logon task is an advisory, not a failure" {
+# The logon task can name an old VM. Check which VM the live
+# supervisor serves so a stale task alone cannot fail doctor.
+@test "dr-forge doctor: reports a stale logon task without failing" {
     probe_with 'tunnel_vm=layer-2-ue426' 'fwd_vm=mock-vm' 'tunnel_mutex=visible'
     run dr-forge doctor
     [ "$status" -eq 0 ]
@@ -274,7 +261,7 @@ EOF
     [[ "$output" != *"guest proxy is unavailable"* ]]
 }
 
-@test "dr-forge doctor: a supervisor holding the forwards for ANOTHER vm is a failure" {
+@test "dr-forge doctor: fails when the forwards belong to a different VM" {
     probe_with 'tunnel_vm=mock-vm' 'fwd_vm=other-vm'
     run dr-forge doctor
     [ "$status" -ne 0 ]
@@ -282,29 +269,23 @@ EOF
     [[ "$output" == *"connection check(s) failed"* ]]
 }
 
-# THE REFUSAL THAT DOES NOT ANSWER ITS OWN QUESTION. vm.ps1 told a reader to
-# "End it first" and gave no way to do it, named the ssh child instead of the
-# supervisor, and said "holds 127.0.0.1:<port>" about a supervisor that held
-# nothing. A user hit all three in one line. The sentence moved to forward.ps1,
-# where tests/forge-ps.bats calls it instead of grepping for it; this test is
-# only the wiring, and that is all a grep can honestly check.
-@test "vm.ps1: the wrong-VM refusal is built in forward.ps1, not written inline" {
+# forward.ps1 builds the refusal for the wrong VM. It names
+# the supervisor and whether it holds the port. The PowerShell
+# tests run the helper directly. This checks that vm.ps1 calls it.
+@test "vm.ps1: uses forward.ps1 for the refusal when the forward serves another VM" {
     local p="$DR_ROOT/lib/forge/vm.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
     printf '%s\n' "$code" | grep -qF "Join-Path \$PSScriptRoot 'forward.ps1'"
     printf '%s\n' "$code" | grep -qF 'Fail 12 (Get-ForwardOwnerRefusal $own $Vm $ForwardPort)'
-    # The three defects, each of which was a literal in this file.
+    # Check that the old inline messages are gone.
     ! printf '%s\n' "$code" | grep -qF 'End it first' || return 1
     ! printf '%s\n' "$code" | grep -qF 'Its ssh child' || return 1
     ! printf '%s\n' "$code" | grep -qF "holds 127.0.0.1:\$ForwardPort" || return 1
 }
 
-# REGRESSION. A supervisor that the logon task started runs in session 0, where
-# its command line reads back empty. Thus the pin is unknown, not wrong. A fail
-# of link 7 for that reported a working forge as broken, while links 8, 9, and
-# 10 passed in the same run. probe.ps1 falls back to the claim file. If that is
-# also missing, unknown must still pass here, and the effect tests stay the last
-# guard.
+# A session 0 process can hide its command line. probe.ps1 then
+# reads the supervisor claim file. If that file is missing too,
+# doctor still checks whether the forwards work.
 @test "dr-forge doctor: an unreadable supervisor pin does not fail link 7" {
     probe_with 'fwd_vm=unreadable' 'tunnel_vm=mock-vm'
     run dr-forge doctor
@@ -312,7 +293,7 @@ EOF
     [[ "$output" == *"serving unreadable"* ]]
 }
 
-@test "dr-forge status: nothing holding the forwards IS no way out" {
+@test "dr-forge status: reports missing guest access when no supervisor holds the forwards" {
     probe_with 'port_18765=down' 'port_18000=down'
     run dr-forge status
     [ "$status" -eq 0 ]
@@ -320,12 +301,10 @@ EOF
     [[ "$output" == *"guest proxy is unavailable"* ]]
 }
 
-# --- 18022, the port the report used to leave out --------------------------
+# --- Report the SSH forward on port 18022 ----------------------------------
 #
-# A session could not tell a working channel from a broken one, because the only
-# port that carries dr-sync, dr-send, dr-merge and dr-data was not in the
-# report. These tests are the rendering of that row; probe.ps1 cannot be tested
-# here, as its own header says.
+# Git and data transfers use port 18022. Test how status shows
+# the guest's reply. Separate PowerShell tests cover the probe.
 
 @test "dr-forge status: the tunnel ports row names 18022 and its far end" {
     run dr-forge status
@@ -334,19 +313,17 @@ EOF
     [[ "$output" == *"guest sshd answered"* ]]
 }
 
-# THE FAILURE THAT WAS INVISIBLE. The -L stays bound while the far end is gone,
-# so an open port proves only that the supervisor runs. Reported as healthy,
-# this sends you to look at the guest for a channel that is already broken.
-@test "dr-forge status: a bound 18022 with a silent far end says so" {
+# The supervisor can hold a local port when the guest is silent.
+# Report that state so an open port alone does not look healthy.
+@test "dr-forge status: reports silence from the guest on an open forward" {
     probe_with 'port_18022_far=silent'
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"guest SSH did not answer"* ]]
 }
 
-# Silence and a wrong answer are different failures. Silence is a guest whose
-# sshd is gone. An answer is something else bound to that port.
-@test "dr-forge status: something that is not sshd on 18022 is named" {
+# Report a different banner separately from no response.
+@test "dr-forge status: reports a non-SSH reply on port 18022" {
     probe_with 'port_18022_far=other: HTTP/1.1 400 Bad Request'
     run dr-forge status
     [ "$status" -eq 0 ]
@@ -354,51 +331,37 @@ EOF
     [[ "$output" == *"400 Bad Request"* ]]
 }
 
-# The probe itself runs only on Windows, so these two are source tests. COMMENTS
-# ARE REMOVED FIRST: the prose of a fix has passed the test of the fix five times
-# in this project (docs/HACKING.md), and the comment above the loop names the
-# port as well.
-@test "probe: the port loop reaches 18022, the data path" {
+# Use source checks for the Windows probe. Strip comments so a
+# comment naming the port cannot pass by itself.
+@test "probe: includes the data forward on port 18022" {
     local p="$DR_ROOT/lib/forge/probe.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
     printf '%s\n' "$code" | grep -qE 'foreach \(\$p in .*18022'
 }
 
-# A SILENT FAR END MUST NOT HANG THE REPORT. This is the screen you read when
-# the channel is in doubt, so the read is bounded. It is a fixed small budget
-# and not $TimeoutSec, which is 15.
-#
-# THIS TEST USED TO ASSERT TWO BOUNDS AND BE SATISFIED. It checked the connect
-# wait and ReceiveTimeout, and passed, while the read itself had no limit at
-# all: ReceiveTimeout bounds one read, and StreamReader.ReadLine loops until it
-# sees a newline. An endpoint that sent a byte at a time and never ended the
-# line held the probe, and the string grew while it did. Two bounds that each
-# limit a part are not a bound on the whole, and the name of this test said
-# otherwise. Read-BannerLine carries the total deadline and the byte cap, and
-# tests/forge-ps.bats runs it against a stream rather than grepping for it.
-@test "probe: the 18022 far-end read is bounded in total, not just per read" {
+# Limit the total banner read, not only individual socket reads.
+# ReceiveTimeout alone can let a slow stream hold the probe open.
+# Check for the total deadline and byte limit. forge-ps.bats
+# runs Read-BannerLine against a stream.
+@test "probe: limits the total time and size of the banner read" {
     local p="$DR_ROOT/lib/forge/probe.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
     printf '%s\n' "$code" | grep -qF 'AsyncWaitHandle.WaitOne(2000)'
     printf '%s\n' "$code" | grep -qF 'ReceiveTimeout = 2000'
-    # The whole-operation bound: a deadline and a maximum number of bytes.
+    # Check both the deadline and the byte limit.
     printf '%s\n' "$code" | grep -qF 'Read-BannerLine $cli.GetStream() 2000 255'
-    # And the reader that loops without one is gone.
+    # Make sure no call can read a line without those limits.
     ! printf '%s\n' "$code" | grep -qF 'ReadLine()' || return 1
 
-    # A fragment is not reported as a banner. Without this, a peer that sends
-    # "SSH-" and then nothing reads as a healthy guest sshd.
+    # An incomplete prefix such as "SSH-" does not identify a live guest.
     printf '%s\n' "$code" | grep -qF "did not receive a complete line"
 
-    # ONE WRITER SANITISES. The banner is the only field that comes from off
-    # this host, and it leaves through Emit like every other, so Emit is the
-    # place that has to be sure of it.
+    # Emit filters the banner before it reaches the terminal.
     printf '%s\n' "$code" | grep -qF 'Format-ProbeField $v'
 }
 
-# THE CONTRACT BETWEEN THE TWO FILES. probe.ps1 emits three answers for that
-# port and bin/dr-forge renders three. A fourth value on either side renders as
-# the wrong one, and no run of this suite touches the real probe.
+# The probe and status must agree on all three values. This
+# suite substitutes a mock for the live probe.
 @test "probe and status agree on the three answers from 18022" {
     local p="$DR_ROOT/lib/forge/probe.ps1" f="$DR_ROOT/bin/dr-forge" pc fc
     pc=$(grep -vE '^[[:space:]]*#' "$p")
@@ -410,22 +373,19 @@ EOF
     printf '%s\n' "$fc" | grep -qF 'other:*)'
 }
 
-# Without --deep there is no test of this direction at all, and the banner is
-# free. A bound 18022 with a silent far end cannot carry a command.
-@test "dr-forge doctor: without --deep, a silent 18022 is still reported" {
+# Use the banner to show a silent far end even without --deep.
+@test "dr-forge doctor: reports a silent guest on port 18022 without --deep" {
     probe_with 'port_18022_far=silent'
     run dr-forge doctor
     [[ "$output" == *"the guest SSH server did not answer"* ]]
 }
 
-# --- the logon task: absent is not a fault ---------------------------------
+# --- Report the optional logon task ----------------------------------------
 #
-# REGRESSION, from a session that read "tunnel task absent" as the cause of a
-# failure three steps away. Nothing in Draugr registers that task: probe.ps1
-# only reads it, and dr-forge up starts the supervisor itself. A forge started
-# that way has no task, for ever.
+# dr-forge up starts the supervisor directly. A Windows logon
+# task can be absent while the Forge runs normally.
 
-@test "dr-forge status: an absent task with the forwards held reads as normal" {
+@test "dr-forge status: accepts a missing task when the supervisor holds the forwards" {
     probe_with 'tunnel_task=absent' 'fwd_vm=mock-vm'
     run dr-forge status
     [ "$status" -eq 0 ]
@@ -433,9 +393,8 @@ EOF
     [[ "$output" == *"live supervisor serves 'mock-vm'"* ]]
 }
 
-# The real fault, in the same row, said plainly. The task is still absent here,
-# and the task is still not the thing that is wrong.
-@test "dr-forge status: an absent task with no holder names the real fault" {
+# Report the missing port holder when the supervisor is absent.
+@test "dr-forge status: reports that no process holds the forwards" {
     probe_with 'tunnel_task=absent' 'port_18765=down' 'port_18000=down' 'port_18022=down'
     run dr-forge status
     [ "$status" -eq 0 ]
@@ -443,9 +402,8 @@ EOF
     [[ "$output" == *"no logon task"* ]]
 }
 
-# A supervisor between reconnects holds no forward. That is a wait, not a break,
-# and the row must not call the absent task the problem either.
-@test "dr-forge status: an absent task with a claiming supervisor reads as normal" {
+# A claim can exist while the supervisor waits to reconnect.
+@test "dr-forge status: reports a supervisor that has a claim without a task" {
     probe_with 'tunnel_task=absent' 'sup_vm=mock-vm' 'sup_pid=4242'
     run dr-forge status
     [ "$status" -eq 0 ]
@@ -467,10 +425,8 @@ EOF
     [[ "$output" == *"second tunnel supervisor"* ]]
 }
 
-# The git and data loops address the VM through an ssh_config alias, because
-# nothing in WSL can connect to it directly. With no alias, dr-sync fails at
-# "could not resolve hostname", three links from the cause. Thus it is a counted
-# link, not an advisory.
+# Git and data transfers need an SSH alias. Check it before
+# the user reaches a "could not resolve hostname" error.
 @test "dr-forge doctor: a missing ssh alias is a failing link" {
     unset DR_MOCK_SSH_ALIAS
     run dr-forge doctor
@@ -478,15 +434,13 @@ EOF
     [[ "$output" == *"SSH has no route for mock-vm.forge"* ]]
 }
 
-# "Define an ssh alias" is not an action. Before, this printed the full Host
-# block for the reader to paste. Now one `Host *.forge` block serves all VMs.
-# Thus the answer is a command that Draugr owns. Nothing ever maintained a
-# pasted block.
-@test "dr-forge doctor: a missing alias is answered with a command, not a block" {
+# Point the user to the command that writes the shared Host *.forge
+# block. There is no separate block to maintain for every VM.
+@test "dr-forge doctor: gives the setup command when an alias is missing" {
     unset DR_MOCK_SSH_ALIAS
     run dr-forge doctor
     [[ "$output" == *"dr-setup --forge"* ]]
-    # Nothing to copy by hand. The lines of the old block must be gone.
+    # Check that the message no longer prints the old Host block.
     [[ "$output" != *"HostName host.docker.internal"* ]]
     [[ "$output" != *"IdentitiesOnly"* ]]
     [[ "$output" != *"socat"* ]]
@@ -499,19 +453,17 @@ EOF
     [[ "$output" != *"Host mock-vm"* ]]
 }
 
-@test "dr-forge doctor --deep: the alias is checked by using it" {
+@test "dr-forge doctor --deep: connects using the configured alias" {
     run dr-forge doctor --deep
     [ "$status" -eq 0 ]
     [[ "$output" == *"10 WSL reaches the VM"* ]]
     [[ "$output" == *"a command ran over the alias"* ]]
 }
 
-# A TEST SHOWED THIS, and the old advice sent the reader to the two links that
-# already passed. The forward was bound and answered, but the guest refused each
-# channel over it. sshd binds the permitopen of the tunnel key when the
-# supervisor authenticates, and the list became wider after that. No port test
-# can see that. Only the log of the supervisor can.
-@test "dr-forge doctor --deep: a bound-but-dead chain points at the supervisor log" {
+# A bound port can answer but reject channels under older
+# permitopen options from SSH authentication. The supervisor
+# log can explain that failure.
+@test "dr-forge doctor --deep: points to the supervisor log for a forward that rejects traffic" {
     export DR_MOCK_SSH_CHAIN=no
     run dr-forge doctor --deep
     [ "$status" -ne 0 ]
@@ -521,30 +473,27 @@ EOF
     [[ "$output" != *"Check the gateway port and tunnel supervisor in steps 6 and 7"* ]]
 }
 
-# 18022 IS PINNED. Thus the alias of each VM goes to it, and the VM of the
-# SUPERVISOR answers. A TEST SHOWED THIS. A doctor run for a stopped
-# 'ue-427-test' reported "ok 10 WSL reaches the VM", but ran its command in
-# 'test'. Link 10 is the only effect test in this direction. Thus a pass there
-# certified the wrong guest.
-@test "dr-forge doctor --deep: link 10 cannot pass for a VM that is not running" {
+# Every Forge alias can resolve to the pinned port on Windows.
+# One test for the stopped ue-427-test ran a command in test.
+# Require the expected VM and forward before testing SSH.
+@test "dr-forge doctor --deep: fails the guest connection check for a stopped VM" {
     probe_with 'vm_running=no' 'vm_state=stopped'
     run dr-forge doctor --deep
     [[ "$output" == *"10 WSL reaches the VM"* ]]
     [[ "$output" == *"is stopped. Port 18022 can lead to another VM"* ]]
-    # Not reported as reached, in any wording.
+    # Make sure the report never claims it reached this VM.
     [[ "$output" != *"ok   10"* ]]
 }
 
-@test "dr-forge doctor --deep: link 10 cannot pass when the forward serves another VM" {
+@test "dr-forge doctor --deep: fails the guest connection check when the forward serves another VM" {
     probe_with 'fwd_vm=some-other-vm'
     run dr-forge doctor --deep
     [[ "$output" == *"The 18022 forward serves 'some-other-vm'"* ]]
     [[ "$output" != *"ok   10"* ]]
 }
 
-# The dangerous half of the same fact. dr-sync and dr-data go through that
-# alias, so they write into the other guest. Do not find a silent write to the
-# wrong guest later.
+# Git and data transfers would use that same alias. Warn that
+# the forward currently points to the other guest.
 @test "dr-forge doctor: a forward serving another VM warns that git and data point at it" {
     probe_with 'fwd_vm=some-other-vm'
     run dr-forge doctor --deep
@@ -553,8 +502,7 @@ EOF
     [[ "$output" == *dr-data* ]]
 }
 
-# The other half. If a link above it really failed, the general advice is still
-# correct. The specific diagnosis applies only when the forward is really up.
+# If an earlier link fails, keep the general recovery advice.
 @test "dr-forge doctor --deep: with the supervisor down, link 10 keeps the general advice" {
     export DR_MOCK_SSH_CHAIN=no
     probe_with 'port_18765=down'
@@ -564,9 +512,8 @@ EOF
     [[ "$output" != *"administratively prohibited"* ]]
 }
 
-# Each VM on the layer stack inherits the name of the base image. Thus the guest
-# calls itself layer-0, whatever vms.cfg says. Not a failure, because nothing
-# breaks. But with more than one VM, the output must say it.
+# A guest can inherit the base image's computer name. Report that
+# difference so the user can identify the guest.
 @test "dr-forge status --deep: a guest name that differs from the VM is reported" {
     probe_with 'guest_name=layer-0' 'fwd_vm=mock-vm' 'tunnel_vm=mock-vm' 'ssh_exec=yes' 'guest_egress=yes'
     run dr-forge status --deep
@@ -575,11 +522,9 @@ EOF
     [[ "$output" == *"the VM is mock-vm"* ]]
 }
 
-# The advice must work with DRAUGR ALONE. Before, it said to push a script from
-# the gateway project, which this repository does not ship. To follow it, you
-# needed that checkout, in a specific layout, beside this one. exec and a reboot
-# need neither.
-@test "dr-forge doctor --deep: and says how to rename it, with Draugr commands only" {
+# Use commands available in Draugr to rename the guest. The
+# earlier hint depended on a different checkout.
+@test "dr-forge doctor --deep: prints the Draugr commands to rename the guest" {
     probe_with 'guest_name=layer-0' 'fwd_vm=mock-vm' 'tunnel_vm=mock-vm' 'ssh_exec=yes' 'guest_egress=yes'
     run dr-forge doctor --deep
     [[ "$output" == *"calls itself 'layer-0'"* ]]
@@ -588,11 +533,9 @@ EOF
     [[ "$output" != *set-computer-name.ps1* ]]
 }
 
-# Windows reports COMPUTERNAME in UPPER CASE (a test showed a guest that
-# answered LAYER-0). Thus a renamed guest says UE-427-TEST, and a literal
-# comparison complains about a name that is already correct. Advice that you
-# cannot follow is worse than no advice.
-@test "dr-forge status --deep: a guest name matching apart from case is NOT a mismatch" {
+# Windows can report COMPUTERNAME in uppercase. Compare the
+# names without requiring the same case.
+@test "dr-forge status --deep: compares guest and VM names without requiring the same case" {
     probe_with 'guest_name=MOCK-VM' 'fwd_vm=mock-vm' 'tunnel_vm=mock-vm' 'ssh_exec=yes' 'guest_egress=yes'
     run dr-forge status --deep
     [ "$status" -eq 0 ]
@@ -610,8 +553,7 @@ EOF
     [[ "$output" == *"joins the arguments with spaces to form one PowerShell command"* ]]
 }
 
-# The encoding is the full mechanism. base64 is the one form that none of the
-# five parsers between here and the guest can damage. Decoded here, not trusted.
+# Decode the guest command to check that it survived encoding.
 @test "dr-forge exec: the command crosses as UTF-16LE base64" {
     run dr-forge exec Get-ChildItem 'C:\ForgeAssets'
     [ "$status" -eq 0 ]
@@ -622,9 +564,8 @@ EOF
     [[ "$decoded" == *"Get-ChildItem C:\\ForgeAssets"* ]]
 }
 
-# A command that fails must not come back as a success. `powershell
-# -EncodedCommand` exits 0 for a failed cmdlet. Thus the wrapper reads both
-# signals of the guest.
+# PowerShell -EncodedCommand can exit 0 for a cmdlet error.
+# The guest wrapper checks both PowerShell and native exit signals.
 @test "dr-forge exec: the wrapper carries the guest's exit code out" {
     run dr-forge exec Get-Date
     [ "$status" -eq 0 ]
@@ -637,16 +578,14 @@ EOF
     [[ "$decoded" == *'if (-not $ok) { exit 1 }'* ]]
 }
 
-# REGRESSION of a full class: a refusal that reports success is worse than no
-# test.
-@test "dr-forge exec: a non-zero guest code is passed out, not flattened to 0" {
+# Keep a failing guest exit status visible to the caller.
+@test "dr-forge exec: returns the nonzero exit code from the guest" {
     export DR_MOCK_GUEST_RC=7
     run dr-forge exec 'exit 7'
     [ "$status" -eq 7 ]
 }
 
-# One crossing of the WSL boundary, not two. guest.ps1 finds the VM and the port
-# itself.
+# guest.ps1 finds the VM and its port in a single Windows call.
 @test "dr-forge exec: does not run the probe first" {
     run dr-forge exec Get-Date
     [ "$status" -eq 0 ]
@@ -668,23 +607,20 @@ EOF
     [[ "$output" == *"because the source is missing"* ]]
 }
 
-# The local side gets a new spelling for a Windows process. The guest side is
-# already a Windows path, and must cross with no change. The reverse order makes
-# an empty file in an unexpected place.
-@test "dr-forge push: the local path is translated and the guest path is not" {
+# Convert the local path for the Windows caller and keep the guest path as given.
+@test "dr-forge push: translates only the local path" {
     printf 'payload\n' > "$DR_TMP/push-me.txt"
     run dr-forge push "$DR_TMP/push-me.txt" 'C:\Users\forge\dropped.txt'
     [ "$status" -eq 0 ]
     grep -qF -- '-Mode push' "$DR_MOCK_LOG"
     grep -qF -- '-Remote C:\Users\forge\dropped.txt' "$DR_MOCK_LOG"
     grep -qF -- 'push-me.txt' "$DR_MOCK_LOG"
-    # Translated, so it has backslashes, not the /tmp spelling that came in.
+    # Check the Windows path separators in the generated argument.
     grep -qE -- '-Local [^ ]*\\push-me.txt' "$DR_MOCK_LOG"
 }
 
-# The local side of pull is a DESTINATION that can be absent, and dr_path_win
-# resolves only real paths. Thus the parent is translated, and the basename
-# appended.
+# A pull may create a file. Translate the existing parent and
+# append the name of the new file.
 @test "dr-forge pull: a destination file that does not exist yet still translates" {
     run dr-forge pull 'C:\Users\forge\out.txt' "$DR_TMP/fetched.txt"
     [ "$status" -eq 0 ]
@@ -693,17 +629,15 @@ EOF
     grep -qE -- '-Local [^ ]*\\fetched.txt' "$DR_MOCK_LOG"
 }
 
-# REGRESSION: a RELATIVE local path came out as \\wsl.localhost\Ubuntuguest\...,
-# with the distro name and the path joined, because dr_path_win_kit uses the
-# leading "/" to separate them. The existence test passed anyway, so the only
-# symptom was the broken path.
+# Make a relative local path absolute before translating it.
+# The leading slash separates the distribution name from the path.
 @test "dr-forge push: a relative local path is made absolute before translation" {
     mkdir -p "$DR_TMP/sub"
     printf 'payload\n' > "$DR_TMP/sub/relative.txt"
     cd "$DR_TMP"
     run dr-forge push sub/relative.txt 'C:\Users\forge\dropped.txt'
     [ "$status" -eq 0 ]
-    # The joined form has the distro name directly followed by "sub".
+    # Detect the form that joins the distribution name directly to sub.
     ! grep -qE -- '-Local [^ ]*wsl.localhost.[^\\]*sub' "$DR_MOCK_LOG" || return 1
     grep -qE -- '-Local [^ ]*\\sub\\relative.txt' "$DR_MOCK_LOG"
 }
@@ -716,11 +650,9 @@ EOF
 
 # --- up and down ------------------------------------------------------------
 
-# The daemon is the one link that up cannot fix, because its start needs
-# elevation. Thus it must refuse, and give the command. The command must be a
-# WINDOWS one, not a script from the gateway project. Draugr does not ship that,
-# and must not send anybody to it.
-@test "dr-forge up: a daemon that is down is reported, not started" {
+# Report how to start the daemon as administrator before bringing
+# up a Forge. The instruction must work without the gateway checkout.
+@test "dr-forge up: reports a stopped daemon and gives the start command" {
     probe_with 'daemon=down'
     run dr-forge up
     [ "$status" -ne 0 ]
@@ -728,9 +660,7 @@ EOF
     [[ "$output" == *"AppSandbox.exe --headless"* ]]
 }
 
-# NO COMMAND THAT DRAUGR TELLS YOU TO RUN CAN BE IN THE GATEWAY PROJECT. `up`
-# owns all after the daemon, so each script that it needs ships here. A message
-# that names the file of somebody else shows that this line was crossed.
+# Commands for the user must point to scripts that Draugr ships.
 @test "dr-forge up: no message sends the reader to a gateway script" {
     probe_with 'daemon=down'
     run dr-forge up
@@ -740,16 +670,12 @@ EOF
     [[ "$output" != *vm-tunnel.ps1* ]]
 }
 
-# The same rule for doctor, with BOTH advisories: the logon task points to
-# another place, and the name of the guest is different. The filenames of the
-# gateway stayed longest in those two, because an advisory reads like prose, not
-# like an instruction.
+# Exercise the advice for both a stale task and a different guest name.
 @test "dr-forge doctor: no advisory sends the reader to a gateway script" {
     probe_with 'guest_name=layer-0' 'tunnel_vm=some-other-vm' 'fwd_vm=mock-vm' \
         'ssh_exec=yes' 'guest_egress=yes'
     run dr-forge doctor --deep
-    # Both advisories must be present. If not, this proves nothing about their
-    # words.
+    # Check that both advisories printed before inspecting their wording.
     [[ "$output" == *"calls itself 'layer-0'"* ]]
     [[ "$output" == *"registered for 'some-other-vm'"* ]]
     [[ "$output" != *forge-screen* ]]
@@ -765,14 +691,10 @@ EOF
     [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
-# The ORDER is the core of the verb. The tunnel forwards into the published port
-# of the mound. Thus a tunnel that starts first has nothing at its far end, and
-# the guest gets a proxy that refuses all. That looks like a policy problem, but
-# it is not one.
-#
-# AND NO SUPERVISOR PATH IS GIVEN. It ships beside vm.ps1, which knows its
-# location. Before, a given path made this step search in the gateway project.
-@test "dr-forge up: the VM comes up before the tunnel, and no script path is handed over" {
+# The tunnel needs the running VM and the gateway's published port.
+# vm.ps1 locates the supervisor beside itself. Giving another path
+# used to make it look in the gateway checkout.
+@test "dr-forge up: starts the VM before the tunnel and uses the installed supervisor" {
     local modes
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     run dr-forge up
@@ -782,11 +704,9 @@ EOF
     ! grep -q -- '-TunnelScript' "$DR_MOCK_LOG"
 }
 
-# No second configuration key for the forge. The gateway is named where Draugr
-# already records "this repo needs the mound of that one to run". A refusal must
-# name that key and the port that identifies the mound. If not, the reader has
-# no information.
-@test "dr-forge up: a mound that is down with no gateway named says where to name it" {
+# Use DRAUGR_REQUIRES for the gateway. Report that key along
+# with the missing gateway port.
+@test "dr-forge up: explains how to name a gateway when the proxy is unavailable" {
     probe_with 'port_18888=down'
     run dr-forge up
     [ "$status" -ne 0 ]
@@ -794,9 +714,8 @@ EOF
     [[ "$output" == *18888* ]]
 }
 
-# The tunnel is the step that fails while all above it is healthy. A forward can
-# be bound and dead. Thus the output names the exit code of vm.ps1, and does not
-# hide it.
+# The other parts can work while the tunnel fails. Keep the
+# exit code from vm.ps1 in the report.
 @test "dr-forge up: a tunnel that will not carry fails, naming the code" {
     export DR_MOCK_VM_RC_TUNNEL=12
     run dr-forge up
@@ -805,10 +724,9 @@ EOF
     [[ "$output" == *12* ]]
 }
 
-# The gateway mound is a DECLARED fact. It can be read while all is down, and it
-# must be read then. The host side of the pair counts. A mound that serves 18888
-# internally does not publish it.
-@test "dr_forge_publishes_proxy: judged on the host side of DRAUGR_WIN_PUBLISH" {
+# Identify the gateway from the declared Windows port. This must
+# work while the gateway is stopped.
+@test "dr_forge_publishes_proxy: uses the Windows port in DRAUGR_WIN_PUBLISH" {
     dr_load_common
     # shellcheck source=../lib/forge/common.sh
     . "$DR_ROOT/lib/forge/common.sh"
@@ -822,27 +740,22 @@ EOF
     ! dr_forge_publishes_proxy || return 1
     DRAUGR_WIN_PUBLISH=""
     ! dr_forge_publishes_proxy || return 1
-    # The MOUND side, not the host side. This publishes 19999, and must not
-    # match.
+    # This rule publishes host port 19999, not host port 18888.
     DRAUGR_WIN_PUBLISH="127.0.0.1:19999:18888"
     ! dr_forge_publishes_proxy
 }
 
-# `up` must work from EACH directory, not only from the gateway project. Before,
-# it searched there for the supervisor. Thus from all other places, it refused a
-# forge that was fully healthy.
+# A working Forge must be reachable outside the gateway checkout.
 @test "dr-forge up: outside any repository, a chain already up still succeeds" {
     run dr-forge up
     [ "$status" -eq 0 ]
     [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
-# The claim is bookkeeping, and it is made LAST, after the forge is usable. A
-# lock on the claims that cannot be taken stops dr_dep_claim -- which is right
-# where a claim decides whether to go on -- so here it must be contained, or a
-# working `up` ends in a failure. It must not pass in silence either:
-# without the claim, `dr-forge down` of another project cannot see this one.
-@test "dr-forge up: a claim it cannot record warns, and the forge still succeeds" {
+# Add the claim after the Forge is usable. If claim recording
+# fails, report it so the user knows another project might not
+# see this project during dr-forge down.
+@test "dr-forge up: warns about a failed claim and returns success after startup" {
     local repo dir
     repo=$(dr_make_win_repo forgeclaim) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$repo" || return 1
@@ -857,8 +770,7 @@ EOF
     [[ "$output" == *"could not record a claim"* ]]
 }
 
-# Code 14 now means that the supervisor is missing from lib/forge. That is a
-# BROKEN INSTALL, not a configuration problem, so it must not look like one.
+# Status 14 means the supervisor script is missing from the installation.
 @test "dr-forge up: a missing supervisor is reported as a broken install" {
     export DR_MOCK_VM_RC_TUNNEL=14
     run dr-forge up
@@ -868,9 +780,7 @@ EOF
     [[ "$output" != *DRAUGR_REQUIRES* ]]
 }
 
-# --screen is the LAST step, after the guest has a way out. A person wants a
-# desktop after the rest works. Nothing comes after it, so it does not need to
-# block.
+# Open the desktop after the tunnel and other checks succeed.
 @test "dr-forge up --screen: the screen comes after the tunnel" {
     local modes
     export DR_MOCK_LOG="$DR_TMP/calls.log"
@@ -888,10 +798,8 @@ EOF
     ! grep -q -- '-Mode screen' "$DR_MOCK_LOG"
 }
 
-# A viewer that does not open must not make `up` report a failure. At that time,
-# all that it was ASKED for is already up. A failed command then gives a wrong
-# state of the forge.
-@test "dr-forge up --screen: a screen that will not open does not fail the whole command" {
+# Keep the successful startup result if only the optional viewer fails.
+@test "dr-forge up --screen: warns if the viewer fails after startup succeeds" {
     export DR_MOCK_VM_RC_SCREEN=12
     run dr-forge up --screen
     [ "$status" -eq 0 ]
@@ -899,8 +807,7 @@ EOF
     [[ "$output" == *"is running. Run dr-forge doctor --deep"* ]]
 }
 
-# The same step alone, so that a look at the desktop does not run the chain
-# again.
+# Viewing the desktop should reuse the running connection.
 @test "dr-forge screen: shows the desktop without bringing anything else up" {
     local modes
     export DR_MOCK_LOG="$DR_TMP/calls.log"
@@ -910,8 +817,8 @@ EOF
     [ "$modes" = "screen " ]
 }
 
-# Here it IS the full command, so a failure is the failure of the command.
-@test "dr-forge screen: a screen that will not open is a failure of its own" {
+# The screen action itself fails if it cannot open the viewer.
+@test "dr-forge screen: returns failure if the viewer cannot open" {
     export DR_MOCK_VM_RC_SCREEN=12
     run dr-forge screen
     [ "$status" -ne 0 ]
@@ -933,16 +840,15 @@ EOF
     [[ "$output" == *"AppSandbox.exe --headless"* ]]
 }
 
-# --screen is a flag of up only. On a forge that is already up, the action is
-# the right answer. Thus the refusal says so, and does not only refuse the word.
-@test "dr-forge screen --screen: refused, and names the action instead" {
+# Accept --screen with up. For a running Forge, use the screen action.
+@test "dr-forge screen --screen: rejects the flag and names the viewer action" {
     run dr-forge screen --screen
     [ "$status" -ne 0 ]
     [[ "$output" == *"is an option of dr-forge up"* ]]
     [[ "$output" == *"dr-forge screen"* ]]
 }
 
-@test "dr-forge down --screen: refused too" {
+@test "dr-forge down --screen: rejects the up-only flag" {
     run dr-forge down --screen
     [ "$status" -ne 0 ]
     [[ "$output" == *"is an option of dr-forge up"* ]]
@@ -954,28 +860,24 @@ EOF
     [[ "$output" == *"unexpected argument"* ]]
 }
 
-# Both of these are a REACHED STATE, not a failure. If down exits non-zero
-# because the VM was already off, no code that tests its exit code can use it.
-@test "dr-forge down: a daemon that is down is success" {
+# Treat an already stopped daemon or VM as a successful shutdown.
+@test "dr-forge down: succeeds when the daemon is already stopped" {
     probe_with 'daemon=down'
     run dr-forge down
     [ "$status" -eq 0 ]
     [[ "$output" == *"AppSandbox is stopped"* ]]
 }
 
-@test "dr-forge down: a VM already stopped is success" {
+@test "dr-forge down: succeeds when the VM is already stopped" {
     probe_with 'vm_running=no' 'vm_state=stopped'
     run dr-forge down
     [ "$status" -eq 0 ]
     [[ "$output" == *already* ]]
 }
 
-# ONE call, not two. Before, `down` ran `shutdown /s /t 0` in the guest over
-# ssh, and vm.ps1 only waited. The belief was that the API gave only a force
-# stop. It also gives a clean ACPI power-off. Thus vm.ps1 asks the daemon for
-# that itself. That also works on a guest whose sshd does not answer, where the
-# ssh step failed.
-@test "dr-forge down: the daemon is asked, with no ssh step before it" {
+# Ask the daemon for a graceful ACPI shutdown. This works even
+# if the guest's SSH service does not answer.
+@test "dr-forge down: asks the daemon to shut down the guest" {
     local order
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     run dr-forge down
@@ -994,9 +896,9 @@ EOF
 
 # --- base and rollback: the one baseline ------------------------------------
 #
-# ONE BASELINE COMES FROM A BUG, not from a simplification. These tests pin the
-# behavior that follows. base refuses a second snapshot, rollback goes to the
-# first, and both say which one they do. docs/FORGE.md, "Backup and rollback".
+# Work around the snapshot bug with one baseline per VM.
+# base stops on a second snapshot. Rollback uses the first.
+# See docs/FORGE.md, "Backup and rollback".
 
 snap_facts() {
     DR_MOCK_SNAP_FACTS="$DR_TMP/snapfacts.txt"
@@ -1011,10 +913,8 @@ snap_facts() {
     [[ "$output" == *"AppSandbox.exe --headless"* ]]
 }
 
-# The refusal must explain itself. "One baseline per VM" looks like a choice,
-# but it is a workaround for a bug. The message names both ways forward,
-# because neither is obvious.
-@test "dr-forge base: a second baseline is refused, and the refusal says why" {
+# Explain the snapshot restriction and the choices the user has.
+@test "dr-forge base: explains why a second baseline is unavailable" {
     probe_with
     snap_facts 'running=no' 'baseline=yes' 'baseline_index=0' \
         'baseline_name=draugr-base-20261021-2100' 'branches=1' 'snapshots=1' \
@@ -1026,8 +926,7 @@ snap_facts() {
     [[ "$output" == *"dr-forge rollback"* ]]
 }
 
-# A snapshot needs a stopped guest, so base stops it. A verb that stops a VM
-# says so first, as down does.
+# Tell the user before stopping the guest to take the snapshot.
 @test "dr-forge base: says it stops the VM, and that up is how it comes back" {
     probe_with 'vm_running=yes'
     run dr-forge base
@@ -1036,9 +935,9 @@ snap_facts() {
     [[ "$output" == *"dr-forge up"* ]]
 }
 
-# A baseline from a guest that lost power is a crash-consistent image of the
-# most important disk. Code 22 is the refusal of snap.ps1 to force it.
-@test "dr-forge base: a guest that will not shut down gets no baseline" {
+# Status 22 means snap.ps1 stopped before taking a baseline from
+# a guest that could not shut down cleanly.
+@test "dr-forge base: stops if it cannot shut down the guest cleanly" {
     probe_with 'vm_running=yes'
     export DR_MOCK_SNAP_RC=22
     run dr-forge base
@@ -1055,9 +954,8 @@ snap_facts() {
     [[ "$output" == *"dr-forge base"* ]]
 }
 
-# The output shows what the action destroys, in the terms of the decision. It
-# names the cache, because a loss of it costs an afternoon, not a minute.
-@test "dr-forge rollback: shows the baseline and what goes, before asking" {
+# List the work and cache that rollback can discard before asking.
+@test "dr-forge rollback: lists the baseline and files at risk before asking" {
     probe_with
     snap_facts 'running=yes' 'baseline=yes' 'baseline_index=0' \
         'baseline_name=draugr-base-20261021-2100' 'branches=2' 'snapshots=1' \
@@ -1069,10 +967,9 @@ snap_facts() {
     [[ "$output" == *cache* ]]
 }
 
-# dr-forge never takes a second snapshot. Thus a tree with two came from
-# another tool. Because of the bug, the newer one is not what its name says. A
-# message is better than a silent rollback.
-@test "dr-forge rollback: a second snapshot is reported rather than ignored" {
+# Another tool can leave a second snapshot. Report it because
+# its label can disagree with the disk state due to the bug.
+@test "dr-forge rollback: reports the presence of a second snapshot" {
     probe_with
     snap_facts 'running=no' 'baseline=yes' 'baseline_index=0' 'baseline_name=first' \
         'branches=1' 'snapshots=2' 'current_snap=1' 'current_branch=0' 'extra_snapshots=yes'
@@ -1082,10 +979,8 @@ snap_facts() {
     [[ "$output" == *"Rollback uses the first snapshot"* ]]
 }
 
-# 501 means that the host does not have the feature. That is a different answer
-# from a failed call. On a macOS host, it is the only answer for snapshots. It
-# comes from the FIRST read. That is why this is the status code, not the code
-# of the action.
+# The initial status call can return 501 if the host lacks
+# snapshot support, for example on macOS.
 @test "dr-forge rollback: 501 is reported as the host lacking snapshots" {
     probe_with
     export DR_MOCK_SNAP_STATUS_RC=24
@@ -1106,10 +1001,9 @@ snap_facts() {
     [[ "$output" != *draugr-gateway* ]]
 }
 
-# THE ENDPOINTS COME FROM THE SOURCE, NOT A GUESS. This stops them from a return
-# to a guess. `DELETE /vms/<n>` cost a failed dr-forge rm and a 405. The
-# snapshot calls come from the client and the example that AppSandbox ships at
-# C:\AppSandbox\headless-api\.
+# Check the endpoints against the AppSandbox client and examples
+# under C:\AppSandbox\headless-api\. An earlier DELETE request
+# returned HTTP 405.
 @test "lib/forge/snap.ps1: the snapshot endpoints are the documented ones" {
     grep -q 'Asb POST "/vms/\$Vm/snapshots" @{ name = \$Name }' "$DR_ROOT/lib/forge/snap.ps1"
     grep -q 'Asb POST "/vms/\$Vm/start" @{ snapIndex' "$DR_ROOT/lib/forge/snap.ps1"
@@ -1118,14 +1012,11 @@ snap_facts() {
         "$DR_ROOT/lib/forge/snap.ps1"
 }
 
-# THE BASELINE IS NEVER DELETED. Upstream refuses snap_delete(name, -2), because
-# a delete of the base disk IS a delete of the VM. dr-forge deletes a VM through
-# rm. Thus only BRANCHES are dropped here. A bare snapshot delete in this file
-# is a different feature.
-@test "lib/forge/snap.ps1: only branches are deleted, never the baseline" {
+# Snapshot cleanup removes branches. The base disk belongs to
+# the VM and rm handles VM deletion.
+@test "lib/forge/snap.ps1: deletes snapshot branches only" {
     local total branches
-    # grep -c exits 1 on a count of zero. Under `set -e`, that ends the test,
-    # and does not fail the assertion. Thus both counts ignore the exit code.
+    # Ignore grep -c status 1 so the assertion can compare a zero count.
     total=$(grep -c 'Asb DELETE' "$DR_ROOT/lib/forge/snap.ps1" || true)
     branches=$(grep -c 'Asb DELETE "/vms/\$Vm/snapshots/\$curSnap/branches/' \
         "$DR_ROOT/lib/forge/snap.ps1" || true)
@@ -1133,10 +1024,8 @@ snap_facts() {
     [ "$total" = "$branches" ]
 }
 
-# THE API FORCES THE ORDER. It is not a choice. A BOOT from a snapshot creates a
-# branch, so the new one cannot exist while the VM is stopped. A branch can be
-# deleted only while it is stopped. Discard, then start, is the only order that
-# works.
+# Discard the old branch while the VM is stopped. Booting from
+# the snapshot then creates the new branch.
 @test "lib/forge/snap.ps1: the old branch is discarded before the new one is started" {
     local discard branch
     discard=$(grep -n "phase=discarding" "$DR_ROOT/lib/forge/snap.ps1" | head -1 | cut -d: -f1)
@@ -1146,49 +1035,42 @@ snap_facts() {
     [ "$discard" -lt "$branch" ]
 }
 
-# The difference is on purpose. It is the full difference between the stops of
-# the two verbs.
-@test "lib/forge/snap.ps1: base may not pull the plug, rollback may" {
+# The snapshot actions differ in whether they can force a stop.
+@test "lib/forge/snap.ps1: allows a forced stop for rollback only" {
     grep -q 'Stop-Vm \$false' "$DR_ROOT/lib/forge/snap.ps1"
     grep -q 'Stop-Vm \$true' "$DR_ROOT/lib/forge/snap.ps1"
 }
 
-# @($null).Count is 1. Thus an empty tree with no filter reads as one snapshot.
-# Then base refuses to take the missing baseline. The filter makes the count
-# correct.
-@test "lib/forge/snap.ps1: an empty snapshot list counts as zero, not one" {
+# Filter the empty result because PowerShell counts @($null)
+# as one. Otherwise base would see a snapshot where there is none.
+@test "lib/forge/snap.ps1: counts zero snapshots in an empty list" {
     grep -q 'Where-Object { \$null -ne \$_ }' "$DR_ROOT/lib/forge/snap.ps1"
 }
 
-@test "dr-forge: an unknown action is a typo, not a roadmap" {
+@test "dr-forge: rejects an unknown action" {
     run dr-forge frobnicate
     [ "$status" -eq 1 ]
     [[ "$output" == *"unknown action"* ]]
     [[ "$output" == *"exec, push, pull"* ]]
 }
 
-# --- the far end: the VM, where a mound would be ----------------------------
+# --- Resolve a Forge VM as a remote end --------------------------------------
 #
-# These exercise lib/common.sh, not bin/dr-forge. There, the twelve commands
-# that depend on dr_sandbox_exists meet the forge.
+# Check the shared helpers used by commands that contact a mound or VM.
 
-# THE CONSTRAINT, AS A TEST. Draugr must work on a machine with no AppSandbox.
-# Thus the no-forge path must not even look at the Windows side. This fails if
-# something calls powershell.exe.
-@test "dr_sandbox_exists: with no forge configured, the Windows side is never touched" {
+# When Forge is off, Draugr must work without AppSandbox.
+@test "dr_sandbox_exists: uses sbx without probing Windows when Forge is off" {
     dr_load_common
     export DRAUGR_FORGE=
     : > "$DR_MOCK_LOG"
     run dr_sandbox_exists some-mound
     ! grep -q '^powershell ' "$DR_MOCK_LOG" || return 1
-    # And it did ask sbx, so the old path really ran, and was not skipped. The
-    # sbx mock logs its bare argv, with no command name in front. Only the ssh
-    # and powershell mocks add a prefix, so that calls() can tell the three
-    # apart in one log.
+    # Check the actual sbx call too. The sbx mock omits a command
+    # prefix. The SSH and PowerShell mocks label theirs.
     grep -q '^ls --json' "$DR_MOCK_LOG"
 }
 
-@test "dr_sandbox_exists: a name that is not the forge still goes to sbx" {
+@test "dr_sandbox_exists: uses sbx for a mound with a different name from the Forge" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     : > "$DR_MOCK_LOG"
@@ -1196,7 +1078,7 @@ snap_facts() {
     ! grep -q '^powershell ' "$DR_MOCK_LOG"
 }
 
-@test "dr_sandbox_exists: the forge's own name is answered by the probe" {
+@test "dr_sandbox_exists: uses the probe for the configured Forge" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     run dr_sandbox_exists mock-vm
@@ -1210,18 +1092,14 @@ snap_facts() {
     probe_with 'vm_running=no'
     run dr_sandbox_exists mock-vm
     [ "$status" -ne 0 ]
-    # The own refusal of each caller says "does not exist. Create it with:
-    # dr-up". For a VM, both halves are wrong. Thus the real reason must be said
-    # here.
+    # Report the stopped VM before callers suggest dr-up for a missing mound.
     [[ "$output" == *"is not running"* ]]
     [[ "$output" == *"dr-forge up"* ]]
 }
 
-# RUNNING IS NOT ENOUGH. A test showed that `ssh -G` resolves the alias of each
-# forge VM to host.docker.internal:18022, byte for byte the same. Thus the first
-# hop drops the name, and the VM of the supervisor answers. A gate that passes
-# only on "running" sends a dr-data push into the guest that is on that port.
-@test "dr_sandbox_exists: a forge whose forward serves another VM is not a far end" {
+# A running VM is reachable only if the pinned forward points
+# to it. Otherwise a file transfer can write to a different guest.
+@test "dr_sandbox_exists: rejects the Forge if its forward serves another VM" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     probe_with 'fwd_vm=some-other-vm'
@@ -1231,10 +1109,9 @@ snap_facts() {
     [[ "$output" == *"dr-forge up to point the tunnel to 'mock-vm'"* ]]
 }
 
-# UNKNOWN REFUSES HERE, unlike link 7 of doctor, which takes it as a pass. Link
-# 7 avoids a complaint about a forge that is fine. This gate controls file
-# writes into a VM, where a wrong guess cannot be undone.
-@test "dr_sandbox_exists: a pin that cannot be read refuses rather than guessing" {
+# A file transfer needs a confirmed target. Doctor can continue
+# with later checks if it cannot read the supervisor's VM name.
+@test "dr_sandbox_exists: rejects a Forge connection when the expected VM cannot be confirmed" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     probe_with 'fwd_vm=unreadable'
@@ -1243,7 +1120,7 @@ snap_facts() {
     [[ "$output" == *"cannot tell which VM"* ]]
 }
 
-@test "dr_sandbox_exists: a forward serving this VM is a far end, whatever the case" {
+@test "dr_sandbox_exists: accepts a matching VM name regardless of case" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     probe_with 'fwd_vm=MOCK-VM'
@@ -1251,10 +1128,9 @@ snap_facts() {
     [ "$status" -eq 0 ]
 }
 
-# Nothing above applies to a mound. Its route is `sbx ssh proxy %n`, so the name
-# goes to the resolver. Thus "it exists" and "that is what I reach" cannot be
-# different.
-@test "dr_sandbox_exists: a mound is judged on its name alone, with no pin to match" {
+# The sbx SSH proxy resolves each mound by name, so it needs no
+# Forge supervisor match.
+@test "dr_sandbox_exists: uses the mound name without a Forge forward check" {
     dr_load_common
     export DRAUGR_FORGE=
     : > "$DR_MOCK_LOG"
@@ -1263,9 +1139,8 @@ snap_facts() {
     ! grep -q 'fwd_vm' "$DR_MOCK_LOG"
 }
 
-# You must be able to delete lib/forge/. Without it, a configured forge reads as
-# absent, and says so. It does not break the rest of Draugr.
-@test "dr_sandbox_exists: a configured forge with lib/forge removed is absent, with a reason" {
+# Treat Forge as unavailable if its optional library is missing.
+@test "dr_sandbox_exists: reports a configured Forge as unavailable without lib/forge" {
     dr_load_common
     export DRAUGR_FORGE=mock-vm
     DRAUGR_ROOT="$DR_TMP/no-forge-here"
@@ -1283,8 +1158,8 @@ snap_facts() {
     [ "$(dr_sandbox_url)" = 'ssh://mymound.sbx/c/Code/MyGame' ]
 }
 
-# The name of the VM plus .forge is the ssh_config alias. The mound path stays
-# the same. A test in the guest showed that git resolves /c/... to C:\...
+# Use the VM name plus .forge as the SSH alias. Keep /c/... paths,
+# which the guest's Git resolves as C:\... .
 @test "dr_sandbox_url: the forge far end keeps the path and changes only the host" {
     dr_load_common
     export DRAUGR_FORGE=ue-427-test
@@ -1293,7 +1168,7 @@ snap_facts() {
     [ "$(dr_sandbox_url)" = 'ssh://ue-427-test.forge/c/Code/MyGame' ]
 }
 
-@test "dr_sandbox_url: a forge configured but NOT the far end stays with the mound" {
+@test "dr_sandbox_url: uses the mound host for requests to the mound" {
     dr_load_common
     export DRAUGR_FORGE=ue-427-test
     export DRAUGR_SANDBOX=mymound
@@ -1301,9 +1176,8 @@ snap_facts() {
     [ "$(dr_sandbox_url)" = 'ssh://mymound.sbx/c/Code/MyGame' ]
 }
 
-# One host for all three callers. If dr-sync reaches the VM, but dr-data reaches
-# the mound, a day can pass before somebody sees it. Thus they share this, and
-# the test says so.
+# Git, data transfers, and VS Code use the same host helper so
+# each reaches the same VM or mound.
 @test "dr_sandbox_ssh_host: a mound is <name>.sbx, a forge VM is <name>.forge" {
     dr_load_common
     export DRAUGR_SANDBOX=mymound
@@ -1319,16 +1193,15 @@ snap_facts() {
     export DRAUGR_FORGE=ue-427-test
     export DRAUGR_SANDBOX=ue-427-test
     export DR_REPO=/mnt/c/Code/MyGame
-    # The two spellings must mean the same machine.
+    # Check that the Git and rsync targets name the same host.
     [ "$(dr_sandbox_ssh_host)" = 'ue-427-test.forge' ]
     [ "$(dr_sandbox_url)" = 'ssh://ue-427-test.forge/c/Code/MyGame' ]
 }
 
 # --- init ------------------------------------------------------------------
 
-# The daemon is the one step that init cannot do. Thus it must be the first
-# refusal, not a failure some minutes later. It names the Windows command, never
-# a gateway script.
+# Stop before initialization if the daemon is unavailable. Use
+# the AppSandbox start command for recovery.
 @test "dr-forge init: no daemon is refused, naming the elevated command" {
     probe_with 'daemon=down'
     run dr-forge init
@@ -1337,8 +1210,8 @@ snap_facts() {
     [[ "$output" == *"AppSandbox.exe --headless"* ]]
 }
 
-# The VM is named, and the WSL public key goes as a PATH. Its text has spaces,
-# and an unquoted argument with a space already caused a silent failure here.
+# Pass the WSL public key by path. Its contents can have spaces
+# that would split an unquoted command argument.
 @test "dr-forge init: names the VM and passes the WSL key as a path" {
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     mkdir -p "$HOME/.ssh"
@@ -1351,10 +1224,9 @@ snap_facts() {
     grep -q -- '-WslPubKey' "$DR_MOCK_LOG"
 }
 
-# Without that key, the alias resolves, and then cannot log in. That is a
-# confusing place to learn it. The rest of init is still useful, so this warns,
-# and does not refuse.
-@test "dr-forge init: a missing WSL key warns and names dr-setup, without failing" {
+# Initialization can finish without a WSL key, but that alias
+# cannot sign in until the user adds one.
+@test "dr-forge init: suggests dr-setup and continues when the WSL key is missing" {
     probe_with
     run dr-forge init
     [ "$status" -eq 0 ]
@@ -1373,12 +1245,9 @@ snap_facts() {
     [[ "$output" == *"is an option of dr-forge init"* ]]
 }
 
-# Each exit code of init.ps1 must give its own advice. If not, the reader gets
-# only a number. 11 is the usual one: a guest that still boots, or the wrong VM.
-# Hibernation and the pagefile are guest configuration. Draugr does not need
-# them, so you can refuse them. But they are ON by default. A differencing child
-# that grows by tens of GiB for files that nobody reads is a cost of the layer
-# mechanism itself.
+# Disk tuning is on by default because writes to hibernation and
+# page files can grow a differencing disk by tens of GiB. Keep
+# --no-tune for a guest that needs its original settings.
 @test "dr-forge init: tunes disk churn by default, and --no-tune declines it" {
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     probe_with
@@ -1393,24 +1262,23 @@ snap_facts() {
     grep -q -- '-NoTune' "$DR_MOCK_LOG"
 }
 
-# The paths go as a FILE, one on each line. The value is Windows paths separated
-# by semicolons, and they often have spaces. The route to the guest crosses four
-# parsers. As an argument, --screen silently failed in vm.ps1.
-@test "dr-forge init: the declared Defender paths are passed as a file, not an argument" {
+# Write one Windows path per line to preserve paths with spaces
+# across the shell and SSH arguments.
+@test "dr-forge init: passes declared Defender paths in a file" {
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     export DRAUGR_FORGE_NOSCAN='C:\UE_4.27;D:\work\My Game'
     probe_with
     run dr-forge init
     [ "$status" -eq 0 ]
     grep -q -- '-NoScanFile' "$DR_MOCK_LOG"
-    # Two paths, and the one with a space stayed one entry.
+    # The path with a space must stay one item.
     [[ "$output" == *"exclusions to check: 2"* ]]
 }
 
-# The key DECLARES a state, and init CHECKS it. Draugr changes Defender nowhere,
-# and the output must not promise that it will. See tests/repo.bats for the rule
-# behind this, and lib/forge/guest/reduce-churn.ps1 for the measurement.
-@test "dr-forge init: NOSCAN=* reads as a declaration to check, not a change to make" {
+# NOSCAN declares the expected Defender settings. init reports
+# whether the guest matches them. tests/repo.bats checks that
+# Draugr does not change Defender.
+@test "dr-forge init: treats NOSCAN=* as a declaration to check" {
     export DRAUGR_FORGE_NOSCAN='*'
     probe_with
     run dr-forge init
@@ -1419,13 +1287,13 @@ snap_facts() {
     [[ "$output" == *"reads the current Defender state"* ]]
     [[ "$output" == *"reports whether it matches"* ]]
     [[ "$output" != *"exclusions to check"* ]]
-    # The old wording promised an act. It must not come back.
+    # Reject the old message that promised to change Defender.
     [[ "$output" != *"will be DISABLED"* ]]
 }
 
-# A "*" with paths beside it is a mistake. Name it, but do not refuse. When
-# nothing is scanned, no path declares anything more.
-@test "dr-forge init: NOSCAN=* alongside paths says the paths are moot" {
+# When * declares that all paths are excluded, separate paths
+# add no detail. Report the extra paths without stopping.
+@test "dr-forge init: reports redundant paths alongside NOSCAN=*" {
     export DRAUGR_FORGE_NOSCAN='*;C:\UE4'
     probe_with
     run dr-forge init
@@ -1451,7 +1319,7 @@ snap_facts() {
     [[ "$output" == *"is an option of dr-forge init"* ]]
 }
 
-@test "dr-forge init: the guest never answering is explained, not numbered" {
+@test "dr-forge init: explains when the guest does not answer" {
     export DR_MOCK_INIT_RC=11
     probe_with
     run dr-forge init
@@ -1460,66 +1328,53 @@ snap_facts() {
     [[ "$output" == *"dr-forge screen"* ]]
 }
 
-# The same rule as the up and doctor guards: the messages of init must not send
-# the reader into the directory of another project. It is the verb that replaced
-# a gateway script, so it most likely names one. A TEST on the first forge built
-# after rm showed this. Windows OpenSSH quotes the command that it sends again.
-# Thus the remote cmd gets a double quote at the end, and `echo` prints its
-# argument literally, with the junk. The name of the guest came back as `TEST"`,
-# and init reported a rename that worked as a failure. `hostname` ignores the
-# stray argument, so it answers cleanly. The DRAUGR_* round trips in other
-# places are safe, because they MATCH a marker substring, and do not capture a
-# value. Each read of a value needs this form.
-@test "lib/forge/init.ps1: the post-reboot name is read with hostname, not echo" {
+# On a live guest, Windows OpenSSH left a quote on the command
+# that cmd.exe ran. echo returned that quote with the computer
+# name, which looked like a failed rename. hostname ignores the
+# extra argument. Commands that check a DRAUGR_* marker substring
+# are unaffected.
+@test "lib/forge/init.ps1: reads the computer name after reboot with hostname" {
     grep -q 'cmd /c hostname' "$DR_ROOT/lib/forge/init.ps1"
-    # CODE ONLY, not prose. `[^#]*` cannot cross the `#` of a comment. Thus the
-    # paragraph in init.ps1 that explains why this form is wrong does not count
-    # as a use. The first version of this test grepped the full file, and failed
-    # on its own explanation.
+    # Match code before any comment marker so the old example
+    # cannot count as a command.
     run grep -c '^[^#]*echo %COMPUTERNAME%' "$DR_ROOT/lib/forge/init.ps1"
     [ "$output" = 0 ]
 }
 
 # --- the desktop camera -----------------------------------------------------
 #
-# An agent cannot look at a screen. Thus a screenshot that it can pull back is
-# the only test of something visual. Before, the capture half was only in the
-# gateway project. Thus a forge built in another place had no camera, but
-# docs/FORGE.md said that layer-0 had one.
+# An agent with only SSH needs a screenshot to inspect the
+# display. Draugr ships the capture installer so the base
+# can install it from this checkout.
 
-@test "lib/forge/guest/install-shot.ps1: Draugr ships its own copy" {
+@test "lib/forge/guest/install-shot.ps1: names the Draugr installer as the source" {
     [ -f "$DR_ROOT/lib/forge/guest/install-shot.ps1" ]
-    # The generated files must name THIS copy as their origin. A guest file that
-    # pointed to the path of another project sent the last reader to the wrong
-    # repository.
+    # Generated files must point to the installer in this repository.
     run grep -c 'draugr-gateway' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     [ "$output" = 0 ]
     grep -q "Draugr made this with lib/forge/guest/install-shot.ps1" "$DR_ROOT/lib/forge/guest/install-shot.ps1"
 }
 
-# DRAUGR_CHANGED is the full reason why this is not an exact copy of the file of
-# the gateway. init reports "installed" or "already installed" from it. A script
-# that cannot tell those apart makes the summary lie at each new run.
+# init uses DRAUGR_CHANGED to distinguish a new install from one
+# that is already present.
 @test "lib/forge/guest/install-shot.ps1: reports whether it changed anything" {
     grep -q 'DRAUGR_CHANGED=0' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     grep -q 'DRAUGR_CHANGED={0}' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
-    # Idempotence must be real, not only a claim. The bodies are compared before
-    # the write, and the task is registered only when absent. -Force on either
-    # reports a change at each run.
+    # Compare script bodies and register the task only if absent.
+    # Otherwise reruns can claim an install every time.
     grep -q 'already current' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     grep -q 'already registered' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
 }
 
-@test "lib/forge/init.ps1: installs the desktop camera, and says which it did" {
+@test "lib/forge/init.ps1: reports whether it installed desktop capture" {
     grep -q "Invoke-GuestScript 'install-shot.ps1'" "$DR_ROOT/lib/forge/init.ps1"
     grep -q "Phase 'desktop camera'" "$DR_ROOT/lib/forge/init.ps1"
     grep -q 'already installed' "$DR_ROOT/lib/forge/init.ps1"
 }
 
-# The task runs in session 1 with an interactive principal. ssh goes to session
-# 0, which has no desktop. Register it by SID, not by name. Over ssh,
-# $env:USERDOMAIN is WORKGROUP. Thus "$env:USERDOMAIN\$env:USERNAME" does not
-# resolve, and the registration fails with 0x80070534.
+# Use an interactive principal by SID for session 1. In session 0
+# over SSH, $env:USERDOMAIN is WORKGROUP. Then
+# "$env:USERDOMAIN\$env:USERNAME" can fail with 0x80070534.
 @test "lib/forge/guest/install-shot.ps1: the task is interactive and named by SID" {
     grep -q 'LogonType Interactive' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     grep -q 'GetCurrent()).User.Value' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
@@ -1539,7 +1394,7 @@ snap_facts() {
 
 # --- rm --------------------------------------------------------------------
 
-# A file of inspect facts, so that a test can describe the folder that rm sees.
+# Supply probe facts for the VM folder that rm inspects.
 rm_facts() {
     DR_MOCK_RM_FACTS="$DR_TMP/rmfacts.txt"
     export DR_MOCK_RM_FACTS
@@ -1553,8 +1408,7 @@ rm_facts() {
     [[ "$output" == *"AppSandbox.exe --headless"* ]]
 }
 
-# The output shows the area of the delete, in units for the decision, before the
-# question.
+# List the directory and its contents before asking to remove it.
 @test "dr-forge rm: shows the folder, its size and its contents before asking" {
     probe_with
     rm_facts 'folder=C:\ForgeLayers\mock-vm' 'exists=yes' 'bytes=33279705088' \
@@ -1566,10 +1420,9 @@ rm_facts() {
     [[ "$output" == *"disk.vhdx"* ]]
 }
 
-# A VM whose folder holds a frozen layer does NOT get a confirmation question. A
-# question about something unsafe invites a yes. --yes must not pass this
-# either.
-@test "dr-forge rm: a frozen layer in the folder is refused, not confirmed" {
+# Stop before asking for confirmation if the VM folder holds a
+# frozen layer. --yes must also stop.
+@test "dr-forge rm: stops before confirmation if the folder contains a frozen layer" {
     probe_with
     rm_facts 'folder=C:\ForgeLayers' 'exists=yes' 'bytes=99' \
         'unsafe=a frozen layer is inside it: C:\ForgeLayers\layer-2-ue427\disk.vhdx' \
@@ -1581,8 +1434,7 @@ rm_facts() {
     [[ "$output" == *"and its contents"* ]]
 }
 
-# An unknown VM is a typo, not a failed delete. A message that says so is better
-# than a daemon error.
+# Report that the named VM is absent before calling the removal endpoint.
 @test "dr-forge rm: an unknown VM says there is nothing to delete" {
     probe_with
     export DR_MOCK_RM_RC=11
@@ -1591,8 +1443,7 @@ rm_facts() {
     [[ "$output" == *"does not list a VM named"* ]]
 }
 
-# All forge VMs share one known_hosts entry, because the port is pinned. If it
-# stays, the NEXT VM looks like a man-in-the-middle, not like a new machine.
+# Forget the removed VM's known_hosts alias so a later guest can reuse its name.
 @test "dr-forge rm: clears the shared forge host key" {
     probe_with
     mkdir -p "$HOME/.ssh"
@@ -1605,9 +1456,7 @@ rm_facts() {
     [ "$output" = 0 ]
 }
 
-# Nothing here rewrites a configuration file. The VM of a project is a declared
-# choice, and the replacement does not exist yet. Thus it says so, and does not
-# guess.
+# If the project still names the removed VM, report the stale setting.
 @test "dr-forge rm: warns that DRAUGR_FORGE still names the deleted VM" {
     probe_with
     run dr-forge rm --yes
@@ -1615,14 +1464,11 @@ rm_facts() {
     [[ "$output" == *"DRAUGR_FORGE still names"* ]]
 }
 
-# THE MOCK CANNOT CATCH A WRONG ENDPOINT, so this pins the tested one. The
-# daemon answers DELETE /vms/<name> with 405 and no Allow header, and a
-# sub-route probe with 404. Thus neither the error nor a probe shows the correct
-# call. It came from the client that AppSandbox ships. This test prevents a
-# second failed dr-forge rm.
+# Use the removal endpoint from the AppSandbox client. In a
+# test, DELETE /vms/<name> returned 405 without an Allow header.
 @test "lib/forge/rm.ps1: deletes through POST /delete, the verb that was verified" {
     grep -q 'vms/$Vm/delete" -Method POST' "$DR_ROOT/lib/forge/rm.ps1"
-    # And not the guess that got 405.
+    # Reject the method that returned HTTP 405.
     run grep -c 'Uri "$($h.endpoint)/v1/vms/$Vm" -Method DELETE' "$DR_ROOT/lib/forge/rm.ps1"
     [ "$output" = 0 ]
 }
@@ -1636,15 +1482,12 @@ rm_facts() {
 }
 
 # --- the keys that the daemon removes at each start -------------------------
-# A TEST SHOWED that AppSandbox rewrites administrators_authorized_keys when it
-# starts a VM, and keeps only its own deploy key. Thus `dr-forge up` on a
-# stopped VM (each VM after a host reboot) did not get in, and reported a 300 s
-# timeout.
+# AppSandbox can rewrite administrators_authorized_keys at VM startup
+# and keep only its deploy key. An early dr-forge up then waited
+# 300 seconds for an admin key that was no longer installed.
 
-# THE ORDER IS THE FIX. A wait for the admin key before its install uses the
-# full timeout on a refusal. That is exactly what happened. Line numbers,
-# because nothing else can say "before". Comments are excluded, because the
-# comments here quote both names.
+# Check source order so the script installs the admin key
+# before waiting for it.
 @test "live 2026-10-31: start installs the keys before it waits on one" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
     local install_at wait_at
@@ -1657,82 +1500,64 @@ rm_facts() {
     [ "$install_at" -lt "$wait_at" ]
 }
 
-# The bootstrap waits for the credential that the guest accepts, admin first.
-# The first version waited only for the deploy key. That wait never ends on a VM
-# built from a layer, because New-VmBlock gives those no deploy key. The cost is
-# the full timeout at each start.
-@test "live 2026-10-31: the bootstrap waits for any credential, admin first" {
+# Try the admin key first. VMs built from a layer can work with it
+# and have no deploy key.
+@test "live 2026-10-31: tries the admin SSH key before the deploy key" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
-    # ANCHORED on the opening paren. Without the anchor, it matched a mutation
-    # that renamed the function to Wait-GuestAnyKeyXX. That is the prefix slip
-    # of rule 12 in docs/HACKING.md, again in the next test after that rule.
+    # Match the declaration through the opening parenthesis.
     grep -qE 'function Wait-GuestAnyKey\(' "$vm"
-    # The list for each round tries admin before deploy. Thus a healthy guest
-    # costs nothing. Both on one line, so that you can read their order.
+    # Check that the admin key is first in each round.
     grep -qF "@{ Which = 'admin'; Key = \$AdminKey }, @{ Which = 'deploy'" "$vm"
-    # And no caller waits only for the deploy key now.
+    # Check for callers that still wait on the deploy key alone.
     run bash -c "grep -vE '^[[:space:]]*#' '$vm' | grep -F \"Wait-GuestKey (Join-Path\""
     [ -z "$output" ]
-    # And you can reach it alone, so that a repair of a guest needs no
-    # provision run.
+    # Allow key repair without a full provision.
     grep -q "^'keys' {" "$vm"
     grep -q 'start, stop, keys, tunnel, screen' "$vm"
 }
 
-# A TIMEOUT IS A SHAPE OF FAILURE, NOT A CAUSE. The old message said timeout for
-# a refused key, and sent a reader to the disk of the guest. Now the last output
-# of ssh is kept and reported.
-@test "live 2026-10-31: a refusal is reported as a refusal, not as a timeout" {
+# Keep the last SSH output so a rejected key has a specific report.
+@test "live 2026-10-31: reports SSH authentication failure separately from a timeout" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
     grep -q 'lastSshOut' "$vm"
     grep -q 'refused the key' "$vm"
     grep -q 'did not accept a connection' "$vm"
     grep -q 'returned no output' "$vm"
-    # THE MESSAGE THAT A READER SEES, not only that the function is in the file.
-    # The first version was a grep for Get-SshVerdict in all places. A mutation
-    # that removed it from this message PASSED, because the definition of the
-    # function still matched. A test that the fix exists does not prove that
-    # something uses the fix.
+    # Check that the message calls the helper. Its definition
+    # could stay in place even if the message stopped using it.
     run bash -c "grep -n 'Fail 11' '$vm' | grep -vE '^[0-9]+:[[:space:]]*#'"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | grep -q 'Get-SshVerdict'
     grep -q 'Last reply:' "$vm"
 }
 
-# ONE PLACE FOR append-plus-icacls. provision had it inline, and the start path
-# needed the same. guest/authorize-key.ps1 did exactly this from before both.
-# Somebody saw that only after a third copy was written, and then deleted. Thus
-# this asserts that the EXISTING script is used, not only that an installer
-# exists.
-@test "live 2026-10-31: the admin key has one installer, and provision delegates to it" {
+# Use guest/authorize-key.ps1 to install the key and apply its
+# permissions. The same script serves provisioning and startup.
+@test "live 2026-10-31: provision uses the shared admin key installer" {
     local ak="$DR_ROOT/lib/forge/guest/authorize-key.ps1"
     [ -f "$ak" ]
     grep -q 'administrators_authorized_keys' "$ak"
     grep -q 'S-1-5-32-544' "$ak"
-    # vm.ps1 uses it, and does not keep its own.
+    # Make sure that vm.ps1 uses the shared installer.
     grep -q "Script = 'authorize-key.ps1'" "$DR_ROOT/lib/forge/vm.ps1"
     [ ! -f "$DR_ROOT/lib/forge/guest/install-admin-key.ps1" ]
-    # provision does not build that file itself now: no Add-Content to it
-    # outside a comment.
+    # Check that provision uses the shared path instead of appending the key.
     run bash -c "grep -n 'administrators_authorized_keys' '$DR_ROOT/lib/forge/provision.ps1' |
                  grep -vE '^[0-9]+:[[:space:]]*#' | grep -E 'Add-Content|New-Item|icacls'"
     [ -z "$output" ]
     grep -q "vm.ps1') -Mode keys" "$DR_ROOT/lib/forge/provision.ps1"
 }
 
-# sshd ignores a half-written key, and an ignored line looks exactly like a key
-# that was never installed. Thus the shape is tested before the append.
-@test "live 2026-10-31: the admin key installer refuses something that is not a key" {
+# Check the key format before writing it. sshd ignores malformed keys.
+@test "live 2026-10-31: rejects a malformed SSH key before installing it" {
     local ak="$DR_ROOT/lib/forge/guest/authorize-key.ps1"
     grep -Fq 'Expected a public key on one line.' "$ak"
     grep -q 'exit 1' "$ak"
 }
 
-# The supervisor tries again on its own clock. Thus the tunnel path must also
-# make sure of the key. The log of the supervisor showed a reconnect in the gap
-# between a VM start and the key install, and a refusal. AFTER the early exit,
-# because a tunnel that carries needs none of it. BEFORE the start or reset of
-# the supervisor, because both need the key.
+# A reconnect can land between VM startup and key installation.
+# Restore keys before starting or resetting the supervisor.
+# Leave a working tunnel alone.
 @test "live 2026-10-31: the tunnel path ensures the key, after the carrying check" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
     local carries_at ensure_at start_at
@@ -1750,10 +1575,8 @@ rm_facts() {
 }
 
 # --- the lifecycle of the daemon as a command ------------------------------
-# layer.ps1 printed six lines to paste into an elevated PowerShell, and a
-# seventh to undo it. The request was one command. Also, the elevation was
-# wrong. The headless API controls the RUN of the daemon, not calls to it. Thus
-# only the --headless relaunch needs a prompt.
+# Have layer.ps1 report the daemon commands. AppSandbox requires
+# elevation to launch --headless. Calls to the live API use its token.
 
 @test "live 2026-10-31: the daemon script has the four modes and refuses others" {
     local d="$DR_ROOT/lib/forge/daemon.ps1"
@@ -1762,18 +1585,15 @@ rm_facts() {
     grep -qF 'Fail 2 "unknown -Mode' "$d"
 }
 
-# THE POSITION IS THE PURPOSE. This verb must work when AppSandbox is DOWN. That
-# is its main use. At that time, each action below dr_forge_probe already died
-# on a Windows side that did not answer. Line numbers, because "above" is the
-# full claim.
-@test "live 2026-10-31: the daemon verb is handled before anything probes" {
+# Put daemon actions before the probe so the user can start
+# AppSandbox while it is stopped.
+@test "live 2026-10-31: dispatches daemon actions before probing AppSandbox" {
     local f="$DR_ROOT/bin/dr-forge"
     local verb_at probe_at
     verb_at=$(grep -nF '[ "$action" = daemon ]' "$f" |
               grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
-    # Found by the ARGUMENTS of the gate call, not by an `if !` prefix. The
-    # probe is conditional now (it does not gate `gateway`). The other two
-    # dr_forge_probe calls in this file give neither "$deep" nor both arguments.
+    # Match the probe that takes both arguments. Other calls
+    # do not run the Windows precheck for these actions.
     probe_at=$(grep -nF 'dr_forge_probe "$vm" "$deep"' "$f" |
                grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
     [ -n "$verb_at" ]
@@ -1781,14 +1601,10 @@ rm_facts() {
     [ "$verb_at" -lt "$probe_at" ]
 }
 
-# AND IT DOES NOT GATE `gateway` EITHER, for the same reason. That verb writes a
-# directory, and starts nothing. Thus it must work while nothing can reach the
-# Windows side. A checkout outside /mnt is that case. There, probe.ps1 has no
-# Windows spelling, unless WSL_DISTRO_NAME is set. Thus the probe died with
-# "cannot work out a Windows spelling" before the generator ran. It broke 24 of
-# the 25 tests of forge-gateway.bats at each CI run, but passed on each machine
-# with WSL. That is why the assertion is on the SOURCE. No test run here can see
-# a gate that the environment of this machine satisfies.
+# gateway writes a directory without using AppSandbox. A checkout
+# outside /mnt with no WSL_DISTRO_NAME can have no Windows path
+# for probe.ps1. This stopped 24 gateway tests in CI even though
+# the same tests passed under WSL. Check where the probe is called.
 @test "the probe does not gate gateway, which touches nothing over there" {
     local f="$DR_ROOT/bin/dr-forge"
     local line
@@ -1798,82 +1614,65 @@ rm_facts() {
     [[ "$line" == *'"$action" != gateway'* ]]
 }
 
-# Nobody finds a verb that is absent from the usage header or the README.
+# List the daemon action in help and the README.
 @test "live 2026-10-31: the daemon verb is documented where the others are" {
     grep -qF 'dr-forge daemon <verb>' "$DR_ROOT/bin/dr-forge"
     grep -qF 'dr-forge daemon <verb>' "$DR_ROOT/README.md"
-    # And the refusal lists it. If not, the code accepts what the help denies.
+    # Also list it when reporting an unknown action.
     grep -qF 'pull, gateway, daemon' "$DR_ROOT/bin/dr-forge"
 }
 
-# FORCE IS NOT OFFERED. That is a decision, not an omission. {"force":true}
-# terminates the guests, and a terminated guest is a dirty disk. The verbs that
-# this serves are the ones that freeze disks.
-@test "live 2026-10-31: the daemon stop never forces a running guest" {
+# A forced daemon stop terminates the guests. The layer commands
+# need disks whose guests shut down cleanly.
+@test "live 2026-10-31: stops the daemon without forcing guest shutdown" {
     local d="$DR_ROOT/lib/forge/daemon.ps1"
-    # THE JSON KEY, not the word. The first version was a grep for "force" in
-    # all places outside a comment. It matched the refusal message that EXPLAINS
-    # why force is not offered. It also matches a legitimate -Force on an
-    # unrelated cmdlet. What must never appear is the own `{"force":true}` of
-    # the API, which terminates a guest. Comments are ALSO removed, because the
-    # header comment quotes `{"force":true}` to say that it is never sent. Rule
-    # 12 in docs/HACKING.md, broken in the next test after it.
+    # Search for the API JSON field outside comments. A note
+    # about force or an unrelated PowerShell flag is not an API call.
     run bash -c "grep -vE '^[[:space:]]*#' '$d' | grep -F '\"force\"'"
     [ -z "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$d' | grep -F 'force='"
     [ -z "$output" ]
-    # It shuts each VM down cleanly and WAITS. That makes force unnecessary.
+    # Shut down the VMs and wait before stopping the daemon.
     grep -qF '/shutdown' "$d"
     grep -qF 'still ran after' "$d"
 }
 
-# layer.ps1 points to the command, and does not repeat it.
-@test "live 2026-10-31: layer.ps1 no longer prints a recipe to paste" {
+# Point the user to the daemon commands from the layer script.
+@test "live 2026-10-31: layer.ps1 points to the daemon commands" {
     local l="$DR_ROOT/lib/forge/layer.ps1"
     grep -qF 'dr-forge daemon stop' "$l"
     grep -qF 'dr-forge daemon start' "$l"
-    # The six lines are gone from the code. Comments are removed, because the
-    # comment that replaced them explains what they were.
+    # Check that the layer script does not duplicate the API call.
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -F 'Invoke-RestMethod -Method Post'"
     [ -z "$output" ]
 }
 
-# --- a supervisor is not the same thing as a bound port --------------------
-# Get-ForwardOwner started at the port, and returned $null if nothing held it.
-# Thus a supervisor BETWEEN RECONNECTS was invisible: ssh exited, and the next
-# attempt was up to ten seconds away. vm.ps1 started a second one. It read the
-# same claim, stopped, and the caller reported "the forward never carried". A
-# live test reproduced it with the end of the ssh child.
+# --- Report a supervisor with no open forward -------------------------------
+# A supervisor can wait ten seconds between connections. The old
+# port lookup missed it and let vm.ps1 start a second supervisor.
+# The second supervisor saw the same claim and stopped.
 
-@test "live 2026-10-31: a supervisor holding no port is seen, not ignored" {
+@test "live 2026-10-31: detects a supervisor even when it holds no port" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
-    # ANCHORED on the full declaration. Without the anchor, this matched a
-    # mutation that renamed the function to Get-SupervisorClaimXX, because the
-    # old name is a prefix of the new one.
+    # Match the full function name so a suffix cannot pass.
     grep -qE 'function Get-SupervisorClaim[[:space:]]*\{' "$vm"
-    # "Carries" and "exists" are now separate answers, so that a caller can tell
-    # them apart.
+    # Report separately whether the supervisor owns the forward and carries traffic.
     grep -qF 'Bound = $false' "$vm"
     grep -qF 'Bound = $true' "$vm"
-    # A recycled pid looks like a live supervisor, and can stop the real one.
-    # Thus the process must be present AND be a PowerShell. That is the own
-    # guard of tunnel.ps1. -e, because the pattern starts with a dash, and grep
-    # reads that as an option.
+    # A recycled PID must name a PowerShell process to count.
+    # Use grep -e because the search starts with a dash.
     grep -qF -e '-notcontains $p.ProcessName' "$vm"
 }
 
-# A kill of an ssh child is useful only if one EXISTS. The bound-but-dead path
-# depends on Bound. That keeps the new state out of it.
-@test "live 2026-10-31: the two not-carrying states are told apart" {
+# Try to stop the SSH child only if one is bound to the port.
+@test "live 2026-10-31: distinguishes a bound forward from an unbound claim" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
     grep -qF 'if ($own -and $own.Bound) {' "$vm"
     grep -qF 'between reconnects' "$vm"
 }
 
-# THE PURPOSE OF THE FULL FIX: the wait branch must end in its own verdict, and
-# never fall through to the start of a rival. Line numbers, because "never
-# reaches" is a claim about order.
-@test "live 2026-10-31: waiting for the incumbent never starts a second supervisor" {
+# Make sure the wait branch finishes before a second supervisor can start.
+@test "live 2026-10-31: waits for the existing supervisor without starting another" {
     local vm="$DR_ROOT/lib/forge/vm.ps1"
     local wait_at fail_at start_at
     wait_at=$(grep -nF 'between reconnects' "$vm" |
@@ -1887,15 +1686,12 @@ rm_facts() {
     [ -n "$start_at" ]
     [ "$wait_at" -lt "$fail_at" ]
     [ "$fail_at" -lt "$start_at" ]
-    # And the verdict NAMES THE PID. That is the full difference from the old
-    # message. "the forward never carried" sent a reader to the guest. This
-    # sends them to a process.
+    # Name the incumbent supervisor PID so the user can find it.
     grep -qF 'SupervisorPid)) did not reopen the tunnel' "$vm"
 }
 
-# probe had the same gate, so doctor also was not able to report this state. The
-# claim is printed ABOVE the port lookup. Only that way does it stay with no
-# port holder.
+# Report the claim before looking up the port holder. This keeps
+# the claim visible when no process holds the port.
 @test "live 2026-10-31: probe reports the claim without a port holder" {
     local pr="$DR_ROOT/lib/forge/probe.ps1"
     local claim_at gate_at
@@ -1909,44 +1705,31 @@ rm_facts() {
     grep -qF "Emit 'sup_vm'" "$pr"
 }
 
-# A wait is not a break, but doctor once called it one.
-@test "live 2026-10-31: doctor calls a wait a wait" {
+# A supervisor waiting to reconnect has a status of its own.
+@test "live 2026-10-31: doctor reports when a supervisor is between reconnects" {
     local df="$DR_ROOT/bin/dr-forge" code
-    # COMMENTS REMOVED. The comment that explains this change also says
-    # "between reconnects". Thus a grep of the full file passed on a file whose
-    # real message a mutation removed. That is the fifth time in this project
-    # that the own prose of a fix passed the test of the fix. See
-    # docs/HACKING.md.
+    # Search the actual message. Comments also mention the reconnect state.
     code=$(grep -vE '^[[:space:]]*#' "$df")
     printf '%s\n' "$code" | grep -qF 'between reconnects'
     printf '%s\n' "$code" | grep -qF 'sup_vm'
-    # The warning is still there for the case where nothing claims the
-    # forwards.
+    # Still warn when no supervisor owns the forwards.
     printf '%s\n' "$code" | grep -qF 'nothing holds the tunnel forwards'
 }
 
-# --- the host key belongs to the VM, not to the port -----------------------
-# A TEST SHOWED THIS. Through the pinned 18022, ssh gave rc=255 and "REMOTE HOST
-# IDENTIFICATION HAS CHANGED", because that address served a previous guest. The
-# same guest on its relay port gave rc=0. accept-new correctly accepts an
-# UNKNOWN host, and refuses a CHANGED one. Thus each test through the forward
-# reported a dead far end, but it was fine. `dr-forge up` used 300 s to say so.
+# --- Save SSH host keys by VM name ------------------------------------------
+# In a test, a reused port returned status 255 and
+# "REMOTE HOST IDENTIFICATION HAS CHANGED". The intended guest
+# was reachable through its relay. The cached key belonged
+# to the previous guest on port 18022.
 
-# EACH connection, not only the one that failed. Both addresses of Draugr are
-# shared. 18022 is pinned by design, and the daemon can give the relay port
-# again.
-@test "live 2026-10-31: every guest dial keys its host key to the VM" {
+# Use a VM-based alias for all guest connections. Both the pinned
+# and the daemon's relay port can serve more than one VM over time.
+@test "live 2026-10-31: sets an SSH host key alias in each guest caller" {
     local f bad=''
     for f in "$DR_ROOT"/lib/forge/*.ps1 "$DR_ROOT"/lib/forge/common.sh; do
-        # Each file that connects must have the alias. For each file, not for
-        # each line. The calls wrap across backtick and backslash continuations.
-        # A correct join of those is too much work for this question.
-        #
-        # COMMENTS REMOVED. The first version did not remove them. Some of these
-        # files explain the alias in a comment ABOVE the option. Thus a grep of
-        # the full file passed on a file whose real option was deleted. A
-        # mutation caught it. That was the fourth time in this project that the
-        # own prose of a fix passed the test of the fix.
+        # Each file that connects must pass the alias in code.
+        # Calls can wrap across several lines. Count them separately
+        # in the next test.
         local dials aliases
         dials=$(grep -vE '^[[:space:]]*#' "$f" | grep -c 'StrictHostKeyChecking' || true)
         aliases=$(grep -vE '^[[:space:]]*#' "$f" | grep -c 'HostKeyAlias' || true)
@@ -1957,10 +1740,9 @@ rm_facts() {
     [ -z "$bad" ] || { echo "no HostKeyAlias in:$bad"; return 1; }
 }
 
-# THE COUNTS MUST MATCH. That catches a NEW call site with no alias. The test
-# for each file above does not, because the file already has one in another
-# place. Comments are excluded, because the explanations name both options.
-@test "live 2026-10-31: no guest dial is left without the alias" {
+# Compare counts to catch a new call with no alias in a file
+# that already has another aliased connection.
+@test "live 2026-10-31: sets the alias in each guest SSH connection" {
     local strict alias
     strict=$(grep -h 'StrictHostKeyChecking' "$DR_ROOT"/lib/forge/*.ps1 "$DR_ROOT"/lib/forge/common.sh |
              grep -vE '^[[:space:]]*#' | grep -c 'StrictHostKeyChecking')
@@ -1973,14 +1755,10 @@ rm_facts() {
     }
 }
 
-# The alias names the VM, so two guests never share an entry. A constant is the
-# same bug again, with extra steps.
-@test "live 2026-10-31: the alias is per-VM, not a constant" {
-    # `draugr-[$]`, not `draugr-\$[Vv]m`. In a double-quoted bash -c, `$[` is
-    # the DEPRECATED arithmetic expansion of bash. Thus bash evaluated that
-    # pattern, and did not match it, and it excluded nothing. A character class
-    # keeps the dollar literal. With the pipeline here, no nested quotes are
-    # necessary.
+# Include the VM name so different VMs use different entries.
+@test "live 2026-10-31: includes the VM name in the host key alias" {
+    # Keep the dollar sign inside a character class. Bash would
+    # otherwise expand dollar-bracket as an arithmetic expression.
     local bad
     bad=$(grep -h 'HostKeyAlias' "$DR_ROOT"/lib/forge/*.ps1 "$DR_ROOT"/lib/forge/common.sh |
           grep -vE '^[[:space:]]*#' | grep -v 'draugr-[$]' || true)
@@ -1989,9 +1767,8 @@ rm_facts() {
 
 # --- the Host *.forge block ------------------------------------------------
 
-# The suffix is in lib/common.sh AND lib/forge/common.sh, because no core script
-# can source the forge library. Only this test keeps the two the same. If they
-# drift apart, dr-sync uses a name that nothing resolves.
+# Core and Forge code both use the suffix. Check both so the
+# host returned by dr-sync matches the installed SSH block.
 @test "the .forge suffix is spelled the same in core and in the forge library" {
     dr_load_common
     # shellcheck source=../lib/forge/common.sh
@@ -2001,9 +1778,8 @@ rm_facts() {
     [ "$(dr_sandbox_ssh_host)" = "$(dr_forge_alias_host somevm)" ]
 }
 
-# Optional by design, for each file. A machine whose owner never asked for a
-# forge must not get a block that mentions one.
-@test "dr-setup: writes no forge block unless it is asked for" {
+# Add Forge SSH configuration only when the user requests it.
+@test "dr-setup: writes the Forge SSH block only on request" {
     run dr-setup
     [ "$status" -eq 0 ]
     run grep -c 'draugr forge (managed)' "$HOME/.ssh/config"
@@ -2017,24 +1793,18 @@ rm_facts() {
     grep -q '^Host \*\.sbx$'            "$HOME/.ssh/config"
     grep -q 'Port 18022'                "$HOME/.ssh/config"
     grep -q 'draugr-gateway.sbx socat'  "$HOME/.ssh/config"
-    # An alias that names a missing key fails at connect time, not at write
-    # time.
+    # Check that the key exists before a connection needs it.
     [ -f "$HOME/.ssh/draugr_forge_ed25519" ]
     [ "$(stat -c %a "$HOME/.ssh/draugr_forge_ed25519")" = 600 ]
 }
 
-# Tested through the own parser of ssh, not with a grep of the file. A block can
-# be present, but ssh applies something else. The old script for each VM warned
-# about that failure, but was not able to detect it. THE REAL ssh, found with
-# the mock directory removed from PATH. tests/mocks/ssh answers from
-# DR_MOCK_SSH_ALIAS, and confirms all.
+# Ask the installed ssh to resolve the name. The file can
+# contain a block that ssh does not select. The mock always
+# answers from DR_MOCK_SSH_ALIAS.
 @test "dr-setup --forge: ssh itself resolves a VM name onto the pinned port" {
     local real clean
-    # The mocks directory is removed from ITS PLACE in PATH, not only from the
-    # front. bats puts its own bin first. Thus a removal of the prefix silently
-    # left the mock first. The test then asked the mock what ssh resolves. It
-    # answered mock-mound. That is how somebody caught it, and did not believe
-    # it.
+    # Remove the mocks directory wherever it appears. Bats can
+    # insert its own bin directory before it.
     clean=${PATH//"$DR_ROOT/tests/mocks:"/}
     real=$(PATH="$clean" command -v ssh)
     [ -n "$real" ]
@@ -2048,10 +1818,8 @@ rm_facts() {
     [[ "$output" == *"proxycommand ssh -o BatchMode=yes draugr-gateway.sbx socat"* ]]
 }
 
-# The rewrite removes managed blocks before it puts them back. Thus "not asked
-# for" must mean "do not touch it", not "delete it". If not, one plain dr-setup
-# silently breaks each forge command on the machine.
-@test "dr-setup: a plain re-run does not delete the forge block" {
+# A plain rerun must preserve a Forge block from an earlier setup.
+@test "dr-setup: keeps the existing Forge SSH block on a plain rerun" {
     run dr-setup --forge
     [ "$status" -eq 0 ]
     run dr-setup
@@ -2060,8 +1828,7 @@ rm_facts() {
     [ "$output" = 1 ]
 }
 
-# The gateway mound is the one value in that block. A rewrite that forgets it
-# silently points the route to a mound that does not serve the forge.
+# Keep the gateway name when the setup rewrites the SSH block.
 @test "dr-setup --forge-gateway: the mound name survives a later rewrite" {
     run dr-setup --forge-gateway other-mound
     [ "$status" -eq 0 ]
@@ -2073,9 +1840,7 @@ rm_facts() {
     [ "$output" = 1 ]
 }
 
-# A request for the forge on a machine configured before the forge existed must
-# not get "already configured" and no block. The early exit did that, until it
-# learned about these two flags.
+# Add a Forge block even if the rest of the machine is configured.
 @test "dr-setup --forge: adds the block to an already-configured machine" {
     run dr-setup
     [ "$status" -eq 0 ]
@@ -2085,42 +1850,33 @@ rm_facts() {
 }
 
 
-# --- what a verb that de-registers must say ---------------------------------
-# At its end, `dr-layer adopt` removes the VM block for the disk that it just
-# froze. At the first real run, three messages were wrong about that. The DRY
-# RUN told the de-registration in the past tense. `dr-forge status` described
-# the new name as "unknown". `dr-layer list` showed one root as if it were all
-# roots.
+# --- Report when changes remove a VM registration ----------------------------
+# adopt removes the VM block for a newly frozen disk. Use future
+# wording in a dry run. Status reports the absent registration,
+# and list explains which store it shows.
 
-@test "live 2026-10-31: adopt's dry run does not claim a de-registration it did not make" {
+@test "live 2026-10-31: adopt reports the planned removal in a dry run" {
     local l="$DR_ROOT/lib/forge/layer.ps1"
-    # Comments removed. The comment above the fix uses both wordings to explain
-    # itself.
+    # Match the text the command prints, without comments.
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -cF 'Would remove the registration of'"
     [ "$output" = 1 ]
-    # BOTH HALVES ARE PINNED, not only the presence of the words. An inverted
-    # condition reads correctly, and says the wrong thing on both paths. A grep
-    # for only the sentences cannot tell the difference. Thus the test asserts
-    # that the "would" wording is in the dry-run branch, and the past tense in
-    # its else.
+    # Check the text in each branch. The strings can both be present
+    # and still describe the wrong operation if the condition is flipped.
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -A1 -F 'if (\$WhatIfOnly) {' | grep -cF 'Would remove the registration of'"
     [ "$output" = 1 ]
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -B1 -F 'Removed the registration of' | grep -cF '} else {'"
     [ "$output" = 1 ]
 }
 
-@test "live 2026-10-31: a VM the daemon does not know is unregistered, not unknown" {
+@test "live 2026-10-31: reports unregistered after checking the daemon list" {
     local p="$DR_ROOT/lib/forge/probe.ps1"
     run bash -c "grep -vE '^[[:space:]]*#' '$p' | grep -cF \"Emit 'vm_state' 'unregistered'\""
     [ "$output" = 1 ]
-    # IT IS CLAIMED ONLY AFTER A READ OF THE LIST. Without that guard, a daemon
-    # that refuses each call reports the VM as de-registered. That is a very
-    # different fault.
+    # Confirm that the VM is absent from the daemon's list first.
+    # A failed API call leaves its state unknown.
     run bash -c "grep -vE '^[[:space:]]*#' '$p' | grep -F 'notcontains \$Vm'"
     [ -n "$output" ]
-    # ORDER IS THE PURPOSE. The list must come BEFORE the call for each VM. If
-    # not, the catch has nothing to compare with. Line numbers stay, so comment
-    # lines are dropped by value.
+    # Check that the list lookup runs before the query for one VM.
     local kl sl
     kl=$(grep -n 'known = @((Asb' "$p" | grep -v '^[0-9]*: *#' | head -1 | cut -d: -f1)
     sl=$(grep -n 'st = Asb' "$p" | grep -v '^[0-9]*: *#' | head -1 | cut -d: -f1)
@@ -2135,28 +1891,26 @@ rm_facts() {
     [ -n "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'not registered. AppSandbox has no VM named'"
     [ -n "$output" ]
-    # The alternatives go with it, because the next step of each person is to
-    # pick one.
+    # Show the other available VM names.
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'known: \$(dr_forge_fact vms_known'"
     [ -n "$output" ]
 }
 
-@test "live 2026-10-31: a de-registering verb says DRAUGR_FORGE now names nothing" {
+@test "live 2026-10-31: reports when DRAUGR_FORGE names a VM whose registration was removed" {
     local f="$DR_ROOT/bin/dr-layer"
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'DRAUGR_FORGE still names'"
     [ -n "$output" ]
-    # Only for the verbs that really remove a VM block: freeze only with
-    # --unregister.
+    # freeze removes a registration only with --unregister.
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'adopt|drop) dereg=yes'"
     [ -n "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F 'freeze)     [ -z \"\$unregister\" ] || dereg=yes'"
     [ -n "$output" ]
-    # And never after a dry run, because that de-registers nothing.
+    # Omit the message after a dry run.
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep -F '[ -z \"\$dry_run\" ] && [ -n \"\${DRAUGR_FORGE:-}\" ]'"
     [ -n "$output" ]
 }
 
-@test "live 2026-10-31: list admits it shows one root" {
+@test "live 2026-10-31: list states that it covers the selected layer store" {
     local l="$DR_ROOT/lib/forge/layer.ps1"
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -F 'The list covers the selected layer store.'"
     [ -n "$output" ]
@@ -2164,41 +1918,35 @@ rm_facts() {
     [ -n "$output" ]
 }
 
-# --- a host key stays after its VM ------------------------------------------
-# Each guest connection has -o HostKeyAlias=draugr-<vm>. That stopped a second
-# guest on the pinned port from looking like a man in the middle. The cost: the
-# key of the entry is a NAME, so nothing removes it when the VM goes. Then
-# accept-new correctly refuses the next VM with that name. A test found three
-# old aliases. `adopt` left one, because it removes a VM block, and deletes
-# nothing.
+# --- Forget SSH host keys for removed VMs ------------------------------------
+# The host entry uses HostKeyAlias=draugr-<vm>. It must be removed
+# when the name is no longer registered. Otherwise accept-new
+# rejects a different guest with the same name.
 
-@test "live 2026-10-31: the host-key cleaner is one implementation, shared" {
+@test "live 2026-10-31: layer and VM removal use the same host key cleanup" {
     local h="$DR_ROOT/lib/forge/hostkey.ps1"
     [ -f "$h" ]
-    # Both callers dot-source it, and do not copy it. Three verbs leave the
-    # same entry, and a second copy is a third place to forget.
+    # Both scripts load the same helper.
     run bash -c "grep -vE '^[[:space:]]*#' '$DR_ROOT/lib/forge/rm.ps1' | grep -F \"PSScriptRoot 'hostkey.ps1'\""
     [ -n "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$DR_ROOT/lib/forge/layer.ps1' | grep -F \"PSScriptRoot 'hostkey.ps1'\""
     [ -n "$output" ]
-    # IT CLEARS THE NAME THAT vm.ps1 WRITES. If only one spelling changes, the
-    # cleaner continues to succeed, but clears nothing.
+    # Match the alias that vm.ps1 uses when it connects.
     run bash -c "grep -vE '^[[:space:]]*#' '$DR_ROOT/lib/forge/vm.ps1' | grep -cF 'HostKeyAlias=draugr-\$Vm'"
     [ "$output" -ge 1 ]
     run bash -c "grep -vE '^[[:space:]]*#' '$h' | grep -F 'draugr-\$Vm'"
     [ -n "$output" ]
 }
 
-@test "live 2026-10-31: every verb that unmakes a VM clears its host key" {
+@test "live 2026-10-31: actions that remove a VM clear its host key" {
     local l="$DR_ROOT/lib/forge/layer.ps1"
     run bash -c "grep -vE '^[[:space:]]*#' '$DR_ROOT/lib/forge/rm.ps1' | grep -cF 'Clear-ForgeHostKey'"
     [ "$output" = 1 ]
-    # Twice in layer.ps1: adopt de-registers, and drop removes.
+    # Both adopt and drop need the helper.
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -cF 'Clear-ForgeHostKey'"
     [ "$output" = 2 ]
-    # DROP ALWAYS CLEARS, after the directory goes. A layer usually comes to
-    # drop with no VM block, because adopt already removed it. Thus a dependency
-    # on the block misses the case of the real test.
+    # Run cleanup after removing the directory even if adopt
+    # already removed the VM block.
     local rmline clearline
     rmline=$(grep -n 'Remove-Item [$]dir -Recurse -Force' "$l" | head -1 | cut -d: -f1)
     clearline=$(grep -n 'Clear-ForgeHostKey [$]Name' "$l" | tail -1 | cut -d: -f1)
@@ -2207,33 +1955,28 @@ rm_facts() {
     [ "$clearline" -gt "$rmline" ]
 }
 
-@test "live 2026-10-31: the host-key cleaner survives its own native stderr" {
+@test "live 2026-10-31: keeps host key cleanup running when ssh-keygen prints to stderr" {
     local h="$DR_ROOT/lib/forge/hostkey.ps1"
-    # layer.ps1 runs under Stop, and ssh-keygen reports on stderr what it
-    # removed. Thus a SUCCESSFUL removal kills the caller. docs/HACKING.md,
-    # rule 11.
+    # ssh-keygen can write native stderr even on success. Under
+    # Stop this can end layer.ps1. See docs/HACKING.md.
     run bash -c "grep -vE '^[[:space:]]*#' '$h' | grep -F \"ErrorActionPreference = 'Continue'\""
     [ -n "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$h' | grep -F 'finally { \$ErrorActionPreference = \$eapWas }'"
     [ -n "$output" ]
-    # Judged by LINE COUNT, because ssh-keygen -R always exits 0, also when it
-    # finds nothing. Thus neither its status nor its text can answer "was there
-    # one?".
+    # Compare the line count. ssh-keygen -R can return 0 when
+    # it finds no matching record.
     run bash -c "grep -vE '^[[:space:]]*#' '$h' | grep -F 'if (\$after -lt \$before)'"
     [ -n "$output" ]
 }
 
-# A MODE IS NOT ALWAYS A PERMISSION, and this file writes a private key and an
-# ssh config. The question itself is executed in tests/config.bats. What this
-# says is that dr-setup asks it, which a test cannot see from the outside: the
-# fixture HOME is on ext4, where the chmod always takes and the warning never
-# fires. It lives beside the other dr-setup tests, which are all here.
-@test "dr-setup: the files it writes are verified private, not only chmodded" {
+# tests/config.bats runs the file privacy checks. This test makes
+# sure that dr-setup calls them. The fixture uses ext4, where
+# chmod works and the setup warning normally stays hidden.
+@test "dr-setup: checks that the SSH files are private after writing them" {
     local f="$DR_ROOT/bin/dr-setup"
     grep -qF 'dr_private_file "$forge_key"' "$f"
     grep -qF 'dr_private_file "$config"' "$f"
-    # ONE bare chmod 600 is left, and it is the one that runs on an empty file
-    # BEFORE anything is written into it. That order is right and it claims
-    # nothing. Every claim about the finished file goes through the check.
+    # A bare chmod can protect an empty file before writing. Run
+    # the privacy check on the finished file before reporting it.
     [ "$(grep -c 'chmod 600' "$f")" -eq 1 ]
 }

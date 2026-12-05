@@ -1067,10 +1067,9 @@ declare -gra DR_NAME_KEYS=(
     DRAUGR_PLUGIN_STORE:path:single
 )
 
-# dr_name_is_name <text>: does this name need no quotes?
-#
-# Allow lowercase letters, digits, "_" and "-". Require a letter or
-# digit first. The table and command line use the same name.
+# dr_name_is_name checks the characters allowed in a binding name.
+# Start with a lowercase letter or digit. The remaining characters
+# can also include underscores and hyphens.
 dr_name_is_name() {
     case "${1:-}" in
         ''|*[!a-z0-9_-]*) return 1 ;;
@@ -1079,14 +1078,10 @@ dr_name_is_name() {
     return 0
 }
 
-# dr_name_value_oneline <value>: can the table preserve this value?
-#
-# A newline starts a second binding. Tabs and carriage returns can
-# change a value. The reader also strips whitespace at either end.
-# Reject values with these characters before writing the table.
-#
-# The loader and dr-name set share this test. The command explains
-# the value error while the loader also reports the line number.
+# Check that a value fits on one line. A newline would start another
+# binding. Tabs, carriage returns, and outer spaces can change the
+# value when the loader reads it.
+# Both dr-name set and the table loader use this check.
 dr_name_value_oneline() {
     case "${1:-}" in
         *[[:cntrl:]]*)            return 1 ;;
@@ -1127,7 +1122,7 @@ dr_name_read() {
     [ -f "$DR_NAMES_FILE" ] || return 0
 
     local n=0 line type name value
-    # `|| [ -n "$line" ]` so that a last line with no newline is still a line.
+    # Read the last line even if it ends without a newline.
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         # Strip a carriage return from a Windows line ending.
@@ -1136,8 +1131,8 @@ dr_name_read() {
             ''|'#'*|[[:space:]]*'#'*) continue ;;
         esac
 
-        # `read` puts the rest of the line into the last variable. Thus a path
-        # with a space survives whole, and trailing whitespace does not.
+        # read gives the last variable the rest of the line, including
+        # spaces inside a path. It trims trailing whitespace.
         read -r type name value <<< "$line"
         [ -n "$type" ] || continue
         if ! dr_name_is_name "${name:-}"; then
@@ -1145,7 +1140,7 @@ dr_name_read() {
             continue
         fi
 
-        # Report duplicate names so that the loader cannot silently choose one.
+        # Keep the first binding and report a duplicate.
         if [ -n "${DR_NAME_TYPE[$name]+set}" ]; then
             DR_NAME_BAD+=("$DR_NAMES_FILE:$n: $name is already bound on line ${DR_NAME_LINE[$name]}")
             continue
@@ -1205,22 +1200,19 @@ _dr_name_resolve_one() {
 # stops commands that would act on those values.
 _dr_name_resolve_key() {
     local key=$1 want=$2 shape=$3
-    # A second `local`, because ${!key} in the same one reads $key before that
-    # assignment has taken effect.
+    # Assign key before reading the variable that it names.
     local raw=${!key:-}
-    # The cheap test first: almost no key holds a reference, and this runs for
-    # every key on every command.
+    # Skip parsing when the value contains no reference.
     case "$raw" in *@*) ;; *) return 0 ;; esac
 
-    # `parts` and not `out`: dr_agent_known and dr_shquote use a STRING called
-    # out, and one array of that name anywhere in this file makes shellcheck
-    # read both of those as a misused array.
+    # Use parts so ShellCheck does not mistake other functions'
+    # string named out for an array.
     local -a items=() parts=()
     local item head tail
     if [ "$shape" = single ]; then items=("$raw"); else read -ra items <<< "$raw"; fi
 
-    # Split one item into the field a name may occupy and the rest, resolve the
-    # field, and put the item back together.
+    # Find the field that can hold a name. Resolve it, then join
+    # it to the rest of the item.
     for item in "${items[@]+"${items[@]}"}"; do
         head=$item; tail=
         case "$shape" in
@@ -1265,34 +1257,27 @@ dr_name_explain() {
     case "${1:-}" in
         unbound)      printf 'no binding on this host' ;;
         not-a-name)   printf 'not a usable name' ;;
-        has-space)    printf 'the path holds a space, and this key is whitespace-separated' ;;
-        wrong-type:*) printf 'bound as %s, needed as %s' "$(printf '%s' "${1#wrong-type:}" | cut -d: -f1)" \
+        has-space)    printf 'the path contains whitespace, which this key uses to separate entries' ;;
+        wrong-type:*) printf 'the binding has type %s, but this key requires %s' "$(printf '%s' "${1#wrong-type:}" | cut -d: -f1)" \
                              "$(printf '%s' "${1#wrong-type:}" | cut -d: -f2)" ;;
         *)            printf '%s' "${1:-unknown}" ;;
     esac
 }
 
 # dr_load_config [repo-root]
-# Sets each DRAUGR_* variable and DR_ORIGIN. Call it one time in each process.
+# Set the configuration values and record their sources in DR_ORIGIN.
 dr_load_config() {
     local repo=${1:-}
 
-    # STEP 1: save each value that came from the environment.
-    #
-    # DRAUGR_AGENT=codex dr-go  must win over each configuration file. But the
-    # code sources those files next, in this shell, and they overwrite the
-    # value. Thus save the values of the environment now, and put them back at
-    # the end.
-    #
-    # A retired key that came from the ENVIRONMENT, recorded before any file is
-    # sourced. After sourcing, a value a file set looks exactly like an exported
-    # one, and the reader would be sent to the wrong place.
+    # Save the environment values before loading any files.
+    # An assignment such as DRAUGR_AGENT=codex dr-go takes
+    # precedence even if a file sets the same key.
+    # Record retired keys now so a later file cannot take credit for them.
     DR_RETIRED_FROM=()
     _dr_retired_scan "the environment"
 
-    # ${!k+set} is "set" only when the variable that $k NAMES exists, even if
-    # it is empty. ${!k:+set} is different: it treats an empty value as
-    # missing. DRAUGR_WIN_PUBLISH= in the environment means "no ports" on purpose.
+    # Check whether the variable exists, including an empty value.
+    # DRAUGR_WIN_PUBLISH= can explicitly request no published ports.
     local k envk had_env=()
     for k in "${DR_KEYS[@]}"; do
         if [ -n "${!k+set}" ]; then
@@ -1302,19 +1287,15 @@ dr_load_config() {
         fi
     done
 
-    # STEP 2: set the built-in defaults, and record them as the source.
+    # Set the built-in defaults and record their source.
     _dr_defaults
     local key
     for key in "${DR_KEYS[@]}"; do DR_ORIGIN[$key]="built-in default"; done
     DR_UNTRUSTED=()
 
-    # STEP 3: source each configuration file in turn, the lowest precedence
-    # first. Save the state before and after each file, to find the keys that
-    # it changed.
-    #
-    # ${repo:+VALUE} expands to VALUE only when $repo is not empty. Outside a
-    # repository, those two items become empty strings, and the loop skips
-    # them. (It is the opposite of the ${VAR:-default} form.)
+    # Source files from the lowest to highest precedence. Compare
+    # values before and after each file to record what changed.
+    # Outside a repository, omit the two project files.
     local layer
     for layer in \
         "$DR_CONFIG_USER/config" \
@@ -1324,35 +1305,24 @@ dr_load_config() {
         if [ -z "$layer" ] || [ ! -f "$layer" ]; then
             continue
         fi
-        # Do not source a project configuration that the user did not see.
-        # This does `continue` and does not stop. The code skips a file that
-        # is not trusted, and the run continues with the next layers. Record
-        # the skipped files, so that the end of the output can report them.
-        # The user reads the end.
+        # Record an untrusted file for the report. Continue with the
+        # remaining configuration layers.
         dr_trust_check "$layer" || { DR_UNTRUSTED+=("$layer"); continue; }
 
         _dr_snapshot_into _DR_PREV_
         dr_debug "sourcing $layer"
-        # "." is `source`. It runs the file in THIS shell, so that its values
-        # stay. (A subprocess changes only its own copy.)
+        # Source in this shell so the assignments stay in effect.
         # shellcheck disable=SC1090  # the path is known only at runtime
-        . "$layer" || dr_die "$layer failed to load" "Check it with: bash -n $layer"
+        . "$layer" || dr_die "Draugr could not load $layer." "Run bash -n on the file to check its syntax."
         _dr_attribute _DR_PREV_ "$layer"
         _dr_retired_scan "$layer"
     done
 
-    # STEP 3b: which boundary keys did a skipped layer NAME?
-    #
-    # Read, never sourced. The whole point of skipping the file is that running
-    # it is the thing Draugr will not do, so this reads the text: an assignment
-    # at the start of a line, with or without `export`, with or without leading
-    # space. The `=` is part of the pattern, so DRAUGR_KIT_STORE= is not read as
-    # DRAUGR_KIT=.
-    #
-    # A grep can be fooled: a value built with eval, a key set inside a case.
-    # That costs the DETAIL, not the warning: dr_trust_check already said the
-    # file was not read, on every command. What this adds is the sentence that
-    # names what is therefore not what you asked for.
+    # Read skipped files as text to find guarded assignments.
+    # The pattern allows leading space and export. Match the
+    # equals sign to distinguish keys with a common prefix.
+    # This can miss a dynamic assignment. The skipped-file warning
+    # still applies even when this lookup finds no specific key.
     DR_UNTRUSTED_KEYS=()
     if [ ${#DR_UNTRUSTED[@]} -gt 0 ]; then
         local pat found old
@@ -1367,26 +1337,12 @@ dr_load_config() {
                      | LC_ALL=C sort -u)
         done
 
-        # A RETIRED key in a skipped layer, read as text for the same reason.
+        # Scan skipped files for retired assignments too. The variable
+        # check sees only assignments that Bash ran, so it misses these.
+        # A retired port setting can still express a limit for the
+        # project. Without this check, a broader machine value could apply.
         #
-        # _dr_retired_scan asks whether the VARIABLE is set, which can only
-        # answer for a file that was sourced. A skipped file is never sourced,
-        # so nothing there has ever set the variable, and that scan is blind to
-        # it by construction.
-        #
-        # Before the rename both of these keys were in DR_KEYS_BOUNDARY, so the
-        # loop above named them and the gate stopped. They are now in neither
-        # list. Without this, a legacy project file that Draugr declined to read
-        # is passed over in silence, and the mound is built from the machine
-        # configuration instead -- which is the one thing DR_KEYS_BOUNDARY
-        # exists to refuse. The sharp case is a project that narrows a
-        # machine-wide allow, DRAUGR_HOST_PORTS="", because what it asked for is
-        # LESS than what it then gets.
-        #
-        # Same anchor as above, so a commented example still sets nothing and
-        # still triggers nothing. First-wins, like _dr_retired_scan: a key the
-        # environment or a sourced file already claimed keeps that origin,
-        # because that is the one the reader has to edit.
+        # Ignore commented examples and keep the first recorded source.
         for layer in "${DR_UNTRUSTED[@]}"; do
             for old in "${!DR_KEYS_RETIRED[@]}"; do
                 [ -z "${DR_RETIRED_FROM[$old]+set}" ] || continue
@@ -1397,9 +1353,8 @@ dr_load_config() {
         done
     fi
 
-    # STEP 4: put the values of the environment back on top, and record the
-    # environment as their source. The length test is for bash 4.3 and older.
-    # There, with `set -u`, the expansion of an empty array is an error.
+    # Restore the environment and record its precedence. On Bash
+    # 4.3 and older, set -u can reject expansion of an empty array.
     if [ ${#had_env[@]} -gt 0 ]; then
         for k in "${had_env[@]}"; do
             envk="_DR_ENV_$k"
@@ -1408,8 +1363,7 @@ dr_load_config() {
         done
     fi
 
-    # Defaults that come from the repo. The code sets them only if they are
-    # still not set.
+    # Use repository defaults only for values still missing.
     if [ -z "$DRAUGR_BRANCH" ] && [ -n "$repo" ]; then
         DRAUGR_BRANCH=$(dr_repo_branch "$repo")
         DR_ORIGIN[DRAUGR_BRANCH]="detected (current branch)"
@@ -1419,39 +1373,17 @@ dr_load_config() {
         DR_ORIGIN[DRAUGR_SANDBOX]="derived from repo name"
     fi
 
-    # STEP 5: DRAUGR_AGENT now has its final value. Find the values that
-    # depend on the agent. This step must be last. The layers decide the
-    # agent, and an earlier step uses the wrong layer.
-
-    # DRAUGR_AGENT_ARGS holds the flags of the AGENT. "--continue" is a flag of
-    # Claude Code, and "resume --last" is a flag of Codex. Neither has a meaning
-    # for the other agent. Thus one value for the full machine is wrong when
-    # you use a second agent. You cannot prevent this by hand. A shell
-    # condition in ~/.config/draugr/config does not work. That layer is sourced
-    # BEFORE the project layer, so $DRAUGR_AGENT still has the default then.
+    # Pick the per-agent arguments after all layers select DRAUGR_AGENT.
+    # Claude Code and Codex take different flags. A conditional in the
+    # user configuration runs before the project can pick another agent.
     #
-    # Thus there is a key for each agent. It REPLACES the general key, and does
-    # not add to it. .draugr/kit.<agent>/ uses the same rule against
-    # .draugr/kit/.
-    #
-    # Use ${!k+set}, not ${!k:+set}. An empty DRAUGR_AGENT_ARGS_CODEX means
-    # "nothing for codex" on purpose. It must win over a general value.
+    # A per-agent key replaces the general value. An empty value can
+    # deliberately give that agent no configured arguments.
     local _ak; _ak=$(dr_agent_args_key "$DRAUGR_AGENT")
     if [ -n "${!_ak+set}" ]; then
-        # Keep the value of the general key, and its origin, before the
-        # replacement hides both. dr-doctor needs them to tell a deliberate
-        # value for one agent from one that threw a project value away in
-        # silence.
-        #
-        # A user found this. The user put DRAUGR_AGENT_ARGS=--continue in the
-        # .draugr.conf of a repo, ran dr-go, and did not get the conversation
-        # back. The file was trusted, and Draugr read it. But a
-        # DRAUGR_AGENT_ARGS_CLAUDE in the machine-wide configuration, written
-        # for the plugin seed, replaced it. That happened in each repo on the
-        # machine, because this swap comes AFTER Draugr reads all the layers,
-        # when it knows DRAUGR_AGENT. Thus a key of the user for one agent
-        # replaces a general key of the project, against the usual order of
-        # the layers.
+        # Keep the general arguments and their origin before replacing
+        # them. dr-doctor can then explain why a per-agent machine default
+        # replaced arguments that the project supplied.
         # shellcheck disable=SC2034  # bin/dr-doctor reads all three
         DR_AGENT_ARGS_REPLACED=${DRAUGR_AGENT_ARGS:-}
         # shellcheck disable=SC2034
@@ -1463,10 +1395,9 @@ dr_load_config() {
         DR_ORIGIN[DRAUGR_AGENT_ARGS]="${DR_ORIGIN[$_ak]:-built-in default} (via $_ak)"
     fi
 
-    # STEP 6: resolve references in the final values.
-    # Run after the environment overrides so that DRAUGR_WSL_REACH=@db
-    # dr-up works. Leave any refusal to dr_config_require_resolved so
-    # that dr-config can still report problems.
+    # Resolve references after applying environment overrides such as
+    # DRAUGR_WSL_REACH=@db. Report unresolved values through the
+    # shared gate so dr-config can still show them.
     dr_name_resolve_all
 
     dr_agent_load
@@ -1475,26 +1406,16 @@ dr_load_config() {
 # ---------------------------------------------------------------------------
 # Agent modules
 #
-# Draugr does the same work for each agent. The exception is the private file
-# layout of an agent. Today that means memory, and almost nothing else. That
-# knowledge is in lib/agents/<agent>.sh, not in a case statement in each
-# command. It is the part that is most likely to be wrong. The agents do not
-# document it. It comes from tests, not from a published source, and it changes
-# with no notice. With one file for each agent, a wrong guess about one agent
-# cannot break another agent.
-#
-# lib/agents/default.sh holds the interface. An agent that Draugr did not test
-# gets it. That is true for eight of the ten agents of sbx.
+# Modules hold knowledge specific to an agent, such as where it stores
+# memory. The file layout comes from tests and can change between
+# releases. Keep each agent's layout in lib/agents/<agent>.sh.
+# lib/agents/default.sh defines the interface and handles other agents.
 # ---------------------------------------------------------------------------
 
-# dr_agent_load: source the module for $DRAUGR_AGENT, or the default module.
-#
-# The code calls it two times. The first call is at the end of this file, so
-# that a command that reads no configuration still has the functions. The
-# second call is at the end of dr_load_config, after the layers have their
-# final values. A second module defines each function again. Thus each module
-# must define ALL the functions. An incomplete module leaves the answers of
-# one agent in the session of a different agent.
+# Load the selected agent's module or the default. The first call
+# serves commands that read no configuration. dr_load_config reloads
+# it after selecting the final agent. Each module must define every
+# function so it replaces all answers from the first module.
 dr_agent_load() {
     local agent=${DRAUGR_AGENT:-claude} file
     file="$DRAUGR_ROOT/lib/agents/$agent.sh"
@@ -1504,14 +1425,9 @@ dr_agent_load() {
     . "$file" || dr_die "could not load the agent module $file"
 }
 
-# dr_agent_continue_valid: 0 when DRAUGR_AGENT_CONTINUE holds a boolean word.
-#
-# dr_is_true reads every value that it does not know as false, which is right
-# for a key that people write by hand. For this one key that silence is the
-# wrong answer, because the obvious mistake is
-# DRAUGR_AGENT_CONTINUE="--continue": it names the thing that you want, and it
-# then does nothing at all. Thus the false words are listed, and a value that
-# is in neither list is a mistake and not a "no".
+# Accept recognized true and false values for DRAUGR_AGENT_CONTINUE.
+# A value such as "--continue" is a flag. Report it as invalid
+# instead of silently turning off resume.
 dr_agent_continue_valid() {
     case "${DRAUGR_AGENT_CONTINUE:-}" in
         ''|false|False|FALSE|no|n|0|off) return 0 ;;
@@ -1519,23 +1435,19 @@ dr_agent_continue_valid() {
     dr_is_true "${DRAUGR_AGENT_CONTINUE:-}"
 }
 
-# The same test, as a refusal, for the commands that act. dr-doctor reports it
-# instead, because the command that finds a fault must not die on it.
+# Stop commands that act on an invalid resume setting. dr-doctor
+# reports the problem and can continue.
 dr_agent_continue_check() {
     if dr_agent_continue_valid; then return 0; fi
     dr_die "DRAUGR_AGENT_CONTINUE is '$DRAUGR_AGENT_CONTINUE'" \
-        "It is a true/false key, and not the argument itself. Draugr writes the" \
-        "argument of the configured agent: --continue for claude, resume --last" \
-        "for codex. Use DRAUGR_AGENT_CONTINUE=true, and put the own flags of an" \
-        "agent in DRAUGR_AGENT_ARGS." \
+        "Set DRAUGR_AGENT_CONTINUE=true to resume or false to start a new session." \
+        "Draugr passes --continue to Claude Code or resume --last to Codex when you resume." \
+        "Put other agent flags in DRAUGR_AGENT_ARGS." \
         "The value came from ${DR_ORIGIN[DRAUGR_AGENT_CONTINUE]:-an unknown source}."
 }
 
-# dr_agent_known: the agents that have a Draugr module, with spaces between them.
-#
-# The list comes from the directory, not from a list that someone must update.
-# Thus to add gemini, you add lib/agents/gemini.sh, and nothing else. "default"
-# is not an agent, so the answer does not include it.
+# Read the agent names from lib/agents/. Leave out default.sh,
+# which defines the fallback behavior.
 dr_agent_known() {
     local file name out=''
     for file in "$DRAUGR_ROOT"/lib/agents/*.sh; do
@@ -1554,8 +1466,7 @@ dr_config_set_flag() {
     DR_ORIGIN[$1]="command-line flag"
 }
 
-# People write configuration files by hand. Thus accept each usual spelling of
-# "yes". All other values are false, also an empty value and a typing error.
+# Return success for the accepted true values. Treat everything else as false.
 dr_is_true() {
     case "${1:-}" in
         true|True|TRUE|yes|y|1|on) return 0 ;;

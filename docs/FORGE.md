@@ -1561,191 +1561,172 @@ SSH relay. Use Git to transfer a repository and its history.
 
 | Task | Where it happens | Needs the desktop? |
 |---|---|---|
-| Install or update the engine, sign in | only the Epic Games Launcher | **yes** |
-| Some Fab items, such as engine plugins | the Launcher | **yes** |
-| Create a project | the **Project Browser** of the editor, not the Launcher | **yes**, in the editor |
-| Add Fab assets to a project | the **Fab window** of the editor, on by default in 5.8 | **yes**, in the editor |
-| Change the configuration of a project | `.uproject` (JSON) and `Config/*.ini` | no: text files |
-| Delete a project | it is a folder | no |
-| C++: edit, build, run | source files and `UnrealBuildTool` (*measured*, above) | **no** |
-| C++: debug | the debugger of Visual Studio, or `cdb` headless (*unmeasured*) | usually |
+| Install or update the engine and sign in | Epic Games Launcher | Yes |
+| Install some Fab items such as engine plugins | Epic Games Launcher | Yes |
+| Create a project | The editor's Project Browser | Yes |
+| Add Fab assets to a project | The editor's Fab window, on by default in 5.8 | Yes |
+| Change project configuration | `.uproject` (JSON) and `Config/*.ini` | No |
+| Delete a project | The project folder | No |
+| Edit, build, and run C++ | Source files and `UnrealBuildTool` | No, as measured |
+| Debug C++ | Visual Studio debugger or headless `cdb` | Usually. The headless path needs a test. |
 
-Thus the core C++ loop (edit in the mound, push, build, run, read the logs) needs no desktop and no
-Visual Studio UI. **But the work does not start there.** It starts in the Launcher, which has no
-official automation, and continues in the Project Browser and Fab window of the editor. **Desktop
-automation is the main target**, and the editor needs it as much as the Launcher.
+You can edit C++ in the mound, send it to the guest, build it,
+run it, and read the logs without opening Visual Studio. Engine
+setup and sign-in use the Launcher, which has no official
+automation. The editor's Project Browser and Fab window also
+need the desktop.
 
 ### Putting a screen in front of a human
 
-Not through the API. `open_display` crashes the daemon for this VM (above), and the GUI of
-AppSandbox takes the API away while it is open. The way that works is a **VNC server inside the
-guest, bound to loopback, reached over the same ssh channel**. One action on the host starts the
-daemon, starts the VM, forwards the port, opens the viewer, and removes the forward afterwards. The
-VM stays up, and the agent keeps the API. Thus a human who looks at the screen interrupts nothing.
+The VNC server shares the guest console session on loopback.
+AppSandbox gives the guest no network adapter with
+`networkMode=0`. Its SSH relay over Hyper-V sockets lets the
+host forward the VNC port to its viewer. In tests, AppSandbox
+`open_display` crashed the daemon on a GPU-PV guest. Its GUI
+also took the API offline while it was open.
 
-**That is now `dr-forge up --screen`, and `dr-forge screen` on a forge that is up** *(built)*.
-Draugr owns the full sequence, so it does not need the gateway script. The start already belonged to
-`up`, and the screen is the last step, after the guest has a way out.
+Start the AppSandbox daemon first. Run `dr-forge up --screen`
+to bring up the VM and open the desktop. If the Forge is already
+running, use `dr-forge screen`. The viewer can open while
+the agent still uses the VM and its API.
 
-**It does not block.** The screen is the last thing that `up` does, so nothing is left to wait for.
-But the forward must still come down when the viewer closes. Thus something must stay after the
-command, and watch. That is `lib/forge/screen.ps1`, started detached and hidden. `up` waits only for
-the forward to answer, then returns, and leaves the viewer to the human. It is detached, so it has
-no console. Thus it logs to `%LOCALAPPDATA%\Draugr\forge-screen.log`. `up` reports a screen that
-failed to open, and does not claim one that did not open.
+The screen opens after the other startup steps. The command
+returns after the forward answers. `lib/forge/screen.ps1`
+runs in the background and closes the temporary forward when
+the viewer closes. It logs to
+`%LOCALAPPDATA%\Draugr\forge-screen.log`. If the screen
+fails to open during `up`, the command warns and keeps
+the successful startup result.
 
-A failed screen is **not** a failed `up`. At that time, all that `up` had to do already runs, and a
-failure of the command describes the forge wrongly.
+The temporary VNC forward uses the admin key. Keeping it
+outside the supervisor's permanent set keeps the restricted
+key's `permitopen` list smaller. It also keeps the host
+VNC port closed after the viewer exits.
 
-**Why a forward is necessary**, though the viewer and AppSandbox are both on this one host. The guest
-has **no network adapter** (`networkMode=0`), so it has no address to connect to. That is the same
-reason why its egress must be a reverse tunnel. The ssh relay of AppSandbox over Hyper-V sockets is
-the only channel in or out. Thus to reach a port inside the guest, you must forward through it.
-There is no shorter path. The one direct route that the daemon gives, `open_display`, crashes it for
-a GPU-PV VM. That is why a VNC server inside the guest exists at all.
+The older `forge-screen.ps1` helper also started the daemon
+with elevation. A Windows logon task that runs
+`AppSandbox.exe --headless` can handle that step.
 
-The forward is **temporary, and on the admin key**. It is not in the permanent set of the
-supervisor. The restricted tunnel key needs another `permitopen` for it. That makes a narrow key
-wider, on purpose, and a VNC port on host loopback then stays open, whether or not anyone looks.
-This way, it lasts exactly as long as the viewer.
-
-`forge-screen.ps1` still does one thing that Draugr does not: it starts the daemon **elevated**. A
-scheduled `AppSandbox.exe --headless` at logon covers that. After that, the script has no job.
-
-It shares the **console session**. Autologin creates that session, and UI Automation controls it.
-That is a feature, not a compromise: the human sees exactly what the agent sees. RDP is the clear
-choice, but it is not available, because this guest is Windows Home.
-
-*Measured: `RFB 003.008` through the forward, and a screenshot from inside the guest that shows a
-drawn 1920×1080 desktop in session 1.*
+Automatic sign-in opens the console session. VNC and UI
+Automation use that session, so the human can see the same
+desktop as the agent. This Windows Home guest has no RDP server.
+A test received `RFB 003.008` through the forward and captured
+a 1920×1080 desktop from session 1.
 
 ### Session 0: why ssh alone cannot do it
 
-The `sshd` of Windows runs each session in Session 0, the non-interactive services session. The
-APIs that see and control windows (UI Automation, `EnumWindows`, `BitBlt`) work for one desktop.
-Session 0 has none, so they see nothing (*read*: [the documentation of
-Cua](https://cua.ai/docs/how-to-guides/driver/windows-ssh) and
-[Win32-OpenSSH #998](https://github.com/PowerShell/Win32-OpenSSH/issues/998)). Two results:
+Windows runs SSH commands in session 0, the non-interactive
+services session. UI Automation, `EnumWindows`, and
+`BitBlt` act within one desktop. Session 0 has no user
+desktop. See the [Cua Windows SSH guide](https://cua.ai/docs/how-to-guides/driver/windows-ssh)
+and [Win32-OpenSSH #998](https://github.com/PowerShell/Win32-OpenSSH/issues/998).
 
-- **All that touches the UI runs as a helper in the session of the user**, usually a Scheduled Task
-  with an interactive logon. The ssh side only relays to it.
-- **The agent must not start GUI programs over ssh.** They start in Session 0, where nobody can see
-  them, also not the agent.
+Run desktop helpers in the user's interactive session, for
+example through a scheduled task. Use SSH to call the helper.
+If you launch a GUI program directly over SSH, Windows can
+start it in session 0 outside the user's desktop.
 
-Both need a signed-in, unlocked desktop. Thus the guest needs automatic login. AppSandbox 0.1.8
-keeps it working ("Keep Windows VM automatic login and passwords from expiring", *read*).
+Keep the desktop signed in and unlocked for these operations.
+AppSandbox 0.1.8 includes "Keep Windows VM automatic login and
+passwords from expiring".
 
-**The relay exists, and the full loop works** *(measured)*. From WSL, with no desktop and no MCP
-client in the path:
+The following test ran from WSL without a desktop viewer or
+MCP client.
 
 ```text
 dr-forge exec draugr-shot   ->  schtasks runs the task in session 1  ->  C:\Draugr\shot.png
 dr-forge pull C:\Draugr\shot.png  ->  1920x1080 PNG on the host, legible
 ```
 
-The file was new, not an old one. The previous `shot.png` of the guest was from 4 October. The
-pulled file had the current timestamp, and the taskbar clock in the image agreed. An agent really
-needs that loop. It cannot look at a screen, so a file on the host is the only way to test anything
-visual.
+The new screenshot's timestamp and taskbar clock agreed. The
+previous `shot.png` was from October 4. A shell-only agent
+can pull the screenshot to inspect a visual result.
 
-**The capture half belongs to Draugr** *(gap found and closed)*. Before, it did not.
-`draugr-shot.cmd` and its `capture.ps1` came into this layer from an installer **outside Draugr**.
-Thus a forge built from a layer without it had no `draugr-shot`. That was a gap, not a boundary. The
-desktop camera is already listed [above](#which-directories-exist-and-which-of-them-you-keep) with
-the components that layer-0 always holds. The test is *does a Windows VM built for a different
-purpose want this?*, and the answer is clearly yes. An agent that cannot see the screen is the
-general case, not the Unreal case. Nothing about it is specific to an engine.
+Draugr ships `lib/forge/guest/install-shot.ps1`. It writes
+`draugr-shot.cmd` and `capture.ps1` for the guest. The
+installer came from the gateway checkout, as did
+`harden-sshd.ps1`, `install-tunnel-key.ps1`,
+`authorize-key.ps1`, and `set-computer-name.ps1`. All
+are available in Draugr.
 
-Thus it is here now, by the same route as the other four guest scripts *(built)*:
+Layer-0 provisioning runs the capture installer by default.
+`init` can add the capture tools to a VM built from an
+older base. `DRAUGR_CHANGED` lets it report a new install
+separately from reuse. The installer compares the two generated
+files before writing them and registers the task only if absent.
+Repeating `Set-Content` or `Register-ScheduledTask -Force`
+unconditionally would report a change on every run.
 
-- **Draugr ships its own copy**, `lib/forge/guest/install-shot.ps1`, beside `harden-sshd.ps1`,
-  `install-tunnel-key.ps1`, `authorize-key.ps1` and `set-computer-name.ps1`. All of those came from
-  the gateway in the same way. The forge got nothing from a reach into the directory of another
-  project for them.
-- **The provision of layer-0 runs it.** An unconditional component belongs there. It is paid for
-  once in the frozen base, not in the writable disk of each child.
-- **`init` installs it when the layer is older than it.** That is the full reason for `init`. It
-  applies what must be true for *this* VM, on VMs built from layers that you cannot rebuild.
-
-**It is not an exact copy of the file of the gateway, and the difference is `DRAUGR_CHANGED`.** The
-guest scripts of Draugr end with a statement of whether they changed anything. That lets `init`
-report *installed* apart from *already installed*. The copy of the gateway had no such marker,
-because nothing there needed one. To say it honestly, the idempotence must be real. Thus both
-generated files are **compared before they are written**, and the task is registered **only when
-absent**. A `Set-Content` or a `Register-ScheduledTask -Force` that wrote identical content again
-makes each new run report a change. That is how a summary starts to lie. The phase is **not**
-optional, unlike the churn phase. An agent that cannot photograph the screen cannot test its own
-work.
-
-**It needs a line in `SECURITY.md`**, in the conditional forge section (track C item 11). The camera
-is a scheduled task with an **interactive** principal. It photographs all that is on the desktop of
-the guest, and `pull` carries the image to the host. That is the intent of the forge, not a leak.
-But a task that can see all that a signed-in user sees must be written down with the other trust
-decisions, and not found later in a guest.
+The interactive task captures everything visible on the guest
+desktop. `pull` can carry that image to the host. See the
+[Forge access rules](SECURITY.md#the-forge-if-you-turn-it-on).
 
 ### Desktop automation, through MCP
 
-The mechanism: a **Windows MCP server** in the user session of the guest, reached over an ssh port
-forward on the existing channel of the agent. Several exist, and they see the screen in different
-ways: [Windows-MCP](https://github.com/CursorTouch/Windows-MCP),
-[windows-mcp-server](https://github.com/deploymenttheory/windows-mcp-server) (UI Automation tree),
-and the driver of Cua (which solves Session 0 explicitly with a Scheduled Task and a named pipe).
+Run a Windows Model Context Protocol (MCP) server in the guest's
+interactive session. Reach its endpoint through the SSH forward.
+[Windows-MCP](https://github.com/CursorTouch/Windows-MCP) and
+[windows-mcp-server](https://github.com/deploymenttheory/windows-mcp-server)
+provide access to the desktop. The Cua driver reaches the
+interactive session from SSH through a scheduled task and
+a named pipe.
 
-**The protocol makes it work for each agent.** Claude Code, Codex, Cursor, Gemini CLI and OpenCode
-all speak MCP. Thus the mechanism (an ssh forward to an MCP endpoint in the guest) is the same for
-each agent. Only the way that each agent registers a server is different, and Draugr already has a
-place for differences between agents: `lib/agents/<agent>.sh`.
+Claude Code, Codex, Cursor, Gemini CLI, and OpenCode support
+MCP. They can use the same endpoint. Each agent has its own
+way to register a server. Draugr keeps agent-specific behavior
+in `lib/agents/<agent>.sh`.
 
 ### What the tree actually sees *(measured)*
 
-The open question was Slate, and it is now answered. The probe ran in **session 1** of the guest, on
-the virtual display of AppSandbox, with **no host viewer attached**. That also answers a second
-question: UI Automation does not need anyone to look.
+The test read UI Automation elements from session 1 on the
+AppSandbox virtual display. It ran with no host viewer attached.
 
-| application | framework | window | elements to depth 6 |
+| Application | Framework | Window | Elements to depth 6 |
 |---|---|---|---|
-| Character Map | Win32 | — | named elements in all places |
-| Notepad | XAML | — | named, after a walk with a `TreeWalker` |
-| **Visual Studio 2022** | WPF | `class='Window' name='Microsoft Visual Studio'` | **50**, with `Button 'Create a new project'`, `Button 'Clone a repository'`, `Button 'Continue without code'`, `Button 'Open a project or solution'` |
-| **Epic Games Launcher** | Slate + CEF | `class='UnrealWindow'` | **0** |
-| **Unreal Editor 5.8** | Slate | `class='UnrealWindow' name='Unreal Engine 5.8'` | **0** |
+| Character Map | Win32 | | Named elements throughout |
+| Notepad | XAML | | Named elements after a walk with `TreeWalker` |
+| Visual Studio 2022 | WPF | `class='Window' name='Microsoft Visual Studio'` | 50, including `Button 'Create a new project'`, `Button 'Clone a repository'`, `Button 'Continue without code'`, and `Button 'Open a project or solution'` |
+| Epic Games Launcher | Slate + CEF | `class='UnrealWindow'` | 0 |
+| Unreal Editor 5.8 | Slate | `class='UnrealWindow' name='Unreal Engine 5.8'` | 0 |
 
-Two windows of five are opaque, and they are the two of Epic. The split is **not** native against
-web. It is *who owns the drawing*. All that a Microsoft framework draws can be automated by name.
-All that Epic draws itself is a rectangle of pixels, with no tree inside it.
-
-The Launcher also refuses the other semantic door. Started with `--remote-debugging-port=9222`, it
-opened no endpoint, on that port or on 9223, and no Epic process listened in any place. Thus its
-embedded Chromium is not reachable by [CDP](#the-ladder-of-doors) either.
+UI Automation found named controls in the Win32, XAML, and WPF
+windows. It found only the outer window in the Slate cases.
+The tested Epic Launcher also opened no Chrome DevTools
+endpoint with `--remote-debugging-port=9222`. Neither
+9222 nor 9223 had an Epic listener.
 
 ### The ladder of doors
 
-Try each task at the cheapest rung that works. Only the top rung needs a model to look at pixels:
+Use the first method that can perform the task without inspecting
+screenshots at every step.
 
-| rung | the door | cost | measured here |
-|---|---|---|---|
-| **1** | silent switches, CLI, configuration files | none | the full C++ loop. `.uproject` and `Config/*.ini` |
-| **2** | in-app scripting: Unreal Python, Remote Control, the [5.8 MCP plugin](#an-optimisation-not-the-target-unreals-own-mcp-plugin) | a configuration value | only the editor, and the work is there |
-| **3** | Chrome DevTools, on an embedded browser | none when it answers | **Launcher: refused** |
-| **4** | the UI Automation tree: elements by name | cheap, deterministic, no model | **Win32, XAML, WPF: yes. Slate: nothing** |
-| **5** | pixels and a vision model | a model call for each step | not attempted: rung 4 covers the important cases |
+| Rung | Method | Result in this project |
+|---|---|---|
+| 1 | Unattended flags, CLI, configuration files | Covers the C++ loop, using `.uproject` and `Config/*.ini` |
+| 2 | In-app scripting such as Unreal Python, Remote Control, and the [5.8 MCP plugin](#an-optimisation-not-the-target-unreals-own-mcp-plugin) | Works within the editor when enabled |
+| 3 | Chrome DevTools Protocol (CDP) for an embedded browser | The Launcher did not open an endpoint |
+| 4 | UI Automation, which finds elements by name | Win32, XAML, and WPF exposed controls. The Slate windows did not |
+| 5 | Screenshots and a vision model | Requires model calls. The project did not test this path |
 
-Thus the plan needs no vision model. It needs rung 4 for **installers, dialogs and Visual Studio**,
-rung 2 for the editor, and a human for the Launcher. That costs nothing extra, because the sign-in
-and the engine install are already the one step that [the credential decision](#security) keeps in
-your hands.
+Use UI Automation for tested installers, dialogs, and Visual
+Studio. Use in-app controls for the editor. The human uses the
+Launcher for sign-in and the engine install, consistent with the
+[credential rules](#security).
 
 ### Discovery is expensive; repetition should not be
 
-To find the path through a GUI is the part that is worth a tree walk, a screenshot or a person. To
-*replay* it is not. After you know the path, freeze it in a script: an AutoHotkey file, or the same
-UIA calls without the search. It runs in milliseconds with no model in the loop, and is tied to the
-application and version that it was recorded on.
+Use the UI tree, screenshots, or a person to find the steps
+through a new window. When the steps work, record them in
+AutoHotkey or with direct UI Automation calls. Replaying a known
+sequence can take milliseconds without a model call. The
+sequence is specific to the application and version.
 
-The honest limit: a frozen path for a **Slate** window can only be coordinates. Coordinates break on
-a version change, a DPI change or a resized window. Thus a replay script pins the window size, makes
-a cheap test afterwards, and treats a break as normal. The fallback is to find the path again, not
-to fail the task.
+For a Slate window without UI Automation elements, recorded clicks
+need screen coordinates. A window resize, DPI change, or version
+change can move the controls. Set the expected window size and
+check the result after running the sequence. If it stops working,
+find the steps again.
+
 ### Technique notes that cost hours to find
 
 - **`StrictHostKeyChecking=accept-new` accepts an UNKNOWN host, and correctly refuses a CHANGED

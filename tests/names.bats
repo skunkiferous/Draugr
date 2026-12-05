@@ -229,7 +229,7 @@ names_repo() {
     dr_name_resolve_all
     [ "$DRAUGR_MOUNTS" = "@db:rw" ]
     [[ "$(dr_name_problems)" == *"wrong-type:port:path"* ]]
-    [[ "$(dr_name_explain wrong-type:port:path)" == *"bound as port, needed as path"* ]]
+    [[ "$(dr_name_explain wrong-type:port:path)" == *"the binding has type port, but this key requires path"* ]]
 }
 
 @test "names: a path with a space is refused for a list key, kept for a single one" {

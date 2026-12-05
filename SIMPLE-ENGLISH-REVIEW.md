@@ -408,6 +408,18 @@ Run the full test suite and lint checks.
   forge" through "What crosses". Its headings and fenced examples match.
   All 34 documentation and repository tests passed. Resume at "How the
   agent works the UI".
+- Finished the Forge shell test comments and names. The commands,
+  fixtures, and assertions in that prose pass match the previous
+  revision. All 168 Forge tests passed.
+- Reviewed named host bindings, configuration loading, and agent module
+  selection in lib/common.sh. Clarified binding and resume errors and
+  updated the matching test. All 499 targeted tests passed. Bash syntax,
+  ShellCheck, and all four lint checks passed. Resume at "Trust". The
+  private-file checks in that section had a pass earlier.
+- Reviewed the Forge guide from "How the agent works the UI" through
+  "Discovery is expensive; repetition should not be". Its headings and
+  fenced examples match. All 34 documentation and repository tests passed.
+  Resume at "Technique notes that cost hours to find".
 
 ## Documentation and release notes
 
@@ -576,7 +588,7 @@ Run the full test suite and lint checks.
 - [x] `tests/forge-api.bats`
 - [x] `tests/forge-gateway.bats`
 - [x] `tests/forge-ps.bats`
-- [ ] `tests/forge.bats`
+- [x] `tests/forge.bats`
 - [x] `tests/guards.bats`
 - [x] `tests/harness.bats`
 - [x] `tests/helper.bash`
