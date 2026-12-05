@@ -27,55 +27,47 @@
 # both accounts the same index. Tests found that all local users could
 # read the file. See docs/SECURITY.md for the host protection model.
 
-# Get-FullPath, Test-LayerName and Test-UnderRoot. layer.ps1 dot-sources this
-# file as well, which only re-defines the same functions.
+# Load the shared path helpers. layer.ps1 also loads the same definitions.
 . (Join-Path $PSScriptRoot 'layerpath.ps1')
 
-# The format carries its own version, and an index written by a NEWER Draugr is
-# not something this code is allowed to read as "no children". An unknown version is
-# reported as unreadable, and the guard refuses. Fail closed, the same rule as
-# the rest of this review.
+# If the index uses an unknown version, report it as unreadable and
+# stop the layer operation. Keep it separate from an index with no entries.
 $script:ParentIndexVersion = 1
 
-# NO TIMESTAMP IN AN ENTRY, on purpose. Nothing compares one, the reader
-# has to carry a field it does not understand, and a field the reader drops is
-# erased by the next write. This is a guard, not a log.
+# Record only the fields used for the disk checks. The index writer
+# can discard fields that this version does not read.
 function Get-ParentIndexPath {
     $base = $env:ProgramData
-    # An empty %ProgramData% makes Join-Path build a RELATIVE path, and the
-    # index then follows the current directory of whoever ran the verb.
+    # Require %ProgramData% so the index path stays independent
+    # of the current directory.
     if (-not $base) { return '' }
     Join-Path $base 'Draugr\forge-parents.json'
 }
 
 # ------------------------------------------------------------------ reading a disk
-# ONE READER FOR EVERY DISK THIS FILE ASKS ABOUT, because each question below
-# needs the same two fields and none of them is allowed to throw. Get-VHD throws for a
-# disk that a running VM holds open, for a file that is not a VHDX at all, and
-# for every call without elevation: three different reasons that all mean
-# "cannot tell", and none of them mean "not a child".
+# Use the same reader for each disk. Get-VHD can fail for a locked
+# disk, a file in a different format, or a call without elevation.
+# In each case Draugr cannot determine the disk's parent.
 function Get-VhdFacts {
     param([string]$Path)
     $full = Get-FullPath $Path
-    # Absent is its own answer. A recorded child whose file is gone is a stale
-    # record, which is safe. A child that exists and cannot be read is not.
+    # A missing child makes the record stale. An existing child that
+    # Draugr cannot read needs a separate result.
     if (-not $full -or -not (Test-Path -LiteralPath $full)) {
         return [pscustomobject]@{
             Ok = $false; Absent = $true; Path = $full
-            ParentPath = ''; Id = ''; Why = 'the file is not there'
+            ParentPath = ''; Id = ''; Why = 'the disk file is missing'
         }
     }
     try { $v = Get-VHD -Path $full -ErrorAction Stop }
     catch {
-        # The first line only. A Hyper-V error carries several, and the rest is
-        # the same advice every time.
+        # Keep the first line of the Hyper-V error, before the general advice.
         return [pscustomobject]@{
             Ok = $false; Absent = $false; Path = $full
             ParentPath = ''; Id = ''; Why = $_.Exception.Message.Split([char]10)[0]
         }
     }
-    # An empty ParentPath means the disk is not differencing, which is an answer
-    # and not a failure.
+    # An empty ParentPath identifies a disk with no parent.
     $pp = if ($v.ParentPath) { Get-FullPath $v.ParentPath } else { '' }
     [pscustomobject]@{
         Ok = $true; Absent = $false; Path = $full
@@ -84,24 +76,21 @@ function Get-VhdFacts {
 }
 
 # ------------------------------------------------------------------ the index file
-# READ, AND SAY WHICH OF THE THREE THINGS HAPPENED. "There is no file yet" is
-# normal before the first `new` and must not read the same as "there is a file
-# and I could not understand it". That second one is a child the guard cannot
-# see, and the whole class of bug this review is about is an error that arrives
-# as a reassuring answer.
+# Report an absent, unreadable, or readable index. The index is
+# normally absent before the first new. If an existing index is
+# unreadable, it can hide a child and must block the operation.
 function Read-ParentIndex {
     param([string]$Index)
     $out = [pscustomobject]@{ Path = $Index; State = 'absent'; Entries = @(); Bad = @() }
-    # No path at all is not an empty index either.
+    # Report the failure to locate the index.
     if (-not $Index) {
         $out.State = 'unreadable'
-        $out.Bad = @('%ProgramData% is not set, so there is no index path')
+        $out.Bad = @('Draugr cannot locate the index because %ProgramData% is not set')
         return $out
     }
     if (-not (Test-Path -LiteralPath $Index)) { return $out }
 
-    # ReadAllText, not Get-Content, because the whole file is one JSON document
-    # and the line splitting of Get-Content has nothing to add to it.
+    # Read the file as one JSON document.
     $raw = ''
     try { $raw = [IO.File]::ReadAllText($Index) }
     catch {
@@ -109,38 +98,34 @@ function Read-ParentIndex {
         $out.Bad = @("cannot read ${Index}: $($_.Exception.Message.Split([char]10)[0])")
         return $out
     }
-    # An empty file is a half-written index, or one that something truncated. It
-    # is not an index with no entries.
+    # An empty file can come from an interrupted write.
+    # It cannot establish that the index has no entries.
     if (-not $raw.Trim()) {
         $out.State = 'unreadable'
         $out.Bad = @("$Index is empty")
         return $out
     }
-    # -ErrorAction Stop, and not the ambient preference: a test dot-sources this
-    # file without one, and a non-terminating error leaves $doc null and
-    # the entries empty, which is the reassuring answer again.
+    # Catch JSON errors even if the caller uses a different error
+    # preference. A nonterminating error can leave the document empty.
     $doc = $null
     try { $doc = ConvertFrom-Json $raw -ErrorAction Stop }
     catch {
         $out.State = 'unreadable'
-        $out.Bad = @("$Index is not readable JSON: $($_.Exception.Message.Split([char]10)[0])")
+        $out.Bad = @("could not read JSON from ${Index}: $($_.Exception.Message.Split([char]10)[0])")
         return $out
     }
 
-    # Compared as a string, so that a version field holding a word throws
-    # nothing. Anything but the known version is unreadable, in both directions.
+    # Compare versions as strings so invalid values do not throw.
     $ver = "$($doc.version)"
     if ($ver -ne "$script:ParentIndexVersion") {
         $out.State = 'unreadable'
-        $out.Bad = @("$Index has format version '$ver', and this Draugr knows version $script:ParentIndexVersion")
+        $out.Bad = @("$Index uses format version '$ver'. This version of Draugr reads format $script:ParentIndexVersion.")
         return $out
     }
 
-    # THE $null TEST IS THE LOAD-BEARING HALF, and not the @(). PowerShell 5.1
-    # unwraps a one-element array through ConvertFrom-Json, and `foreach` walks
-    # a bare object as readily as a list, so both shapes arrive here safely. An
-    # ABSENT `entries` does not: @($null) is a list holding one null, which
-    # is reported as an unusable entry in an index that has none.
+    # PowerShell 5.1 can unwrap an array with one element.
+    # foreach can read the resulting object. Skip an absent entries
+    # property because @($null) makes an array with one invalid entry.
     $raws = @()
     if ($null -ne $doc.entries) { $raws = @($doc.entries) }
     $good = @()
@@ -148,21 +133,18 @@ function Read-ParentIndex {
     $n = 0
     foreach ($e in $raws) {
         $n++
-        # EACH FIELD DECIDES A COMPARISON BELOW, so an entry missing one is
-        # unusable rather than half-checked. An unusable entry is reported, and
-        # the guard turns that into "cannot tell". It is never skipped.
+        # Each field is needed for a later disk comparison. Record any
+        # missing field so the guard blocks the operation.
         if ($null -eq $e) { $bad += "entry ${n}: empty"; continue }
         $child = "$($e.child)"; $parent = "$($e.parent)"; $id = "$($e.id)"
         if (-not $child -or -not $parent -or -not $id) {
-            $bad += "entry ${n}: child, parent or id is missing"; continue
+            $bad += "entry ${n}: missing child path, parent path, or chain ID"; continue
         }
-        # A relative path in the index resolves against whatever directory
-        # the verb happened to run in, which is a different disk each time.
+        # Require absolute paths so the result does not depend on the current directory.
         if (-not [IO.Path]::IsPathRooted($child) -or -not [IO.Path]::IsPathRooted($parent)) {
             $bad += "entry ${n}: a path is not absolute"; continue
         }
-        # The id is compared against a DiskIdentifier, which is a GUID. Anything
-        # else cannot match one, so it makes every re-check an alarm.
+        # Require a GUID so the ID can match the disk's DiskIdentifier.
         $g = [guid]::Empty
         if (-not [guid]::TryParse($id, [ref]$g)) {
             $bad += "entry ${n}: '$id' is not a GUID"; continue
@@ -171,16 +153,15 @@ function Read-ParentIndex {
             child = (Get-FullPath $child); parent = (Get-FullPath $parent); id = $id
         }
     }
-    # State describes the FILE, Bad describes the entries. Both are read by the
-    # guard, and either one is enough to refuse.
+    # State describes the file and Bad lists unreadable entries.
+    # Either failure can stop the operation.
     $out.State = 'ok'
     $out.Entries = $good
     $out.Bad = $bad
     $out
 }
 
-# Written beside the real file and renamed over it, so that no reader ever sees
-# half an index, which it reads as "no children recorded".
+# Write the complete index to a temporary file before publishing it.
 function Write-ParentIndex {
     param($Entries, [string]$Index)
     if (-not $Index) { throw 'Write-ParentIndex: no index path' }
@@ -188,34 +169,28 @@ function Write-ParentIndex {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    # -Depth IS A MARGIN HERE, AND NOT A FIX. A mutation run showed that the
-    # default of 2 round-trips this shape unharmed, so no test can tell the flag
-    # is there. It stays because the failure it guards against is silent. Past
-    # the depth, ConvertTo-Json writes an object as its type name and every
-    # field is gone, so one nested field added later empties the index
-    # without an error. @() so that one entry is still written as a list.
+    # Use -Depth 5 to leave space for nested fields. The current
+    # shape fits the default depth of 2. At the limit, ConvertTo-Json
+    # can replace an object with its type name. Keep @() so a single
+    # entry remains an array.
     $doc = [pscustomobject]@{ version = $script:ParentIndexVersion; entries = @($Entries) }
     $tmp = "$Index.tmp"
     [IO.File]::WriteAllText($tmp, ($doc | ConvertTo-Json -Depth 5))
     Move-Item -LiteralPath $tmp -Destination $Index -Force
 }
 
-# `new` calls this for the child it has just created. A failure here is reported
-# to the caller and not thrown: the disk already exists at that point, so the
-# honest outcome is a loud warning that this child is known to the scan only.
+# new calls this after creating a disk. Return a failure so the
+# caller can warn that only the scan can find the new child.
 function Add-ParentRecord {
     param([string]$Child, [string]$Parent, [string]$Id, [string]$Index)
     $idx = Read-ParentIndex -Index $Index
-    # An unreadable index is NOT replaced with a fresh one holding this single
-    # entry. That erases the record of every child outside the scan, which
-    # is the only thing this index is for.
+    # Keep an unreadable index in place. Replacing it would discard
+    # records for children that the scan cannot find.
     if ($idx.State -eq 'unreadable') {
         return [pscustomobject]@{ Ok = $false; Why = ($idx.Bad -join '; ') }
     }
     $child = Get-FullPath $Child
-    # ONE RECORD PER CHILD PATH. A child re-created at the same path replaces its
-    # record instead of adding a second one that the next read has to choose
-    # between.
+    # Replace any existing record for the same child path.
     $keep = @($idx.Entries | Where-Object { $_.child -ine $child })
     $keep += [pscustomobject]@{ child = $child; parent = (Get-FullPath $Parent); id = $Id }
     try { Write-ParentIndex -Entries $keep -Index $Index }
@@ -225,13 +200,12 @@ function Add-ParentRecord {
     [pscustomobject]@{ Ok = $true; Why = ''; Count = @($keep).Count }
 }
 
-# The records of these children go. Two callers: `drop`, for the layer it has
-# just removed, and both guards, for a record they have PROVED stale.
+# Remove records for children that drop removed or that the
+# guard found are no longer attached to this disk.
 function Remove-ParentRecords {
     param($Children, [string]$Index)
     $idx = Read-ParentIndex -Index $Index
-    # Nothing to prune from a file that is absent, and nothing is allowed to be written
-    # over one that could not be read.
+    # Leave the index alone if it is absent or unreadable.
     if ($idx.State -ne 'ok') { return 0 }
     $drop = @(@($Children) | ForEach-Object { (Get-FullPath $_).ToLowerInvariant() })
     $keep = @($idx.Entries | Where-Object { $drop -notcontains $_.child.ToLowerInvariant() })
@@ -241,8 +215,7 @@ function Remove-ParentRecords {
 }
 
 # ------------------------------------------------------------------ the verdicts
-# One shape for every claim, from either half of the guard, so that the verbs
-# print one list and not two.
+# Use one result format for the scan and the index.
 function New-ParentClaim {
     param([string]$Path, [string]$Verdict, [bool]$Blocks, [string]$Source, [string]$Why)
     [pscustomobject]@{
@@ -251,63 +224,59 @@ function New-ParentClaim {
     }
 }
 
-# THE VERDICT FOR ONE RECORD, given the disk being guarded. The caller has
-# already selected the records whose parent is this disk, so the only question
-# here is what the child says NOW.
+# Compare this record with what the child reports now.
+# The caller already selected records that name the current disk.
 #
-# Blocks is deliberately narrow: it means "this disk still has a dependent, or I
-# cannot tell whether it does". An inconsistency that concerns ANOTHER chain is
-# reported loudly and does not refuse the operation, because a write to this
-# disk cannot reach a child that no longer points at it, and refusing
-# leaves no way to finish legitimate work over a fault somewhere else.
+# Blocks means that the disk still has a child or the check
+# cannot decide. Report faults on a different chain without
+# blocking an operation on this disk.
 function Test-ParentClaim {
     param($Entry, [string]$Disk)
     $disk = Get-FullPath $Disk
     $f = Get-VhdFacts -Path $Entry.child
-    # A record whose file is gone is stale, and `thaw` and `drop` prune it.
+    # thaw and drop remove a record when its child file is gone.
     if (-not $f.Ok -and $f.Absent) {
-        return New-ParentClaim $Entry.child 'gone' $false 'index' 'the recorded child is not there any more'
+        return New-ParentClaim $Entry.child 'gone' $false 'index' 'the recorded child file is gone'
     }
-    # It exists and will not answer: a running VM, a locked file, no elevation.
+    # An existing disk that Draugr cannot read blocks the operation.
     if (-not $f.Ok) {
-        return New-ParentClaim $Entry.child 'unreadable' $true 'index' "cannot be read: $($f.Why)"
+        return New-ParentClaim $Entry.child 'unreadable' $true 'index' "could not read this disk: $($f.Why)"
     }
 
-    # Still pointing here. Then it IS a child, whatever the identifier says, and
-    # the identifier only decides how loudly to say so.
+    # A disk that still names this parent blocks the operation.
+    # Use the identifier to report any change in the chain.
     $sameId = ($f.Id -and ($f.Id -ieq "$($Entry.id)"))
     if ($f.ParentPath -and ($f.ParentPath -ieq $disk)) {
         if ($sameId) {
-            return New-ParentClaim $f.Path 'confirmed' $true 'index' "differences from this disk (chain $($f.Id))"
+            return New-ParentClaim $f.Path 'confirmed' $true 'index' "depends on this disk (chain $($f.Id))"
         }
-        return New-ParentClaim $f.Path 'changed' $true 'index' ("differences from this disk, but its chain is now $($f.Id) " +
-            "and the record says $($Entry.id). Either a different disk sits at this path, or the chain below it changed")
+        return New-ParentClaim $f.Path 'changed' $true 'index' ("depends on this disk. Its current chain ID is $($f.Id). " +
+            "The index records $($Entry.id). The disk at this path or its chain changed.")
     }
 
-    # It names something else now, so a write here cannot damage it. What is
-    # left is whether it is consistent WHERE IT NOW POINTS, and that is the
-    # question Set-VHD -IgnoreIdMismatch answers wrongly.
+    # If the child moved, inspect its current parent. A write to the
+    # old parent can no longer reach it. Set-VHD -IgnoreIdMismatch
+    # can leave a chain ID that disagrees with the new parent.
     if (-not $f.ParentPath) {
-        return New-ParentClaim $f.Path 'released' $false 'index' 'it is not a differencing disk any more'
+        return New-ParentClaim $f.Path 'released' $false 'index' 'the disk no longer has a parent'
     }
     $now = Get-VhdFacts -Path $f.ParentPath
     if (-not $now.Ok) {
-        return New-ParentClaim $f.Path 'dangling' $false 'index' ("now names $($f.ParentPath), " +
-            "which cannot be read: $($now.Why)")
+        return New-ParentClaim $f.Path 'dangling' $false 'index' ("now points to $($f.ParentPath). " +
+            "Draugr could not read that parent: $($now.Why)")
     }
-    # The identifier is the one of the chain, so a child and the parent it points at
-    # must report the same one. This is the comparison that no single stored
-    # field can make, and the reason a record is a pair.
+    # A child and its current parent must report the same chain ID.
+    # Compare both disks because the recorded ID alone cannot show this.
     if ($now.Id -ieq $f.Id) {
-        return New-ParentClaim $f.Path 'released' $false 'index' "now differences from $($f.ParentPath), consistently"
+        return New-ParentClaim $f.Path 'released' $false 'index' "now depends on $($f.ParentPath) and uses the same chain ID"
     }
-    New-ParentClaim $f.Path 'mismatch' $false 'index' ("now names $($f.ParentPath), whose chain is " +
-        "$($now.Id) while the child still reports $($f.Id). Set-VHD -IgnoreIdMismatch leaves exactly this")
+    New-ParentClaim $f.Path 'mismatch' $false 'index' ("now points to $($f.ParentPath), which has chain ID " +
+        "$($now.Id). The child reports $($f.Id). Set-VHD -IgnoreIdMismatch can cause this difference.")
 }
 
-# THE SCAN, as it always was, with the enumeration of candidate disks lifted out
-# so that a test can supply the list. layer.ps1 builds the real one from -Root,
-# the ForgeLayers of every fixed drive and vms.cfg. See Get-LayerCandidates there.
+# Read the candidate list that layer.ps1 builds from -Root,
+# ForgeLayers on each fixed drive, and vms.cfg. Tests can pass
+# their own list. See Get-LayerCandidates in layer.ps1.
 function Get-ScanClaims {
     param([string]$Disk, $Candidates)
     $disk = Get-FullPath $Disk
@@ -315,8 +284,8 @@ function Get-ScanClaims {
     $seen = @{}
     foreach ($c in @($Candidates)) {
         $full = Get-FullPath $c
-        # A disk is not its own child, and the three sources overlap: -Root is
-        # usually also <drive>\ForgeLayers, and a registered layer is both.
+        # Skip the parent and any path through which the scan has already
+        # found the same candidate. The three sources can overlap.
         if (-not $full -or ($full -ieq $disk)) { continue }
         $k = $full.ToLowerInvariant()
         if ($seen.ContainsKey($k)) { continue }
@@ -324,32 +293,27 @@ function Get-ScanClaims {
 
         $f = Get-VhdFacts -Path $full
         if (-not $f.Ok) {
-            # A candidate path with no file is nothing at all. A file that will
-            # not answer is reported and blocks: "cannot be asked" must never
-            # read as "not a child", which is the silence this guard exists for.
+            # Skip missing files. If an existing disk cannot be read,
+            # report that result and block the operation.
             if ($f.Absent) { continue }
-            $out += New-ParentClaim $full 'unreadable' $true 'scan' "cannot be read: $($f.Why)"
+            $out += New-ParentClaim $full 'unreadable' $true 'scan' "could not read this disk: $($f.Why)"
             continue
         }
-        # -ieq, not -eq. These paths come from a parameter, a directory walk and
-        # a configuration file, and Windows ignores case between them.
+        # Compare paths without regard to case, as Windows does.
         if ($f.ParentPath -and ($f.ParentPath -ieq $disk)) {
-            $out += New-ParentClaim $f.Path 'confirmed' $true 'scan' 'differences from this disk'
+            $out += New-ParentClaim $f.Path 'confirmed' $true 'scan' 'depends on this disk'
         }
     }
     $out
 }
 
-# THE WHOLE GUARD: the scan and the index, merged, with one answer for the verb
-# that has to decide. The two halves complement each other and neither is
-# redundant. The scan sees a child that nothing recorded, one made by hand, or
-# by a Draugr from before this index existed. The index sees a child that the
-# scan cannot reach, `new --root <somewhere else> --keep-registered` leaves
-# exactly that, since nothing then puts it in a scanned store or in vms.cfg.
+# Combine the scan with the index. The scan can find a child
+# made by hand or by an older Draugr. The index can find a child
+# outside the scanned locations, such as one created with
+# new --root <somewhere else> --keep-registered.
 #
-# -ScanErrors is the list of directories the caller could not enumerate. A
-# failed listing is not an empty one: that is the bug `adopt` had, and it reads
-# as "no children" here too, so it is folded into CannotTell.
+# -ScanErrors lists failures when the caller tries to enumerate
+# layer directories. Include those failures in CannotTell.
 function Get-ChildGuard {
     param([string]$Disk, $Candidates, [string]$Index, $ScanErrors = @())
     $disk = Get-FullPath $Disk
@@ -359,10 +323,9 @@ function Get-ChildGuard {
         $byPath[$c.Path.ToLowerInvariant()] = $c
     }
 
-    # Every record that names this disk as the parent, re-checked against the
-    # disk itself. A child the scan already found is not a second child, but the
-    # verdict of the record carries the identifier comparison that the scan cannot
-    # make, so the record wins and the claim is marked as seen by both.
+    # Read each recorded child again. If the scan already found
+    # it, keep the index result because it also compares chain IDs.
+    # Mark that both sources found the child.
     foreach ($e in @($idx.Entries | Where-Object { $_.parent -ieq $disk })) {
         $claim = Test-ParentClaim -Entry $e -Disk $disk
         $k = $claim.Path.ToLowerInvariant()
@@ -371,18 +334,17 @@ function Get-ChildGuard {
     }
     $all = @($byPath.Values | Sort-Object Path)
 
-    # CANNOT TELL IS NOT THE SAME AS NO CHILDREN, and an ABSENT index is not the
-    # same as an unreadable one: absent is the normal state before the first
-    # `new`, and must not refuse anything.
+    # Treat a failed index read or scan as unknown. An absent index is
+    # normal before the first new.
     $why = @()
     if ($idx.State -eq 'unreadable') { $why += @($idx.Bad) }
     foreach ($b in @($idx.Bad)) { if ($idx.State -eq 'ok') { $why += "unusable $b" } }
-    foreach ($e in @($ScanErrors)) { $why += "a layer store could not be listed: $e" }
+    foreach ($e in @($ScanErrors)) { $why += "could not list the layer store: $e" }
     $cannotTell = (@($why).Count -gt 0)
 
-    # Children BLOCKS. Alarms report. Prunable is what has been proved stale,
-    # and Unrecorded is what the scan found and the index did not, which is how
-    # a reader learns that the index is partial.
+    # Children lists checks that block the operation. Alarms reports
+    # changes or faults in a chain. Prunable lists stale entries.
+    # Unrecorded lists children that only the scan found.
     $children = @($all | Where-Object { $_.Blocks })
     $alarmed = @('changed', 'mismatch', 'dangling')
     [pscustomobject]@{

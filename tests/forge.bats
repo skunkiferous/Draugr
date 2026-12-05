@@ -388,7 +388,7 @@ EOF
 
     # A fragment is not reported as a banner. Without this, a peer that sends
     # "SSH-" and then nothing reads as a healthy guest sshd.
-    printf '%s\n' "$code" | grep -qF "no complete line within the budget"
+    printf '%s\n' "$code" | grep -qF "did not receive a complete line"
 
     # ONE WRITER SANITISES. The banner is the only field that comes from off
     # this host, and it leaves through Emit like every other, so Emit is the

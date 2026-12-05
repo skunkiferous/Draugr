@@ -268,6 +268,12 @@ Run the full test suite and lint checks.
   path-case test in tests/paths.bats. This mound's Linux fixture treats
   MixedCase and mixedcase as different paths.
 
+- Finished the Forge parent-index and connection probe wording.
+  Updated the banner message assertion in tests/forge.bats. That suite
+  still needs its own prose review. The Forge, layer, and repository
+  test run passed 296 tests and skipped 81 that require Windows.
+  The CI ShellCheck command and all four repository lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -375,8 +381,8 @@ Run the full test suite and lint checks.
 - [ ] `lib/forge/init.ps1`
 - [ ] `lib/forge/layer.ps1`
 - [x] `lib/forge/layerpath.ps1`
-- [ ] `lib/forge/parents.ps1`
-- [ ] `lib/forge/probe.ps1`
+- [x] `lib/forge/parents.ps1`
+- [x] `lib/forge/probe.ps1`
 - [ ] `lib/forge/provision.ps1`
 - [x] `lib/forge/rm.ps1`
 - [x] `lib/forge/screen-access.ps1`
