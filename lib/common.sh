@@ -1706,7 +1706,7 @@ dr_config_require_resolved() {
         done
         printf '  %sDraugr cannot determine the values in the skipped files without loading them.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        hints+=("Read it, then:  dr-trust ${shown[0]}")
+        hints+=("Read the configuration first. If you trust it, run dr-trust $(printf '%q' "${shown[0]}")")
         headline="refusing to act on a configuration Draugr could not read"
     fi
 
@@ -4443,50 +4443,36 @@ dr_archive_manifest() {
 # git to and from the mound
 # ---------------------------------------------------------------------------
 
-# dr_sandbox_url -> ssh://<sandbox>.sbx/<mound path>
+# dr_sandbox_url: make the SSH URL from the current configuration.
 #
-# Always ssh, never the git:// daemon that sbx publishes. That daemon listens
-# on the *Windows* loopback. WSL2 cannot connect to it across its NAT, and its
-# port changes at each start. ssh needs no port and no NAT crossing. It
-# matches the *.sbx block that dr-setup writes. A test showed that it also
-# starts a stopped sandbox when you connect.
+# Use the SSH block that dr-setup writes. The sbx Git daemon
+# listens on Windows loopback and can get a different port
+# at each start. WSL cannot reach it across NAT. In a test,
+# connecting over SSH also started a stopped mound.
 #
-# It reads DR_REPO and DRAUGR_SANDBOX, and does not take them as arguments.
-# Each caller already ran dr_context. Parameters are a second way to give the
-# same values, and the two can disagree.
+# Read DR_REPO and DRAUGR_SANDBOX from dr_context.
 dr_sandbox_url() {
     local mound
     mound=$(dr_path_mound "$DR_REPO") || dr_die \
         "$DR_REPO is not on a Windows drive, so it has no path in the mound"
 
-    # THE SAME PATH WORKS IN THE VM. By good luck, this is one line and not a
-    # translation layer. The mound path is the WSL path without /mnt. Thus
-    # /mnt/c/Code/MyGame becomes /c/Code/MyGame. A test in the guest showed that
-    # git 2.56.0 from MSYS2 changes /c/Users into C:\Users. `git -C /c/Users
-    # rev-parse` answered "not a git repository", not "cannot change to". Thus
-    # only the ssh HOST is different.
+    # Use the same path for a VM. MSYS2 Git 2.56.0 resolved
+    # /c/Users as C:\Users in a guest test. Only the SSH host
+    # changes.
     printf 'ssh://%s%s' "$(dr_sandbox_ssh_host)" "$mound"
 }
 
-# dr_sandbox_ssh_host: the ssh host for the far end of this project.
+# dr_sandbox_ssh_host: print the SSH host for this project's destination.
 #
-# ONE PLACE, because three commands build it, and they must agree. They are dr-sync through
-# dr_sandbox_url, the rsync target of dr-data, and the vscode-remote URI of dr-code. Before,
-# each wrote "$DRAUGR_SANDBOX.sbx" itself. That was correct while a mound was the only
-# possible far end. When that changed, they became different with no message. If dr-sync
-# connects to the VM and dr-data connects to the mound, it takes a day to see it.
+# Use <name>.sbx for a mound and <name>.forge for a VM.
+# dr-sync, dr-data, and dr-code use this value for the same
+# destination. dr-setup --forge writes one Host *.forge block
+# because all VMs use the fixed port. dr-forge doctor checks
+# that the alias works.
 #
-# A mound is <name>.sbx. The ProxyCommand that sbx installs in ~/.ssh/config finds it. A forge
-# VM is <name>.forge. The one `Host *.forge` block that `dr-setup --forge` writes finds it.
-# There is one block for all VMs, because the host port is fixed. A block for each VM is
-# the same text with a different Host line (docs/FORGE.md, "The pinned port has a price").
-# Neither is a configuration key. One name for one machine is easier to keep correct than
-# two. `dr-forge doctor` makes sure that the alias resolves. Without it, git fails with
-# "could not resolve hostname".
-#
-# The suffix is written here AND in lib/forge/common.sh. Do not remove that duplicate. No
-# core script can source the forge library (docs/FORGE.md, "Optional by construction"),
-# so the two cannot share a definition. tests/forge.bats makes sure that they agree.
+# Keep the Forge suffix in step with lib/forge/common.sh.
+# Core commands run without the optional Forge library.
+# tests/forge.bats checks the two values.
 dr_sandbox_ssh_host() {
     if [ -n "${DRAUGR_FORGE:-}" ] && [ "${DRAUGR_SANDBOX:-}" = "$DRAUGR_FORGE" ]; then
         printf '%s.forge' "$DRAUGR_FORGE"
@@ -4495,16 +4481,13 @@ dr_sandbox_ssh_host() {
     printf '%s.sbx' "${DRAUGR_SANDBOX:-}"
 }
 
-# dr_remote_ensure: set $DRAUGR_REMOTE to the mound. If the remote does not
-# exist, create it. It prints the URL. The code always sets the URL. A rename
-# of the sandbox or a move of the repo changes it, and an old remote fails in
-# a confusing way.
+# dr_remote_ensure: create or update DRAUGR_REMOTE and print its URL.
+# A move or rename can change an existing remote's URL.
 dr_remote_ensure() {
     local url
     url=$(dr_sandbox_url)
 
-    # `git remote` lists one name on each line. -x anchors the match, so that
-    # "draugr" does not match a remote with the name "draugr-old".
+    # Use an exact match to distinguish draugr from draugr-old.
     if git -C "$DR_REPO" remote | grep -qx "$DRAUGR_REMOTE"; then
         git -C "$DR_REPO" remote set-url "$DRAUGR_REMOTE" "$url"
     else
@@ -4512,14 +4495,10 @@ dr_remote_ensure() {
         dr_debug "added remote $DRAUGR_REMOTE -> $url"
     fi
 
-    # A second refspec, next to the default +refs/heads/* of git. dr-send puts
-    # your commits at refs/remotes/host/<branch> IN the mound. refs/heads/* never
-    # shows that ref. Only with a copy of it back can the host tell "the mound
-    # never got this" from "the mound has it, and the agent did not merge it".
-    # See dr_send_state.
-    #
-    # Use --add with a guard. git remote add already wrote one refspec, and a
-    # second call must not add duplicates.
+    # Fetch the mound's refs/remotes/host/<branch> in addition
+    # to its local branches. That ref shows which commits dr-send
+    # delivered. dr_send_state compares it with the mound's
+    # branch. Add the refspec only if the remote lacks it.
     if ! git -C "$DR_REPO" config --get-all "remote.$DRAUGR_REMOTE.fetch" \
          | grep -qxF "$DR_SENT_REFSPEC"; then
         git -C "$DR_REPO" config --add "remote.$DRAUGR_REMOTE.fetch" "$DR_SENT_REFSPEC"
@@ -4527,48 +4506,34 @@ dr_remote_ensure() {
     printf '%s' "$url"
 }
 
-# Not in refs/remotes/, on purpose. All refs there are "branches in the mound",
-# and this is the copy of OUR branch in the mound. Under refs/remotes, it shows
-# in git branch -r and in dr_other_branches, as work to review.
+# Record the sent ref outside refs/remotes/. It represents
+# our own branch and must stay out of the list of fetched
+# work to review.
 DR_SENT_REFSPEC='+refs/remotes/host/*:refs/draugr/sent/*'
 
 dr_sent_ref() { printf 'refs/draugr/sent/%s' "$DRAUGR_BRANCH"; }
 
-# dr_merged_ref: what the mound has MERGED, as against what it was given.
+# dr_merged_ref: record which delivery dr-send --merge merged.
 #
-# dr-send --merge merges inside the mound. Nothing of that reaches the host, so
-# the host could not tell a delivery the agent took from one still waiting, and
-# dr-status went on asking for a merge that had already happened.
-#
-# Separate state, and not a move of <remote>/<branch>. That ref is the only
-# thing in the repository that reaches the fetched work of the agent, and
-# dr_tracking_ref_follow_head holds the full reason. This ref makes nothing
-# unreachable: it names a commit that HEAD also reaches.
+# The merge occurs inside the mound. This ref lets the host
+# report the result while preserving <remote>/<branch> for
+# the agent's fetched work. The merged ref points to a commit
+# that HEAD also reaches.
 dr_merged_ref() { printf 'refs/draugr/merged/%s' "$DRAUGR_BRANCH"; }
 
-# dr-rm removes no refs at all, so a merged ref outlives the mound it describes,
-# exactly as the sent ref already does. It cannot reach the screen: a new mound
-# starts at HEAD, dr_tracking_ref_follow_head then puts <remote>/<branch> at
-# HEAD, `behind` is 0, and dr-status prints no unsent row to be wrong in.
-
-# dr_send_state: why the branch of the mound is behind your branch. With only
-# draugr/<branch>, you cannot tell these three cases apart:
+# dr-rm leaves the sent and merged refs on the host. A new
+# mound usually starts at HEAD, so dr-status has no unsent
+# commits to report.
 #
-#   not-sent   the mound never got these commits          -> dr-send
-#   unmerged   dr-send gave them, but the branch of the    -> dr-send --merge
-#              agent did not merge host/<branch> yet
-#   merged     the mound merged them                      -> dr-sync
+# dr_send_state: explain why the mound's branch is behind.
 #
-# Without the first difference, dr-sync always said "send them with dr-send".
-# You sent, it still said send, and a second send did nothing, because the
-# commits were already there. A user went around that loop two times and
-# reported it.
+#   not-sent  run dr-send to send new commits
+#   unmerged  run dr-send --merge to merge a delivery in the mound
+#   merged    run dr-sync to fetch the merge to the host
 #
-# Without the second, the same loop came back one step later. dr-send --merge
-# merges inside the mound and writes nothing in the host repository, so neither
-# the count nor the state changed, and the screen went on saying "Use dr-send
-# --merge" after a merge that had worked. The same user reported that loop too.
-# dr-send --merge now records the merge, and this function reads it.
+# Read both the last delivery and the recorded merge. An
+# earlier report kept asking for a send or merge even after
+# the user ran it because <remote>/<branch> had not moved.
 dr_send_state() {
     local sent merged
     sent=$(dr_sent_ref)
@@ -4576,23 +4541,16 @@ dr_send_state() {
         printf 'not-sent\n'
         return 0
     fi
-    # Test for an ancestor, not for equality. If you send, then commit one more
-    # time locally, you really have something new to send.
+    # Check whether the sent ref contains HEAD. A newer local
+    # commit still needs a send.
     if ! git -C "$DR_REPO" merge-base --is-ancestor HEAD "$sent" 2>/dev/null; then
         printf 'not-sent\n'
         return 0
     fi
-    # merged is read HERE: after not-sent, and before unmerged. After not-sent,
-    # because a commit made since the send is something new to send whatever the
-    # mound merged earlier. Before unmerged, because unmerged is the answer this
-    # one exists to replace, and an earlier test would win every time.
-    #
-    # Equality, and not an ancestor test. The ref names WHICH delivery the mound
-    # merged. A later dr-send moves the sent ref forward and leaves this one
-    # behind, and that newer delivery is not merged. It degrades the right way in
-    # the other direction too: the fetch refspec of dr-sync is a forced one, so a
-    # dr-up --recreate that threw the clone away moves the sent ref BACK, the two
-    # stop matching, and the answer is unmerged again, which is the truth.
+    # Check the recorded merge after confirming the latest
+    # commit was sent. The merged and sent refs must match.
+    # A later send or a rebuild that moves the sent ref back
+    # can leave a different delivery to merge.
     merged=$(dr_merged_ref)
     if git -C "$DR_REPO" rev-parse --verify --quiet "$merged" >/dev/null \
        && [ "$(git -C "$DR_REPO" rev-parse "$merged")" \
@@ -4603,101 +4561,67 @@ dr_send_state() {
     fi
 }
 
-# dr_tracking_ref: <remote>/<branch>. dr-log, dr-diff, dr-merge, and dr-status
-# all compare with it. It is named one time here, so that they cannot disagree.
+# dr_tracking_ref: print <remote>/<branch> for comparison with the local branch.
 dr_tracking_ref() {
     printf '%s/%s' "$DRAUGR_REMOTE" "$DRAUGR_BRANCH"
 }
 
-# dr_tracking_ref_follow_head: after a create, point <remote>/<branch> at HEAD.
+# dr_tracking_ref_follow_head: update <remote>/<branch> after mound creation.
 #
-# THE HOST KEEPS THIS REF WHEN THE MOUND GOES. It lives in your repository, not
-# in the mound, so a removal takes the mound and leaves the ref at whatever the
-# old one had. A create then makes it false: the new mound starts at your
-# current commit, as a clone of it or as your working tree itself, while the ref
-# still names the commit of a mound that no longer exists. dr-status compares
-# the two, reports your own commits as unsent, and prints "Use dr-send" under
-# them. dr-send then delivers what the mound already has. A user asked why a
-# mound recreated one minute ago was five commits behind, which is how this was
-# found.
+# The host keeps its ref after a mound is removed. A new
+# mound starts at the current commit. An old ref can make
+# the new mound look behind even though it has those commits.
 #
-# IT REFUSES TO MOVE A REF THAT HOLDS WHAT HEAD DOES NOT. Those commits are the
-# fetched and unmerged work of an agent, and this ref is the ONLY thing in the
-# repository that reaches them. Move it, and they are unreachable, and git
-# collects them at its next gc. Thus the guard is not politeness. It is the
-# difference between a wrong number and lost work.
+# Keep the ref if it reaches any commits outside HEAD.
+# It can be the only reference to the agent's unmerged
+# work. Moving it can leave those commits unreachable.
 #
-# IT CREATES NOTHING. Only dr-sync makes this remote and this ref. With no ref,
-# the mound was never synced, dr-status says exactly that, and there is no wrong
-# number to correct. The first test below states that, and does not only rely on
-# it: rev-list also fails on a ref that is not there, so the count returns
-# as well. A mutation run proved that pair. Removing the test alone changes
-# nothing. Removing it AND forgiving the count writes a ref that no sync earned.
+# Update only an existing ref. dr-sync creates the remote
+# and ref. Also require the current commit to match the
+# tip of DRAUGR_BRANCH. The new mound's start point cannot
+# tell us which commits it has on a different branch.
 #
-# IT ALSO NEEDS HEAD TO BE THE TIP OF THE TRACKED BRANCH. HEAD is what the new
-# mound starts from, and $DRAUGR_BRANCH is what this ref is about. They are the
-# same branch unless a configuration names another one, and in that case this
-# code knows nothing about what the mound holds for it. Then it says nothing.
-#
-# refs/draugr/sent/<branch> stays as it is, on purpose. dr_send_state calls a
-# stale one "unmerged" only while it still CONTAINS HEAD, and in that case this
-# ref now equals HEAD too, so dr-status prints no unsent row at all and never
-# asks. After one more commit on the host, HEAD is no longer in it, and the
-# state is not-sent, which is the truth.
+# Keep refs/draugr/sent/<branch> as a record of the last
+# delivery. If the tracking ref now matches HEAD, there is
+# no unsent work to report. A later local commit still
+# requires a new send.
 dr_tracking_ref_follow_head() {
     local full head tip behind
     full="refs/remotes/$DRAUGR_REMOTE/$DRAUGR_BRANCH"
 
-    # The three conditions of the comment above, in its order: a ref to correct,
-    # a commit to correct it to, and one branch rather than two.
+    # Require an existing ref and the right branch tip.
     git -C "$DR_REPO" rev-parse --verify --quiet "$full" >/dev/null || return 0
     head=$(git -C "$DR_REPO" rev-parse --verify --quiet HEAD) || return 0
     tip=$(git -C "$DR_REPO" rev-parse --verify --quiet "refs/heads/$DRAUGR_BRANCH") || return 0
     [ "$head" = "$tip" ] || return 0
 
-    # The one case where a wrong number is better than the alternative.
+    # Keep the ref if it is the only one that can reach fetched work.
     behind=$(git -C "$DR_REPO" rev-list --count "HEAD..$full") || return 0
     if [ "$behind" -gt 0 ]; then
-        dr_warn "left $(dr_tracking_ref) where it was: it holds $behind commit(s) that $DRAUGR_BRANCH does not"
-        dr_warn "  read them before anything else:  dr-diff"
+        dr_warn "Kept $(dr_tracking_ref) because it has $behind commit(s) missing from $DRAUGR_BRANCH."
+        dr_warn "  Run dr-diff to review those commits."
         return 0
     fi
 
-    # -m, because the reflog is what gets asked later. Without it, update-ref
-    # leaves an EMPTY message, and the one line that explains a jump of several
-    # months reads as nothing at all between two `fetch --prune draugr` entries.
-    # A live create in another project showed exactly that gap.
-    #
-    # A failure here warns and does not stop. The mound exists and works. Only
-    # one row of one report is wrong, and dr-sync corrects it by itself.
+    # Record the reason in the reflog with -m. If the update
+    # fails, report it and keep the new mound running.
+    # dr-sync can refresh the ref.
     git -C "$DR_REPO" update-ref -m "dr-up: the new mound starts at this commit" "$full" "$head" \
-        || { dr_warn "could not point $(dr_tracking_ref) at HEAD, so dr-status can call your commits unsent"; return 0; }
+        || { dr_warn "Could not update $(dr_tracking_ref) to HEAD. Run dr-sync to refresh it."; return 0; }
     dr_debug "pointed $full at HEAD ($head), the commit that the new mound starts from"
 }
 
-# dr_other_branches: fetched branches of the mound with commits that your HEAD
-# does not have.
+# dr_other_branches: list other fetched branches with commits outside HEAD.
 #
-# The refspec of the remote is +refs/heads/*:refs/remotes/<remote>/*. Thus
-# dr-sync always fetched EACH branch. Only the report was narrow. It looked at
-# draugr/$DRAUGR_BRANCH and nothing else. Agents often work on their own
-# branch, and such work was not visible. The commits were already on this disk,
-# but dr-sync, dr-log, and dr-diff all said that there was nothing. That is how
-# the work of a session was lost for a day.
+# Print "<ref> <count>" per line. The caller reports the
+# tracked branch separately. Git's fetch refspec brings
+# back each branch, including branches that an agent named.
 #
-# It prints "<ref> <count>" on each line. It excludes the tracked branch,
-# because its caller reports it separately. It also excludes <remote>/HEAD,
-# because that is a symref to one of these branches, not a branch itself.
-#
-# Use the FULL refname, on purpose. %(refname:short) is not safe for that
-# second exclusion. refs/remotes/<name>/HEAD is one of the rev-parse rules of
-# git. Thus it becomes "draugr", NOT "draugr/HEAD", and a */HEAD guard on the
-# short form never matches. Nothing created that ref until git 2.49. Then
-# `git fetch` started to create it by default
-# (remote.<name>.followRemoteHEAD=create). After that, each sync reported
-# "1 branch(es) you are NOT tracking: draugr". It named your current branch,
-# and the hint to review was wrong. CI found it, because its git was newer than
-# the git on the machine where this code was written.
+# Skip <remote>/HEAD because it points to another ref.
+# Use full ref names because %(refname:short) can print
+# "draugr" for refs/remotes/draugr/HEAD. Git 2.49 started
+# creating this pointer on fetch by default. CI caught
+# the extra branch report.
 dr_other_branches() {
     local tracked ref count
     tracked=$(dr_tracking_ref)
@@ -4713,60 +4637,45 @@ dr_other_branches() {
     return 0
 }
 
-# dr_require_tracking_ref: give a useful failure when nothing is fetched yet.
-# That is the normal state before the first dr-sync. Without this function, it
-# looks like a git error.
+# dr_require_tracking_ref: ask for dr-sync if the branch ref is missing.
 dr_require_tracking_ref() {
     local ref
     ref=$(dr_tracking_ref)
     git -C "$DR_REPO" rev-parse --verify --quiet "$ref" >/dev/null && return 0
     dr_die \
-        "nothing is fetched from the mound yet ($ref does not exist)" \
-        "First, fetch the commits of the agent:  dr-sync"
+        "Draugr has no fetched branch at $ref." \
+        "Run dr-sync to fetch commits from the mound."
 }
 
 # ---------------------------------------------------------------------------
 # Run-state dependencies: claims, and what makes a claim valid
 #
-# A repository that names a different repository in DRAUGR_REQUIRES needs the
-# mound of that repository to be RUNNING. It says so with a claim. The design is
-# in docs/DEPENDENCIES.md. Here, one rule keeps the design correct:
-#
-#   A claim is never trusted only because it exists. It counts only while its
-#   claimant is real: the mound of that repository runs, or the claim is
-#   younger than the grace time below. The grace time covers the minute
-#   between the claim and the build.
-#
-# Thus the mechanism repairs itself, and nobody must clean it up. After a
-# reboot of the host, each claim is stale, because nothing runs. A dr-up that
-# crashed leaves a claim that becomes too old. A mound that you stop by hand
-# releases its claim when it stops, with or without a message.
+# A claim records that one project needs another resource to
+# stay running. A claim counts while the requesting mound
+# runs or while the claim is still within its grace period.
+# The grace period covers the time between making the claim
+# and creating that mound. Old claims stop counting after a
+# crash or manual stop. See docs/DEPENDENCIES.md.
 # ---------------------------------------------------------------------------
 
-# Run state, not configuration. Draugr can delete it at any time, it is never
-# backed up, and it has no meaning on a different machine. In ~/.config/draugr,
-# it makes that directory unsafe to copy. House rule 7 names this
-# directory for that reason. The tests redirect $HOME, so they get their own
-# tree with no special case here.
+# Keep local run state outside configuration and backups.
+# It only applies on this host. Tests redirect HOME to a
+# separate directory.
 DR_RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run"
 
-# How long a claim counts before the mound of the claimant exists. The time is
-# necessary. The dependency must run BEFORE Draugr creates the mound of the
-# consumer. Thus a consumer claims first and builds second, and a cold create
-# takes about a minute. Tests can change the value, so that they do not sleep.
+# Allow time to build the consumer after starting its
+# dependency. A cold create can take about a minute. Tests
+# can set a shorter grace period.
 DR_DEP_GRACE=${DR_DEP_GRACE:-300}
 
-# How long a writer waits for a lock, and how old a lock must be before a
-# writer treats it as abandoned. Everything under a lock here is filesystem
-# work (sbx is asked BEFORE one is taken), so a lock still held after minutes
-# belongs to a process that died, not to one that is slow.
-#
-# The claims and bindings table share these lock settings.
+# Set the lock wait and the age at which a writer can break
+# an abandoned lock. Ask sbx before acquiring the lock so it
+# protects only filesystem work. Claims and bindings share
+# these settings.
 DR_LOCK_WAIT=${DR_LOCK_WAIT:-30}
 DR_LOCK_STALE=${DR_LOCK_STALE:-300}
 
-# The SHA-256 of a string, not of a file. It changes a repository path into a
-# file name. It uses the same two tools as _dr_hash, for the same reason.
+# Hash a string with SHA-256, using the same tools as _dr_hash.
 _dr_hash_text() {
     if command -v sha256sum >/dev/null 2>&1; then
         printf '%s' "$1" | sha256sum | cut -d' ' -f1
@@ -4777,78 +4686,56 @@ _dr_hash_text() {
     fi
 }
 
-# dr_dep_dir <key>: the directory of the claims on one resource.
+# dr_dep_dir <key>: print the claims directory for a resource.
 #
-# A key is a sandbox name, or a value such as "vm:UE5-Test" for a resource
-# that is not a mound. dr-forge claims the VM through this code too. Thus
-# "exclusive" has one meaning on the machine, not two. Each character outside
-# the safe set becomes "_", because the key becomes a directory name.
+# A key can name a sandbox or a VM such as "vm:UE5-Test".
+# Replace characters outside the allowed set with "_".
 dr_dep_dir() {
     printf '%s/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
-# dr_dep_claim_file <key> <repo>: the claim of one claimant on one resource.
+# dr_dep_claim_file <key> <repo>: print the project's claim path.
 #
-# Its name is a hash of the path of the claimant. A path contains "/" and can
-# contain any other character. The path itself is in the file, so nothing is
-# lost. The hash also makes the claim one for each REPOSITORY. A second
-# terminal in the same project writes the same file, not a second claim. That
-# is what "re-entrant" means here.
+# Use a hash of the project path as the file name. The file
+# keeps the original path. Another terminal in the same
+# project updates the same claim.
 dr_dep_claim_file() {
     printf '%s/%s.claim' "$(dr_dep_dir "$1")" "$(_dr_hash_text "$2")"
 }
 
-# _dr_dep_field <file> <name>: one field from a claim file.
-#
-# Claim files are "name=value" lines. The code reads them and does not source
-# them. Any process on the machine can write such a file. If this process
-# sources it, the file becomes shell code that this process runs. No
-# claim is worth that risk.
+# _dr_dep_field <file> <name>: read one name=value field as data.
+# Sourcing a claim would run shell code from that file.
 _dr_dep_field() {
     sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
 }
 
-# dr_dep_claim_valid <file> <running-list>: is this claim still real?
+# dr_dep_claim_valid <file> <running-list>: test whether a claim counts.
 #
-# The running list is NOT optional, and that is the whole design. One `sbx ls`
-# answers for all claims, and more importantly the caller is the only place that
-# can tell "no sandbox runs" from "I could not ask". This function therefore
-# only ever answers yes or no, and the question of an unreachable daemon belongs
-# to dr_dep_prune and dr_dep_claims, which do the asking.
-#
-# An empty list is a legitimate answer: it means nothing runs, so every claim
-# past its grace time is stale.
+# The caller supplies the result of a successful sbx query.
+# An empty list means no sandboxes run. Claim checks can
+# reuse one list. dr_dep_prune and dr_dep_claims handle a
+# failure to get it.
 dr_dep_claim_valid() {
     local file=$1 running=${2-} sandbox age now since
 
-    # Younger than the grace time: valid, whatever sbx says. The claimant is
-    # very probably still in the dr-up that wrote it.
+    # A recent claim can belong to a project that is still starting.
     since=$(_dr_dep_field "$file" since_epoch)
     now=$(date +%s)
     age=$(( now - ${since:-0} ))
     [ "$age" -lt "$DR_DEP_GRACE" ] && return 0
 
-    # If not, the mound of the claimant decides. If no sandbox is recorded,
-    # the claim came from something that is not a mound. There is nothing to
-    # test, so the claim gets only the grace time above.
+    # After the grace period, require a recorded mound that still runs.
     sandbox=$(_dr_dep_field "$file" sandbox)
     [ -n "$sandbox" ] || return 1
     printf '%s\n' "$running" | grep -qxF "$sandbox"
 }
 
-# dr_dep_claims <key>: each VALID claim, as "<repo>\t<sandbox>\t<since>".
+# dr_dep_claims <key>: print valid claims as "<repo>\t<sandbox>\t<since>".
 #
-# It only reads, on purpose. A status command must not delete anything. Thus
-# this function ignores stale files, and dr_dep_prune removes them. The
-# functions that write claims call dr_dep_prune.
-# It returns 2, and prints nothing, when the liveness of the claimants cannot be
-# established. UNKNOWN IS NOT "NOBODY USES IT". Before, this was
-# `running=$(dr_sandboxes_running || true)`, so a failed `sbx ls` produced an
-# empty running list, every claim past its grace time looked stale, and this
-# function reported a resource as unused. Each caller then acted on that: the
-# warden stopped a VM that another project was using, the exclusive lock was
-# granted over the top of a live one, and dr-forge disturbed a shared VM without
-# asking. A caller that cannot handle 2 must refuse or ask, never assume.
+# This function only reads. dr_dep_prune removes stale claims.
+# Return 2 with no list if sbx cannot report running mounds.
+# If a caller cannot verify that a resource is free, it must
+# refuse or ask before it uses or stops the resource.
 dr_dep_claims() {
     local dir running
     dir=$(dr_dep_dir "$1")
@@ -4857,13 +4744,9 @@ dr_dep_claims() {
     _dr_dep_claims_with "$dir" "$running"
 }
 
-# _dr_dep_claims_with <dir> <running-list>: the same, from a list already held.
-#
-# dr_dep_claim asks sbx ONCE and then prunes and tests for a holder with that
-# one answer. Two calls never guaranteed one moment: a mound can stop between
-# them, so the prune kept a claim that the test then read as stale, or the other
-# way round. Taking the answer first is also what keeps the lock below cheap,
-# because no part of the locked section waits on a daemon.
+# _dr_dep_claims_with <dir> <running-list>: use a list already read from sbx.
+# Use the same list for cleanup and holder checks. This also
+# keeps calls to sbx outside the lock.
 _dr_dep_claims_with() {
     local dir=$1 running=$2 file
     [ -d "$dir" ] || return 0
@@ -4877,26 +4760,19 @@ _dr_dep_claims_with() {
     done
 }
 
-# dr_dep_prune <key>: remove the claim files that do not count now.
+# dr_dep_prune <key>: remove stale claim files.
 #
-# It removes NOTHING and returns 2 when it cannot establish which sandboxes run.
-# A claim is the only record that somebody is using a shared resource, and this
-# loop is the only thing that deletes one, so a failed query must not be able to
-# erase a live claim. See dr_dep_claims for what that cost before.
-#
-# This one does NOT take the lock that dr_dep_claim holds, and that is a
-# decision rather than an omission. Its caller is the warden, which prunes each
-# tick, and a lock there puts a 30-second wait inside a 60-second loop. It
-# also opens no hole: a claim is written with an atomic rename, so this loop
-# never sees half of one, and the claim it can delete in the gap is one the
-# rules already call stale. What must not interleave is the exclusivity test
-# and the write, and both of those are inside the lock.
+# If the sbx query fails, return 2 and leave all claims.
+# The warden runs this check on each tick without waiting
+# for the writer lock. Writers rename complete claims into
+# place. The writer lock covers the exclusivity check and
+# the write together.
 dr_dep_prune() {
     local dir running
     dir=$(dr_dep_dir "$1")
     [ -d "$dir" ] || return 0
     running=$(dr_sandboxes_running) || {
-        dr_warn "cannot tell which sandboxes run, so no claim on $1 was removed"
+        dr_warn "Could not list running sandboxes. Draugr kept all claims on $1."
         return 2
     }
     _dr_dep_prune_with "$dir" "$running"
@@ -4913,7 +4789,7 @@ _dr_dep_prune_with() {
     done
 }
 
-# dr_dep_others <key> <repo>: the OTHER projects that claim this resource.
+# dr_dep_others <key> <repo>: list other projects that claim this resource.
 #
 # 0 with a possibly empty list, or 2 when the liveness of the claimants is unknown.
 dr_dep_others() {
@@ -4922,45 +4798,36 @@ dr_dep_others() {
     printf '%s' "$claims" | awk -F'\t' -v me="$me" '$1 != me && $1 != "" { print $1 }'
 }
 
-# dr_dep_report_others <key> <repo> <what>: say who else claims this resource,
-# or say that it cannot be told.
+# dr_dep_report_others <key> <repo> <what>: report claims by other projects.
 #
-# It returns 0 when it printed something that deserves a question, and 1 when
-# nobody else holds the resource AND that answer was certain. Thus a caller can
-# write `dr_dep_report_others ... && dr_confirm ...`, and an unknown liveness
-# asks rather than passing in silence.
-#
-# The point of the function is that else branch. Four commands in dr-forge asked
-# this by piping dr_dep_claims into awk, which replaces its exit status with
-# the one of awk, so "I could not tell" and "nobody else" produced the same empty list
-# and the same silence before a permanent delete.
+# Return 0 if another project holds a claim or if the result
+# is unknown. Both states require the caller's confirmation.
+# Return 1 if nobody else holds a claim. Keep the query's
+# status so an empty result from a failed query stays unknown.
 dr_dep_report_others() {
     local key=$1 me=$2 what=$3 others
     if others=$(dr_dep_others "$key" "$me"); then
         [ -n "$others" ] || return 1
-        dr_warn "another project uses this $what:"
+        dr_warn "Another project uses this $what:"
         printf '%s\n' "$others" | sed 's/^/    /' >&2
     else
-        dr_warn "cannot tell whether another project uses this $what"
+        dr_warn "Draugr could not check whether another project uses this $what."
         printf '  %ssbx could not say which sandboxes run, so a live claim can be invisible.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     return 0
 }
 
-# dr_dep_confirm_others <key> <repo> <what> <question>: the same, and then ask.
-# For a caller that has no question of its own further down.
+# dr_dep_confirm_others <key> <repo> <what> <question>: report and ask.
+# Use this when the caller has no later confirmation prompt.
 dr_dep_confirm_others() {
     local key=$1 me=$2 what=$3 question=$4
     dr_dep_report_others "$key" "$me" "$what" || return 0
     dr_confirm "$question" || dr_die "cancelled"
 }
 
-# _dr_lock_age <lock>: how many seconds ago the lock was made, or nothing.
-#
-# A reading that cannot be had is not a zero. The caller must be able to tell
-# "this lock is young" from "I could not read its age", because only the first
-# of those two is a reason to leave it alone AND keep waiting.
+# _dr_lock_age <lock>: print seconds since creation, or nothing on failure.
+# Keep an unreadable age separate from an age of zero.
 _dr_lock_age() {
     local mtime now
     mtime=$(stat -c %Y "$1" 2>/dev/null) || return 1
@@ -4969,28 +4836,19 @@ _dr_lock_age() {
     printf '%s' "$(( now - mtime ))"
 }
 
-# dr_lock_take <dir>: take the one lock on what <dir> holds.
+# dr_lock_take <dir>: take the writer lock inside <dir>.
 #
-# mkdir is the primitive. It creates the directory or it fails, and two
-# processes cannot both create the same one, because the kernel decides. A lock
-# FILE needs O_EXCL, which a shell cannot ask for portably.
-#
-# Claims under $DR_RUN_DIR and bindings under $DR_CONFIG_USER
-# share this lock. It keeps a second writer from reading a table
-# before the first writer finishes replacing it.
-#
-# Keep the lock inside the directory it protects. A sibling named
-# <key>.lock can be the claim directory of another resource. Claim
-# readers match only *.claim, so they skip the lock.
+# mkdir creates the lock directory for one writer only.
+# Claims and bindings both use it while reading and replacing
+# their records. Keep it inside the directory it protects
+# because a sibling name can be a different resource.
+# Claim readers match only *.claim.
 dr_lock_take() {
     local dir=$1 lock=$1/.lock waited=0 broke=0 age
 
     while ! mkdir "$lock" 2>/dev/null; do
-        # Break a lock only when its age can be READ and is past the limit. A
-        # lock of unknown age is left alone, because breaking it puts two
-        # claimants in the section at once, which is the one thing this exists
-        # to stop. Breaks are counted, so a clock that reports every directory
-        # as ancient cannot spin here.
+        # Break a lock only if its recorded age exceeds the limit.
+        # Count attempts so a faulty clock cannot cause an endless loop.
         age=$(_dr_lock_age "$lock") || age=''
         if [ -n "$age" ] && [ "$age" -ge "$DR_LOCK_STALE" ] && [ "$broke" -lt 3 ]; then
             broke=$((broke + 1))
@@ -5001,20 +4859,14 @@ dr_lock_take() {
         sleep 1
     done
 
-    # A lock that nobody can be identified from is worse than no lock, because
-    # the owner test below has to guess. If the mark cannot be written,
-    # give the lock straight back and fail the acquisition.
+    # Release the lock and report failure if writing the owner fails.
     printf '%s\n' "$$" > "$lock/owner" 2>/dev/null && return 0
     rm -rf "$lock"
     return 1
 }
 
-# dr_lock_give <dir>: give the lock back, if it is still ours.
-#
-# The owner test is what makes breaking a lock safe. If this process is ever
-# slow enough that another claimant declares the lock abandoned and takes it,
-# the directory in place belongs to that claimant, and removing it
-# hands a third process the same section.
+# dr_lock_give <dir>: release the lock if this process still owns it.
+# Keep a replacement lock if another writer broke an old one.
 dr_lock_give() {
     local lock=$1/.lock owner
     owner=$(cat "$lock/owner" 2>/dev/null) || return 0
@@ -5022,22 +4874,13 @@ dr_lock_give() {
     rm -rf "$lock"
 }
 
-# dr_dep_claim <key> <repo> <sandbox> [exclusive]: claim a resource.
+# dr_dep_claim <key> <repo> <sandbox> [exclusive]: record a project claim.
 #
-# For the same repository, it is idempotent (safe to run two times). A second
-# claim updates the time. Thus a second terminal, and a dr-up each morning,
-# cost nothing.
-#
-# The code compares an exclusive claim with the other VALID claims, after the
-# cleanup. Thus if the holder of a lock is gone, the new claim takes the lock.
-# It does not wait for somebody to delete a file.
-#
-# The prune, the test for another holder and the write happen under ONE lock.
-# They used to happen under none, and the gap between reading the directory and
-# writing into it was the bug: two dr-ups started together, both read before
-# either had written, both saw no owner, and both took an exclusive resource.
-# The lock makes the loser read the directory after the winner wrote, so it
-# gets the refusal that names the winner.
+# A second run from the same project refreshes its claim.
+# Under one writer lock, remove stale claims, check for
+# another holder, and write the new claim. This prevents
+# two simultaneous runs from both acquiring an exclusive
+# resource.
 dr_dep_claim() {
     local key=$1 repo=$2 sandbox=$3 exclusive=${4:-false}
     local dir file running other refuse='' rst=0
@@ -5045,166 +4888,132 @@ dr_dep_claim() {
     dir=$(dr_dep_dir "$key")
     mkdir -p "$dir"
 
-    # One answer from sbx, taken BEFORE the lock, and used by both steps below.
-    # Asking can take seconds, and a lock held across it makes every other
-    # claimant wait on a daemon that is not theirs.
+    # Read the running mound list once before taking the lock.
     running=$(dr_sandboxes_running) || rst=$?
 
     dr_lock_take "$dir" || dr_die \
-        "another Draugr holds the claims on $key" \
-        "It did not give them back within $DR_LOCK_WAIT seconds." \
-        "If nothing else is running, remove:  $dir/.lock"
+        "Draugr could not acquire the lock for $key within $DR_LOCK_WAIT seconds." \
+        "If no other Draugr command is using this lock, remove $dir/.lock."
 
-    # Unknown liveness deletes nothing, which is the safe outcome, and it has
-    # to be said here rather than left to dr_dep_prune, which asks sbx itself.
-    # The exclusive test below is the one that must refuse on it, and it does.
+    # Keep existing claims if sbx does not report a state.
     if [ "$rst" -eq 0 ]; then
         _dr_dep_prune_with "$dir" "$running"
     else
-        dr_warn "cannot tell which sandboxes run, so no claim on $key was removed"
+        dr_warn "Could not list running sandboxes. Draugr kept all claims on $key."
     fi
 
-    # Refuse before the code writes anything, and name the holder. A lock that
-    # says only "in use" does not tell the user what to do next. For an
-    # EXCLUSIVE claim, unknown must refuse too: that refusal is the entire
-    # purpose of the key, and a live claim is invisible while sbx cannot answer.
+    # Refuse a new exclusive claim if another project holds
+    # the resource or the running list is unknown.
     file=$(dr_dep_claim_file "$key" "$repo")
     other=''
     if dr_is_true "$exclusive" && [ ! -f "$file" ]; then
         if [ "$rst" -ne 0 ]; then
             refuse=unknown
         else
-            # Capture, then read the first line. Through a pipe the status of
-            # the reader becomes the status of `head`.
+            # Keep the reader's status before selecting the first row.
             other=$(_dr_dep_claims_with "$dir" "$running")
             other=$(printf '%s' "$other" | head -1)
             [ -z "$other" ] || refuse=held
         fi
     fi
 
-    # The code writes the full file, then moves it into place. Thus a reader
-    # never sees half a claim. One process writes all fields, and they appear
-    # at the same time. The key is recorded as it was given. The directory name
-    # went through tr, and "vm_UE5-Test" cannot give back "vm:UE5-Test".
+    # Write the full file before renaming it into place.
+    # Store the original key because the directory name can
+    # replace some characters.
     if [ -z "$refuse" ]; then
         printf 'key=%s\nrepo=%s\nsandbox=%s\nsince=%s\nsince_epoch=%s\n' \
             "$key" "$repo" "$sandbox" "$(date '+%Y-%m-%d %H:%M')" "$(date +%s)" > "$file.tmp"
         mv "$file.tmp" "$file"
     fi
 
-    # The refusals are down here on purpose, after the lock is back. A dr_die
-    # inside the section above leaves the lock behind, and the next
-    # claimant waits DR_LOCK_WAIT seconds on a process that is gone.
+    # Release the lock before printing a fatal error.
     dr_lock_give "$dir"
 
     case $refuse in
         unknown)
             dr_die \
-                "$key is exclusive, and whether another project holds it cannot be established" \
-                "sbx could not say which sandboxes run, so a live claim can be invisible." \
-                "Look at it yourself with:  dr-dep status" \
-                "The reason sbx gave is above." ;;
+                "$key is exclusive. Draugr could not check whether another project uses it." \
+                "See the sbx output above. Run dr-dep status to check the dependency." ;;
         held)
             dr_die \
-                "$key is exclusive, and $(printf '%s' "$other" | cut -f1) uses it since $(printf '%s' "$other" | cut -f3)" \
-                "Its own configuration says DRAUGR_EXCLUSIVE=true, so only one project at a time can use it." \
-                "Stop the mound of that project, or release it there:  dr-dep release" ;;
+                "$key is exclusive. $(printf '%s' "$other" | cut -f1) claimed it at $(printf '%s' "$other" | cut -f3)." \
+                "DRAUGR_EXCLUSIVE=true allows one project to use it at a time." \
+                "Stop the mound of that project, or run dr-dep release from its directory." ;;
     esac
 }
 
-# dr_dep_unclaim <key> <repo>: give one resource back.
+# dr_dep_unclaim <key> <repo>: remove the project's claim.
 dr_dep_unclaim() {
     rm -f "$(dr_dep_claim_file "$1" "$2")"
 }
 
-# dr_dep_requires [<repo>]: the repositories that this one needs, as absolute paths.
+# dr_dep_requires [<repo>]: print required repositories as absolute paths.
 #
-# The rules are the same as for DRAUGR_KIT. A path in a configuration file
-# must have the same meaning everywhere. "~" is the home of the user. A
-# relative path starts from the repository that asked. An absolute path is
-# itself.
+# Expand "~" to the user's home. Resolve relative paths
+# against the repository that declares the dependency.
 dr_dep_requires() {
     local repo=${1:-$DR_REPO} entry path
     local -a list
     read -ra list <<< "${DRAUGR_REQUIRES:-}"
     for entry in "${list[@]+"${list[@]}"}"; do
-        # The shell that sourced the configuration does not expand a tilde in
-        # quotes. A list of two paths must have quotes. Thus the first branch
-        # expands the literal prefix. If not, the path is wrong, and nobody can
-        # see it. The linter reads that pattern as a failed expansion. It is a
-        # match of two characters.
+        # Expand a literal tilde prefix because the configuration can quote it.
         # shellcheck disable=SC2088
         case "$entry" in
             '~/'*) path="$HOME/${entry#'~/'}" ;;
             /*)    path=$entry ;;
             *)     path="$repo/$entry" ;;
         esac
-        # Canonical, so that two spellings of one repository are one claimant.
-        # The name of the claim file comes from this string.
+        # Use a canonical path so both spellings name the same claim.
         printf '%s\n' "$(cd "$path" 2>/dev/null && pwd || printf '%s' "$path")"
     done
 }
 
-# dr_dep_trusted <repo>: refuse a dependency on a repository that nobody read.
+# dr_dep_trusted <repo>: require approval for dependency configuration.
 #
-# To require a repository is to run its dr-up. dr-up sources its .draugr.conf
-# and runs its hooks, on this machine, as you. dr-trust exists for that risk.
-# But dr_trust_check only WARNS and continues. If the configuration is never
-# sourced, DRAUGR_SANDBOX keeps its default "draugr-<leaf>". The result is a
-# claim on the wrong mound, and a start of it. Thus this function refuses. It
-# is the same test that dr-trust records, as a fatal error one step earlier.
+# dr-up runs the dependency's configuration and hooks on the
+# host. If Draugr skipped an untrusted file, the default
+# mound name could select the wrong mound. Refuse before
+# reading the dependency or starting it.
 dr_dep_trusted() {
     local repo=$1 file
     for file in "$repo/.draugr.conf" "$repo/.draugr.local.conf"; do
         [ -f "$file" ] || continue
         dr_trust_is_trusted "$file" && continue
-        dr_die "this repo requires $repo, and the configuration of $repo is not trusted" \
-               "It is shell code. To require it is to run it." \
-               "Read it, then run:  dr-trust $file"
+        dr_die "This project needs $repo. Its configuration file $file is not trusted." \
+               "Approving the file lets Draugr run its shell code." \
+               "Read the file. If you trust it, run dr-trust $(printf '%q' "$file")"
     done
 }
 
-# dr_dep_config <repo> <KEY>: one value, as that repository sees it.
-#
-# It asks dr-config, and does not parse the file. Only dr-config applies all
-# the configuration layers. A partial parse of a shell file with grep is a
-# second, worse configuration reader. The trust test above runs first. Thus a
-# default value that came from a file that is not trusted cannot get here.
+# dr_dep_config <repo> <KEY>: read a setting through dr-config.
+# The caller checks trust first. dr-config applies all layers
+# of the dependency's configuration.
 dr_dep_config() {
     local repo=$1 key=$2 bin
-    # The bin/ of Draugr, found from this file, not taken from the caller. Each
-    # command sets $_dr_bin. But a helper that needs its caller to do so breaks
-    # when a new caller uses it.
+    # Find bin/ relative to this library so the caller needs no path variable.
     bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../bin" && pwd)
     ( cd "$repo" && env "${_DR_DEP_CLEAN_ENV[@]}" "$bin/dr-config" "$key" ) 2>/dev/null
 }
 
-# Each DRAUGR_* key, as arguments that unset it: "env -u DRAUGR_AGENT …".
-#
-# The configuration of a dependency decides about that dependency. Thus its
-# commands run without OUR values. Our values can be in the environment for a
-# reason that has no relation to it. dr_hook exports all of them before it runs
-# a hook, and they stay exported for the rest of the process. The environment
-# wins over each configuration file. Without this list, one repo with a pre-up
-# hook claims and starts the mound of a different repo under its own name,
-# with no message.
+# Build env -u arguments for each DRAUGR_* setting.
+# A hook can export project settings to the current process.
+# Clear them for dependency commands so the dependency
+# uses its own configuration and mound name.
 declare -ga _DR_DEP_CLEAN_ENV=()
 for _dr_k in "${DR_KEYS[@]}"; do _DR_DEP_CLEAN_ENV+=(-u "$_dr_k"); done
 unset _dr_k
 
-# dr_dep_seconds <duration>: "10m" -> 600. "off" and an empty value -> "".
-#
-# Three suffixes, because a linger time is in minutes, and nobody must have
-# to write 600. A value that the code cannot read is a configuration error.
-# The code does not guess.
+# dr_dep_seconds <duration>: convert seconds, minutes, or hours to seconds.
+# For example, "10m" becomes 600. An empty value or off disables
+# the delay. Reject invalid durations.
 dr_dep_seconds() {
     local v=$1 n=${1%[smh]}
     case "$v" in
         ''|off|never|false) printf '' ; return 0 ;;
     esac
     case "$n" in
-        ''|*[!0-9]*) dr_die "cannot read a duration from \"$v\"" \
-                            "Write it as 30s, 10m, 1h, or off." ;;
+        ''|*[!0-9]*) dr_die "Draugr could not read the duration \"$v\"." \
+                            "Use a value such as 30s, 10m, 1h, or off." ;;
     esac
     case "$v" in
         *s) printf '%s' "$n" ;;
@@ -5215,50 +5024,38 @@ dr_dep_seconds() {
 }
 
 # ---------------------------------------------------------------------------
-# Hooks: they run on the HOST (WSL). The commands of a kit cannot do that.
+# Hooks run in WSL as the host user
 # ---------------------------------------------------------------------------
 
 dr_hook() {
     local name=$1 repo=${2:-$PWD} hook
     hook="$repo/.draugr/hooks/$name"
 
-    # If there is no hook, or it is not executable, return with no message.
-    # Hooks are optional.
+    # Skip a missing hook or one without the executable bit.
     [ -x "$hook" ] || return 0
 
-    # First the trust test, for the same reason as for .draugr.conf. A hook is
-    # a script that runs on the HOST, as you. It is more dangerous than the
-    # configuration file next to it, which has a trust test since Phase 1.
-    #
-    # It is in the repository. Thus it comes with a clone, and it can come with
-    # a `dr-merge` of the commits of the agent. Without this test, an agent can
-    # write .draugr/hooks/pre-up and get it merged. The code then runs on your
-    # machine at the next dr-up. A test showed this, before this line existed.
-    #
-    # Refuse, and do not prompt. dr_hook runs in the middle of a command, often
-    # after the mound was created. "Your hook did not run" is a safer surprise
-    # than "something that you did not read just ran".
+    # Check trust before running a project hook on the host.
+    # A hook can arrive in a clone or in commits from the mound.
+    # Refuse an untrusted hook so Draugr never runs it before
+    # the user reads and approves it.
     dr_trust_check "$hook" || dr_die \
-        "refused to run a hook that is not trusted: $hook" \
-        "Hooks run on your machine, as you, with the configuration in their environment." \
-        "Read it, then run:  dr-trust $hook"
+        "Draugr skipped a hook because it is not trusted: $hook" \
+        "An approved hook runs with your permissions on the WSL host." \
+        "It receives the project configuration as environment variables."
 
     dr_debug "running hook $name"
 
-    # A hook is a separate process. Thus the code must export the merged
-    # configuration to it. The linter accepts ${k?} for "export by name".
+    # Export the merged configuration for the hook process.
     local k
     for k in "${DR_KEYS[@]}"; do export "${k?}"; done
     export DRAUGR_REPO="$repo" DRAUGR_HOOK="$name"
 
-    # A hook that fails is fatal. A hook exists to stop the command, so the
-    # code must not ignore it.
-    "$hook" || dr_die "hook $name failed (exit $?)" "Hook: $hook"
+    # Stop the command when the hook returns a failure.
+    "$hook" || dr_die "The $name hook failed with exit status $?." "Hook file: $hook"
 }
 
-# One agent module is always loaded, from the time that this file is sourced.
-# Some commands (dr-skills, dr-setup) never read a configuration. If a
-# dr_agent_* function existed only after dr_load_config, it is a trap for
-# the next caller. dr_load_config loads the module again after the
-# configuration layers have their final values. That load decides.
+# Load an agent module when this library loads. Commands
+# such as dr-skills and dr-setup can need it before they
+# read project settings. dr_load_config selects the module
+# again after it applies the configuration.
 dr_agent_load

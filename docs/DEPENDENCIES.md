@@ -91,9 +91,9 @@ checks for a valid holder and either records the claim or reports who
 holds it.
 
 ```text
-dr-up: draugr-gateway is exclusive, and /home/you/code/TabuLua uses it since 14:02
-  Its own configuration says DRAUGR_EXCLUSIVE=true, so only one project at a time can use it.
-  Stop the mound of that project, or release it there:  dr-dep release
+dr-up: draugr-gateway is exclusive. /home/you/code/TabuLua claimed it at 2026-10-21 14:02.
+  DRAUGR_EXCLUSIVE=true allows one project to use it at a time.
+  Stop the mound of that project, or run dr-dep release from its directory.
 ```
 
 Draugr can take over an expired lock. It leaves a lock alone if it

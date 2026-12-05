@@ -314,7 +314,7 @@ stale_tracking_ref() {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [ "$(git rev-parse refs/remotes/draugr/main)" = "$agent" ]
-    [[ "$output" == *"left draugr/main where it was"* ]]
+    [[ "$output" == *"Kept draugr/main because it has"* ]]
     [[ "$output" == *"dr-diff"* ]]
 }
 

@@ -110,7 +110,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     export DR_MOCK_FAIL=ls
     run dr_dep_prune gwmound
     [ "$status" -eq 2 ]
-    [[ "$output" == *"cannot tell which sandboxes run"* ]]
+    [[ "$output" == *"Could not list running sandboxes"* ]]
     [ -f "$(dr_dep_claim_file gwmound "$REPO")" ]
     [ -f "$(dr_dep_claim_file gwmound /other/repo)" ]
 }
@@ -141,7 +141,7 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     export DR_MOCK_FAIL=ls
     run dr_dep_report_others gwmound "$REPO" VM
     [ "$status" -eq 0 ]
-    [[ "$output" == *"cannot tell whether another project uses this VM"* ]]
+    [[ "$output" == *"could not check whether another project uses this VM"* ]]
 }
 
 # A successful lookup should exclude the current repository's own claim.

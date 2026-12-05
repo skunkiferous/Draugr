@@ -450,6 +450,10 @@ Run the full test suite and lint checks.
   The 494-test run found one outdated stamp warning assertion. All three
   focused stamp tests passed after the update. Bash syntax and ShellCheck
   passed. Resume at "git to and from the mound".
+- Finished lib/common.sh, including Git transfers, dependency claims,
+  and hooks. Updated the dependency and configuration examples and
+  the matching tests. All 179 files from the starting revision are
+  now checked. The final full Bats run is in progress.
 
 ## Documentation and release notes
 
@@ -523,7 +527,7 @@ Run the full test suite and lint checks.
 - [x] `lib/agents/claude.sh`
 - [x] `lib/agents/codex.sh`
 - [x] `lib/agents/default.sh`
-- [ ] `lib/common.sh`
+- [x] `lib/common.sh`
 - [x] `lib/plugins/codex.sh`
 
 ## Forge scripts

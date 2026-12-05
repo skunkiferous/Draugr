@@ -1127,7 +1127,7 @@ desktop can require exclusive use.
 If a second project requests it, Draugr names the project that holds it.
 
 ```text
-dr-up: gwmound is exclusive, and /home/you/code/TabuLua uses it since 14:02
+dr-up: gwmound is exclusive. /home/you/code/TabuLua claimed it at 2026-10-21 14:02.
 ```
 
 If the holder has gone, Draugr takes the lock. A second terminal in the
