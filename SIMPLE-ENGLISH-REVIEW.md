@@ -298,6 +298,12 @@ Run the full test suite and lint checks.
   match. All 34 documentation and repository tests passed.
   Resume at 0.4.0 Added.
 
+- Reviewed comments and test names in the policy, Forge API, and Forge
+  gateway suites, and comments in the sbx mock. The commands and assertions
+  match the previous revision. The seven-suite sbx mock run passed 495
+  tests. The Forge gateway and API run passed 32 tests and skipped 15 that
+  need Windows PowerShell. All four repository lint checks passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -462,8 +468,8 @@ Run the full test suite and lint checks.
 - [x] `tests/env.bats`
 - [x] `tests/executable-paths.sh`
 - [x] `tests/exposure.bats`
-- [ ] `tests/forge-api.bats`
-- [ ] `tests/forge-gateway.bats`
+- [x] `tests/forge-api.bats`
+- [x] `tests/forge-gateway.bats`
 - [ ] `tests/forge-ps.bats`
 - [ ] `tests/forge.bats`
 - [x] `tests/guards.bats`
@@ -483,7 +489,7 @@ Run the full test suite and lint checks.
 - [x] `tests/mocks/netsh.exe`
 - [x] `tests/mocks/pgrep`
 - [x] `tests/mocks/powershell.exe`
-- [ ] `tests/mocks/sbx`
+- [x] `tests/mocks/sbx`
 - [x] `tests/mocks/ss`
 - [x] `tests/mocks/ssh`
 - [x] `tests/model.bats`
@@ -491,7 +497,7 @@ Run the full test suite and lint checks.
 - [x] `tests/names.bats`
 - [x] `tests/paths.bats`
 - [x] `tests/plugin.bats`
-- [ ] `tests/policy.bats`
+- [x] `tests/policy.bats`
 - [x] `tests/pty_run.py`
 - [x] `tests/reach.bats`
 - [x] `tests/repo.bats`

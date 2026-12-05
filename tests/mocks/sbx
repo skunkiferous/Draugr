@@ -1,31 +1,19 @@
 #!/usr/bin/env bash
-# A stand-in for sbx.exe. Records its argv, so that tests can assert on the
-# command line that Draugr built. Replays fixed output. Never uses a hypervisor.
+# Mock sbx.exe for tests. Record arguments and return fixture data.
 #
-#   DR_MOCK_LOG    file to append the argv to (one invocation per line)
-#   DR_MOCK_STATE  what 'ls --json' reports: absent|stopped|running
-#   DR_MOCK_STATES overrides for it by name: "gw=running app=stopped"
-#   DR_MOCK_FAIL   exit non-zero for each subcommand named here
-#   DR_MOCK_FAIL_AT exit non-zero when the FULL argv holds this text. DR_MOCK_FAIL
-#                  matches the subcommand only, so it cannot fail `policy rm` and
-#                  leave `policy ls` working. A test of a failed revocation needs
-#                  exactly that: the listing has to succeed for the removal to be
-#                  reached at all.
-#   DR_MOCK_MOUND  a directory that acts as the filesystem of the mound. When
-#                  set, 'exec' and 'cp' really run, against that tree. Thus the
-#                  project keys, listings and cp arguments of dr-mem really run.
-#                  The reason is the same as for the real git fetch of
-#                  dr_fake_mound.
-#   DR_MOCK_LS_BARRIER  a path. Before answering `ls`, the mock appends its pid
-#                  to "<path>.arrived" and waits for "<path>.go". A test holds
-#                  several processes at one point that way and releases them
-#                  together, which is how a race is reproduced on purpose
-#                  rather than hoped for. It gives up after 10 s, so a test
-#                  that never opens the gate fails instead of hanging.
-#   DR_MOCK_CP_TRUNCATE  a name that a 'cp' removes from the destination after
-#                  copying: a copy that exits 0 and is not complete.
-#   DR_MOCK_CP_PLANT  a name that a 'cp' ADDS to the destination as a symlink,
-#                  which the source never had and no listing of it mentions.
+#   DR_MOCK_LOG          Append one command line per call to this file.
+#   DR_MOCK_STATE        State for ls --json: absent, stopped, or running.
+#   DR_MOCK_STATES       State by sandbox, for example "gw=running app=stopped".
+#   DR_MOCK_FAIL         Return an error for each named subcommand.
+#   DR_MOCK_FAIL_AT      Return an error if the full argument list contains the
+#                        string. Use it to fail policy rm while policy ls works.
+#   DR_MOCK_MOUND        Run exec and cp against this directory. This exercises
+#                        the project paths, listings, and copies in dr-mem.
+#   DR_MOCK_LS_BARRIER   Before ls answers, append the PID to <path>.arrived.
+#                        Wait up to ten seconds for <path>.go. A test can use
+#                        this to release several callers together.
+#   DR_MOCK_CP_TRUNCATE Remove the named entry after a copy.
+#   DR_MOCK_CP_PLANT    Add a symbolic link under the named path after a copy.
 set -euo pipefail
 
 if [ -n "${DR_MOCK_LOG:-}" ]; then
@@ -34,8 +22,7 @@ fi
 
 sub=${1:-}
 
-# The barrier is the first thing an `ls` meets, before any state is read, so
-# every caller stops at the same place.
+# Wait before reading the sandbox state so all callers stop at this point.
 if [ -n "${DR_MOCK_LS_BARRIER:-}" ] && [ "$sub" = ls ]; then
     printf '%s\n' "$$" >> "$DR_MOCK_LS_BARRIER.arrived"
     _wait=0
@@ -45,22 +32,20 @@ if [ -n "${DR_MOCK_LS_BARRIER:-}" ] && [ "$sub" = ls ]; then
     done
 fi
 
-# Version-sensitive generated kits can be tested without changing old fixtures.
+# Report a version only when a test sets DR_MOCK_VERSION.
 if [ "$sub" = --version ]; then
     [ -z "${DR_MOCK_VERSION:-}" ] || printf 'sbx version %s\n' "$DR_MOCK_VERSION"
     exit 0
 fi
 
-# Replay a captured native envelope independently of the legacy renderer.
+# If a test supplies native ls JSON, return it in place of the older format.
 if [ "$sub" = ls ] && [ -n "${DR_MOCK_JSON:-}" ]; then
     printf '%s\n' "$DR_MOCK_JSON"
     exit 0
 fi
 
-# When DR_MOCK_DAEMON_ERR is set, a create writes it into a daemon.log, at the
-# path that dr_sbx_daemon_log gets from the location of this binary. The real
-# sandboxd records there the cause of a failure that sbx reports as a bare 500.
-# Thus a test can exercise the full read of it.
+# Write the create failure that sbx can report as a bare 500. Match the
+# daemon.log path that dr_sbx_daemon_log finds from the mock binary path.
 if [ -n "${DR_MOCK_DAEMON_ERR:-}" ] && [ "$sub" = create ]; then
     _root=$(dirname "$(dirname "$0")")
     mkdir -p "$_root/sandboxes/state/sandboxd"
@@ -69,14 +54,9 @@ if [ -n "${DR_MOCK_DAEMON_ERR:-}" ] && [ "$sub" = create ]; then
     jq -cn --arg e "$DR_MOCK_DAEMON_ERR" "$_filter" >> "$_root/sandboxes/state/sandboxd/daemon.log"
 fi
 
-# The same for a refused START, which has a different shape in the log. The VM
-# supervisor of sbx (`sailor`) writes JSON INSIDE JSON. Its own level and error
-# are in an escaped string in .msg, but the OUTER level of that entry is INFO. A
-# stand-in that writes a plain ERROR entry does not test that read.
-#
-# The second line is the trap. In the real log window of a failed start, the
-# only outer ERROR said `endpoint not connected`. That is a RESULT of the VM
-# that did not start. Code that reads that line reports the wrong cause.
+# For a failed start, record the error inside .msg. The sailor supervisor
+# writes its own JSON as a string under an outer level of INFO. A later
+# ERROR with `endpoint not connected` reports a result of the failed start.
 if [ -n "${DR_MOCK_DAEMON_NESTED_ERR:-}" ] && [ "$sub" = exec ]; then
     _root=$(dirname "$(dirname "$0")")
     mkdir -p "$_root/sandboxes/state/sandboxd"
@@ -92,8 +72,7 @@ case " ${DR_MOCK_FAIL:-} " in
     *" $sub "*) printf 'mock sbx: %s failed\n' "$sub" >&2; exit 1 ;;
 esac
 
-# The guard matters: with DR_MOCK_FAIL_AT unset, the pattern is *""* and
-# every call fails.
+# Match a fragment only when DR_MOCK_FAIL_AT contains text.
 if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then
     case "$*" in
         *"$DR_MOCK_FAIL_AT"*)
@@ -102,16 +81,13 @@ if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then
 fi
 
 case "$sub" in
-# A version string that passes the >= 0.37 test of dr-doctor.
+# Return a version that satisfies the 0.37 minimum in dr-doctor.
 version)
     printf 'Docker Sandboxes version 0.37.1\n'
     ;;
 
-# The only output that a test parses. DR_MOCK_STATE=absent gives an empty list.
-# Other values give one sandbox for each name, in that state.
-#
-# DR_MOCK_NAMES (space separated) acts as a machine that runs several at once.
-# dr-stop --all is about that case, and a mock with one sandbox cannot show it.
+# Return an empty list for DR_MOCK_STATE=absent. Otherwise return one
+# sandbox for each name in DR_MOCK_NAMES. dr-stop --all uses multiple names.
 ls)
     state=${DR_MOCK_STATE:-stopped}
     if [ "$state" = absent ]; then
@@ -121,23 +97,15 @@ ls)
         printf '{\n  "sandboxes": [\n'
         _sep=
         for _n in "${_names[@]}"; do
-            # DR_MOCK_STATES overrides DR_MOCK_STATE by name, as
-            # "name=running other=stopped". One state for the full machine
-            # cannot show a dependency that runs while its consumer does not.
-            # That is the full subject of dr-dep.
-            # Padded in the expansion and in the test. Without the leading
-            # space, "${DR_MOCK_STATES##*" name="}" does not match the FIRST
-            # entry, and gives back the full string. That string then reads as
-            # a status. A real failure showed this. It made a test pass for the
-            # wrong reason, and later made one fail.
+            # Override the global state for each sandbox. Leave a space at the
+            # start of the list so the search also finds its first entry.
             _s=$state
             _pad=" ${DR_MOCK_STATES:-} "
             case "$_pad" in
                 *" $_n="*) _s=${_pad##*" $_n="}; _s=${_s%% *} ;;
             esac
-            # DR_MOCK_AGENT is the agent that sbx reports for the sandbox. Set
-            # and EMPTY leaves the field out, as an older sbx did, so that "sbx
-            # does not say" is testable and not only imaginable.
+            # Use DR_MOCK_AGENT for the reported agent. If the test sets it to
+            # an empty string, omit the field as older sbx versions did.
             _agent_line=
             if [ -n "${DR_MOCK_AGENT-${DRAUGR_AGENT:-claude}}" ]; then
                 _agent_line=$(printf '      "agent": "%s",' "${DR_MOCK_AGENT-${DRAUGR_AGENT:-claude}}")
@@ -159,18 +127,13 @@ EOF
         printf '  ]\n}\n'
     fi
     ;;
-# With DR_MOCK_MOUND set, run the command for real against that tree. Absolute
-# arguments move into it. Thus "/home/agent/.claude/..." becomes a directory
-# that this process can create. The script itself goes through unchanged. It is
-# for the shell of the mound, and a rewrite inside it guesses at its syntax.
+# Run the command against the fixture when DR_MOCK_MOUND is set. Map
+# absolute mound paths into that directory. Leave scripts and flags as written.
 exec)
     if [ -z "${DR_MOCK_MOUND:-}" ]; then
         printf 'mock sbx: %s\n' "$*"
-        # The two steps of dr_mound_ensure_rsync. The DEFAULT is a mound that
-        # already has rsync, so a test about something else sees no install.
-        # DR_MOCK_NO_RSYNC=1 is the real base image of sbx, which has none, and
-        # takes the install. =stuck also fails the install itself, which is the
-        # warning path: no network, no mirror, or no apt-get at all.
+        # By default the mound already has rsync. Set DR_MOCK_NO_RSYNC=1 to
+        # exercise installation or set it to stuck to simulate a failed install.
         case "$*" in
             *'command -v rsync'*)
                 [ -n "${DR_MOCK_NO_RSYNC:-}" ] && exit 1
@@ -182,9 +145,7 @@ exec)
         exit 0
     fi
     shift                              # "exec"
-    # Flags come before the sandbox name, as for the real sbx. Draugr passes -u
-    # root. The others are listed, so that this mock and sbx always agree on
-    # where the sandbox name starts.
+    # Consume the sbx exec flags and their values before the sandbox name.
     while [ $# -gt 0 ]; do
         case "$1" in
             -u|--user|-e|--env|--env-file|-w|--workdir|--detach-keys) shift 2 ;;
@@ -195,9 +156,7 @@ exec)
     shift                              # the sandbox name
     if [ "${1:-}" = -- ]; then shift; fi   # the optional separator
 
-    # Only absolute arguments change. A script body, a flag or a relative word
-    # goes through as typed. Only the paths of the mound must go into the
-    # stand-in tree. Nothing else is ours to change.
+    # Map each absolute argument to its path under the fixture.
     argv=()
     for a in "$@"; do
         case "$a" in
@@ -208,8 +167,8 @@ exec)
     "${argv[@]}"
     ;;
 
-# The behavior of sbx cp, in both directions. If DEST is an existing directory,
-# "cp SRC DEST" puts SRC *inside* it. Plain cp -a does the same.
+# Use cp -a to match the sbx cp rule for an existing destination directory.
+# The source goes inside it.
 cp)
     if [ -z "${DR_MOCK_MOUND:-}" ]; then
         printf 'mock sbx: %s\n' "$*"
@@ -217,18 +176,16 @@ cp)
     fi
     shift
 
-    # Three kinds of argument, and the first two both contain a colon:
-    #   C:\Code\x        a Windows path, with exactly one letter before the colon
-    #   name:/some/path  inside the sandbox
-    #   /some/path       an ordinary host path
+    # Translate these forms separately:
+    #   C:\Code\x        A Windows path with one letter before the colon
+    #   name:/some/path  A path inside the sandbox
+    #   /some/path       A host path
     #
-    # The Windows case is translated back here, not by sourcing common.sh. The
-    # mock reverses it on its own, on purpose. Then a wrong dr_path_win gives a
-    # path that this cannot find, and not two matching bugs.
+    # Convert Windows paths here without using dr_path_win. This lets the test
+    # catch a wrong result from that function.
     translate() {
-        # In single quotes, '\\' below is two characters. tr reads them as one
-        # escaped backslash. That is not bash escaping, thus the disable. It
-        # must come before the full case, not one of its branches.
+        # tr reads the two backslashes as one escaped backslash. Bash
+        # leaves the quoted characters as written.
         # shellcheck disable=SC1003
         case "$1" in
             [A-Za-z]:*)
@@ -244,30 +201,22 @@ cp)
     src=$(translate "$1")
     dst=$(translate "$2")
     [ -e "$src" ] || { printf 'mock sbx: path %s not found\n' "$1" >&2; exit 1; }
-    # A boundary assertion must see what was uploaded, not only what survived import.
+    # Save the upload if the test needs to inspect it before import.
     if [ -n "${DR_MOCK_CP_CAPTURE:-}" ]; then
         mkdir -p "$DR_MOCK_CP_CAPTURE"
         cp -a "$src" "$DR_MOCK_CP_CAPTURE/"
     fi
     cp -a "$src" "$dst"
-    # A copy that exits 0 and is not complete. sbx 0.53 does that: a cp of a
-    # tree with a link STOPS at the link, drops the rest, and reports success.
-    # The mock copies a link without trouble, so the check in dr-mem does not
-    # test that path. This knob removes one named entry after the copy.
+    # Simulate an incomplete copy that exits 0. A test with sbx 0.53
+    # found this result when a tree contained a symbolic link.
     if [ -n "${DR_MOCK_CP_TRUNCATE:-}" ]; then
-        # :? on each part, because this is an rm -rf. An empty $dst makes
-        # it "/", and shellcheck is right to insist (SC2115).
+        # Require each path component before using rm -rf.
         rm -rf "${dst:?}/$(basename "${src:?}")/${DR_MOCK_CP_TRUNCATE:?}" \
                "${dst:?}/${DR_MOCK_CP_TRUNCATE:?}" 2>/dev/null || :
     fi
-    # The opposite: an entry at the DESTINATION that the source never had, and
-    # that no listing of the source mentions. That is the shape a sender gets
-    # when the check it had to pass ran on its own side: the agent module
-    # refuses a link in the mound, with the find that is in the mound, and this knob
-    # stands in for a mound where that refusal did not happen.
-    #
-    # A symlink by default, because it is the entry that a list of `-type f`
-    # cannot see. DR_MOCK_CP_PLANT=<name> plants <name> -> /etc/hostname.
+    # Add a destination link absent from the source listing. This simulates
+    # a missed check in the mound. A find with -type f skips the link.
+    # DR_MOCK_CP_PLANT=<name> adds a link from <name> to /etc/hostname.
     if [ -n "${DR_MOCK_CP_PLANT:-}" ]; then
         _plant_dir="$dst/$(basename "$src")"
         [ -d "$_plant_dir" ] || _plant_dir=$dst
@@ -275,16 +224,12 @@ cp)
     fi
     ;;
 
-# The two policy reads that Draugr parses, and does not only print. All other
-# `policy` calls go to the recorder below.
+# Return fixture JSON for policy reads. Record the other policy calls.
 #
-#   DR_MOCK_DENIED   space-separated hosts to report as blocked
-#   DR_MOCK_ADHOC    space-separated hosts allowed for this sandbox by hand
-#   DR_MOCK_MULTI    one editable rule with SEVERAL resources. A prune by
-#                    resource must never touch it
-#   DR_MOCK_KITHOST  one host allowed by the KIT of the sandbox. It is never an
-#                    ad-hoc rule. editable:false tells them apart, and that
-#                    difference is all of dr-kit adopt
+#   DR_MOCK_DENIED   Space-separated hosts blocked by policy
+#   DR_MOCK_ADHOC    Space-separated hosts allowed by hand
+#   DR_MOCK_MULTI    One editable rule with several resources
+#   DR_MOCK_KITHOST  One host allowed by the kit, with editable:false
 policy)
     case "${2:-}" in
     log)
@@ -333,28 +278,18 @@ policy)
 ' "$*"
     ;;
 
-# inspect: the shape of `sbx inspect <name> --json`, measured on sbx 0.53, with
-# only the fields that Draugr reads. This is the one source that can say
-# whether a mound has the host tree READ-WRITE, and it is the one a mound
-# cannot edit, unlike .draugr.conf and .draugr/create.applied, which live in
-# the repository that a bind-mounted agent can write.
+# Return the fields Draugr reads from sbx inspect --json in sbx 0.53.
+# The daemon reports the mount mode independently of files in the repository.
 #
-#   DR_MOCK_TREE=clone      this repo mounted READ-ONLY at /run/sandbox/source,
-#                           which is what --clone produces (the default here)
-#   DR_MOCK_TREE=writable   this repo bind-mounted read-write
-#   DR_MOCK_TREE=other      an answer that names no mount for this repo
-#   DR_MOCK_TREE=fail       a non-zero exit, as from a daemon that cannot answer
-#   DR_MOCK_WS_WIN          the Windows spelling of the repo. The default is
-#                           the CURRENT DIRECTORY, because that is the repo
-#                           whenever a dr-* command asks this question, and a
-#                           fixture repo is never at a fixed path. Draugr
-#                           compares by path, so a fixed default answers
-#                           "I know nothing about your repo" to every test
-#                           that merely runs dr-go.
+#   DR_MOCK_TREE=clone      Mount the repo read-only at /run/sandbox/source.
+#   DR_MOCK_TREE=writable   Mount the repo read-write.
+#   DR_MOCK_TREE=other      Report a mount for another repo.
+#   DR_MOCK_TREE=fail       Return an error.
+#   DR_MOCK_WS_WIN          Windows path of the repo. Default to the current
+#                           directory because fixtures use different paths.
 inspect)
-    # /mnt/<d>/x -> <D>:\x, reversed here rather than by sourcing common.sh.
-    # The mock does its own translations on purpose (see translate() under cp):
-    # then a wrong dr_path_win gives a mismatch, and not two matching bugs.
+    # Convert the workspace path without calling the function under test.
+    # For example, /mnt/<d>/x becomes <D>:\x.
     _ws_default=$PWD
     case "$_ws_default" in
         /mnt/[A-Za-z]/*|/mnt/[A-Za-z])
@@ -371,8 +306,8 @@ inspect)
         writable) _ro=false; _hp=${DR_MOCK_WS_WIN:-$_ws_default} ;;
         *)        _ro=true;  _hp=${DR_MOCK_WS_WIN:-$_ws_default} ;;
     esac
-    # A backslash is an escape inside a JSON string, so each one is doubled
-    # here. Without this, jq reads C:\Temp as C: followed by a tab.
+    # Double each backslash for JSON. Otherwise jq reads the \T in C:\Temp
+    # as an invalid escape.
     _hp_json=${_hp//\\/\\\\}
     cat <<EOF
 {
@@ -392,25 +327,20 @@ inspect)
 EOF
     ;;
 
-# create makes the stand-in filesystem, when there is one. dr-plugin builds in
-# the rootfs of the mound, and copies the result back to the workspace. Without
-# DR_MOCK_MOUND after create, the first exec fails, not the step under test.
+# Create the agent home in the fixture so the first exec can use it.
 create)
     printf 'mock sbx: %s\n' "$*"
-    # An `if`, not `[ ] &&`. Under set -e, a false test as the last command in
-    # this branch exits 1, and fails each test that creates a sandbox.
+    # If no fixture filesystem is set, create still succeeds.
     if [ -n "${DR_MOCK_MOUND:-}" ]; then
         mkdir -p "$DR_MOCK_MOUND/home/agent"
     fi
     ;;
 
-# For all other commands, the mock only records the argv. The tests assert on
-# the command line that Draugr built, and that is the important part.
+# Record these arguments so tests can compare them with expected calls.
 run|stop|rm|ports|kit|skills)
     printf 'mock sbx: %s\n' "$*"
     ;;
-# Loudly, and with the exit code of sbx for an unknown command. A mock that
-# silently passes a subcommand that it does not model is worse than no mock.
+# Use the sbx exit code for an unknown command. An unexpected call must fail.
 *)
     printf 'mock sbx: unhandled subcommand: %s\n' "$sub" >&2
     exit 127

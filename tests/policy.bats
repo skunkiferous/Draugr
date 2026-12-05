@@ -1,10 +1,7 @@
 #!/usr/bin/env bats
-# The loop to build your own kit: what was refused, what was opened, what was
-# written down, and what refuses to destroy the difference.
-#
-# The parts that talk to sbx use the mock, which replays fixed JSON. The real
-# test here is the logic of Draugr on top of it: the split between kit rules,
-# ad-hoc rules and machine defaults, and the YAML edit that ends the loop.
+# Tests for blocked requests, manual allow rules, and saving rules to a kit.
+# The mock returns fixed JSON. The tests check how Draugr reads the rules
+# and edits the kit YAML.
 
 load helper
 
@@ -18,8 +15,8 @@ setup() {
     DR_REPO=$REPO
     DRAUGR_SANDBOX=$DR_MOCK_NAME
 
-    # The helpers run in-process here, so nothing ran the configuration cascade
-    # for them. dr-kit and dr-policy get this from their own dr_context.
+    # These tests call helpers directly and set their configuration here.
+    # dr-kit and dr-policy normally load it through dr_context.
     DRAUGR_KIT=.draugr/kit
 }
 
@@ -40,9 +37,8 @@ make_kit_with() {
     } > "$REPO/.draugr/kit/spec.yaml"
 }
 
-# A kit that narrows the defaults, and allows nothing of its own: network: is
-# present, allow: is absent. A normal shape, but make_kit_with can never make
-# it. That is why `dr-kit adopt` failed on it until the fix.
+# Make a kit with network: and deny: but no allow:. dr-kit adopt must
+# create the allow list when it first writes a rule.
 make_kit_deny_only() {
     mkdir -p "$REPO/.draugr/kit"
     printf 'schemaVersion: "2"\nkind: mixin\nname: k\ncaps:\n  network:\n    deny:\n      - telemetry.bad.example\npublishedPorts:\n  - container: 5173\n' \
@@ -58,22 +54,21 @@ make_kit_deny_only() {
     [[ "$output" == *"two.example.com"* ]]
 }
 
-@test "dr_kit_allow_list: does not wander into deny or publishedPorts" {
-    # A bare grep for "each - line" falls into this trap. That is why this reads
-    # only the allow: key, not the full file.
+@test "dr_kit_allow_list: reads only the allow block" {
+    # Read only the allow: block. deny: and publishedPorts also have list items.
     make_kit_with one.example.com
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [[ "$output" != *"telemetry.bad.example"* ]]
     [[ "$output" != *"5173"* ]]
 }
 
-@test "dr_kit_allow_list: an empty list reads as nothing, not as a blank entry" {
+@test "dr_kit_allow_list: returns no entries for an empty list" {
     make_kit_with
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [ -z "$output" ]
 }
 
-@test "dr_kit_allow_list: a kit with no spec is not an error" {
+@test "dr_kit_allow_list: succeeds if the spec is absent" {
     mkdir -p "$REPO/.draugr/kit"
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [ "$status" -eq 0 ]
@@ -90,16 +85,16 @@ make_kit_deny_only() {
 
 # --- what was refused, and what was opened ------------------------------------
 
-@test "dr_policy_denied: names the hosts, without the port" {
-    # The log records host:443. Neither `sbx policy allow network` nor the allow
-    # list of a kit takes a port. Thus a port here is only a trap.
+@test "dr_policy_denied: lists hostnames without ports" {
+    # The log gives host:443. Kit allow entries and sbx policy allow network
+    # take a hostname without a port.
     export DR_MOCK_DENIED="a.example.com b.example.com"
     run dr_policy_denied
     [[ "$output" == *"a.example.com"* ]]
     [[ "$output" != *":443"* ]]
 }
 
-@test "dr_policy_denied: nothing refused is empty, not an error" {
+@test "dr_policy_denied: returns an empty list if no hosts were blocked" {
     run dr_policy_denied
     [ "$status" -eq 0 ]
     [ -z "$output" ]
@@ -111,35 +106,33 @@ make_kit_deny_only() {
     [ "$output" = "opened.example.com" ]
 }
 
-@test "dr_policy_adhoc: a kit's own rule is not an ad-hoc one" {
-    # Both apply to the sandbox, and both are in the same table. If this is
-    # wrong, dr-kit adopt copies the rules of the kit back into the kit.
+@test "dr_policy_adhoc: excludes rules from the kit" {
+    # The policy list contains both types. Keep kit rules out of the list
+    # that dr-kit adopt will write back to the kit.
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_KITHOST="fromkit.example.com"
     run dr_policy_adhoc
     [[ "$output" == *"opened.example.com"* ]]
     [[ "$output" != *"fromkit.example.com"* ]]
 }
 
-@test "dr_policy_unadopted: a host already in the kit is not unadopted" {
+@test "dr_policy_unadopted: skips a rule already in the kit" {
     make_kit_with opened.example.com
     export DR_MOCK_ADHOC="opened.example.com"
     run dr_policy_unadopted
     [ -z "$output" ]
 }
 
-@test "dr_policy_unadopted: a host the kit lacks is" {
+@test "dr_policy_unadopted: lists a rule missing from the kit" {
     make_kit_with something.else.example
     export DR_MOCK_ADHOC="opened.example.com"
     run dr_policy_unadopted
     [ "$output" = "opened.example.com" ]
 }
 
-@test "dr_policy_unadopted: a host adopted into a SECOND kit is not unadopted" {
-    # dr-kit adopt writes into the own kit of the repo. But a host is written
-    # down if any kit holds it. When Draugr read only the first kit, a project
-    # with several kits got a warning about loss of hosts that a kit held. It
-    # offered --force, and that throws away the hosts that nobody adopted. A
-    # test on a real gateway with three kits showed this.
+@test "dr_policy_unadopted: skips a rule in a second kit" {
+    # dr-kit adopt writes to the project kit. Any kit in the composition can
+    # already contain the rule. A test with a three-kit gateway found that
+    # reading only the first kit produced an incorrect warning about rule loss.
     make_kit_with something.else.example
     mkdir -p "$REPO/kits/extra"
     printf 'schemaVersion: "2"\nkind: mixin\nname: extra\ncaps:\n  network:\n    allow:\n      - %s\n' \
@@ -150,8 +143,8 @@ make_kit_deny_only() {
     [ -z "$output" ]
 }
 
-@test "dr_policy_unadopted: with no kit at all, everything is unadopted" {
-    # There is no place where it was written down, so nothing was.
+@test "dr_policy_unadopted: lists all manual rules if no kit exists" {
+    # Without a kit, all manual rules need adoption.
     export DR_MOCK_ADHOC="opened.example.com"
     run dr_policy_unadopted
     [ "$output" = "opened.example.com" ]
@@ -159,7 +152,7 @@ make_kit_deny_only() {
 
 # --- dr-policy --denied --------------------------------------------------------
 
-@test "dr-policy --denied: lists what was refused, and how to open it" {
+@test "dr-policy --denied: lists blocked hosts and the command to allow them" {
     export DR_MOCK_DENIED="blocked.example.com"
     run dr-policy --denied
     [ "$status" -eq 0 ]
@@ -169,8 +162,7 @@ make_kit_deny_only() {
 }
 
 @test "dr-policy --denied: an empty log says the daemon may have restarted" {
-    # An important failure: "nothing refused" and "the record was lost" look the
-    # same. Only one of them means that the build is good.
+    # An empty log can mean that the daemon restarted and lost the record.
     run dr-policy --denied
     [ "$status" -eq 0 ]
     [[ "$output" == *"Restarting the daemon clears the log"* ]]
@@ -186,11 +178,11 @@ make_kit_deny_only() {
     grep -q "^      - opened.example.com$" "$REPO/.draugr/kit/spec.yaml"
 }
 
-@test "dr-kit adopt: turns 'allow: []' into a real list" {
+@test "dr-kit adopt: adds list items to an empty 'allow: []' key" {
     make_kit_with
     export DR_MOCK_ADHOC="opened.example.com"
     dr-kit adopt -y >/dev/null 2>&1
-    # Both cannot be true at the same time. If they are, sbx rejects the file.
+    # sbx rejects a key with both an inline empty list and list items.
     ! grep -q 'allow: \[\]' "$REPO/.draugr/kit/spec.yaml"
 }
 
@@ -202,13 +194,13 @@ make_kit_deny_only() {
     grep -q "opened.example.com" "$REPO/.draugr/kit/spec.yaml"
 }
 
-@test "dr-kit adopt: leaves deny and publishedPorts alone" {
+@test "dr-kit adopt: keeps deny and publishedPorts" {
     make_kit_with existing.example.com
     export DR_MOCK_ADHOC="opened.example.com"
     dr-kit adopt -y >/dev/null 2>&1
     grep -q "telemetry.bad.example" "$REPO/.draugr/kit/spec.yaml"
     grep -q "container: 5173" "$REPO/.draugr/kit/spec.yaml"
-    # And the new host is under allow:, not in some other place that parses.
+    # Check that the new entry is under allow:.
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [[ "$output" == *"opened.example.com"* ]]
 }
@@ -223,7 +215,7 @@ make_kit_deny_only() {
     [[ "$output" == *"opened.example.com"* ]]
 }
 
-@test "dr-kit adopt: creating allow: leaves deny and publishedPorts alone" {
+@test "dr-kit adopt: keeps deny and publishedPorts when it creates allow:" {
     make_kit_deny_only
     export DR_MOCK_ADHOC="opened.example.com"
     dr-kit adopt -y >/dev/null 2>&1
@@ -232,37 +224,32 @@ make_kit_deny_only() {
 }
 
 @test "dr-kit adopt: writes hosts in the order they were reported" {
-    # `for (i in want)` in awk has no fixed order, and this file is committed.
-    # Thus a random order gives a false diff on each adopt.
-    #
-    # Read the FILE, not dr_kit_allow_list. That helper pipes through `sort -u`.
-    # A comparison with it passes, whatever the order that adopt wrote.
+    # An awk array traversal can change order. Read the file to check the
+    # order that adopt wrote because dr_kit_allow_list sorts its output.
     make_kit_with
     export DR_MOCK_ADHOC="b.example.com a.example.com"
     expected=$(dr_policy_unadopted)
     dr-kit adopt -y >/dev/null 2>&1
-    # Only the allow: block. A bare `sed -n 's/^      - //p'` also finds deny:,
-    # whose items have the same indent.
+    # Limit the match to the allow: block. deny: has the same indentation.
     written=$(awk '/^    allow:/ { f = 1; next }
                    f && /^      - / { sub(/^      - /, ""); print; next }
                    f { exit }' "$REPO/.draugr/kit/spec.yaml")
     [ "$expected" = "$written" ]
 }
 
-@test "dr-kit adopt: quotes a wildcard, which YAML reads as an alias when bare" {
+@test "dr-kit adopt: quotes a wildcard so YAML reads it as text" {
     make_kit_with
     export DR_MOCK_ADHOC="**.example.com"
     dr-kit adopt -y >/dev/null 2>&1
     grep -qF '      - "**.example.com"' "$REPO/.draugr/kit/spec.yaml"
 }
 
-@test "dr-kit adopt: quotes a wildcard when CREATING the allow: key too" {
+@test "dr-kit adopt: quotes a wildcard when it creates allow:" {
     make_kit_deny_only
     export DR_MOCK_ADHOC="**.example.com"
     dr-kit adopt -y >/dev/null 2>&1
     grep -qF '      - "**.example.com"' "$REPO/.draugr/kit/spec.yaml"
-    # And it still reads back as the same host, without quotes. Thus a second
-    # adopt does not add it again.
+    # Read the host without its YAML quotes so a second adopt adds no entry.
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [ "$output" = "**.example.com" ]
 }
@@ -285,14 +272,9 @@ make_kit_deny_only() {
     [ "$(grep -c 'opened.example.com' "$REPO/.draugr/kit/spec.yaml")" -eq 1 ]
 }
 
-@test "dr-kit adopt: a kit with no network: block is reported, not guessed at" {
-    # Still a refusal, and for the same reason. With no caps.network, there is
-    # no clear place for the block. A kit edited by a guess is worse than a
-    # request to edit it yourself.
-    #
-    # Note the change: a kit that HAS network: but no allow: is no longer this
-    # case. There the location is not a guess, so adopt creates the key, and
-    # does not refuse. Refer to "creates allow: when the kit has only deny:".
+@test "dr-kit adopt: stops if the kit has no network block" {
+    # If a kit has no network capability, ask the user to edit it. If
+    # network: exists, dr-kit adopt can add an allow: key there.
     mkdir -p "$REPO/.draugr/kit"
     printf 'schemaVersion: "2"\nkind: mixin\nname: k\n' > "$REPO/.draugr/kit/spec.yaml"
     before=$(cat "$REPO/.draugr/kit/spec.yaml")
@@ -303,7 +285,7 @@ make_kit_deny_only() {
     [ "$(cat "$REPO/.draugr/kit/spec.yaml")" = "$before" ]
 }
 
-@test "dr-kit adopt: without a kit of its own, says where to start" {
+@test "dr-kit adopt: reports where to create a project kit" {
     export DR_MOCK_ADHOC="opened.example.com"
     run dr-kit adopt -y
     [ "$status" -ne 0 ]
@@ -312,32 +294,30 @@ make_kit_deny_only() {
 
 # --- the guards ----------------------------------------------------------------
 #
-# A rule for a sandbox does not live longer than the sandbox. Thus both commands
-# that destroy a mound must refuse while the list is only in the daemon. A test
-# on the real sbx showed this. After `sbx rm`, a look-up of the rule by id gives
-# "policy or rule not found".
+# In a test with sbx, a sandbox rule gave "policy or rule not found"
+# after sbx rm. The removal and rebuild commands stop if the rules
+# exist only in the daemon.
 
-@test "dr-rm: refuses while a host is open and not in the kit" {
-    # The hosts are the THIRD question. The first two must be answerable, or
-    # the refusal comes from one of them and says nothing about this guard.
+@test "dr-rm: stops if an allowed host is missing from the kit" {
+    # The fixture must pass the commit and memory checks to reach the policy check.
     dr_mound_answers
     export DR_MOCK_ADHOC="opened.example.com"
     run dr-rm -y
     [ "$status" -ne 0 ]
     [[ "$output" == *"opened.example.com"* ]]
     [[ "$output" == *"dr-kit adopt"* ]]
-    # And it did not come near the destruction of anything.
+    # Check that the removal command did not run.
     ! grep -q "^rm " "$DR_MOCK_LOG"
 }
 
-@test "dr-rm: --force destroys it anyway, having said so" {
+@test "dr-rm: --force warns and removes the mound" {
     export DR_MOCK_ADHOC="opened.example.com"
     run dr-rm --force -y
     [ "$status" -eq 0 ]
     grep -q "^rm " "$DR_MOCK_LOG"
 }
 
-@test "dr-rm: says nothing once the kit declares them" {
+@test "dr-rm: omits the warning when the kit declares the rules" {
     dr_mound_answers
     make_kit_with opened.example.com
     export DR_MOCK_ADHOC="opened.example.com" DRAUGR_KIT=.draugr/kit
@@ -346,9 +326,8 @@ make_kit_deny_only() {
     [[ "$output" != *"dr-kit adopt"* ]]
 }
 
-@test "dr-up --recreate: refuses BEFORE removing the mound" {
-    # The worst time to lose them. You recreate the mound exactly when the build
-    # works at last.
+@test "dr-up --recreate: stops before removing the mound" {
+    # Check that the policy guard runs before the first removal call.
     dr_mound_answers
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_STATE=running
     run dr-up --recreate -y
@@ -358,7 +337,7 @@ make_kit_deny_only() {
     [ -z "$(grep '^create ' "$DR_MOCK_LOG" || true)" ]
 }
 
-@test "dr-up --recreate: proceeds once they are adopted" {
+@test "dr-up --recreate: proceeds if the kit declares the rules" {
     dr_mound_answers
     make_kit_with opened.example.com
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_STATE=running DRAUGR_KIT=.draugr/kit
@@ -367,49 +346,41 @@ make_kit_deny_only() {
     grep -q "^create " "$DR_MOCK_LOG"
 }
 
-# --- and when sbx cannot say what is open -------------------------------------
+# --- Policy query failures ---------------------------------------------------
 #
-# A QUERY THAT FAILED IS NOT AN EMPTY LIST. dr_policy_adhoc piped sbx into jq
-# into sort, and a pipeline reports the status of its LAST command. sort is
-# content with nothing. Thus a daemon that could not answer gave an empty list,
-# which reads as "nobody opened a host here", and the guards above, whose whole
-# purpose is to protect that list, found nothing to protect, at the one moment
-# where the rules are about to be destroyed.
-#
-# DR_MOCK_FAIL_AT matches the full command line, so only `policy ls` fails. A
-# whole-subcommand DR_MOCK_FAIL=policy also breaks dr_policy_denied and the
-# rules of dr-reach, and then the refusal can come from anywhere.
+# The old pipeline returned the status of sort even when sbx failed.
+# An empty result then let removal proceed without the policy list.
+# Match policy ls specifically. A failure for the entire policy
+# subcommand would also make other policy calls fail.
 
-@test "dr_policy_adhoc: a query that failed is not an empty list" {
+@test "dr_policy_adhoc: returns an error when the query fails" {
     DR_MOCK_FAIL_AT="policy ls" run dr_policy_adhoc
     [ "$status" -eq 2 ]
 }
 
-@test "dr_policy_adhoc: an answer it cannot parse is not an empty list either" {
-    # A quote inside a host name makes the mock emit JSON that jq cannot read.
-    # That is the shape of a daemon whose answer has changed: the call succeeds
-    # and the parse does not, which must not read as "no host is open here".
+@test "dr_policy_adhoc: returns an error for invalid JSON" {
+    # A quote in this mock host produces invalid JSON. The policy call
+    # succeeds, but the parser must report an error.
     DR_MOCK_ADHOC='bad"host' run dr_policy_adhoc
     [ "$status" -eq 2 ]
 }
 
-@test "dr_policy_unadopted: it hands that on, instead of reporting nothing" {
+@test "dr_policy_unadopted: passes back the policy query error" {
     DR_MOCK_FAIL_AT="policy ls" run dr_policy_unadopted
     [ "$status" -eq 2 ]
 }
 
-@test "dr-rm: a list it could not read removes nothing" {
+@test "dr-rm: stops if the policy query fails" {
     dr_mound_answers
     DR_MOCK_FAIL_AT="policy ls" run dr-rm -y
     [ "$status" -ne 0 ]
-    # The words of the guard of dr-rm itself. "cannot tell" alone also comes out of
-    # dr_sandbox_exists further down the chain, so it passes with this
-    # guard deleted.
+    # Match the message from the removal guard. dr_sandbox_exists can also
+    # report "cannot tell" later in the command.
     [[ "$output" == *"Could not check which hosts are open"* ]]
     ! grep -q "^rm " "$DR_MOCK_LOG"
 }
 
-@test "dr-up --recreate: a list it could not read destroys nothing" {
+@test "dr-up --recreate: keeps the mound if the policy query fails" {
     dr_mound_answers
     DR_MOCK_FAIL_AT="policy ls" DR_MOCK_STATE=running run dr-up --recreate -y
     [ "$status" -ne 0 ]
@@ -418,18 +389,17 @@ make_kit_deny_only() {
     [ -z "$(grep '^create ' "$DR_MOCK_LOG" || true)" ]
 }
 
-@test "dr-kit adopt: a list it could not read is not 'nothing to adopt'" {
+@test "dr-kit adopt: reports a query failure without claiming adoption is complete" {
     make_kit_with
     DR_MOCK_FAIL_AT="policy ls" run dr-kit adopt -y
     [ "$status" -ne 0 ]
-    # The old answer was worse than an error. It said the kit already declares
-    # everything, and the next step after that sentence is the recreate that
-    # destroys the rules.
+    # A failed query used to report that the kit covered all rules. This
+    # could lead to a rebuild that lost the rules.
     [[ "$output" != *"nothing to adopt"* ]]
     [[ "$output" == *"cannot tell which hosts"* ]]
 }
 
-@test "dr-up without --recreate is not guarded: it destroys nothing" {
+@test "dr-up can start a mound without the removal check" {
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_STATE=running
     run dr-up
     [ "$status" -eq 0 ]
@@ -437,12 +407,11 @@ make_kit_deny_only() {
 
 # --- rules DRAUGR_WSL_REACH owns --------------------------------------------
 #
-# dr-up writes these on each start, from an address that is valid only for this
-# boot. When Draugr read them as ad-hoc hosts, dr-up --recreate refused and gave
-# the advice `dr-kit adopt`. That commits 172.19.192.26:11435 to the repository.
-# DRAUGR_WSL_REACH exists to avoid exactly that.
+# dr-up writes these rules at each start with the address for this boot.
+# Treating them as manual rules made dr-up --recreate ask the user to
+# save the temporary address in the kit.
 
-@test "dr_policy_unadopted: a rule dr-reach wrote is not unadopted" {
+@test "dr_policy_unadopted: skips rules written by dr-reach" {
     export DR_MOCK_ADHOC="172.19.192.26:11435"
     DRAUGR_WSL_REACH=11435
     run dr_policy_unadopted
@@ -456,9 +425,9 @@ make_kit_deny_only() {
     [ "$output" = "172.19.192.26:5432" ]
 }
 
-@test "dr_policy_unadopted: a hostname on a declared port is somebody else's" {
-    # Only dr-reach wsl writes bare addresses. A domain on the same port came
-    # from dr-policy --allow, and still goes in the kit.
+@test "dr_policy_unadopted: reports a hostname on a declared port" {
+    # dr-reach wsl writes IP addresses. A hostname on the same port remains
+    # a manual allow rule.
     export DR_MOCK_ADHOC="ollama.example.com:11435"
     DRAUGR_WSL_REACH=11435
     run dr_policy_unadopted
