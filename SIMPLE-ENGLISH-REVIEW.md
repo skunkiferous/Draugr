@@ -453,7 +453,14 @@ Run the full test suite and lint checks.
 - Finished lib/common.sh, including Git transfers, dependency claims,
   and hooks. Updated the dependency and configuration examples and
   the matching tests. All 179 files from the starting revision are
-  now checked. The final full Bats run is in progress.
+  now checked.
+- The final full Bats run at `ec48ea5` passed 1,707 tests and skipped
+  96 that require Windows PowerShell. Its only failure was
+  `trust survives the case the path was typed in` in tests/paths.bats.
+  A separate run at the starting commit `9b63634` reproduced the
+  same failure on the case-sensitive Linux fixture. ShellCheck and
+  all four repository lint checks passed. Git confirmed that every
+  file from the starting revision appears once in this checklist.
 
 ## Documentation and release notes
 
