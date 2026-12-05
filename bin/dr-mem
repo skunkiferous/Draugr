@@ -16,32 +16,29 @@
 #   dr-mem diff                what each side knows that the other does not
 #   dr-mem check               does dr-rm lose something? (for scripts)
 #
-# If the two sides differ, diff exits 1, so you can use it as a test. The exit
-# codes of check: 0 means that the store has all that the mound has. 1 means
-# that the mound holds memory that was never exported. 2 means no connection.
-# These are the three answers of dr-sync --check-only, for the same reason.
+# diff exits 1 if the mound and the store differ.
+# check exits 0 if the store has all the mound's files, and 1 if any file
+# needs an export. It exits 2 if it cannot inspect the mound. These codes
+# follow the same pattern as dr-sync --check-only.
 #
-# export exits 3 when the agent was still writing its context, so that nothing
-# was exported. A stop of the mound ends the agent, and the export after it
-# works. dr-go reads the 3 to export again after DRAUGR_STOP_ON_EXIT stopped the
-# mound. Each other failure of export exits 1.
-#
+# export exits 3 if the agent still has its context open. No files are
+# exported in this case. If DRAUGR_STOP_ON_EXIT stops the mound, dr-go
+# retries the export. Other export failures return 1.
+
 # shellcheck disable=SC2016
-# Single-quoted "$1" is in many places, on purpose. Those strings are scripts
-# for the shell of the MOUND, and the host must not expand them. See dr_mound_sh
-# in lib/common.sh for how the arguments get there.
+# Keep "$1" inside single quotes in scripts that run in the mound.
+# The host passes the text to the mound shell. See dr_mound_sh.
 set -euo pipefail
 
 DR_PROG=dr-mem
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates before locating ../lib.
+# BASH_SOURCE can name the link in ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# status is the default, because it is the only action that moves nothing, and
-# "which side has what?" is your first question.
+# Use the report as the default action.
 action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
@@ -49,9 +46,7 @@ case "$action" in
     *) dr_die "unknown action: $action" "One of: status, export, import, diff, check" ;;
 esac
 
-# --source and --from-host both name the source of the memory. --if-empty
-# decides whether to import at all. One loop reads them for all actions. Only
-# `import` uses them, and a refusal in other actions is only noise.
+# Read the import options here for every action. Only import uses them.
 source_dir=
 from_host=
 if_empty=
@@ -67,19 +62,18 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# The three verbs that only look. export and import move memory between the
-# mound and your store, so they stop when a layer was not read.
+# Allow reports when a configuration layer fails to load. Transfers must stop.
 case "$action" in
     status|diff|check) DR_CONFIG_REPORT_ONLY=1 ;;
 esac
 dr_context
 
-# Configuration may already name the NEXT agent. Inspect the one that owns
-# the existing mound before selecting its adapter or its persistent store.
+# Identify the agent in the existing mound. The configuration can name
+# its replacement. Use the existing agent's adapter and store.
 installed=$(dr_sandbox_agent "$DRAUGR_SANDBOX")
 if [ -z "$installed" ] && dr_sandbox_exists "$DRAUGR_SANDBOX"; then
-    # A configured replacement is not evidence of the identity of the old mound.
-    # Unknown ownership cannot authorize destruction or choose a backup store.
+    # Without the installed agent's name, check cannot authorize removal
+    # and the other actions cannot select a store.
     if [ "$action" = check ]; then
         dr_error "sbx did not identify the installed agent, so context was not inspected"
         exit 2
@@ -92,70 +86,54 @@ if [ -n "$installed" ] && [ "$installed" != "$DRAUGR_AGENT" ]; then
     dr_agent_load
 fi
 
-# Each agent has its own memory layout, and Draugr knows only the layouts that
-# it tested (see lib/agents/). A refusal is better than a copy into a place that
-# the agent never reads. That copy looks like a success, but the agent still
-# forgot everything. `check` is the exception. dr-rm calls it before it destroys
-# a mound. "I do not know this agent" must answer "nothing to lose", and must
-# not close the guard.
+# Transfer context only for agents with a tested file layout.
+# For an unsupported agent, check returns 0 because Draugr cannot export
+# its files. dr-rm uses this result when it decides whether to stop.
 if ! dr_agent_mem_supported; then
     [ "$action" = check ] && exit 0
     dr_die "Draugr does not know where $(dr_agent_mem_label) keeps its memory" \
-           "Context transfer needs a measured layout for this agent." \
+           "Draugr can transfer context only for agents with a tested file layout." \
            "Known layouts:  $(dr_agent_known)" \
-           "Turn the automatic export off with:  DRAUGR_MEM_SYNC=off"
+           "To turn off automatic transfer, set DRAUGR_MEM_SYNC=off."
 fi
 
-# A probe of the module got no answer. It was quiet on purpose, so the only
-# sentence that says why, the one from sbx, is gone. Thus ask one more time,
-# and keep what sbx says. This costs one call, and only on this path.
+# The adapter runs its first request without printing errors. Retry it
+# once so that this command can show the error from sbx.
 #
-# The case that made this necessary: sbx lost the junction from its short state
-# path (C:\Temp\sboxd-<hash>) to its state directory, and each start of a mound
-# failed with a 500. sbx gave the reason on its stderr. dr-mem printed "could
-# not locate the context of the agent". A reader then looks at the agent, and
-# the cause is in sbx. See "sbx cannot find its own files" in
-# docs/TROUBLESHOOTING.md.
-#
-# The daemon log does not help here. In the window of that failed start, each
-# ERROR line was a RESULT ("endpoint not connected"). The cause was in a WARN
-# line, and in the reply of sbx.
+# A sandbox start once failed with status 500 because sbx lost the junction
+# from C:\Temp\sboxd-<hash> to its state directory. The daemon log's ERROR
+# said "endpoint not connected". The sbx reply and a WARN named the cause.
+# See "sbx cannot find its own files" in docs/TROUBLESHOOTING.md.
 mound_unanswered() {
     local err lines=()
     if err=$(dr_sbx exec "$DRAUGR_SANDBOX" -- true 2>&1); then
-        # It answers now. Say only what is known: the module printed a cause
-        # above, or it printed nothing, and then the failure was transient.
-        dr_die "Draugr could not find out where the agent keeps its context" \
+        # The adapter can print the cause above. If it gave no cause,
+        # ask the reader to retry now that the mound answers.
+        dr_die "Draugr could not locate the agent's context" \
                "$DRAUGR_SANDBOX answers now. If no line above names the cause, run the command again."
     fi
-    # sbx.exe ends its lines with CR. Five lines are enough for an error, and
-    # a long one must not fill the screen.
+    # Strip carriage returns from sbx.exe and show up to five lines.
     mapfile -t lines < <(printf '%s\n' "$err" | tr -d '\r' | grep . | head -n 5)
-    # Also when sbx printed only blank lines. And bash 4.3 refuses an empty
-    # array under set -u.
-    [ ${#lines[@]} -gt 0 ] || lines=("it gave no reason")
-    dr_die "$DRAUGR_SANDBOX did not answer, so the context of the agent was not inspected" \
+    # Provide a line for blank output. Bash 4.3 also needs a nonempty
+    # array when set -u is active.
+    [ ${#lines[@]} -gt 0 ] || lines=("no error details")
+    dr_die "$DRAUGR_SANDBOX did not answer. Draugr could not inspect the agent's context." \
            "${lines[@]/#/sbx: }" \
-           "The state of the mound:  dr-status"
+           "Run dr-status to see the mound state."
 }
 
-# The directory that the agent reads, and its parent. The code creates the
-# parent and copies into it. The parent comes from the child, and the code does
-# not ask for both. Thus the two cannot differ.
-# Unknown layouts are not empty context. In particular they cannot satisfy
-# the loss guard used by dr-rm or by agent switching.
-#
-# Three answers from the module, and check maps both refusals to its own 2: an
-# unknown layout and a mound that did not answer both mean "the loss cannot be
-# judged". The other actions say which one it was.
+# Get the agent's memory path from its adapter. Derive the parent from it
+# so the copy and the adapter use the same path.
+# If the layout is unknown or the mound fails to answer, check returns 2.
+# The other actions report which failure occurred.
 if dr_sandbox_exists "$DRAUGR_SANDBOX" && { [ "$action" != status ] || [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; }; then
     init_rc=0
     dr_agent_mem_init || init_rc=$?
     case "$init_rc" in
         0) ;;
         1) [ "$action" = check ] && exit 2
-           dr_die "could not locate the context of the agent" \
-                  "The line above says why." ;;
+           dr_die "could not locate the agent's context" \
+                  "See the reason above." ;;
         *) [ "$action" = check ] && exit 2
            mound_unanswered ;;
     esac
@@ -165,17 +143,13 @@ dr_mem_store_migrate "$DR_REPO"
 store_dir=$(dr_mem_store_dir "$DR_REPO")
 marker="$store_dir/.draugr-export"
 
-# This is a report and a command, so its output is content, and goes to stdout.
-# dr_heading writes to stderr. That is correct for questions, but wrong here.
-# The two streams have separate buffers, and in a pipe the headings go to the
-# wrong places.
+# Write headings to stdout with the report. When the report goes through
+# a pipe, stderr and stdout can put the headings out of order.
 heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF"; }
 
 # --- talking to the mound ---------------------------------------------------
 #
-# dr_mound_sh (quiet) and dr_mound_run (loud) are in lib/common.sh, because the
-# agent modules need them too. The old short names stay here, so that the
-# scripts below do not change.
+# Keep the short names for the shared mound commands below.
 mound_sh()  { dr_mound_sh  "$@"; }
 mound_run() { dr_mound_run "$@"; }
 
@@ -187,31 +161,20 @@ require_mound() {
 
 # --- listing both sides in one shape ----------------------------------------
 #
-# Both make the "<hash>  <name>" lines of sha256sum, with names relative to the
-# memory directory. Thus you can compare the two directly.
-#
-# find -printf '%P' prints the path without the starting directory. With no
-# files, xargs -r does not run sha256sum. Without -r, an empty directory makes
-# sha256sum read stdin forever.
+# Both lists use the sha256sum format "<hash>  <name>". Each name is
+# relative to the memory directory. find -printf '%P' removes the prefix.
+# xargs -r skips sha256sum if there are no files. The command otherwise
+# waits for input on stdin.
 list_local() {
     local dir=$1
     [ -d "$dir" ] || return 0
     ( cd "$dir" && find . -type f ! -path './.draugr-codex-state' -printf '%P\0' | sort -z | xargs -0 -r sha256sum )
 }
 
-# The half of the mound comes from the agent module, because only it knows what
-# to keep. One more precaution here: keep only lines that really are sha256sum
-# output, with 64 hex digits, two spaces, and a name.
-#
-# Otherwise the code reads each other line on stdout as a file. Nothing in sbx
-# 0.37.1 does that. Its "Sandbox … started successfully" banner goes to stderr
-# (a test showed this). But an error here is silent and expensive. With one
-# extra line, each comparison sees a file that does not exist. Then dr-rm
-# refuses to destroy a mound because of memory that was never there. A test of
-# the format costs less.
-#
-# A failed list and an empty list are different answers. Thus the failure of the
-# module goes out, but the "no lines matched" of grep does not.
+# The agent adapter selects the files to keep. Accept only hash lines
+# so that extra stdout from sbx cannot appear as an unexported file.
+# sbx 0.37.1 wrote its startup banner to stderr in tests.
+# Preserve a failure from the adapter. An empty match list is valid.
 list_mound() {
     local out
     out=$(dr_agent_mem_list "$DR_REPO") || return 1
@@ -225,30 +188,28 @@ case "$action" in
 
 # --- status -----------------------------------------------------------------
 status)
-    # The own report of this agent: the three project keys of Claude Code, or
-    # the feature flag of Codex. Each prints its own heading, or nothing.
+    # The adapter can report its own details. Claude Code reports its
+    # three project keys. Codex reports its feature flag.
     dr_agent_mem_status_extra "$DR_REPO"
 
     heading "memory"
     printf '  %-6s %3s file(s)  %s\n' store \
         "$(list_local "$store_dir/memory" | count_lines)" "$store_dir/memory"
 
-    # A missing directory gets a sentence, not "0 file(s)". No host install and
-    # an empty one are different cases, and only the first is normal.
+    # Report a missing host directory separately from an empty directory.
     if host_dir=$(dr_agent_mem_host_dir "$DR_REPO"); then
         printf '  %-6s %3s file(s)  %s\n' host \
             "$(list_local "$host_dir" | count_lines)" "$host_dir"
     else
-        printf '  %-6s %s\n' host "no host $(dr_agent_mem_label) memory for this repo"
+        printf '  %-6s %s\n' host "no $(dr_agent_mem_label) memory for this repository on the host"
     fi
 
-    # The same difference for the mound. Thus status never creates one. You run
-    # this to decide what to do, not to make something happen.
+    # Read the mound's files only if it is already running.
     if [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
         printf '  %-6s %3s file(s)  %s\n' mound \
             "$(list_mound | count_lines)" "$mem_dir"
     else
-        printf '  %-6s %s\n' mound "$DRAUGR_SANDBOX is not running, so context was not inspected"
+        printf '  %-6s %s\n' mound "$DRAUGR_SANDBOX is not running."
     fi
 
     if [ -f "$marker" ]; then
@@ -261,44 +222,37 @@ status)
 export)
     require_mound
 
-    # Nothing to export is a usual state, not a failure. With
-    # DRAUGR_MEM_SYNC=auto, this runs at each detach, also before the agent
-    # wrote its first memory.
-    export_list=$(list_mound) || dr_die "could not inspect the context of the agent" "Retry dr-mem export after checking the mound."
+    # DRAUGR_MEM_SYNC=auto can run this on detach before the agent writes
+    # its first file. Treat an empty list as success.
+    export_list=$(list_mound) || dr_die "could not inspect the agent's context" "Run dr-status to see the mound state. Then retry dr-mem export."
     if [ -z "$export_list" ]; then
         dr_ok "no memory in $DRAUGR_SANDBOX yet. Nothing to export."
-        printf '  %s%s creates it when it writes the first one.%s\n' \
+        printf '  %s%s creates it when it writes its first memory file.%s\n' \
             "$_DR_DIM" "$(dr_agent_mem_label)" "$_DR_OFF" >&2
         exit 0
     fi
 
-    # Staging, because sbx cp does not write to a WSL path. See dr_stage.
+    # Use a temporary Windows directory because sbx cp cannot write to WSL.
     dr_stage
     trap 'rm -rf "$DR_STAGE"' EXIT
 
-    # Pack it inside the mound first. The memory can be several files in several
-    # places (Codex keeps markdown and databases together). Thus the module puts
-    # them into one directory, and this code moves it in one copy. You can test
-    # the result of that copy, and you do not have to trust it.
+    # Ask the adapter to gather the context into one directory in the
+    # mound. For Codex this can include Markdown files and databases.
     dr_info "exporting $DRAUGR_SANDBOX memory"
-    # THE MODULE HAS ALREADY SAID WHY. This used to add "Is the mound running?
-    # dr-status" to every failure, including the one whose own report, one line
-    # above, was "codex runs in <mound>". That can only be true of a running
-    # mound. A caller that answers a diagnosis with a guess costs the reader the
-    # diagnosis. So report the status and add nothing that the module did not
-    # measure. See "Pattern: a reporter with three answers" in docs/HACKING.md.
+    # The adapter can report a cause, such as a running agent. Preserve
+    # that report without adding a guess. See "Pattern: a reporter with
+    # three answers" in docs/HACKING.md.
     pack_rc=0
     dr_agent_mem_pack "$DR_REPO" "$DR_MOUND_STAGE" || pack_rc=$?
     case "$pack_rc" in
         0) ;;
-        # Its own exit code, not the 1 of dr_die. See the top of this file: dr-go
-        # exports again after a stop, and only for this answer.
-        1) dr_error "could not collect the memory of $(dr_agent_mem_label) in the mound"
+        # Only exit code 3 tells dr-go to retry after it stops the mound.
+        1) dr_error "could not collect $(dr_agent_mem_label) memory in the mound"
            printf '  %sThe lines above say why. Nothing was exported, and the store is unchanged.%s\n' \
                "$_DR_DIM" "$_DR_OFF" >&2
            exit 3 ;;
-        *) dr_die "could not collect the memory of $(dr_agent_mem_label) in the mound" \
-                  "A step of the copy did not answer, so the state is unknown." \
+        *) dr_die "could not collect $(dr_agent_mem_label) memory in the mound" \
+                  "Draugr did not receive a result from a step of the copy." \
                   "Is the mound running?  dr-status" ;;
     esac
 
@@ -306,106 +260,76 @@ export)
         || dr_die "sbx cp failed" "Is the mound running?  dr-status"
     mound_sh 'rm -rf "$1"' "$DR_MOUND_STAGE" || :
 
-    # "sbx cp exited 0" and "a directory is here now" are different claims. Only
-    # the second one makes the rename below safe.
+    # Make sure that the directory arrived before trying to rename it.
     packed="$DR_STAGE/$(basename "$DR_MOUND_STAGE")"
     [ -d "$packed" ] || dr_die \
-        "sbx cp reported success, but made no memory directory" \
+        "sbx cp reported success without creating a memory directory" \
         "Looked in: $DR_STAGE"
 
-    # THE TREE THAT ARRIVED, JUDGED HERE, BY THIS SIDE.
+    # The adapter checks for links in the mound before packing. The agent
+    # can replace the tools that run that check. Check the received copy
+    # on the host as well. The hash list covers regular files only, so it
+    # misses links, named pipes, and sockets.
     #
-    # Everything that has already looked at this memory looked at it inside the
-    # mound: the agent module refuses a link before it packs, and the hash list
-    # below is the one the module produced. Both run with the own sh,
-    # find and cp of the mound, on a filesystem the agent can write. An agent that wants to
-    # get past them replaces a binary; it does not have to defeat a check.
-    #
-    # The list cannot see it either way. list_local reads `-type f`, so a link,
-    # a fifo or a socket in the received tree is absent from both sides of the
-    # comparison and travels into the store without ever being counted.
-    #
-    # Measured on sbx 0.53.0, in a disposable sandbox: a link in a tree copied
-    # OUT of a mound makes extraction fail with "a required privilege is not
-    # held by the client" and status 1, after writing an unpredictable part of
-    # the tree, so today nothing of the sort reaches this line. That guarantee is
-    # from sbx, not from Draugr, and sbx changed its mind about links once
-    # already between 0.37.1 and 0.53.0. This is the same question asked by the
-    # side that keeps the answer. It is also the rule the import path applies
-    # in the other direction, so the store holds one shape of tree.
+    # In tests with sbx 0.53.0, a link made a copy out of the mound stop
+    # with status 1 and "a required privilege is not held by the client".
+    # Some files could still arrive. sbx changed its link handling since
+    # 0.37.1, so Draugr checks the tree itself. Import uses the same rule.
     dr_incoming_validate_tree "$packed" || dr_die \
-        "what came out of $DRAUGR_SANDBOX is not a plain tree of files" \
-        "The line above names the entry. Your store is UNCHANGED: the copy is in" \
-        "the staging directory, which this command removes as it exits." \
-        "Look at what the agent wrote:  dr-mem diff"
+        "the export from $DRAUGR_SANDBOX contains an unsafe entry" \
+        "See the entry above. Your store is unchanged." \
+        "Draugr removes the temporary copy when the command exits." \
+        "Run dr-mem diff to see which files differ."
 
-    # The limit on how much of it is allowed. The staging copy is already on this disk
-    # when this asks (see dr_incoming_within_limits for what that does and
-    # does not prevent). Thus this decides what reaches the store, and the trap
-    # takes the rest away with the staging directory.
+    # Apply the limits before publishing the copy to the store. At this
+    # point the temporary copy is already on disk. The exit trap removes it.
     dr_incoming_within_limits "$packed" || dr_die \
-        "what came out of $DRAUGR_SANDBOX is larger than this host accepts" \
-        "The line above names the limit and the key that raises it. Your store is" \
-        "UNCHANGED: the copy is in the staging directory, which this command removes." \
-        "Look at what the agent wrote:  dr-mem diff"
+        "the export from $DRAUGR_SANDBOX exceeds a host limit" \
+        "See the limit and configuration key above. Your store is unchanged." \
+        "Draugr removes the temporary copy when the command exits." \
+        "Run dr-mem diff to see which files differ."
 
-    # Put it in place with a rename, never with a write in place. Thus a stopped
-    # export cannot leave a store with part of this copy and part of the last
-    # one. The replaced copy stays as memory.previous, and is not deleted. An
-    # export always overwrites. The painful case is a mound that started empty,
-    # and overwrites a store that was not empty. Then one `mv` brings it back.
+    # Rename the full incoming tree to keep a stopped export from mixing
+    # old and new files. Keep the prior export as memory.previous. If a new
+    # mound replaces a fuller store, you can restore that directory.
     mkdir -p "$store_dir"
 
-    # And where it is allowed to land, asked once the directory it lands in exists. The
-    # root is the whole store, not the corner of this repo in it: a link anywhere on
-    # the way down to memory/ publishes into whatever that link names, and the
-    # receipt afterwards still prints the path that was asked for.
+    # Make sure that the destination stays inside the full store. A link
+    # anywhere along the path could send the copy outside it.
     dr_incoming_dest_ok "$DRAUGR_MEM_STORE" "$store_dir/memory" || dr_die \
-        "the memory store is not the place it names" \
-        "The line above says which part of it. Your store is UNCHANGED, and the" \
-        "copy is in the staging directory, which this command removes as it exits." \
+        "the memory store path is unsafe" \
+        "See the path above. Your store is unchanged." \
+        "Draugr removes the temporary copy when the command exits." \
         "DRAUGR_MEM_STORE is $DRAUGR_MEM_STORE"
 
     rm -rf "$store_dir/memory.incoming"
     mv "$packed" "$store_dir/memory.incoming"
 
-    # "sbx cp exited 0" is not "the copy is complete". Measured on sbx 0.53.0,
-    # out of a mound: a tree holding a link fails at that link with status 1,
-    # after writing a part of the tree that is not predictable. One fixture
-    # arrived with all four of its regular files, one with a single file out of
-    # four, one with nothing. A fifo and a name holding a control character do
-    # the same with their own messages. In the OTHER direction the entry is
-    # skipped and sbx exits 0. So neither the status nor the message is enough
-    # on its own. The agent module already listed the mound side with hashes,
-    # and the names of the packed tree are the same names by contract. Thus one
-    # comparison answers it, for the files that a hash list can see. Sorted,
-    # because the module may group its lines while a walk of the store is
-    # alphabetic, and the ORDER is not part of the contract.
+    # Compare file names and hashes before replacing the store. In sbx
+    # 0.53.0, a link, named pipe, or control character in a name could
+    # stop a copy out after only some files arrived. In the other direction,
+    # sbx could skip entries and exit 0.
     #
-    # This runs BEFORE the rotation. Thus a copy that is not complete leaves
-    # the store exactly as it was, instead of replacing a good store with an
-    # incomplete one and keeping the good one only as memory.previous.
+    # The adapter and list_local use the same names for regular files.
+    # Sort both lists because the adapter can report files in groups.
     incoming_list=$(list_local "$store_dir/memory.incoming")
     if [ "$(printf '%s\n' "$incoming_list" | sort)" != "$(printf '%s\n' "$export_list" | sort)" ]; then
         rm -rf "$store_dir/memory.incoming"
-        dr_die "the copy out of $DRAUGR_SANDBOX is not complete, and the store is unchanged" \
+        dr_die "the export from $DRAUGR_SANDBOX is incomplete. The store is unchanged." \
                "$(printf '%s\n' "$export_list" | grep -c .) file(s) in the mound, $(printf '%s\n' "$incoming_list" | grep -c .) arrived" \
-               "A link in the tree stops sbx cp without an error. Look with:  dr-mem diff"
+               "A link can stop sbx cp without an error. Run dr-mem diff to see which files differ."
     fi
 
-    # The swap itself is the shared one, so that the three channels that bring
-    # bytes onto this host cannot drift apart in the one step where a mistake
-    # is not recoverable. memory.previous is the name that this command gives to the
-    # copy it replaces, and the helper takes it as an argument for that reason.
+    # Use the same publish helper as other incoming transfers. Keep the
+    # previous export at the path that dr-mem uses for recovery.
     dr_incoming_publish "$store_dir/memory.incoming" "$store_dir/memory" \
         "$store_dir/memory.previous" || dr_die \
-        "the export could not be put in place, and the store is unchanged" \
+        "Draugr could not move the export into the store. The store is unchanged." \
         "The copy is at $store_dir/memory.incoming"
 
     n=$(list_local "$store_dir/memory" | count_lines)
 
-    # With the marker, `dr-mem import` knows your own export from a directory
-    # with the memories of somebody else. See the import path below.
+    # dr-mem import uses this marker to identify an export for this repo.
     {
         printf 'repo:    %s\n' "$DR_REPO"
         printf 'sandbox: %s\n' "$DRAUGR_SANDBOX"
@@ -415,16 +339,14 @@ export)
 
     dr_ok "exported $n file(s), $(du -sh "$store_dir/memory" | cut -f1), to $store_dir/memory"
 
-    # A conversation is not a memory. It is bigger, it is the whole thing that
-    # was said, and the export just put it on your host, outside the mound.
-    # Thus name it, and name the command that removes it again. The store also
-    # keeps the copy from the export before, so both are in the list.
+    # Report any conversation files now on the host. Include paths from
+    # both exports and show the command to delete them.
     mapfile -t _tr_paths < <(dr_agent_mem_transcript_paths)
     _tr_found=()
     for _pat in ${_tr_paths[@]+"${_tr_paths[@]}"}; do
         for _dir in "$store_dir/memory" "$store_dir/memory.previous"; do
-            # Unquoted on purpose: the agent module may give a glob, and
-            # `thread_history_*.sqlite` must match the real file names.
+            # Leave the pattern unquoted so a glob such as
+            # thread_history_*.sqlite expands to the actual names.
             # shellcheck disable=SC2086
             for _hit in "$_dir"/$_pat; do
                 [ -e "$_hit" ] && _tr_found+=("$_hit")
@@ -432,10 +354,10 @@ export)
         done
     done
     if [ ${#_tr_found[@]} -gt 0 ]; then
-        heading "the conversation is now on this host"
+        heading "Conversation files on this host"
         printf '  %s in:\n' "$(du -ch "${_tr_found[@]}" | tail -1 | cut -f1)"
         printf '    %s\n' "${_tr_found[@]}"
-        printf '  %sDelete it again with:%s\n' "$_DR_DIM" "$_DR_OFF"
+        printf '  %sTo delete these conversation files, run%s\n' "$_DR_DIM" "$_DR_OFF"
         printf '    rm -rf'
         printf ' %q' "${_tr_found[@]}"
         printf '\n'
@@ -446,21 +368,18 @@ export)
 import)
     require_mound
 
-    # --if-empty makes DRAUGR_MEM_SYNC=auto safe at each dr-up. An import
-    # without a condition puts the store over memory that the agent wrote later.
-    # The store is always the older copy. Thus the automatic path fills only a
-    # mound that has nothing.
+    # DRAUGR_MEM_SYNC=auto uses --if-empty at startup. This keeps the
+    # older copy in the store from replacing files that the agent wrote later.
     if [ -n "$if_empty" ]; then
-        existing=$(list_mound) || dr_die "could not inspect the import target" "Retry dr-mem import after checking the mound."
+        existing=$(list_mound) || dr_die "could not inspect the import target" "Run dr-status to see the mound state. Then retry dr-mem import."
         if [ -n "$existing" ]; then
-            dr_debug "$DRAUGR_SANDBOX already has memory, so --if-empty declines to import"
+            dr_debug "$DRAUGR_SANDBOX already has memory. --if-empty skipped the import."
             exit 0
         fi
     fi
 
-    # Three sources, the most explicit first. --from-host is the migration for
-    # "I ran the agent on this machine before, and the mound must know what it
-    # knew".
+    # Prefer --source, then --from-host, then the store. Use --from-host
+    # to copy context from an agent that ran directly on the host.
     trusted=
     source_mode=source
     if [ -n "$source_dir" ]; then
@@ -468,23 +387,19 @@ import)
     elif [ -n "$from_host" ]; then
         source_mode=host
         source_dir=$(dr_agent_mem_host_dir "$DR_REPO") || dr_die \
-            "no host $(dr_agent_mem_label) memory for this repo" \
+            "no $(dr_agent_mem_label) memory for this repository on the host" \
             "$(dr_agent_mem_host_hint "$DR_REPO")"
     else
         source_mode=store
         source_dir="$store_dir/memory"
-        # Our own marker names this repo. Only in this case can we prove that
-        # the content came from the agent of this project.
+        # Treat the export as local if its marker names this repository.
         if [ -f "$marker" ] && grep -qxF "repo:    $DR_REPO" "$marker"; then
             trusted=1
         fi
     fi
 
-    # With --if-empty, an empty store is the usual state of a project that never
-    # had a session. DRAUGR_MEM_SYNC=auto runs this at each dr-up. Before, the
-    # first one printed "auto memory import failed". That message frightens and
-    # tells nothing. For an explicit request, "there is nothing there" is still
-    # useful.
+    # A project without a prior session normally has no store. Report the
+    # missing directory for explicit imports. Skip it on the automatic path.
     if [ ! -d "$source_dir" ]; then
         if [ -n "$if_empty" ]; then
             dr_debug "nothing in $source_dir to import"
@@ -492,8 +407,8 @@ import)
         fi
         [ -d "$source_dir" ] || dr_die \
             "no memory at $source_dir" \
-            "Export some first with:  dr-mem export" \
-            "Or import the memory of your host:  dr-mem import --from-host"
+            "To save memory from the mound, run dr-mem export." \
+            "To import memory from the host, run dr-mem import --from-host."
         dr_die "$source_dir has no files"
     fi
 
@@ -501,7 +416,7 @@ import)
     # only when the marker shows that this host exported the context.
     # An archive import replaces the source marker with an import marker,
     # so the operator can review the context before the agent reads it.
-    # --from and --from-host already record an explicit choice of source.
+    # --source and --from-host already record an explicit choice of source.
     if [ -n "$if_empty" ] && [ -z "$trusted" ] && [ "$source_mode" = store ] &&
        [ "$(list_local "$source_dir" | count_lines)" -gt 0 ]; then
         dr_warn "the stored context of this project was not exported from this host"
@@ -511,19 +426,17 @@ import)
         exit 0
     fi
 
-    # Filter BEFORE staging. Neither a final-destination filter nor a later
-    # removal can undo a credential that already crossed the boundary.
-    # Three answers, and the middle one used to be reported as the first: a
-    # probe that could not tell was announced as "in use", which sends the
-    # reader to close an agent that is perhaps not running.
+    # Filter the source before copying anything to the mound so credentials
+    # stay on the host. If the adapter cannot inspect the import target,
+    # report that failure separately from an active agent.
     ready_rc=0
     dr_agent_mem_import_ready || ready_rc=$?
     case "$ready_rc" in
         0) ;;
-        1) dr_die "the context of the agent is in use" \
-                  "Leave the agent and its background server, then retry dr-mem import." ;;
-        *) dr_die "Draugr could not find out whether the context of the agent is in use" \
-                  "It imported nothing, because writing over a live database destroys it." \
+        1) dr_die "the agent's context is in use" \
+                  "Exit the agent and its background server. Then retry dr-mem import." ;;
+        *) dr_die "Draugr could not determine whether the agent's context is in use" \
+                  "Draugr skipped the import because it can damage an open database." \
                   "Is the mound running?  dr-status" ;;
     esac
     stage_name=$(basename "$DR_MOUND_STAGE")
@@ -531,9 +444,9 @@ import)
     trap 'rm -rf "$DR_STAGE"' EXIT
     dr_agent_mem_prepare_source "$source_dir" "$DR_STAGE/$stage_name" "$source_mode" \
         || dr_die "could not prepare a safe context import" \
-            "Use a curated source directory, not an agent home with credentials."
+            "Use a source directory that contains only the context you want to import."
     # Check the copied tree too, in case a source changed during preparation.
-    dr_incoming_validate_tree "$DR_STAGE/$stage_name" || dr_die "prepared context contains unsafe paths"
+    dr_incoming_validate_tree "$DR_STAGE/$stage_name" || dr_die "the prepared import contains an unsafe path"
     n=$(list_local "$DR_STAGE/$stage_name" | count_lines)
     if [ "$n" -eq 0 ]; then
         [ -n "$if_empty" ] && exit 0
@@ -550,11 +463,8 @@ import)
             || dr_die "cancelled"
     fi
 
-    # The same packed tree that the export made, in the other direction. Its
-    # name must be the name of the staging directory in the mound. sbx cp puts
-    # the source INSIDE the destination, and does not rename it.
-    # The parent of the staging directory must exist before cp puts anything in
-    # it. Files from a stopped transfer must not look like part of this one.
+    # sbx cp copies the source into the destination directory and keeps its
+    # name. Create the parent and remove staging files from any prior copy.
     mound_run 'mkdir -p "$(dirname "$1")"' "$DR_MOUND_STAGE" \
         || dr_die "could not create $DR_MOUND_STAGE in the mound"
     mound_sh 'sudo -n rm -rf "$1" || rm -rf "$1"' "$DR_MOUND_STAGE" || :
@@ -563,41 +473,30 @@ import)
     dr_sbx cp "$DR_STAGE_WIN\\$stage_name" "$DRAUGR_SANDBOX:$(dirname "$DR_MOUND_STAGE")/" \
         || dr_die "sbx cp failed" "Is the mound running?  dr-status"
 
-    # sbx cp writes files as root:root, but the agent runs as uid 1000. Without
-    # this, the agent can read the imported memories, but never update them. It
-    # also cannot create new ones in that directory. Then memory stops growing,
-    # and nobody knows why. The code does this to the staging copy, not to the
-    # destination. Thus the agent owns the copy of the module from the start,
-    # and no agent has to know this about sbx.
+    # sbx cp writes as root. Give the agent ownership of the staging copy
+    # so it can update these files and add new ones after the import.
     mound_sh 'sudo -n chown -R agent:agent "$1" && sudo -n chmod -R u+rwX "$1"' \
         "$DR_MOUND_STAGE" \
         || dr_warn "could not give the agent write access to the imported memory."
 
     dr_agent_mem_unpack "$DR_REPO" "$DR_MOUND_STAGE" \
-        || dr_die "could not place the memory in $DRAUGR_SANDBOX"
+        || dr_die "could not install the imported memory in $DRAUGR_SANDBOX"
     mound_sh 'rm -rf "$1"' "$DR_MOUND_STAGE" || :
 
-    # The PARENT, not the memory directory. The packed tree can hold more than
-    # the memory (the conversation of Claude Code goes beside it), and the
-    # contract in lib/agents/default.sh is that dr-mem creates this parent and
-    # the module places the tree under it. Thus the parent is the one name that
-    # is correct for every agent.
+    # Report the parent path. An adapter can place files beside the memory
+    # directory, such as the Claude Code conversation.
     dr_ok "imported $n file(s) into $(dirname "$mem_dir")"
     ;;
 
 # --- diff -------------------------------------------------------------------
 diff)
     require_mound
-    # A mound with no memory is not an error here. It compares as empty, and
-    # "all is only in the store" is useful information. The module still runs.
-    # If it finds a layout in the mound that it did not expect, its guess is
-    # wrong, and you must know that.
+    # An empty mound can still be compared. Let the adapter report an
+    # unexpected file layout even when there are no files to compare.
     dr_agent_mem_present "$DR_REPO" || :
 
-    # Two name->hash maps, then three questions. An associative array is better
-    # than sort and comm here, because it keeps whole lines. `read hash name`
-    # puts all text after the hash into $name. Thus a file name with a space
-    # stays whole. A pipeline that cuts on spaces breaks it.
+    # Map each name to its hash. read puts the rest of the line in $name,
+    # which preserves spaces in the file name.
     declare -A in_mound=() in_store=()
     while read -r hash name; do
         [ -n "$name" ] && in_mound[$name]=$hash
@@ -636,9 +535,8 @@ diff)
         printf '%s\n' "$@" | sort | sed "s/^/  $label /"
     }
 
-    # For an empty array, ${arr[0]+"${arr[@]}"} expands to nothing, not to one
-    # empty string. Thus show() sees no arguments and returns. It does not print
-    # a blank line below a heading.
+    # If an array is empty, the expansion passes no arguments to show().
+    # This leaves out the empty group.
     heading "memory differences"
     show "only in mound:" ${only_mound[0]+"${only_mound[@]}"}
     show "only in store:" ${only_store[0]+"${only_store[@]}"}
@@ -648,14 +546,12 @@ diff)
 
 # --- check ------------------------------------------------------------------
 #
-# The question of dr-rm before it destroys a mound, and only that question: is
-# there memory in it that no export captured? It is not symmetric, on purpose.
-# The store can have files that the mound does not have. That is no reason to
-# refuse, because the destruction of the mound does not touch the store.
+# dr-rm asks whether the mound holds files that the store does not have.
+# Files only in the store are safe because removal leaves the store in place.
 check)
     dr_sandbox_exists "$DRAUGR_SANDBOX" || exit 0
 
-    # Not reachable is not the same as safe. Do not report it as safe or unsafe.
+    # Return 2 if Draugr cannot inspect the mound.
     if ! mound_list=$(list_mound); then exit 2; fi
     [ -n "$mound_list" ] || exit 0
 
@@ -665,9 +561,8 @@ check)
         [ -n "$name" ] && in_store[$name]=$hash
     done <<< "$(list_local "$store_dir/memory")"
 
-    # One miss answers the question, so this exits on the first one, and does
-    # not count. A herestring loop runs in this shell, not in a subshell. Thus
-    # that exit is the exit of the command.
+    # One missing or changed file is enough to return 1. The here string
+    # runs the loop in the current shell so exit sets the command status.
     while read -r hash name; do
         [ -n "$name" ] || continue
         [ -n "${in_store[$name]+set}" ] || exit 1

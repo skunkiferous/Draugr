@@ -21,7 +21,7 @@ The two security review reports in the working directory are untracked.
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
 start at the section recorded in the checkpoints. In the 0.10.0 Fixed notes,
-resume at the first dr-kit apply entry about v3 kits.
+resume at "The last four come from the same review".
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -241,6 +241,15 @@ Run the full test suite and lint checks.
   at the first dr-kit apply entry about v3 kits. The release headings and
   fenced examples match. All 34 documentation and repository tests passed.
 
+- Finished the dr-mem command and its test suite. Clarified when exports
+  stop, where conversation files are saved, and why an import can fail.
+  Updated the matching assertions. All 299 targeted Bats tests passed.
+  After the test prose edits, all 92 memory tests passed.
+- Reviewed the 0.10.0 fixes for v3 kits, sandbox names, and host paths.
+  Resume at the paragraph that introduces the last four security review
+  fixes. The release headings and fenced examples match. All 34
+  documentation and repository tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -288,7 +297,7 @@ Run the full test suite and lint checks.
 - [x] `bin/dr-layer`
 - [x] `bin/dr-log`
 - [x] `bin/dr-ls`
-- [ ] `bin/dr-mem`
+- [x] `bin/dr-mem`
 - [x] `bin/dr-merge`
 - [x] `bin/dr-migrate`
 - [x] `bin/dr-name`
@@ -419,7 +428,7 @@ Run the full test suite and lint checks.
 - [x] `tests/lint-inverted.sh`
 - [x] `tests/lint-native-stderr.sh`
 - [x] `tests/lint-pkill-scope.sh`
-- [ ] `tests/mem.bats`
+- [x] `tests/mem.bats`
 - [x] `tests/migrate.bats`
 - [ ] `tests/missingrepo.bats`
 - [x] `tests/mocks/ip`

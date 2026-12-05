@@ -758,108 +758,117 @@ a failed check could look like a result that allowed the command to continue.
   The first `pacman -Syu` pass can stop after updating pacman itself.
   The second pass determines the result of that update.
 
-- `dr-kit apply` could never add a kit to a mound built from a **v3 kit**: it reported that the
-  untouched kit had `changed after <mound> was built` and named `dr-up --recreate`, which destroys
-  the clone and the home of the agent — the very loss the in-place path exists to avoid. Every
-  mound on a current sbx is in that state, because v3 is what current sbx reads and v3 has no
-  `name:` field. The record of a kit is `kit<TAB><ref><TAB><name><TAB><hash>`, so a kit with no
-  name leaves two tabs together, and `IFS=$'\t' read -r ref name hash` does not read that line: a
-  tab is IFS **whitespace**, so bash joins a run of tabs into one separator whatever `IFS` holds.
-  The hash arrived as the name, the hash field was empty, and the comparison with the real hash
-  could only fail. The format is unchanged and old records still read; what changed is the reader,
-  now `dr_kit_stamp_split`, which splits with parameter expansion, takes exactly the first three
-  fields, and refuses a line with fewer. A remote reference records no name either and was wrong
-  the same way. No test saw any of it, because the kit every test built had a `name:`.
+- `dr-kit apply` can now add a kit to a mound built from a v3 kit.
+  A v3 kit has no `name:` field. The recorded format
+  `kit<TAB><ref><TAB><name><TAB><hash>` has two adjacent tabs when that field
+  is empty. Bash treats consecutive tabs as one separator with
+  `IFS=$'\t' read -r ref name hash`, so the reader put the hash in the name
+  field. It then reported `changed after <mound> was built` and suggested
+  `dr-up --recreate`. That command removes the clone and the agent's home.
 
-- `dr-kit apply` now refuses **before it touches the mound** when the name of that mound cannot be
-  an image name, instead of letting sbx fail half way through. `sbx kit add` adds a kit in place by
-  committing the container to an image called `sandboxes-swap/<sandbox>`, and an image name takes
-  no capital letter, while the name Draugr derives keeps the case of the repo folder. So on
-  `draugr-Draugr`, sbx first started the mound — which stops the agent — and only then answered
+  The new reader, `dr_kit_stamp_split`, uses parameter expansion to read
+  the first three fields after the record type. It keeps empty fields
+  and rejects a line with too few fields. The record format stays the same.
+  The fix also covers remote references, which have no name field.
+  Earlier tests all used kits with a `name:` field.
+
+- If adding a kit requires an image name that sbx cannot use,
+  `dr-kit apply` now stops before it changes the mound.
+  `sbx kit add` commits the container to `sandboxes-swap/<sandbox>`.
+  Image names must be lowercase and cannot include `+`. Some existing
+  mounds have a capital letter or a `+` in the name.
+  With sbx 0.53.0, the attempt on `draugr-Draugr` interrupted the agent
+  before sbx returned this error:
+
   `500 Internal Server Error: swap-image: commit original container: invalid reference format:
-  repository name (sandboxes-swap/draugr-Draugr) must be lowercase` *(measured on sbx 0.53.0)*.
-  The hint printed under it named the one cause Draugr knew, a sandbox older than kits, which was
-  not this one; it now names both known causes. The new test runs after `apply` has decided that
-  there is something to add, so a mound that needs nothing still hears `nothing to apply`, and it
-  names the two ways on: `dr-up --recreate`, which keeps the name and can meet this again, or a
-  lower-case `DRAUGR_SANDBOX`, after which kits add in place. sbx has no rename, so the name a
-  mound is born with decides this for its whole life. A `+`, which a sandbox name may also hold,
-  is refused the same way and for the same reason. `dr-up` reports a drifted kit by naming
-  `dr-kit apply`; on a mound with such a name it now names `dr-up --recreate` instead, because
-  `apply` there could only repeat this refusal.
+  repository name (sandboxes-swap/draugr-Draugr) must be lowercase`
 
-The next entries come from the same review, and they are a different defect: **untrusted bytes
-decided where the host writes.** A name chosen by a sandbox became a host path, and the host then
-copied, published or deleted along it.
+  The check runs after `apply` decides whether there is anything to add.
+  A mound that needs no kit changes still gets `nothing to apply`.
+  The error hint now covers both an unsuitable name and a sandbox built
+  before kit support. `dr-up --recreate` can apply the kit under the
+  existing name, but a future in-place apply can hit the same limit.
+  Use a compatible lowercase `DRAUGR_SANDBOX` for in-place kit updates.
+  sbx cannot rename a mound. If a kit changes on a mound with an
+  unsuitable name, `dr-up` now points to `dr-up --recreate`.
 
-- **A mound could overwrite your `.git/config` through a `dr-data pull`.** The transfer excluded
-  `.git` and `.draugr`, and the sender is a Linux filesystem where `.GIT` and `.git` are two
-  directories, while the destination is a Windows drive — which Draugr requires — where they are
-  one. Measured with rsync 3.2.7 on a real drive, with those excludes in force: a sender's
-  `.GIT/hooks-marker` arrived as `.git/hooks-marker`. Worse, `GIT~1/config` **overwrote**
-  `.git/config`: `GIT~1` is the 8.3 short name of `.git`, which this volume still generates
-  (`dir /x` shows it for a directory made seconds earlier), and Win32 resolves the alias. That file
-  decides what git runs for you — `core.sshCommand`, `core.fsmonitor`, every alias.
+The next entries cover cases where a path from the mound could change
+where the host copied, published, or deleted files.
 
-  The incoming-name check now works on each path component and refuses the names that resolve to
-  something else: `.git` and `.draugr` in any case, their `~1` aliases, a trailing dot or space
-  (Win32 strips both, so `report.` writes `report`), a backslash, and a colon. It still accepts
-  `.gitignore`, `my.git/` and ordinary data. The rsync excludes carry the case variants too, as
-  defence in depth, but the guarantee is the host-side refusal, which stops the whole transfer.
-  Separately, `dr_data_exec_shaped` lowercases the name first: `payload.PS1` and `SETUP.CMD` used
-  to arrive **without** the runnable-file question, on a destination that runs them.
+- `dr-data pull` now rejects incoming names that Windows interprets as
+  protected paths. The old transfer excluded `.git` and `.draugr`.
+  Linux treats `.GIT` and `.git` as different directories, but Windows
+  can resolve them to the same directory. With rsync 3.2.7 and the old
+  exclusions in place, `.GIT/hooks-marker` arrived as `.git/hooks-marker`.
+  `GIT~1/config` also overwrote `.git/config` in the test. `GIT~1` was the
+  short name for `.git`, as shown by `dir /x`. Git reads settings such
+  as `core.sshCommand`, `core.fsmonitor`, and aliases from that file.
 
-- **`dr-data` transfers regular files and directories only.** `-a` includes `-l` and `-D`, so a
-  symlink, device or socket crossed as itself. A symlink is a name that points anywhere, and it is
-  what let two findings chain: ship `.draugr/tmp` as a link, and the next host command that writes
-  through it writes elsewhere. `--no-links --no-devices --no-specials` turn the class off in both
-  directions. Measured: rsync still exits **0** when it skips one, so the preview reads the skip
-  from rsync's output rather than from the status.
+  The host now inspects each part of the path. It rejects `.git` and
+  `.draugr` in any case, their `~1` aliases, a final dot or space, a
+  backslash, and a colon. For example, Windows can read `report.` as
+  `report`. The host still accepts `.gitignore`, `my.git/`, and ordinary
+  data names. The rsync exclusions also cover case variants.
+  `dr_data_exec_shaped` now checks a lowercase copy of each name, so
+  files such as `payload.PS1` and `SETUP.CMD` trigger the runnable-file
+  prompt on Windows.
 
-- **A failed preview is no longer "nothing to pull".** The review that `dr-data status`, `diff` and
-  `pull` share ran `rsync … 2>/dev/null | grep -v '/$' || true` — the status of *grep*, discarded.
-  An unreachable mound, a refused ssh or a missing rsync inside produced an empty list, every
-  caller read it as "this pull lands nothing", and the pull then ran **unreviewed**. The preview is
-  captured with its status, each name carries a marker so that rsync's own remarks on stdout cannot
-  be mistaken for file names, and a line that is not a name stops the pull.
+- `dr-data` now transfers only regular files and directories.
+  In rsync, `-a` includes `-l` and `-D`, so links, devices, and sockets
+  could cross as those entry types. A symbolic link points to another path.
+  An incoming link at `.draugr/tmp` could send a later host write outside
+  the checkout. The flags `--no-links --no-devices --no-specials` apply
+  in both directions. rsync can exit `0` when it skips an entry, so the
+  preview reads the skip from its output.
 
-- **Staging left the repository.** `dr-data diff` and `dr-mem export` staged through
-  `.draugr/tmp/<pid>`: a path inside the checkout, which a mound with the repo bind-mounted can
-  write, deleted and recreated on every run. A link in its place redirected both the deletion and
-  everything staged afterwards. Staging is now `%LOCALAPPDATA%\Draugr\stage\stage.XXXXXXXX` —
-  host-owned, outside every checkout, a random name created exclusively, refused if anything on the
-  way is a link, and nothing deleted to make room. `DRAUGR_STAGE_ROOT` moves it. Nothing writes
-  `.draugr/tmp` any more; `dr-init` keeps ignoring it so that a leftover from an older version does
-  not block `dr-go`.
+- `dr-data status`, `diff`, and `pull` now report when the shared
+  preview fails. The old pipeline,
+  `rsync … 2>/dev/null | grep -v '/$' || true`, discarded the failure.
+  An unreachable mound, an SSH refusal, or missing rsync in the mound
+  could then look like an empty preview. The pull could proceed without
+  a review of the transfer. Draugr now keeps the preview status and
+  requires a marker on each file name. If the preview contains an
+  unmarked line, the pull stops.
 
-- **`dr-plugin clean` could delete outside the plugin store.** The keys of
-  `installed_plugins.json` are written by a plugin build, which runs in a sandbox, and
-  `<plugin>@<marketplace>` became `$SEED/cache/<marketplace>/<plugin>` with no check at all: an id
-  of `x@../../..` selected a directory outside the store and the cleanup removed the version
-  directories it found there. Identifiers are now validated where they are published *and* where
-  they are used, and every deletion target must canonicalise to a strict descendant of the cache —
-  which is what catches a link whose name is innocent. A plugin that records no version is left
-  alone with a warning instead of being read as "keep nothing", which deleted every version it had.
+- `dr-data diff` and `dr-mem export` now stage files outside the checkout.
+  They used to replace `.draugr/tmp/<pid>` on every run. A mound with a
+  writable bind mount could replace a path with a link and redirect the
+  deletion and copy. Draugr now creates a new, randomly named host
+  directory at `%LOCALAPPDATA%\Draugr\stage\stage.XXXXXXXX`. It refuses
+  links anywhere on that path and needs no deletion to make room.
+  `DRAUGR_STAGE_ROOT` selects a different root. `dr-init` still ignores
+  `.draugr/tmp` so old copies in that directory do not block `dr-go`.
 
-- **The Codex plugin library is no longer built inside the build mound's workspace.** The host
-  wrote `library.json`, `library.json.next` and every marketplace catalog into the directory it had
-  just handed to a sandbox, then published that tree by renaming it. The review placed a link at
-  `library.json.next` and watched the host's `jq` output land outside the build directory. The
-  staging tree is now a directory no mound is given; the whole tree is validated — not only each
-  exported package — the build mound is stopped before that judgement, and publication is a rename
-  from host-owned state. A library copied in from a previous version is validated **before** the
-  first host write into it, because `cp -a` keeps a link a link.
+- `dr-plugin clean` now checks plugin IDs when it publishes and uses them.
+  Plugin builds write the keys in `installed_plugins.json` in a sandbox.
+  The cleanup used to turn `<plugin>@<marketplace>` directly into
+  `$SEED/cache/<marketplace>/<plugin>`. An ID such as `x@../../..` could
+  send the cleanup outside the store. Every deletion target must now
+  resolve to a directory below the cache. This also catches a link
+  that points outside the cache. If a plugin records no version, Draugr
+  warns and keeps its directories.
 
-- **`dr-layer drop` is confined to the layer store.** `-Name` was a bare string: `drop` joined it
-  to the root, accepted any directory that existed there, and removed it recursively, elevated. So
-  `..\..\something` left the store and `.` selected the **root** — every layer in one call. A name
-  is now one name, checked once for every verb that takes one; the directory must canonicalise to a
-  strict descendant of the root with no junction or symlink on the way; and it must hold
-  `disk.vhdx` and `layer.json`, so an ordinary directory is not mistaken for a layer. In `adopt`,
-  the listing that decides whether the old VM folder still holds a disk now uses `-Force` (a hidden
-  `.vhdx` was invisible) and keeps its errors: an enumeration that **failed** is no longer read as
-  "no disks in there", which was the answer that led to the recursive delete. That delete also
-  refuses outright when the folder is the layer root or holds it.
+- Draugr now assembles the Codex plugin library in a host-owned directory
+  that the build mound cannot write. Earlier builds wrote `library.json`,
+  `library.json.next`, and the marketplace catalogs in the build mound's
+  workspace. A link at `library.json.next` could redirect the host's
+  `jq` output. Draugr now stops the build mound, checks the entire
+  staging tree, and publishes it with a rename. If it copies an older
+  library with `cp -a`, it checks that copy before the first write because
+  the copy keeps links intact.
+
+- `dr-layer drop` now deletes only a layer directory inside the store.
+  Before, `-Name` could contain a path. A value such as `..\..\something`
+  could select a directory outside the store, and `.` selected the
+  store itself. Each command that takes a name now accepts one path
+  component. The directory must resolve below the root, without a
+  junction or symbolic link on the way, and contain `disk.vhdx` and
+  `layer.json`.
+
+  During `adopt`, the listing uses `-Force` to see hidden disks.
+  If listing fails, the script cannot treat the old VM directory
+  as empty. It also refuses to delete a directory that is the layer
+  root or contains it.
 
 The last four come from the same review, and they are a third shape:
 **something other than the fact decided a security question** — the
