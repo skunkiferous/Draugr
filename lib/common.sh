@@ -2362,38 +2362,30 @@ dr_ssh_attach() {
 dr_sandbox_name() {
     local repo=${1:-$PWD} leaf
 
-    # ${repo##*/} removes the longest prefix that ends in "/". That is basename.
+    # Take the last component of the repository path.
     leaf=${repo##*/}
 
-    # Lower case FIRST, and a plus sign becomes a hyphen. sbx accepts both in a
-    # sandbox name and then cannot add a kit to that sandbox, because the image
-    # it commits is named after the sandbox and an image name holds neither.
-    # See dr_sandbox_image_safe. sbx has no rename, so a mound keeps the name it
-    # was born with: the only place to prevent that is here, before it is built.
+    # Use lowercase and replace unsupported characters with hyphens.
+    # sbx can accept some sandbox names that Docker rejects as image
+    # names. That prevents kit changes. See dr_sandbox_image_safe.
     #
-    # tr -c means "complement". It replaces each character that is NOT in the
-    # set with a hyphen. Then sed makes every run of two or more periods and
-    # hyphens into ONE hyphen, and removes them from both ends. What is left is
-    # groups of lower-case letters and digits with a single period or hyphen
-    # between them, which is exactly what an image name may hold. (\{2,\} is BRE
-    # for "two or more". It is the portable form of {2,}.)
+    # tr -c replaces each character outside the allowed set.
+    # sed reduces repeated separators and removes separators from
+    # both ends. In a basic regular expression, \{2,\} means
+    # two or more repetitions.
     leaf=$(printf '%s' "$leaf" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.-' '-' |
         sed 's/[.-]\{2,\}/-/g; s/^[.-]*//; s/[.-]*$//')
 
-    # A folder named only with punctuation leaves nothing, and "draugr-" alone
-    # is not a name sbx can use either.
+    # Refuse a folder name that leaves nothing after cleanup.
     [ -n "$leaf" ] || leaf=mound
 
     printf 'draugr-%s' "$leaf"
 }
 
-# dr_sandbox_name_legacy [repo-root]: the name that Draugr 0.9 and older derived
-# for this repo.
+# dr_sandbox_name_legacy [repo-root]: return the name used through Draugr 0.9.
 #
-# That one kept the case of the repo folder, and its plus signs. A mound built
-# by an older Draugr still carries such a name, and sbx has no rename, so it
-# cannot be brought over. dr-up and dr-ls look for it as well, so that a mound
-# does not appear to vanish after the upgrade. Nothing CREATES this name.
+# Older names kept uppercase letters and plus signs. sbx cannot
+# rename a mound. dr-up and dr-ls look for existing older names.
 dr_sandbox_name_legacy() {
     local repo=${1:-$PWD} leaf
     leaf=${repo##*/}
@@ -2401,55 +2393,42 @@ dr_sandbox_name_legacy() {
     printf 'draugr-%s' "$leaf"
 }
 
-# dr_sandbox_image_safe <name>: 0 when sbx can name a container image after a
-# sandbox called <name>.
+# dr_sandbox_image_safe <name>: return 0 if sbx can use the name for an image.
 #
-# `sbx kit add` adds a kit to a mound WITHOUT destroying it. To do that, it
-# commits the running container to an image, and it names that image after the
-# sandbox: sandboxes-swap/<sandbox>. An image name is not a free string. Docker
-# takes groups of lower-case letters and digits, joined by one `.`, one `_`,
-# `__`, or a run of `-`, and nothing else. A capital letter is the case that
-# happens in practice, because dr_sandbox_name keeps the case of the repo
-# folder, and most repo folders have one. On a mound called draugr-Draugr, sbx
-# answers (measured on 0.53.0):
+# sbx kit add saves the container as sandboxes-swap/<sandbox>.
+# Docker allows groups of lowercase letters and digits, separated
+# by one period, one or two underscores, or one or more hyphens.
+#
+# A test on sbx 0.53.0 reported this for an older mound name.
 #
 #   500 Internal Server Error: swap-image: commit original container:
 #   invalid reference format: repository name (sandboxes-swap/draugr-Draugr)
 #   must be lowercase
 #
-# It reports that AFTER it has started the mound, which stops the agent, and
-# sbx has no rename. So the name decides, once and for all, whether a mound can
-# ever take a kit in place. dr-kit tests it before it asks the question. The
-# expression below is that grammar, for the one path component of the name.
+# The kit operation can interrupt the agent before reporting the
+# error. sbx cannot rename the mound, so dr-kit checks the name
+# before offering to change the kit.
 dr_sandbox_image_safe() {
     [[ $1 =~ ^[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*$ ]]
 }
 
-# dr_sbx_json <text>: the JSON from the stdout of sbx, without the other text.
+# dr_sbx_json <text>: read the first JSON value from sbx output.
 #
-# The output of `sbx ls --json` is not only JSON. When a newer sbx exists, sbx
-# writes an upgrade banner on stdout, around the document. All text before the
-# first JSON value is that banner. Read one value and ignore a trailing
-# banner, while still propagating a malformed list as a failed probe.
+# sbx ls --json can print upgrade notices before or after its
+# list. Return a failure if the JSON itself is malformed.
 dr_sbx_json() {
     local text=$1
-    # Older versions wrap the list in an object; sbx 0.53 returns an array.
-    # Read only the first JSON value, so an old trailing upgrade banner stays
-    # outside the parser. Never discard the opening bracket of the array.
+    # Older versions wrap the list in an object. sbx 0.53 returns
+    # an array. Keep the opening bracket and read only one value.
     text=$(printf '%s\n' "$text" | sed -n '/^[[:space:]]*[{[]/,$p')
     printf '%s' "$text" | jq -cn 'input | if type == "array" then {sandboxes:.} else . end'
 }
 
-# New sbx built-in agents use v3 kits. Keep legacy kit generation usable on
-# older installations, without rewriting any kit the user already owns.
-#
-# 0.51 is the boundary, and it comes from the release notes of sbx: that
-# version made the built-in agent names resolve to published kits and moved
-# the shell agent to a v3 kit, and it told people to upgrade older mixins
-# before composing them with the new built-in kits. A v3 kit cannot compose
-# with a v2 one, so writing v3 any earlier generates a kit that the
-# built-in agent of that sbx cannot use. Only 0.53 was measured here. The
-# boundary itself is from those notes.
+# Use v3 kits for built-in agents from sbx 0.51 onward.
+# That release made built-in names refer to published kits and
+# moved the shell agent to a v3 kit. A v3 kit cannot include a
+# v2 kit. The 0.51 boundary comes from the release notes.
+# The test here used 0.53. Preserve kits that the user owns.
 dr_sbx_v3() {
     local version major minor
     version=$(dr_sbx --version 2>/dev/null) || return 1
@@ -2464,146 +2443,94 @@ dr_sbx_v3() {
 # dr_sandbox_state <name> -> absent|stopped|running (whatever sbx reports)
 dr_sandbox_state() {
     local name=$1 json status _err _errf
-    # IF sandboxd CANNOT BE REACHED, THE CODE MUST SAY SO. Before, it said nothing:
+    # Report the sbx error when sandboxd cannot answer. Callers
+    # assign the result in a command substitution. With set -e,
+    # an error there can stop the command with no visible cause.
+    # Keep stderr separate so jq gets only the sbx output.
     #
-    #   json=$(dr_sbx ls --json 2>/dev/null) || { printf 'unknown'; return 1; }
+    # A normal shell once reported "Status: stopped" and
+    # "previous sandboxd (PID 3700) did not exit within 10s".
+    # The daemon was running with elevation and its health check
+    # returned 200. The normal client could not open its pipe.
     #
-    # Each caller writes `state=$(dr_sandbox_state ...)`. With `set -euo pipefail`, a
-    # command substitution that exits non-zero STOPS THE FULL SCRIPT, AND PRINTS NOTHING.
-    # A real failure showed this. `dr-up --recreate` returned at once, printed no
-    # character, and changed nothing. Its user then looked for an error in a correct
-    # configuration. The `2>/dev/null` discarded the one message that explained it, from
-    # sbx itself: "previous sandboxd (PID 3700) did not exit within 10s".
-    #
-    # No caller needed the `return 1`. All four callers (dr-up, dr-status, dr-stop,
-    # dr-dep) assign the result with no test. Thus each of them stopped in the same
-    # silent way. A stop here, with a message, is what they all need. "absent" still
-    # returns normally. It is an answer, not a failure.
-    #
-    # stderr goes to a file. It does not go into stdout with 2>&1. The comment below
-    # tells that sbx already writes a banner into stdout. If its error text goes into the
-    # same stream, a parser that almost works starts to fail at the worst times.
-    #
-    # The real failure that caused this code: sandboxd ran ELEVATED and had no fault. Its
-    # log answered /daemon/health with 200 all the time. But a client that was not
-    # elevated was not able to open its pipe. It reported "Status: stopped". Then it said
-    # "previous sandboxd (PID 3700) did not exit within 10s" about a process that it was
-    # not able to see. Suspect elevation first, not a daemon that hangs. If you act as if the
-    # daemon hangs, you stop a daemon that works.
-    #
-    # The daemon was elevated for this reason. forge-provision.ps1 runs elevated for
-    # AppSandbox, and it ran dr-up through wsl.exe, which passes that token on. The keeper
-    # session of post-up then kept the daemon open for nine hours. Thus the elevation of
-    # the daemon lasted longer than each shell. The advice below says MATCH the level, and
-    # do not escalate. If all users run all commands elevated, the problem becomes permanent.
+    # An older Forge provision script started dr-up from elevated
+    # PowerShell. The gateway keeper kept that daemon alive for
+    # nine hours. Match the daemon's elevation if this occurs.
+    # Use a normal shell for later launches.
     _errf=$(mktemp)
     json=$(dr_sbx ls --json 2>"$_errf") || {
         _err=$(cat "$_errf" 2>/dev/null); rm -f "$_errf"
-        dr_die "cannot ask sandboxd for the state of '$name'" \
+        dr_die "Could not read the state of '$name' from sandboxd." \
                "${_err:-sbx ls failed and gave no reason}" \
-               "The usual cause is ELEVATION, not a broken daemon. sandboxd belongs to the" \
-               "shell that started it. A client at a lower level cannot open its pipe." \
-               "sbx then reads 'no daemon', starts its own daemon, finds the lock held, and" \
-               "reports that the process that it cannot see \"did not exit\"." \
-               "To make sure, run 'sbx daemon status' in an elevated shell and in a usual" \
-               "shell. If the first says running+connected and the second says stopped, this" \
-               "is the cause, and the daemon has no fault. If BOTH say stopped, it is down." \
-               "The fix is to MATCH the level, not to escalate. Integrity goes one way: an" \
-               "elevated shell can use a usual daemon, but a usual shell cannot use an" \
-               "elevated daemon." \
-               "  to continue now ....  run dr-* from WSL started in an ELEVATED PowerShell" \
-               "  to go back to normal  dr-stop, wait about 30s until sandboxd stops after" \
-               "                        its last session, then dr-up from a USUAL WSL" \
-               "An elevated daemon here usually came from forge-provision.ps1. It runs" \
-               "elevated for AppSandbox, and before, it started a daemon. Now it refuses to."
+               "A normal shell cannot connect to sandboxd if an elevated shell started it." \
+               "Run sbx daemon status in a normal shell and in an elevated shell." \
+               "If only the elevated shell connects, sandboxd is running with elevation." \
+               "If both report stopped, sandboxd is down." \
+               "To use the elevated daemon, start WSL from an elevated PowerShell." \
+               "To return to normal use, run dr-stop from that WSL shell." \
+               "Wait for sandboxd to stop, about 30 seconds after its last session." \
+               "Then run dr-up from a normal WSL session."
     }
     rm -f "$_errf"
-    json=$(dr_sbx_json "$json") || dr_die "sbx returned an invalid sandbox list" "Inspect: sbx ls --json"
+    json=$(dr_sbx_json "$json") || dr_die "sbx returned an invalid sandbox list." "Run sbx ls --json to see its output."
 
-    # The jq program, from left to right:
-    #   (.sandboxes // [])   the sandboxes array, or an empty array if it is missing
-    #   []                   go through its elements
-    #   select(.name == $n)  keep only the sandbox with this name
-    #   .status              print that field
-    # --arg n "$name" gives the name to jq as a variable. The name does not go into
-    # the program text, so a name with quotes cannot break jq.
+    # Select this name from the array and print its status. Pass
+    # the name to jq as data so quotes in it cannot change the
+    # program. An empty result means the sandbox is absent.
     #
-    # The code uses the output, not the exit status of the pipeline. sbx prints an
-    # upgrade banner on stdout next to the JSON. jq then prints the status and
-    # *then* fails on the text after it. With `set -o pipefail`, that added
-    # "absent" to a correct answer, and dr-up then refused a stopped mound. A
-    # test showed this. If no sandbox matches, the result is empty, which means
-    # absent.
+    # Use the output even if the pipeline reports an error after
+    # printing it. An upgrade notice once made jq report an error
+    # after it printed a valid result. With pipefail, that added
+    # "absent" to the real status.
     status=$(printf '%s' "$json" | jq -r --arg n "$name" \
         '(.sandboxes // [])[] | select(.name == $n) | .status' 2>/dev/null | head -1)
     [ -n "$status" ] || status=absent
     printf '%s' "$status"
 }
 
-# dr_sandbox_agent <name>: the agent that sbx installed in that sandbox, or
-# nothing when sbx does not say.
+# dr_sandbox_agent <name>: print the agent installed at mound creation.
 #
-# sbx fixes the agent when it CREATES a sandbox, and installs that binary then.
-# Thus this is the agent that IS in the mound, while DRAUGR_AGENT is the agent
-# that you want now. After a change of that key the two differ, and the binary
-# of the agent you asked for is not in there.
-#
-# Nothing, and not a failure, when sbx cannot be reached or leaves the field
-# out. An older sbx did not report it. Unknown must not become a refusal. A
-# refusal stops a session that was about to work.
+# DRAUGR_AGENT can name a different agent after the mound exists.
+# Return an empty result if sbx is unavailable or does not
+# report the installed agent. Some older releases omit it.
 dr_sandbox_agent() {
     local name=$1 json agent
     json=$(dr_sbx ls --json 2>/dev/null) || return 0
     json=$(dr_sbx_json "$json") || return 0
 
-    # The same reading as dr_sandbox_state, for the same reason: the code uses
-    # the output and never the exit status of the pipeline, because sbx writes
-    # an upgrade banner into stdout next to the JSON.
+    # Use the parsed output as in dr_sandbox_state.
     agent=$(printf '%s' "$json" | jq -r --arg n "$name" \
         '(.sandboxes // [])[] | select(.name == $n) | .agent // empty' 2>/dev/null | head -1)
     printf '%s' "$agent"
     return 0
 }
 
-# dr_forge_available: load lib/forge when it is necessary, or tell why it is missing.
+# dr_forge_available: load the Forge library when needed.
 #
-# This is an OPTIONAL DEPENDENCY, on purpose. A user must be able to delete lib/forge/.
-# The forge is a feature for one person. docs/FORGE.md says that without those files,
-# the rest of Draugr stays exactly the same. Thus the core never sources it at start.
-# It loads it only after DRAUGR_FORGE names a VM. On a machine without the forge, that
-# never occurs.
+# Forge is optional. Only load lib/forge when DRAUGR_FORGE names
+# a VM. Core commands can run if the optional library is absent.
 dr_forge_available() {
     if declare -f dr_forge_far_end_running >/dev/null 2>&1; then return 0; fi
     local lib="$DRAUGR_ROOT/lib/forge/common.sh"
     if [ ! -r "$lib" ]; then
-        dr_warn "DRAUGR_FORGE names '$DRAUGR_FORGE', but $lib is missing. Draugr treats the forge as absent."
+        dr_warn "DRAUGR_FORGE names '$DRAUGR_FORGE'. Draugr cannot load it because $lib is missing."
         return 1
     fi
-    # Use source-path. With only `source=`, the linter starts from the CWD. It then reports
-    # a file that exists as missing. bin/dr-forge documents the same trap.
+    # Resolve the ShellCheck source path from this script's directory.
     # shellcheck source-path=SCRIPTDIR
     # shellcheck source=forge/common.sh
     . "$lib"
 }
 
-# dr_sandbox_exists <name>: does the far end with this name exist?
+# dr_sandbox_exists <name>: check the destination for Git and file transfers.
 #
-# THE FORGE IS ALSO A FAR END. A far end is the other side of the git and file loops. This
-# function makes that true for the twelve commands that use it as a gate. The code and the
-# data of the forge are in the VM, not in a mound. The gateway mound controls what the VM can
-# connect to, and it holds no clone. Thus the git loop and the file loop must be able to use
-# the VM. Before, each of them refused here.
+# For the matching DRAUGR_FORGE name, check the VM. The gateway
+# mound controls its network access. The clone lives in the VM.
 #
-# NOTHING CHANGES FOR A MACHINE WITHOUT A FORGE. That was the condition for this code. The
-# forge branch needs BOTH a configured forge AND a name that matches it. If DRAUGR_FORGE is
-# empty (the default, for each user who did not turn it on), this is the same single
-# dr_sandbox_state call as before. There is no AppSandbox, no powershell.exe, no extra
-# process, and no sourced lib/forge. tests/forge.bats makes sure of that. It fails if that
-# path runs powershell.exe.
-#
-# dr_sandbox_state does NOT get the same change, on purpose. dr-up, dr-stop, and dr-dep read
-# it to decide if they create or start a MOUND. If it gives the state of a VM, they act on
-# the wrong item. That failure is much worse than the refusal that this code removes.
+# If the name does not match a configured Forge, ask sandboxd.
+# The Forge tests make sure that this path does not start
+# PowerShell. dr_sandbox_state always reports mound state
+# because dr-up, dr-stop, and dr-dep use it to manage mounds.
 dr_sandbox_exists() {
     local name=$1 state
     if [ -n "${DRAUGR_FORGE:-}" ] && [ "$name" = "$DRAUGR_FORGE" ]; then
@@ -2611,71 +2538,36 @@ dr_sandbox_exists() {
         dr_forge_far_end_running "$name"
         return
     fi
-    # An assignment with an explicit test, not `[ "$(dr_sandbox_state ...)" != absent ]`.
-    #
-    # dr_sandbox_state DIES when it cannot reach sandboxd, and a death inside
-    # $( ) ends only the SUBSHELL. The old form then compared the empty output
-    # with "absent", found them different, and answered "the mound exists".
-    # Every caller treats this as a fact: dr-kit apply went on to a mound that
-    # nobody had confirmed, and dr-rm asked sbx to destroy one.
-    #
-    # `set -e` does not save it either. The old line is a `[` that SUCCEEDS, so
-    # there is no failure for errexit to see, and bash suppresses errexit inside
-    # a function that runs in an && or || list, which is how most callers call
-    # this one. Thus the test has to be written out.
-    #
-    # Dying here, rather than returning a third value, is deliberate: no caller
-    # has a branch for "I could not tell", and dr_sandbox_state has already
-    # printed the long diagnostic on stderr. This only says that the command
-    # stopped, and that nothing was changed.
+    # Check the substitution's exit status. If dr_sandbox_state
+    # exits on an error, a comparison with "absent" can treat its
+    # empty output as proof that the mound exists. set -e cannot
+    # catch a successful comparison and can be disabled for callers
+    # in an && or || list. Stop here because callers expect a
+    # definite answer. dr_sandbox_state already reported the cause.
     state=$(dr_sandbox_state "$name") || dr_die \
-        "cannot tell whether '$name' exists, so nothing was changed" \
-        "The reason is above, from sbx itself."
+        "Draugr stopped before making changes because it could not check for '$name'." \
+        "See the sbx output above."
     [ -n "$state" ] || dr_die \
-        "cannot tell whether '$name' exists: sbx named no state for it" \
-        "Look at it with:  dr-ls"
+        "sbx did not report a state for '$name'." \
+        "Run dr-ls to see the sandbox list."
     [ "$state" != "absent" ]
 }
 
 # dr_mound_tree_state <sandbox> <repo>: clone | writable | unknown
 #
-# "CAN THE AGENT IN THIS MOUND WRITE MY WORKING TREE?" is asked of the thing
-# that knows, which is sandboxd. Three sources can answer, and two of them
-# are wrong to ask:
+# Ask sandboxd whether the agent can write the host checkout.
+# DRAUGR_CLONE configures future mounds. dr-up can reuse a mound
+# built with another value. An agent with a writable mount can
+# also change .draugr.conf or .draugr/create.applied. Use the
+# stamp to report drift in dr_create_drift, not to decide
+# whether to ask for permission.
 #
-#   the configuration   DRAUGR_CLONE is what you want NEXT time. dr-up REUSES
-#                       an existing mound, so a mound built with
-#                       DRAUGR_CLONE=false stays bind-mounted no matter what
-#                       the key says today. A security review attached to
-#                       exactly that mound with no question asked.
-#
-#                       It is also the wrong source for a second reason. The
-#                       key lives in .draugr.conf, INSIDE the repository, and
-#                       in the case that matters, the agent can write that
-#                       file. Editing it breaks the trust hash, dr_load_config
-#                       then SKIPS the layer, and the built-in default
-#                       (DRAUGR_CLONE=true) applies. So the agent can remove
-#                       its own warning by touching one file.
-#
-#   .draugr/create.applied  better: it records what dr-up really passed. But
-#                       it is in the repository too, so a bind-mounted mound
-#                       can rewrite it, and a forged `DRAUGR_CLONE=true` buys
-#                       silence. It stays useful for naming DRIFT, which
-#                       is the job of dr_create_drift, and it is not consulted here.
-#
-#   sandboxd            outside the repository, and no mound can reach it.
-#
-# WHAT COUNTS AS PROOF. `sbx inspect <name> --json` lists host_mounts as
-# {container_target, host_path, read_only}. Measured on sbx 0.53 for a clone
-# mound: `C:\Code\Draugr -> /run/sandbox/source, read_only: true`, plus a
-# `source_repo_dir` naming the same host path. `sbx create --help` documents
-# --clone as "a private in-container clone of the host Git repository (mounted
-# read-only) INSTEAD OF bind-mounting the workspace".
-#
-# So: this repo mounted read-only is a clone; this repo mounted writable is a
-# bind mount; anything else is unknown. Only `clone` suppresses a question, so
-# an answer in a shape this code does not recognise costs one prompt and
-# cannot cost a silent bind mount.
+# sbx inspect <name> --json reports the host_mounts entries.
+# On sbx 0.53 a clone mound mounted the host checkout read-only
+# at /run/sandbox/source and listed the same source_repo_dir.
+# A writable mount of the checkout means the mound can edit
+# it. Report unknown when neither case matches. Only a
+# confirmed clone can skip the prompt.
 dr_mound_tree_state() {
     local name=$1 repo=$2 win out json state
     win=$(dr_path_win "$repo") || { printf 'unknown\n'; return 0; }
@@ -2683,8 +2575,7 @@ dr_mound_tree_state() {
     json=$(dr_sbx_json "$out" 2>/dev/null) || { printf 'unknown\n'; return 0; }
     [ -n "$json" ] || { printf 'unknown\n'; return 0; }
 
-    # Case-insensitively, because a Windows path has several spellings and the
-    # one in .draugr.conf need not match the one sbx recorded.
+    # Compare Windows paths without regard to letter case.
     state=$(printf '%s' "$json" | jq -r --arg w "$win" '
         [ (.host_mounts // [])[]
           | select((.host_path // "") | ascii_downcase == ($w | ascii_downcase)) ] as $mine
@@ -2699,14 +2590,11 @@ dr_mound_tree_state() {
     esac
 }
 
-# dr_sandboxes_running: the name of each running sandbox, one on each line.
+# dr_sandboxes_running: print every running sandbox, one per line.
 #
-# This includes all sandboxes, not only the ones that Draugr named. Each mound
-# keeps a Hyper-V microVM open, whoever created it. The reasons for this list
-# are to get memory back, or to clean up before you shut down the machine. For
-# those reasons, the tool that made the sandbox does not matter. dr-stop --all
-# lists what it found and asks before it acts. It does not touch other
-# sandboxes with no message.
+# Include sandboxes created outside Draugr. All of them use
+# resources. dr-stop --all lists them and asks before stopping
+# them.
 dr_sandboxes_running() {
     local json
     json=$(dr_sbx ls --json 2>/dev/null) || return 1
@@ -2716,137 +2604,90 @@ dr_sandboxes_running() {
 }
 
 # ---------------------------------------------------------------------------
-# DRAUGR_DATA: files that go next to git, not through it
+# DRAUGR_DATA: transfer files outside Git
 #
-# One list has two consumers with different syntaxes. They are rsync filter
-# rules (dr-data) and shell glob matches (the clean-tree exception in dr-go).
-# They must agree. If not, a file is copied but still blocks dr-go. Thus this
-# one place defines both meanings of an item.
+# dr-data translates this list to rsync filters. dr-go uses it
+# to recognize local changes that can pass the clean-tree check.
 #
-#   ends in "/"       a directory: that prefix and all files under it
-#   contains "/"      a path pattern, anchored at the root of the repo
-#   neither           a name or an extension, matched ANYWHERE in the tree
+#   ends in "/"   a directory and all its contents
+#   contains "/"  a pattern from the repository root
+#   no "/"        a name pattern at any level
 # ---------------------------------------------------------------------------
 
-# dr_mound_ensure_rsync <sandbox>: rsync inside the mound, which dr-data needs.
+# dr_mound_ensure_rsync <sandbox>: install rsync if needed.
 #
-# dr-data runs ONE rsync across the ssh, so the far end needs the same tool, and
-# the base image of sbx has none: `command -v rsync` in a claude mound on 0.53
-# answers nothing. Moving data in and out of a mound is half of what Draugr is
-# for, so a mound without rsync is a mound with a channel that cannot carry
-# anything. Thus Draugr installs it, instead of discovering the gap at the first
-# transfer.
+# dr-data needs rsync on both sides of the SSH connection.
+# The Debian base image of a test mound on sbx 0.53 lacked it.
+# The agent can run sudo -n apt-get without a password.
 #
-# apt-get, because the image is Debian and the agent user answers `sudo -n` with
-# no password. It is idempotent: apt-get prints "already the newest version" and
-# exits 0, which is why the probe below is about speed, not about correctness.
-#
-# NOT fatal when it fails. A mound with no rsync is still a mound: the agent
-# works, git works, dr-cp works. Only the data channel is lost, and dr-data
-# refuses with its own message naming this exact command. A create that dies
-# because a Debian mirror is briefly down is worse than the gap it guards.
+# If installation fails, report it and let mound setup continue.
+# Git and dr-cp can still work. dr-data reports a missing rsync
+# when a transfer needs it.
 dr_mound_ensure_rsync() {
     local name=$1 out
 
-    # Already there: no apt, no output. A probe is one exec, and the install is
-    # a package manager reaching the network.
+    # Skip package installation when rsync is already available.
     if dr_sbx exec "$name" -- sh -c 'command -v rsync >/dev/null 2>&1'; then
         return 0
     fi
 
-    # The install. It says so first, because apt-get in a microVM takes seconds,
-    # and silence in the middle of a create reads as a mound that has hung.
-    dr_info "installing rsync in $name, because dr-data needs it at both ends"
+    # Tell the user before the install because it can take time.
+    dr_info "Installing rsync in $name for dr-data transfers."
 
-    # THE INDEX FIRST, and that is not belt and braces. At create time the kit
-    # of the agent is updating the apt cache IN THE BACKGROUND, and until that
-    # finishes the mound has no package list, so an install answers "unable to
-    # locate package rsync". Measured in a mound that had just been created: the
-    # attempt left no entry in /var/log/apt/history.log at all, because it never
-    # started a transaction, and the same command minutes later worked. Thus
-    # Draugr fetches the list itself instead of racing that job, and the lock
-    # timeout is for the moment when the two meet at the dpkg lock.
-    # The lock that really bites is the LISTS lock, and DPkg::Lock::Timeout does
-    # not cover it. The first live create answered:
+    # Fetch the package index before installing rsync. A new
+    # agent kit can still be fetching it in the background. An
+    # earlier install reported "unable to locate package rsync".
     #
-    #   E: Could not get lock /var/lib/apt/lists/lock. It is held by process 491
-    #
-    # which is that background update. Thus Draugr retries, and ONLY for a lock:
-    # a mound with no network fails at the first attempt, with its own message,
-    # instead of repeating for a minute. The whole thing is one line, because
-    # the mock records argv, and an argument with newlines in it becomes several
-    # lines in the log that no assertion can read.
+    # DPkg::Lock::Timeout covers the dpkg lock. Retry separately
+    # when apt-get reports "Could not get lock" for the list lock.
+    # Stop on other failures so a network error reports promptly.
+    # Keep the shell argument on one line so the mock can record it.
     local apt_once='sudo -n apt-get -o DPkg::Lock::Timeout=120 update 2>&1 && sudo -n apt-get -o DPkg::Lock::Timeout=120 install -y rsync 2>&1'
-    # The single quotes are the point: $out, $i and the command substitution
-    # must expand in the SHELL OF THE MOUND, not here. Expanding them on this
-    # side sends an empty loop that installs nothing.
+    # Let the shell in the mound expand the loop variables and run
+    # the command substitution.
     # shellcheck disable=SC2016
     local script='i=1; while :; do out=$('"$apt_once"') && break; case "$out" in *"Could not get lock"*) : ;; *) printf "%s\n" "$out" >&2; exit 1 ;; esac; [ "$i" -ge 20 ] && { printf "%s\n" "$out" >&2; exit 1; }; i=$((i + 1)); sleep 3; done'
 
     out=$(dr_sbx exec "$name" -- sh -c "$script" 2>&1) \
-        && { dr_ok "rsync is in $name"; return 0; }
+        && { dr_ok "Installed rsync in $name."; return 0; }
 
-    # What apt said, and only the end of it. The first version of this threw the
-    # output away, so the warning named no cause, and the cause was the one
-    # thing nobody expected.
-    dr_warn "could not install rsync in $name, so dr-data cannot transfer yet"
+    # Show the last three lines of apt output to explain the failure.
+    dr_warn "Could not install rsync in $name. dr-data needs it for transfers."
     printf '%s\n' "$out" | tail -3 | sed 's/^/  /' >&2
-    dr_warn "try it by hand:  dr-shell -- sudo -n apt-get install -y rsync"
+    dr_warn "To install it, run dr-shell -- sudo -n apt-get install -y rsync"
     return 1
 }
 
-# _dr_data_entries: split DRAUGR_DATA into an array WITHOUT globbing.
+# _dr_data_entries: split DRAUGR_DATA without expanding patterns.
 #
-# `for entry in $DRAUGR_DATA` looks correct, but it is wrong. An expansion
-# with no quotes does word splitting *and pathname expansion*. Thus the shell
-# replaces "tmp/**" with the files in tmp/ of the current directory, with no
-# message. The pattern becomes a list of the file names of today. It depends
-# on the working directory, and it misses files that are created later.
-#
-# `read -ra` splits on IFS and does no globbing. That is the correct result.
+# An unquoted expansion could replace "tmp/**" with current
+# file names and miss future files. read -ra splits on IFS
+# and keeps the patterns for later matching.
 _dr_data_entries() {
     read -ra _DR_DATA_ENTRIES <<< "${DRAUGR_DATA:-}"
 }
 
-# --- the names that the host destination must not take ----------------------
+# Names reserved for host metadata
 #
-# ONE NAME ON THE SENDER, ANOTHER FILE ON THE HOST. The sender is a mound, a
-# Linux filesystem where `.GIT` and `.git` are two directories. The destination
-# is a Windows drive, where they are the SAME directory, and dr_require_win_path
-# makes a Windows drive the only destination Draugr supports. So an rsync
-# `--exclude=.git` does not exclude the `.git` of the host: it excludes one spelling
-# of it. That matters because `.git/config` decides what git RUNS for you
-# (core.sshCommand, core.fsmonitor, every alias).
+# Linux treats .GIT and .git as separate names. Windows can
+# resolve them to the same directory. It can also resolve
+# short names and strip trailing dots and spaces.
+# Protect .git because its configuration can control
+# commands that Git runs. Protect .draugr as tool metadata.
 #
-# Measured on this drive with real rsync 3.2.7 in WSL, against a destination
-# that held `.git/config`, with `--exclude=.git --exclude=.draugr` in force:
+# A test with rsync 3.2.7 in WSL showed that exact-name filters
+# alone missed uppercase names and the drive's short aliases.
+# Keep the rsync exclusions. Use dr_data_path_safe on the host
+# to stop the transfer if any name is unsafe.
 #
-#   sender ships         host result
-#   .GIT/hooks-marker    arrives as .git/hooks-marker
-#   GIT~1/config         .git/config OVERWRITTEN
-#
-# The second one is not a case problem, and lowercasing does not catch
-# it. `GIT~1` is the 8.3 short name of `.git`, which this volume still
-# generates: `dir /x` lists `GIT~1  .git` for a directory created seconds
-# earlier. Win32 resolves the alias, so a write through it is a write to the
-# long name. Two more spellings resolve the same way, by Win32 rule rather than
-# by measurement here: a trailing dot and a trailing space are stripped, so
-# `.git.` and `.git ` are also that directory.
-#
-# Hence this file does not try to enumerate spellings in the rsync filters and
-# call it done. The filters still carry the cheap ones (defence in depth, and
-# they keep a push from sending the metadata of the host), but the guarantee is
-# the host-side refusal in dr_data_path_safe, which stops the whole transfer.
-#
-# dr_name_reserved_meta <component>: is this one name host metadata?
+# dr_name_reserved_meta <component>: identify a metadata name.
 dr_name_reserved_meta() {
     local n=$1
 
-    # The destination does not care which case arrived, so neither does this.
+    # Compare letter case the same way as the Windows destination.
     n=${n,,}
 
-    # Strip what Win32 strips before it looks a name up. `.git.` and `.git `
-    # are `.git` to the filesystem, and `.git. .` is too.
+    # Strip trailing dots and spaces before checking the name.
     while :; do
         case "$n" in
             *.|*' ') n=${n%?} ;;
@@ -2856,22 +2697,18 @@ dr_name_reserved_meta() {
 
     case "$n" in
         .git|.draugr) return 0 ;;
-        # The 8.3 alias drops the leading dot and appends ~<n>: .git -> GIT~1,
-        # .draugr -> DRAUGR~1. Measured above for .git on this volume.
+        # Short aliases (8.3 names) can drop the leading dot and add ~<n>.
         git~[0-9]*|draugr~[0-9]*) return 0 ;;
     esac
     return 1
 }
 
-# dr_data_reserved_path <path>: does ANY component name host metadata?
-#
-# Every component, not just the first: `data/.GIT/config` is the
-# `data/.git/config` of the host, and a repo can hold a nested checkout.
+# dr_data_reserved_path <path>: check each component for host metadata.
+# A nested checkout can have its own metadata.
 dr_data_reserved_path() {
     local comp
     local -a comps=()
-    # read -ra splits and does NOT glob (see _dr_data_entries). An empty
-    # component from a `//` is harmless, and the loop skips nothing for it.
+    # Split without expanding wildcards. Empty components from // are harmless.
     IFS=/ read -ra comps <<< "$1"
     for comp in "${comps[@]}"; do
         if dr_name_reserved_meta "$comp"; then return 0; fi
@@ -2879,18 +2716,16 @@ dr_data_reserved_path() {
     return 1
 }
 
-# dr_name_windows_plain <component>: does the host store this name AS GIVEN?
+# dr_name_windows_plain <component>: reject names Windows reinterprets.
 #
-# A name that Win32 rewrites on the way in is a name that writes to a file
-# other than the one the review printed. `report.` is `report`. Only the
-# forms that ALIAS are refused here, not every name Windows dislikes: a
-# refusal stops the whole pull, so it is reserved for a boundary question.
+# A refusal stops the whole pull. Check these forms because
+# they can refer to a different file than the one in the report.
 #
-#   . and ..          traversal, also caught by the caller
-#   all dots          `...` is not a name the host can keep
-#   trailing . or     stripped by Win32, so the name is an alias
-#   backslash         a path SEPARATOR on the destination, not a character
-#   colon             a drive prefix, or an alternate data stream (`x:hidden`)
+#   . and ..           special directory components
+#   all dots           no usable Windows name
+#   trailing dot/space Windows drops these characters
+#   backslash          Windows treats it as a path separator
+#   colon              Windows treats it as a drive or stream marker
 dr_name_windows_plain() {
     case "$1" in
         ''|.|..)      return 1 ;;
@@ -2904,32 +2739,19 @@ dr_name_windows_plain() {
     return 0
 }
 
-# dr_data_matches <repo-relative-path>: does DRAUGR_DATA include this path?
+# dr_data_matches <repo-relative-path>: match the path against DRAUGR_DATA.
 #
-# All the code below depends on one rule. A `case` pattern is a GLOB, and the
-# QUOTES decide which parts of it are wildcards. Text in quotes is literal.
-# Text without quotes is a pattern. One pattern can contain both. Thus these
-# are two very different tests:
-#
-#     case "$path" in "$entry")  …   # matches a file with the name *.parquet
-#     case "$path" in  $entry )  …   # matches each .parquet file
-#
-# The code below uses both forms on purpose.
+# Bash case uses wildcard patterns. Quotes make their contents
+# literal. A quoted "*.parquet" matches that exact name.
+# An unquoted pattern matches names with the .parquet extension.
 dr_data_matches() {
     local path=$1 entry
     [ -n "${DRAUGR_DATA:-}" ] || return 1
 
-    # Exclude the same internal paths that dr_data_filters excludes. The two
-    # functions must give the same answer. If a path matches here but is not
-    # copied, the clean-tree test skips it, and nobody sends it. The
-    # two functions are a pair to prevent that bug, where one says yes and the
-    # other says no.
-    #
-    # This side is the stricter of the two, on purpose: it also refuses the
-    # spellings above (`.GIT`, `GIT~1`, `.git.`). Those cannot exist next to
-    # the real `.git` on a Windows drive, so "not data" is the only answer
-    # that can be right for them, and being stricter here never hides a file
-    # that a transfer carries.
+    # Exclude the same internal paths as the rsync filters. A match
+    # here can let an uncommitted file pass dr-go, so it must have
+    # a transfer route. This check also rejects Windows aliases
+    # of the reserved names.
     if dr_data_reserved_path "$path"; then return 1; fi
 
     local _DR_DATA_ENTRIES=()
@@ -2937,42 +2759,25 @@ dr_data_matches() {
     for entry in "${_DR_DATA_ENTRIES[@]}"; do
         case "$entry" in
             */)
-                # A directory, for example "scratch/raw/". The pattern has
-                # three parts:
-                #
-                #   "${entry%/}"   IN QUOTES, so literal. "%" removes from the
-                #                  end. It removes the last slash: -> scratch/raw
-                #   /              a literal slash
-                #   *              WITHOUT QUOTES, so a wildcard: any text
-                #
-                # The slash makes the match exact. scratch/raw/r1 matches, but
-                # scratch/rawdata/r1 does not. The quotes also keep a [ or a *
-                # in a directory name as the characters that the user typed.
+                # Quote the directory name literally and match anything after
+                # its slash. A rule for scratch/raw/ includes scratch/raw/r1
+                # and leaves scratch/rawdata/r1 out.
                 case "$path" in
                     "${entry%/}"/*) return 0 ;;
                 esac
                 ;;
             */*)
-                # A path pattern, for example "tmp/**". It has no quotes, so
-                # it globs.
-                #
-                # Note: in `case`, "*" also matches slashes, because no file
-                # system is used. Filename globbing is different. Thus tmp/*
-                # already matches tmp/deep/y.bin, and here "**" is the same as
-                # "*". The "**" form stays for rsync (dr_data_filters). In
-                # rsync, the two are different.
+                # Match the path as a wildcard pattern. In Bash case, * can
+                # match slashes. Keep ** in the setting because rsync filters
+                # distinguish them.
                 # shellcheck disable=SC2254  # no quotes on purpose: it IS a pattern
                 case "$path" in
                     $entry) return 0 ;;
                 esac
                 ;;
             *)
-                # A name or an extension, for example "*.parquet".
-                #
-                # ${path##*/} is basename. "##" removes the LONGEST prefix
-                # that matches */. Thus src/lib/b.parquet -> b.parquet. The
-                # match on the basename lets one extension rule apply at each
-                # depth.
+                # Match the name after the last slash. A rule for *.parquet can
+                # then apply at any directory level.
                 # shellcheck disable=SC2254  # no quotes on purpose: it IS a pattern
                 case "${path##*/}" in
                     $entry) return 0 ;;
@@ -2983,39 +2788,24 @@ dr_data_matches() {
     return 1
 }
 
-# dr_data_filters: the same list as rsync filter rules, one on each line.
+# dr_data_filters: print one rsync filter per line.
 #
-# The order is the usual method, and it is important, because rsync uses the
-# FIRST rule that matches. First go into each directory, then include the
-# wanted files, then exclude all other files. dr-data adds -m
-# (--prune-empty-dirs), so that the "*/" include leaves no empty directories.
+# rsync uses the first rule that matches. Allow directory
+# traversal, then include wanted files, then exclude the rest.
+# dr-data adds -m to skip empty directories.
 dr_data_filters() {
     local entry
 
-    # The internal paths come first. rsync uses the FIRST rule that matches,
-    # and these rules must win over each DRAUGR_DATA item.
+    # Exclude internal paths before user patterns. A pattern
+    # such as "*" would otherwise copy .git and replace Git
+    # metadata in the mound. Exclude both files and directories
+    # because worktrees and submodules can have a .git file.
+    # .draugr holds kit files and dr-mem's staging copies.
     #
-    # .git causes the problem. An item with no slash is not anchored, and it
-    # matches at each depth. Thus DRAUGR_DATA="*.sample" also takes
-    # .git/hooks/*.sample, with no message. DRAUGR_DATA="*" copies the full
-    # .git of the host over the .git of the mound clone. That replaces the git
-    # metadata of the agent, with its remote. Nobody expects such a pattern to
-    # go into the internal files of a repository.
-    #
-    # .draugr belongs to Draugr. The kit belongs to git, and .draugr/tmp holds
-    # the staging copies of dr-mem. Without this rule, those copies go into the
-    # tree of the agent. The rule has no slash at the end. Thus it also
-    # excludes a `.git` *file*, which a submodule or a worktree leaves, not
-    # only a directory.
-    #
-    # Each name goes in three forms, because one spelling is not one name on a
-    # Windows destination (see dr_name_reserved_meta above). An rsync pattern
-    # takes a character class, so `.[Gg][Ii][Tt]` is every case of `.git` in
-    # one rule instead of eight, and `[Gg][Ii][Tt]~[0-9]*` is the 8.3 alias
-    # that `--exclude=.git` let through on a measured run.
-    #
-    # These rules are cheap and they are not the guarantee. A sender decides
-    # the names, and only dr_data_path_safe on the host side can refuse one.
+    # Use character classes to cover different letter cases.
+    # Include short aliases and names with trailing dots or
+    # spaces. dr_data_path_safe is the final check on names
+    # before Draugr can write them to the host.
     printf '%s\n' \
         '--exclude=.[Gg][Ii][Tt]' \
         '--exclude=[Gg][Ii][Tt]~[0-9]*' \
@@ -3023,8 +2813,7 @@ dr_data_filters() {
         '--exclude=[Dd][Rr][Aa][Uu][Gg][Rr]~[0-9]*'
     printf '%s\n' '--include=*/'
 
-    # Split without globbing (see _dr_data_entries). If globbing occurs here,
-    # rsync gets a list of file names, not the patterns.
+    # Preserve the patterns when splitting the user's list.
     local _DR_DATA_ENTRIES=()
     _dr_data_entries
     for entry in "${_DR_DATA_ENTRIES[@]}"; do
@@ -3040,25 +2829,14 @@ dr_data_filters() {
     printf '%s\n' '--exclude=*'
 }
 
-# dr_data_path_safe <path>: can Draugr write this name under the repo?
+# dr_data_path_safe <path>: check names before writing under the repository.
 #
-# rsync cleans paths itself. New versions remove a leading "/" and refuse a
-# "..". But that is a dependency on the copy tool, not a guarantee. Here, the
-# side that sends is always the agent. The test of a name costs little, and
-# Draugr writes the files. Thus Draugr tests the names.
-#
-# The function refuses absolute paths, each ".." part, and control
-# characters. A newline in a file name also breaks the parsing of one file on
-# each line. Each caller needs that parsing. Without the test, a review can
-# be incomplete with no message.
-#
-# It also refuses the names that are not the name they print as, and that is
-# the part that stops a real attack rather than a copy-tool quirk. Draugr
-# writes these bytes onto a Windows drive, where `.GIT/config`, `GIT~1/config`
-# and `.git./config` are all one file: the file that decides what git runs.
-# dr_name_reserved_meta carries the measurements. A refusal here stops the
-# WHOLE transfer, which is why it holds only boundary questions and not every
-# name Windows finds odd.
+# Reject absolute paths, traversal components, and control
+# characters. For example, a newline can break a report with
+# one file per line. Reject metadata names and Windows
+# aliases because the name in the report can resolve to a
+# different file on the destination. A rejection stops the
+# whole transfer.
 dr_data_path_safe() {
     local path=$1 comp
     case "$path" in
@@ -3067,15 +2845,12 @@ dr_data_path_safe() {
         *[[:cntrl:]]*)     return 1 ;;
     esac
 
-    # One component at a time. A path is safe only if every part of it is: the
-    # dangerous name is as likely to be in the middle (`out/.GIT/config`) as at
-    # the front, and `a\b` is two components on the destination although it is
-    # one here.
+    # Check each path component, including directories below the root.
+    # A backslash can introduce another component on Windows.
     local -a comps=()
     IFS=/ read -ra comps <<< "$path"
     for comp in "${comps[@]}"; do
-        # An empty component is a `//` or a trailing slash. rsync collapses
-        # those, and they name nothing of their own.
+        # Skip empty components that rsync collapses.
         [ -n "$comp" ] || continue
         dr_name_windows_plain "$comp" || return 1
         if dr_name_reserved_meta "$comp"; then return 1; fi
@@ -3083,27 +2858,15 @@ dr_data_path_safe() {
     return 0
 }
 
-# dr_data_exec_shaped <path>: is this a file that a person can RUN?
+# dr_data_exec_shaped <path>: check extensions used for runnable files.
 #
-# The test uses only the name, on purpose. The first idea is to ask "did it
-# come with the execute bit". Here, that question has no useful answer. A
-# Draugr repo must be on a Windows drive. DrvFs reports each file as 0777, and
-# ignores --chmod with no message. A test showed this. A file that rsync copied
-# onto /mnt/c with --chmod=D755,F644 is -rwxrwxrwx and runs. Thus the mode
-# tells you nothing, and only the name is left.
+# Use names because DrvFs can report mode 0777 after rsync
+# requests mode 644. A test on /mnt/c confirmed this.
+# Leave out common data extensions such as .bin, .ts, .run,
+# and .dat, even though some tools can execute those files.
 #
-# The list is short on purpose. People learn to ignore a warning about usual
-# data. Thus the list does not include extensions that are often data and
-# often code: .bin, .ts, .run, .dat. Each of them can run, but the list skips
-# them.
-#
-# THE NAME IS LOWERCASED FIRST, and that is not tidying. A `case` pattern is
-# case sensitive, so the old list answered "not runnable" for `payload.PS1`,
-# `SETUP.CMD` and `tool.EXE`, on a destination that runs all three, because
-# Windows resolves an extension without regard to case. The old list had
-# `*.appimage|*.AppImage` written out by hand, which is the same bug seen once
-# and fixed in one place. One lowercase conversion covers every entry and
-# cannot fall out of step with the list.
+# Compare lowercase extensions because Windows accepts
+# different letter cases when it runs a file.
 dr_data_exec_shaped() {
     local name=${1##*/}
     name=${name,,}
@@ -3117,13 +2880,11 @@ dr_data_exec_shaped() {
     return 1
 }
 
-# dr_data_is_text <path>: no NUL byte in the first 8 KB.
+# dr_data_is_text <path>: check for a NUL byte in the first 8 KB.
 #
-# git uses the same rule. More important, `diff` uses the same rule. Thus this
-# never promises a diff that diff then refuses to print. It also needs no
-# `file` binary, which can be missing in a minimal mound. An empty file is
-# text. It contains nothing binary. If it is binary, the code hides the one
-# important diff: "this file is now empty".
+# Git and diff use this test for binary content. It works
+# without the file command and includes empty files as text
+# so a diff can show that a file became empty.
 dr_data_is_text() {
     local total stripped
     [ -s "$1" ] || return 0
@@ -3132,17 +2893,15 @@ dr_data_is_text() {
     [ "$total" = "$stripped" ]
 }
 
-# dr_mode_note <repo> <path>: "mode X => Y, no content change", or nothing.
+# dr_mode_note <repo> <path>: print a note for a staged mode change.
 #
-# It is true only when the STAGED entry and HEAD hold the same blob with
-# different modes. Other changes (an edit, an addition, a deletion) are not
-# changes of mode only, and they get no note.
+# Report only when the staged file and HEAD have the same
+# content and different modes.
 dr_mode_note() {
     local repo=$1 path=$2 idx head imode hmode iblob hblob
 
-    # If git quoted a path (spaces, non-ASCII), the typed path does not match.
-    # A guess at the unquoted form is worse than no note. The note only helps,
-    # and without it, the user loses only that help.
+    # If Git quotes the path, skip the note instead of guessing
+    # which path it refers to.
     idx=$(git -C "$repo" ls-files -s -- "$path" 2>/dev/null) || return 1
     head=$(git -C "$repo" ls-tree HEAD -- "$path" 2>/dev/null) || return 1
     [ -n "$idx" ] && [ -n "$head" ] || return 1
@@ -3159,23 +2918,19 @@ dr_mode_note() {
     printf 'mode %s => %s, no content change\n' "$hmode" "$imode"
 }
 
-# dr_dirty_list <repo>: `git status --short`, and it names a change of mode only.
+# dr_dirty_list <repo>: list changes and flag mode changes without edits.
 #
-# git prints "M  run.sh" if the file was rewritten, and also if it only became
-# executable. On a /mnt/c checkout, the second case is more usual than it
-# looks. With core.fileMode=false, a mode can get into the index only through
-# `git update-index --chmod`, a checkout, or a merge. It never gets there
-# through `git add`. If you read that "M" as "I edited it", you look for an
-# edit that does not exist.
+# Git prints "M  run.sh" for both file edits and changes to
+# the executable bit. On /mnt/c with core.fileMode=false,
+# git add does not set that bit. A checkout, merge, or
+# git update-index --chmod can set it.
 #
-# A real failure caused this function. A staged `100644 => 100755` on run.sh
-# blocked a dr-merge. The incoming commit had THE SAME change of mode. The
-# refusal was correct, but nobody was able to understand the message.
+# An incoming mode change once matched a staged mode change
+# and blocked dr-merge. The extra note explains the refusal.
 dr_dirty_list() {
     local repo=${1:-$PWD} line path note
     while IFS= read -r line; do
-        # "XY path". A rename is "XY old -> new". Neither part is the path to
-        # ask git about, so the code does not change the line.
+        # Leave rename lines alone because they contain two paths.
         path=${line:3}
         case "$line" in
             *" -> "*) printf '%s\n' "$line"; continue ;;
@@ -3188,17 +2943,15 @@ dr_dirty_list() {
     done < <(git -C "$repo" status --short 2>/dev/null)
 }
 
-# dr_data_dirty_only <repo>: true when each uncommitted change is a data file.
+# dr_data_dirty_only <repo>: return success if all changes are data files.
 #
-# This is the exception to DRAUGR_REQUIRE_CLEAN. A changed parquet file must
-# not stop you from starting a session, because that file does not go through
-# git. One changed *source* file still blocks the session, as intended.
+# DRAUGR_REQUIRE_CLEAN permits these changes because the files
+# transfer outside Git. A source change still blocks startup.
 dr_data_dirty_only() {
     local repo=${1:-$PWD} line path
     [ -n "${DRAUGR_DATA:-}" ] || return 1
 
-    # --porcelain gives "XY path". The status letters are always the first two
-    # columns. Thus the text from the fourth character is the path.
+    # The path starts at the fourth character of "XY path".
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         path=${line:3}
@@ -3213,13 +2966,10 @@ dr_data_dirty_only() {
     return 0
 }
 
-# dr_data_dirty_blockers <repo>: the uncommitted changes that are NOT exceptions.
+# dr_data_dirty_blockers <repo>: list changes that block a clean-tree check.
 #
-# This is the pair of dr_data_dirty_only, which answers yes or no. This function
-# answers "which ones". The caller of the yes-or-no function printed the full
-# `git status`. A repo with fifteen changed data files and one stray script
-# then reported sixteen problems. The one real problem was hidden, and
-# DRAUGR_DATA looked as if Draugr ignored it.
+# Omit data changes allowed by dr_data_dirty_only so the user
+# can see which files need attention.
 dr_data_dirty_blockers() {
     local repo=${1:-$PWD} line path
     while IFS= read -r line; do

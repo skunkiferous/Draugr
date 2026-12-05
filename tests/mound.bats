@@ -196,7 +196,7 @@ EOF
     # command that handles that message. The mock records the command.
     # A real creation run tested the retry itself.
     [[ "$(calls exec)" == *"Could not get lock"* ]]
-    [[ "$output" == *"installing rsync"* ]]
+    [[ "$output" == *"Installing rsync"* ]]
 }
 
 @test "dr-up: skips apt-get when the mound has rsync" {
@@ -205,7 +205,7 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" == *"command -v rsync"* ]]
     [[ "$(calls exec)" != *"apt-get"* ]]
-    [[ "$output" != *"installing rsync"* ]]
+    [[ "$output" != *"Installing rsync"* ]]
 }
 
 @test "dr-up: warns when rsync installation fails and keeps the new mound" {
@@ -213,7 +213,7 @@ EOF
     # the mirror is down. dr-data reports that rsync is missing.
     DR_MOCK_NO_RSYNC=stuck DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" == *"could not install rsync"* ]]
+    [[ "$output" == *"Could not install rsync"* ]]
     # Give the user the command to install rsync by hand.
     [[ "$output" == *"dr-shell -- sudo -n apt-get install -y rsync"* ]]
     # Include the captured apt output so the user can see the cause.
@@ -792,8 +792,8 @@ go_rc() {
     export DR_MOCK_FAIL=ls
     run dr-rm --yes
     [ "$status" -ne 0 ]
-    # Check the message from dr-rm itself. A later check can also say
-    # "cannot tell whether", so that phrase alone missed the old bug.
+    # Check the message from dr-rm itself to confirm that the first
+    # state check stopped removal.
     [[ "$output" == *"Could not check whether $SANDBOX exists"* ]]
     [ -z "$(calls rm)" ]
 }
@@ -803,7 +803,7 @@ go_rc() {
     export DR_MOCK_FAIL=ls
     run dr_sandbox_exists "$SANDBOX"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot tell whether"* ]]
+    [[ "$output" == *"Draugr stopped before making changes because it could not check for '$SANDBOX'."* ]]
 }
 
 @test "dr_sandbox_exists: distinguishes existing and absent mounds when the daemon answers" {
