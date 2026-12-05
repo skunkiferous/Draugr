@@ -2900,7 +2900,7 @@ read it.
 work, not by VM (the hosts of Epic are the same for 4.27 as for 5.8). Thus you make a gateway again
 when the work changes, and after a Draugr upgrade that improves the deny list. Each file arrives in
 one of three states, reported for each file: **created**, **already current** when the content is
-identical, or **differs, kept**. The last one is a refusal that names the file and the command that
+identical, or **kept your version**. The last one is a refusal that names the file and the command that
 overwrites it. `-y` overwrites. The generator does not touch files that the template does not name.
 That covers `.git/`, `.draugr/tmp/`, the `.applied` stamps, `.draugr.local.conf` and the password
 files beside a gateway.

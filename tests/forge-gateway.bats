@@ -348,7 +348,7 @@ EOF
     printf '\n# a hand edit\n' >> "$GW/kits/unreal/spec.yaml"
     run dr-forge gateway "$GW" --vault "$VAULT" --scratch "$SCRATCH"
     [ "$status" -eq 3 ]
-    [[ "$output" == *"differs, kept"* ]]
+    [[ "$output" == *"kept your version"* ]]
     grep -q 'a hand edit' "$GW/kits/unreal/spec.yaml"
 }
 

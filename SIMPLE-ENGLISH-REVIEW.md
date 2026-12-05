@@ -317,6 +317,14 @@ Run the full test suite and lint checks.
   examples. All 34 documentation and repository tests and all four lint
   checks passed.
 
+- Reviewed the shared Forge shell functions and Windows VM startup,
+  shutdown, key installation, tunnel, and viewer messages. Updated the
+  Forge and gateway assertions and the gateway output wording in
+  docs/FORGE.md. The Forge guide and tests/forge.bats still need their
+  remaining prose reviewed. The six-suite run passed 348 tests and skipped
+  15 that need Windows PowerShell. ShellCheck and the native-stderr lint
+  passed.
+
 ## Documentation and release notes
 
 - [x] `CHANGELOG.md`
@@ -395,7 +403,7 @@ Run the full test suite and lint checks.
 ## Forge scripts
 
 - [x] `lib/forge/banner.ps1`
-- [ ] `lib/forge/common.sh`
+- [x] `lib/forge/common.sh`
 - [x] `lib/forge/daemon.ps1`
 - [x] `lib/forge/forward.ps1`
 - [x] `lib/forge/gateway-shares.sh`
@@ -435,7 +443,7 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/sshauth.ps1`
 - [x] `lib/forge/tunnel.ps1`
 - [x] `lib/forge/vault-access.ps1`
-- [ ] `lib/forge/vm.ps1`
+- [x] `lib/forge/vm.ps1`
 - [x] `lib/forge/vmscfg.ps1`
 - [x] `lib/forge/vmstate.ps1`
 

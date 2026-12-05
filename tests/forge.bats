@@ -665,7 +665,7 @@ EOF
 @test "dr-forge push: refuses a local path that is not there" {
     run dr-forge push "$DR_TMP/absent.txt" 'C:\Users\forge\dropped.txt'
     [ "$status" -eq 1 ]
-    [[ "$output" == *"nothing to push"* ]]
+    [[ "$output" == *"because the source is missing"* ]]
 }
 
 # The local side gets a new spelling for a Windows process. The guest side is
@@ -1213,7 +1213,7 @@ snap_facts() {
     # The own refusal of each caller says "does not exist. Create it with:
     # dr-up". For a VM, both halves are wrong. Thus the real reason must be said
     # here.
-    [[ "$output" == *"does not run"* ]]
+    [[ "$output" == *"is not running"* ]]
     [[ "$output" == *"dr-forge up"* ]]
 }
 
@@ -1228,7 +1228,7 @@ snap_facts() {
     run dr_sandbox_exists mock-vm
     [ "$status" -ne 0 ]
     [[ "$output" == *"serves 'some-other-vm'"* ]]
-    [[ "$output" == *"A push goes into 'some-other-vm'"* ]]
+    [[ "$output" == *"dr-forge up to point the tunnel to 'mock-vm'"* ]]
 }
 
 # UNKNOWN REFUSES HERE, unlike link 7 of doctor, which takes it as a pass. Link
@@ -1240,7 +1240,7 @@ snap_facts() {
     probe_with 'fwd_vm=unreadable'
     run dr_sandbox_exists mock-vm
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot read which VM"* ]]
+    [[ "$output" == *"cannot tell which VM"* ]]
 }
 
 @test "dr_sandbox_exists: a forward serving this VM is a far end, whatever the case" {
@@ -1687,7 +1687,7 @@ rm_facts() {
     grep -q 'lastSshOut' "$vm"
     grep -q 'refused the key' "$vm"
     grep -q 'did not accept a connection' "$vm"
-    grep -q 'said nothing at all' "$vm"
+    grep -q 'returned no output' "$vm"
     # THE MESSAGE THAT A READER SEES, not only that the function is in the file.
     # The first version was a grep for Get-SshVerdict in all places. A mutation
     # that removed it from this message PASSED, because the definition of the
@@ -1738,7 +1738,7 @@ rm_facts() {
     local carries_at ensure_at start_at
     carries_at=$(grep -nF "Say 'already carries'" "$vm" |
                  grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
-    ensure_at=$(grep -nE 'making sure the keys the daemon removes' "$vm" |
+    ensure_at=$(grep -nE 'Restoring guest keys using' "$vm" |
                 grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
     start_at=$(grep -nE 'Start-Supervisor|starting the tunnel supervisor' "$vm" |
                grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
@@ -1878,7 +1878,7 @@ rm_facts() {
     local wait_at fail_at start_at
     wait_at=$(grep -nF 'between reconnects' "$vm" |
               grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
-    fail_at=$(grep -nF 'did not bring the forward' "$vm" |
+    fail_at=$(grep -nF 'did not reopen the tunnel' "$vm" |
               grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
     start_at=$(grep -nF 'starting the tunnel supervisor' "$vm" |
                grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)
@@ -1890,7 +1890,7 @@ rm_facts() {
     # And the verdict NAMES THE PID. That is the full difference from the old
     # message. "the forward never carried" sent a reader to the guest. This
     # sends them to a process.
-    grep -qF 'SupervisorPid)) did not bring the forward' "$vm"
+    grep -qF 'SupervisorPid)) did not reopen the tunnel' "$vm"
 }
 
 # probe had the same gate, so doctor also was not able to report this state. The
