@@ -336,6 +336,12 @@ Run the full test suite and lint checks.
 
 - Reviewed the configuration test comments and names. The commands and
   assertions match the previous revision. All 65 configuration tests passed.
+- Reviewed the Forge guide from "What is a layer, not the base" through
+  "Rebuilding the layouts". The headings and fenced examples match, and
+  all 34 documentation and repository tests passed. Resume at "Layers stack,
+  and only the top one is AppSandbox's".
+- Reviewed the archive test comments and names. The commands and
+  assertions match the previous revision. All 78 archive tests passed.
 
 ## Documentation and release notes
 
@@ -488,7 +494,7 @@ Run the full test suite and lint checks.
 
 - [x] `tests/agents.bats`
 - [x] `tests/appsandbox_mock.py`
-- [ ] `tests/archive.bats`
+- [x] `tests/archive.bats`
 - [x] `tests/attach.bats`
 - [x] `tests/codex.bats`
 - [x] `tests/config.bats`

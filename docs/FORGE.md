@@ -308,10 +308,12 @@ The table comes from the license metadata of 26 MSYS2 packages and 90
 Python distributions in a built guest. Most components use
 OSI-approved licenses. The p7zip clause below is an exception.
 
-| | |
-|---|---|
-| GPL-2.0 | git, tree, AutoHotkey v2, TightVNC, `fuzzywuzzy` |
-| GPL-3.0-or-later | rsync, wget, diffutils, patch, make, less, nano, bash, coreutils, grep, sed, gawk, `msys2-runtime` |
+| from | toolset | the engines that accept it |
+|---|---|---|
+| VS 2017 | 14.16 | 4.15 - 4.24 |
+| VS 2019 | 14.29 | 4.22 - 5.0 |
+| VS 2022 | **14.38** | 5.0 - 5.5, which refuse anything newer (*read*) |
+| VS 2022 | **14.44** | 5.4 and up, with **5.8** (*measured*) |
 | MIT / BSD / Apache-2.0 / ISC / Unlicense | curl, jq, openssl, zip, openssh, ripgrep, fd, `uv`, and about 85 of the 90 Python packages |
 | Other permissive | unzip (Info-ZIP), file, pillow (MIT-CMU), pywin32 and `typing_extensions` (PSF) |
 | Weak copyleft | `certifi` (MPL-2.0) |
@@ -342,18 +344,19 @@ already have the installer, pass it to `install-screen-access.ps1 -Msi`.
 
 ### What is a layer, not the base
 
-**The engine does not belong in the base image**, and neither does the Epic Games Launcher. Both
-are personal. The Launcher depends on an account, and the engine depends on an *age*.
+Keep the Epic Games Launcher and Unreal Engine out of the shared base.
+The launcher uses a personal account. The editor version depends on
+the assets you need to open.
 
-The reason is a normal fact of asset libraries. Marketplace assets support the engine versions that
-were current when they were sold. Authors stop their updates when sales stop. Thus a library bought
-over ten years covers engine versions back to **4.x**. To use such an asset, you open it in the last
-editor that supports it, put it into a project, and migrate that project forward. Thus a user with
-a deep library needs *many* editors, one for each age. No single base image can hold them. At
-100+ GB installed, a dozen versions is more than a terabyte of almost identical Windows.
+Marketplace assets support the engine versions that were current when
+the authors sold them. Authors can stop updates when sales stop. A
+library built over ten years can include assets for Unreal Engine 4.x.
+Open an older asset in the last editor that supports it. Add it to a
+project, then migrate the project to a later editor. At over 100 GB
+per editor, a dozen versions take more than a terabyte.
 
-Thus the minimum shape is **one base with no engine, and one layer for each engine version**. That
-is the simple case of a chain that stacks further ([below](#layers-stack-and-only-the-top-one-is-appsandboxs)):
+Start with a base that has no engine and one layer per engine version.
+The layers can [stack further](#layers-stack-and-only-the-top-one-is-appsandboxs).
 
 ```text
 layer-1.vhdx                 the accounts and toolchains layer   <- read-only parent
@@ -362,87 +365,84 @@ layer-1.vhdx                 the accounts and toolchains layer   <- read-only pa
   +-- layer-2-ue58.vhdx      differencing child: one editor
 ```
 
-**The mechanism is a differencing VHDX, not the snapshots of AppSandbox.** `New-VHD -ParentPath
-<base> -Differencing` creates the child directly. AppSandbox takes `VhdxPath`
-[exactly as written](FORGE-DISKS.md#how-appsandbox-stores-a-vm). Thus a child made by hand is a
-normal VM disk, and the [snapshot bug](#it-has-a-bug-that-decides-the-design) does not apply. Each
-child costs one engine, not one Windows.
+A differencing VHDX stores changes to its parent disk.
+`New-VHD -ParentPath
+<base> -Differencing` creates a child. AppSandbox uses `VhdxPath`
+[exactly as written](FORGE-DISKS.md#how-appsandbox-stores-a-vm). You can
+give AppSandbox a child disk that you create yourself. This avoids its
+[snapshot bug](#it-has-a-bug-that-decides-the-design). Each child adds
+one engine without a full copy of Windows.
 
-Three rules come with it, and the first one is absolute:
+- After you create a child, keep its parent read-only. Any write to
+  the parent makes its children invalid. Keep the parent outside
+  each VM folder. See the [VM folder deletion rules](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+- Windows updates, caches, and configuration also go into the child.
+  A child grows as Windows writes to new blocks. Deleting a 10 GB
+  file in the guest does not shrink the disk file.
 
-- **Nothing writes to the parent after a child exists.** A change to it makes each child invalid.
-  Thus it must be outside each VM folder. The [delete
-  hazard](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name) already
-  requires that for archives.
-- **Children collect general drift**, not only the engine. Windows updates, caches and settings all
-  go into the child. They grow. The rule is harsher than it looks, because a differencing child
-  grows by each block ever **written**, and never gives one back. If you delete a 10 GB file in the
-  guest, the child keeps exactly the same size. The cost of a file is not what it holds. It is each
-  block that it ever touched.
+After five days of normal use, the `ue-427-test` child used 31.0 GiB
+over a 21.6 GiB parent. The engine stayed in its read-only parent.
+The chain was `layer-0` → `layer-1` → `layer-2-ue427` → the VM. Most of the
+growth came from two large files that Windows rewrites.
 
-  *Measured on `ue-427-test`:* **31.0 GiB of delta over a 21.6 GiB parent** after five days of
-  normal use. The engine itself was in the frozen parent, and nothing like it was in the child. The
-  chain was intact and correct (`layer-0` flat → `layer-1` → `layer-2-ue427` → the VM). Thus none
-  of it leaked out of the layers. Two Windows files explain most of it. Both are very large *and*
-  always rewritten, which is the worst case under that rule. `pagefile.sys` grows with the commit
-  charge, and has no limit in principle. `hiberfil.sys` is 40–75% of RAM, for a file that a VM
-  never reads. The base image managed neither.
+The base image let Windows manage `pagefile.sys` and `hiberfil.sys`.
+The page file can keep growing with the commit charge, the amount
+of memory Windows promises to back. The hibernation file takes
+40–75% of RAM. This VM does not use it to resume.
 
-  *We say this because the clear claim is wrong, and these docs had it until a correction:*
-  Microsoft publishes **no single system-managed formula**. The minimum follows the crash-dump
-  value. The file grows with the commit charge, when that passes about 90% of the commit limit. With
-  the default *automatic* dump, the file starts small, and only grows to min(RAM, 32 GB) after a
-  second crash within four weeks. "1.5× RAM" and "3× RAM" are troubleshooting rules that became
-  folklore. *Measured on the host:* 127.9 GiB of RAM, system-managed, **8192 MB allocated, peak use
-  0**, about a sixteenth of RAM. Thus the reason to pin a pagefile is not that system management
-  wastes space. The reason is that a file with no limit stays forever in a child.
-  [`dr-forge init`](#making-a-forge-usable-and-unmaking-it-init-and-rm) now fixes both.
+Microsoft gives no single formula for the size of a page file that
+Windows manages. The crash-dump configuration sets the minimum. The
+file grows if the commit charge passes about 90% of the commit limit.
+With the default automatic dump, it starts small. A second crash
+within four weeks raises it to min(RAM, 32 GB).
 
-  **Why that fix is for each VM, and not in the base image:** in a base, each VM already built on an
-  existing layer needs a rebuild of the full chain to get it. For each VM, it reaches any VM, on any
-  layer, at any time. That is the difference between a fix and a migration. It stops the growth, but
-  frees nothing. Blocks already in a child stay until a flatten of the chain or a rebuild of the VM.
-- **Not proven.** Nothing here is measured yet. It is the clear next disk test, and it is cheap to
-  try on a test VM.
+“1.5× RAM” and “3× RAM” are troubleshooting rules. On the host with
+127.9 GiB of RAM, Windows allocated 8192 MB, about one sixteenth of RAM.
+Peak use was 0. Set a limit on the page file because writes to a child
+are permanent until you flatten the chain or rebuild the VM.
+
+[`dr-forge init`](#making-a-forge-usable-and-unmaking-it-init-and-rm)
+now handles both files for each VM. This works with existing layers.
+A change to the base image would require you to rebuild the whole
+chain. The fix limits future growth. The child keeps the blocks it
+already holds. The proposed layer layout still needs a disk test
+on a test VM.
 
 ### Where Visual Studio goes, and why it is one layer rather than many
 
-**The Visual Studio requirement of the engine also follows its age.** Thus it cannot be in
-the shared base. The own table of Epic for 4.27 lists *"4.22 or Later: VS 2017 / VS 2019"* and
-*"4.25 or Later: VS 2019 (Default)"*, and does not mention VS 2022 for 4.x. 5.x moves on to VS 2022
-(*read*). Thus a library that covers 4.x and 5.x needs at least two Visual Studios.
+The engine version determines which Visual Studio version it needs.
+Epic's table for 4.27 lists *"4.22 or Later: VS 2017 / VS 2019"* and
+*"4.25 or Later: VS 2019 (Default)"*. It omits VS 2022 for 4.x.
+Unreal Engine 5.x moves to VS 2022. A library that spans 4.x and
+5.x needs at least two Visual Studio versions.
 
-**But VS versions install side by side**, and that makes a single personal base possible. Microsoft
-supports it explicitly. Each major version (2017 / 2019 / 2022) has its own folder, with its own
-components (*read*). Thus several Visual Studios can be together in one layer.
+Microsoft supports installing VS 2017, 2019, and 2022 side by side.
+Each version has its own folder. The installations share SDKs, C++
+toolsets, and runtimes. If you change a workload in one version,
+you can change what another version sees. Uninstalling one version
+removes file associations for all of them. Keep them in one layer.
 
-In fact, they **must** be together, not one in each engine layer. SDKs, C++ toolsets and runtimes
-are **shared** between installations. Thus a workload change in one version can change what another
-sees, and an uninstall of one removes file associations for all. You cannot put components that
-reach across each other cleanly into different disk layers. They belong in the same one.
-
-One trap inside VS 2022 that a layer cannot fix: **UE 5.0 to 5.5 does not build with an MSVC
-toolset newer than 14.38** (*read*). That rule applies only to those versions. **UE 5.8 built here
-with the current toolset** (*measured*). But it means that an old engine and a new one want
-different compilers. VS 2022 can hold several at the same time. Thus the fix is to pin the toolset,
-not the Visual Studio. The layer must only hold both.
+Within VS 2022, UE 5.0 through 5.5 needs MSVC 14.38 or earlier. UE
+5.8 built with the current toolset in this project. VS 2022 can hold
+several toolsets in the same installation. Keep both toolsets in
+the layer.
 
 #### Where the installer comes from, and why the URL is also the checksum
 
-Use the `aka.ms` redirector, because the guest can already reach that form:
+Use the `aka.ms` short link. It redirects the guest to the download.
 
 ```text
 https://aka.ms/vs/17/release/vs_community.exe     ->  301
 https://download.visualstudio.microsoft.com/download/pr/<guid>/<sha256>/vs_Community.exe
 ```
 
-`kits/unreal` already has both hops: `aka.ms` as the redirector, and
-`download.visualstudio.microsoft.com` under `**.visualstudio.microsoft.com`. **No new rule is
-necessary.** For the compiler without the IDE, use `vs_BuildTools.exe` in place of
+The `kits/unreal` policy allows `aka.ms` and
+`download.visualstudio.microsoft.com` through `**.visualstudio.microsoft.com`.
+For the compiler without the IDE, use `vs_BuildTools.exe` in place of
 `vs_community.exe`.
 
-**The number is the product version, not the year**, and the two are different enough to confuse
-anyone. All three resolved, and their hashes matched:
+The URL uses a product version number. All three links resolved,
+and the SHA-256 of each download matched the redirect URL.
 
 | URL | Visual Studio | bootstrapper | SHA-256 (from the redirect) |
 |---|---|---|---|
@@ -450,39 +450,37 @@ anyone. All three resolved, and their hashes matched:
 | `aka.ms/vs/16/release/vs_community.exe` | **2019** | 4,422,856 B | `d70a79f50e37c337227a928875fcef8d233b71056d4c967f070d92f1584d2c7e` |
 | `aka.ms/vs/17/release/vs_community.exe` | **2022** | 4,474,136 B | `e6b61fd64e03ffa252060602e3873ef09dff477c168d3aeab233e07299e82344` |
 
-**A WRONG VERSION NUMBER DOES NOT GIVE 404. IT GIVES HTTP 200 AND AN HTML PAGE.** An `aka.ms` short
-link that does not exist redirects to Bing. `vs/19` and `vs/22` look like the clear spellings of
-2019 and 2022, and both answer:
+An invalid version such as `vs/19` or `vs/22` returns an HTML page
+from Bing with HTTP 200.
 
 ```text
 302 -> https://www.bing.com?ref=aka&shorturl=vs/19/release/vs_community.exe
 200    Content-Type: text/html
 ```
 
-Thus `curl -O` or `Invoke-WebRequest -OutFile` writes a web page to disk under the name
-`vs_community.exe`, and reports success. Measured, after exactly that mistake. This is the strongest
-reason to compare the hash. A bad engine version, a bad product number or a typo all arrive as a
-200, and only the hash tells them apart from the real file. The `Content-Type` is a cheaper first
-test: `application/octet-stream` for a real bootstrapper, `text/html` for Bing.
+Both `curl -O` and `Invoke-WebRequest -OutFile` can save the web page as `vs_community.exe`
+and report success. Compare the SHA-256 to make sure that the file
+matches the redirect. To detect an HTML page first, check
+`Content-Type`. The bootstrapper returns `application/octet-stream`. Bing returns
+`text/html`.
 
-**The second-to-last path segment of the redirect target is the SHA-256 of the file.** Measured:
-`aka.ms/vs/17/release/vs_community.exe` resolved to a URL that ends
-`.../e6b61fd64e03ffa252060602e3873ef09dff477c168d3aeab233e07299e82344/vs_Community.exe`, and
-`sha256sum` on the 4,474,136-byte download returned exactly that. Thus a pinned download that you
-can verify costs one `curl -I`. Resolve the redirect, keep the URL, and the hash is inside it. MSYS2
-is the opposite. It publishes no `.sha256`, and you must make a pin by hand (refer to
-`lib/forge/guest/install-msys2.ps1`).
+The part before the filename in the redirect URL is the SHA-256.
+In the test, `aka.ms/vs/17/release/vs_community.exe` resolved to a URL that ends in
+`.../e6b61fd64e03ffa252060602e3873ef09dff477c168d3aeab233e07299e82344/vs_Community.exe`. `sha256sum` returned that hash for the 4,474,136-byte
+download. Use `curl -I` to read the redirect and keep its target URL.
+MSYS2 publishes no `.sha256` file. See `lib/forge/guest/install-msys2.ps1` for how to make
+a pin for that installer.
 
-The own download page of Microsoft gives
+Microsoft's download page also gives
 `c2rsetup.officeapps.live.com/c2r/downloadVS.aspx?sku=community&channel=Release&version=VS2022`.
-It works, and serves the same bootstrapper (4,475,880 bytes, with different branding on the stub).
-But `c2rsetup.officeapps.live.com` is a **different apex from all that the kit allows**. Thus its
-use from the guest makes the policy wider, for no gain. Use the `aka.ms` form.
+It serves a 4,475,880-byte bootstrapper with different branding.
+The guest would need a separate rule for `c2rsetup.officeapps.live.com`. Use the
+`aka.ms` link that the kit already allows.
 
-All of these are the ~4.3 MB **bootstrapper**, not the product. It then downloads payloads from
-`download.visualstudio.microsoft.com`, so that host is more important than the installer link. The
-payloads are also reachable. That was worth a test, because Microsoft moved older Visual Studio
-releases behind a `my.visualstudio.com` sign-in before. Measured, with no credentials sent:
+The bootstrapper is about 4.3 MB. It downloads the installation
+files from `download.visualstudio.microsoft.com`. Microsoft previously moved downloads
+for older releases behind a `my.visualstudio.com` sign-in. These channel
+manifests returned HTTP 200 without credentials in the test.
 
 | | channel manifest | build it serves |
 |---|---|---|
@@ -490,71 +488,82 @@ releases behind a `my.visualstudio.com` sign-in before. Measured, with no creden
 | `aka.ms/vs/16/release/channel` | 200, 134,478 B | `VisualStudio.16.Release/16.11.60` |
 | `aka.ms/vs/17/release/channel` | 200, 91,781 B | `VisualStudio.17.Release/17.14.41` |
 
-A payload named by the 2017 manifest, `vs_Setup.exe` (4,420,872 B on
-`download.visualstudio.microsoft.com`), answered 200 with no `WWW-Authenticate` header. Thus all
-three Visual Studios install through the hosts that `kits/unreal` already allows.
+The VS 2017 manifest points to `vs_Setup.exe`, a 4,420,872-byte file
+on `download.visualstudio.microsoft.com`. It returned HTTP 200 without a
+`WWW-Authenticate` header. The hosts in `kits/unreal` served the
+installers for all three versions.
 
 #### Mounting the vault so the desktop can see it
 
-*(measured, after a base image shipped without the last part, and cost an evening)*
+`V:` and `S:` are SMB shares that the guest maps through the
+tunnel. Run `guest\mount-vault.ps1` inside the guest. The
+visibility of a drive depends on where and how you sign in.
 
-`V:` and `S:` are SMB shares over the tunnel, mapped by `guest\mount-vault.ps1` **inside the
-guest**. Two Windows facts make a good mount invisible, and neither one gives a message:
+- A drive belongs to one logon session. A drive that SSH maps
+  stays in that session. The script reported `V: -> \\127.0.0.1\vault` and
+  `vault entries: 1516`, but `dir V:` on the desktop returned
+  *"A drive with the name 'V' does not exist"*.
+- An administrator logon uses two elevation tokens. A token records
+  the permissions of a process. A mapping made with one token stays
+  with that token by default.
 
-| | |
-|---|---|
-| A mapped drive belongs to a **logon session** | A drive mapped from an ssh session never reaches the desktop. The script reported `V: -> \\127.0.0.1\vault` and `vault entries: 1516`, and `dir V:` on the desktop answered *"A drive with the name 'V' does not exist"* |
-| Within one logon, it belongs to one **elevation token** | The logon of an administrator has two, and a drive mapped in one is not in the other |
+Only SYSTEM and Administrators can read the vault password file.
+The mapper needs administrator permissions to read it. By default,
+Explorer and the Epic Games Launcher run without elevation. They
+cannot see a drive that the elevated process maps.
 
-Together, those two make a trap. Only SYSTEM and Administrators can read the password file of the
-vault. Thus `mount-vault.ps1` can run only **elevated**, and the drive that it maps is then
-invisible to Explorer and to the Epic Games Launcher, which is not elevated. An elevated shell can
-reach `V:`, but nobody must need that. You expect to open a mounted drive in Explorer.
+The base image sets `EnableLinkedConnections` in section 9b of
+`install-guest-base.ps1`. After a reboot, Windows copies a mapping to
+the linked token. That lets an unelevated process use a connection
+that an elevated process made. The guest has one local administrator
+account, and the agent's own session runs with elevation. The
+credential gives read access to the vault and write access to
+the scratch share. To skip the registry change, use `-SkipLinkedConnections`.
 
-**The base image sets `EnableLinkedConnections`** (`install-guest-base.ps1`, section 9b). Windows
-then copies a mapping to the linked token, so one mount serves both. It needs a reboot, which a base
-image gets anyway. Know its cost. A process that is not elevated can then use a connection that an
-elevated one made. In this guest, that boundary is already thin. There is a single account, a local
-administrator, and the own session of the agent is elevated. The credential gives read on the vault
-and write on the scratch share. `-SkipLinkedConnections` declines it.
-
-The alternative is a looser ACL on the password file, so that the mount can run without elevation.
-That trades the same boundary in the other direction, **and** leaves elevated installers without
-`V:`. It moves the choice, and does not avoid it.
-
-Thus: mount it on the desktop, at either elevation, once.
+If you instead let an unelevated process read the password file,
+it can map the drive without elevation. An installer that runs
+with elevation still cannot see `V:`. With linked connections
+enabled, map the drives once from the desktop session.
 
 #### Additional read-only gateway mounts
 
-On a gateway with SMB vault service configured, mount each directory with `:ro` in
-`DRAUGR_MOUNTS`. In the gateway's trusted `.draugr.conf` or `.draugr.local.conf`, list the
-paths you approve for SMB in [`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports).
-The export list defaults to empty. On upgrade, choose which existing mounts to share.
+If the gateway runs the SMB vault service, set each directory to
+`:ro` in `DRAUGR_MOUNTS`. In the gateway's trusted `.draugr.conf` or
+`.draugr.local.conf`, list the paths that SMB can serve in
+[`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports).
+The export list starts empty. If you upgrade, choose which existing
+mounts to share.
 
 ```bash
 DRAUGR_FORGE_EXPORTS="/mnt/c/UE4/Source/TabuLua"
 ```
 
-Run `dr-up --recreate` to add new bind mounts or `dr-up` to change exports for existing
-mounts. Draugr checks the kernel's mount flags and publishes only read-only mounts.
-Removing an entry from the export list removes the share and disconnects its live SMB
-connections on the next `dr-up`. A path change under the same share name also disconnects
-clients. Map the share again after adding it back or changing its path. Unchanged shares keep
-their connections. If Samba is stopped, the updated list applies at its next start.
+Run `dr-up --recreate` to add new bind mounts. Run `dr-up` to change
+exports for existing mounts. Draugr reads the kernel's mount flags
+and publishes only read-only mounts.
 
-Run `dr-forge doctor` in the gateway project to see its read-only mounts and Samba
-configuration. Use the Forge session to verify access over SMB.
+If you remove a path from the list, the next `dr-up` removes the
+share and disconnects its live SMB connections. A path change with
+the same share name also disconnects clients. Map the share again
+if you add it back or change its path. Shares that keep their
+paths keep their connections. If Samba is stopped, the list takes
+effect at its next start.
 
-What this publishes, and to whom, is in
-[SECURITY.md](SECURITY.md#the-forge-if-you-turn-it-on).
-The share name uses `mount-` and a lowercase slug of the directory name. For example,
-`/mnt/c/UE4/Source/TabuLua:ro` becomes `\\127.0.0.1\mount-tabulua` in the Forge.
-The `mount-` prefix is reserved for automatic exports. Resolve any reported share-name conflict
-in the gateway configuration before applying it again.
+For the access rules, see the [security guide](SECURITY.md#the-forge-if-you-turn-it-on).
+Draugr builds share names from `mount-` and a lowercase form
+of the directory name. For example, `/mnt/c/UE4/Source/TabuLua:ro` becomes
+`\\127.0.0.1\mount-tabulua` in the Forge. Only automatic exports use the
+`mount-` prefix. If Draugr reports a share-name conflict,
+fix it in the gateway configuration before applying it again.
 
-In the Forge's Windows PowerShell session, authenticate with the installed mapper and list the
-shares with `net.exe view '\\127.0.0.1'`. Use their UNC paths in that same SSH logon. A fresh
-SSH connection needs its own SMB login.
+Run `dr-forge doctor` in the gateway project to see its read-only
+mounts and Samba configuration. To make sure that a share works,
+connect to it from the Forge.
+
+In Windows PowerShell in the Forge, run the installed mapper to
+sign in to SMB. Run `net.exe view '\\127.0.0.1'` to list the shares.
+Use the network paths in the same SSH logon. Run the mapper again
+if you open a new SSH connection.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramData\draugr-vault\mount-vault.ps1"
@@ -563,9 +572,8 @@ net.exe view '\\127.0.0.1'
 
 #### Download once, install many times: `--layout`
 
-A layer that you build again must not download Visual Studio again each time. The guest must also
-not need Microsoft to get it. `--layout` makes an offline cache, and the vault carries it in,
-read-only:
+A layout is an offline copy of the Visual Studio installation files.
+Download it on the host. The guest reads it from the vault.
 
 ```powershell
 # on the HOST, which has internet. One directory per product version - they cannot share.
@@ -573,6 +581,9 @@ read-only:
                 --add Microsoft.VisualStudio.Workload.NativeGame `
                 --includeRecommended --lang en-US --wait
 ```
+
+In the guest, run the installer from an elevated PowerShell session
+after you map the vault.
 
 ```powershell
 # in the GUEST, after mount-vault.ps1, from an ELEVATED prompt. One per layout.
@@ -582,122 +593,104 @@ $p = Start-Process -FilePath 'V:\installers\vs2022\vs_setup.exe' `
 $p.ExitCode   # 0 = done, 3010 = done with a reboot pending, anything else = failed
 ```
 
-**Three ways in which this goes wrong, all measured.**
+Use `Start-Process -Wait -PassThru` to get the installation result. If you run
+`vs_setup.exe` directly, the shell returns while the installer
+runs. `$LASTEXITCODE` gives the result of starting the process.
+In one test, it gave 0 and the install failed fourteen seconds later.
 
-**1. Run bare, it returns at once and lies.** `vs_setup.exe` is a **GUI-subsystem binary** (PE
-subsystem 2), so no shell waits for it. The prompt comes back at once, and `$LASTEXITCODE` is `0`,
-because the *launch* succeeded. The install can still run, can be finished, or, as here, can fail
-fourteen seconds later with nothing on screen. With `Start-Process -Wait -PassThru`, the exit code
-means the install.
+A layout includes `response.json`. The bootstrapper passes this file
+to the installer, as the log entry `--in "V:\installers\vs2022\Response.json"` shows. The VS 2022
+layout includes `Workload.NativeGame` and `Component.VC.14.38.17.8.x86.x64`. If you pass
+`--add Workload.NativeGame` at install time, you can get 14.44 without the
+14.38 toolset that UE 5.0–5.5 needs.
 
-**2. No `--add` is necessary, and names there can be worse than useless.** Each layout holds a
-`response.json` that records what was cached, and the bootstrapper passes it automatically. The
-installer log shows it as `--in "V:\installers\vs2022\Response.json"`. Thus the minimal command
-installs exactly what the layout contains. That is most important for **VS 2022**. Its layout here
-records *two* components: `Workload.NativeGame` **and** `Component.VC.14.38.17.8.x86.x64`. A
-hand-written `--add Workload.NativeGame` silently gives you only 14.44, without the 14.38 that
-UE 5.0-5.5 needs.
+Use `--lang` when you create the layout. If you use it at
+install time, the installer prints `Option 'lang' is unknown` and exits 87
+(`ERROR_INVALID_PARAMETER`). This happens before `--quiet` applies. The install
+flag is `--addProductLang`. If the layout has one language, the
+bootstrapper already passes `--locale`.
 
-**3. `--lang` is a layout switch, not an install switch.** At install time, the installer answers
-`Option 'lang' is unknown`, prints its usage, and exits **87** (`ERROR_INVALID_PARAMETER`). That
-happens before `--quiet` applies, so it looks like a silent no-op. The install-time spelling is
-`--addProductLang`. With a layout for one language, neither is necessary, because the bootstrapper
-already passes `--locale`.
+A failed install still leaves about 125 MB in
+`C:\Program Files (x86)\Microsoft Visual Studio\Installer`. The next run reuses that installer. For
+the cause of a failure, read the first fifteen lines of
+`%TEMP%\dd_installer_*.log`.
 
-A failed try still leaves ~125 MB of Visual Studio Installer client under
-`C:\Program Files (x86)\Microsoft Visual Studio\Installer`. That is the installer itself. You need
-it anyway, and the next run uses it again. `%TEMP%\dd_installer_*.log` names the real fault in its
-first fifteen lines. Look there before anything else.
+Pair `--norestart` with `--quiet` or `--passive`. In a VS 2017
+test, the installer opened a usage dialog and returned without
+an error code. It made no installation changes. `--passive`
+shows progress without asking for input. `--quiet` shows no
+window. Exit code 3010 reports a successful install that still
+needs a reboot.
 
-**`--norestart` does not work alone.** Without `--quiet` or `--passive`, the installer refuses it.
-The refusal is a GUI usage dialog, not a non-zero exit. Thus a script that seems to run did nothing
-(*measured*, VS 2017 layout). `--passive` shows a progress bar, and needs no input. `--quiet` shows
-nothing. Exit code **3010 is success**, with a reboot pending, not a failure. A layout also has its
-own `response.json`. Thus the `--add` line above repeats the default of the bootstrapper. It is not
-a requirement.
+When you build the layout, include the components and language
+that the guest needs.
 
-Four things that cost real money if you skip them:
+- Use `--add` to select the components. Without it, `--layout`
+  downloads the full product, which takes more than 100 GB.
+- Use `--lang en-US` to download English. Without it, the layout
+  includes every language pack.
+- Include the required MSVC toolsets and Windows SDKs at download
+  time. `--noWeb` prevents the guest from fetching a missing
+  component. Include MSVC 14.38 or earlier if you use UE
+  5.0–5.5.
+- To resume an interrupted download, run `--layout` again in
+  the same directory. It keeps the files you already downloaded.
 
-- **`--add` is necessary.** Without it, `--layout` fetches the full product, much more than 100 GB.
-- **`--lang en-US` is necessary.** Without it, you get each language pack.
-- **The layout must hold each component that you will ever want**, because `--noWeb` cannot fetch a
-  missing one later. Apply the MSVC &le; 14.38 pin from above there, at layout time, not at install
-  time. Also add the Windows SDK that the age of the engine needs.
-- A new `--layout` run on the same directory is **incremental**, so an interrupted download costs
-  nothing.
-
-**Record the RESOLVED url, not the `aka.ms` one**, if the same bytes are important.
-`aka.ms/vs/17/...` follows the current servicing build, and its hash changes with it. The
-`download.visualstudio.microsoft.com` url that it redirects to names one immutable file, and has the
-SHA-256 of that file in its own path. *Document* the `aka.ms` form, and *pin* the resolved form.
-VS 2017 is the exception in both cases. 15.9.83 is its final build, so it cannot change.
+If you need to download the same bytes again, record the redirect
+target on `download.visualstudio.microsoft.com`. Its path contains the SHA-256.
+`aka.ms/vs/17/...` follows the latest servicing build, and the hash
+changes when the file changes. You can document the `aka.ms` link
+and use the resolved target as the pin. VS 2017 stays at its
+final build, 15.9.83.
 
 #### Will this layer build the engine versions I need?
 
-**The short answer for the layer of this repository: 4.15 through 5.8, with 5.6 and 5.7.** If that
-is all that you wanted to know, stop here.
+The toolsets in this layer cover Unreal Engine 4.15 through 5.8.
+The project tested 5.8 directly. Versions 5.6 and 5.7 still need
+their own tests.
 
-**Why Visual Studio is in the layer at all**, for readers who do not write C++. Unreal is a C++
-program. Even a project that is pure Blueprint compiles C++ when a plugin is rebuilt, when the
-engine is built from source, and when an asset pack has code. The engine calls the compiler of
-Microsoft for that, so the compiler must be on the disk. Nobody must open Visual Studio or read C++
-for this to be important. It is important the first time that an engine refuses to load a project.
+Unreal uses C++. Even in a Blueprint project, Unreal can call the
+Microsoft compiler to rebuild a plugin or compile code from an asset
+pack. It also calls the compiler if you build the engine from source.
 
-**The one possible problem** is a version mismatch. The compiler of Microsoft has its own versions,
-separate from Visual Studio. It is called a **toolset**, with numbers such as `14.44`. One Visual
-Studio installation can hold several side by side, and the engine selects one. An engine refuses a
-toolset that is newer than it knows, not older. Thus the risk is always *too new*, never *too old*.
+A toolset is a versioned set of compiler tools. One Visual Studio
+installation can hold several toolsets. The engine selects one and
+can reject a version newer than it supports.
 
-That is all of it. The rest below is bookkeeping about which numbers are present.
+The guest had these toolsets.
 
-**What this layer holds**, read back from the guest, not from memory:
+| | |
+|---|---|
+| A mapped drive belongs to a **logon session** | A drive mapped from an ssh session never reaches the desktop. The script reported `V: -> \\127.0.0.1\vault` and `vault entries: 1516`, and `dir V:` on the desktop answered *"A drive with the name 'V' does not exist"* |
+| Within one logon, it belongs to one **elevation token** | The logon of an administrator has two, and a drive mapped in one is not in the other |
 
-| from | toolset | the engines that accept it |
-|---|---|---|
-| VS 2017 | 14.16 | 4.15 - 4.24 |
-| VS 2019 | 14.29 | 4.22 - 5.0 |
-| VS 2022 | **14.38** | 5.0 - 5.5, which refuse anything newer (*read*) |
-| VS 2022 | **14.44** | 5.4 and up, with **5.8** (*measured*) |
+With the current toolset in the offline guest, `UnrealBuildTool` reported
+`Result: Succeeded` for 5.8. Build Solution also succeeded in the IDE.
+For a different engine version, read the preferred and minimum
+toolchain versions under `Engine/Source/Programs/UnrealBuildTool/Platform/Windows/`. A build reports a toolset
+mismatch in its first few lines.
 
-**Nobody measured 5.6 and 5.7 separately here**, and we do not claim it. They are between two
-known points. 14.38 covers 5.5 and earlier. 5.8 was measured: it built with the current toolset in
-this project. `UnrealBuildTool` reported `Result: Succeeded`, and Build Solution succeeded in the
-IDE, in a guest with no network adapter. It is unlikely that a version between them needs something
-outside that pair. If you want certainty before you commit a layer to it, the engine gives its own
-answer. `Engine/Source/Programs/UnrealBuildTool/Platform/Windows/` names the preferred and minimum
-toolchain versions in source. A build that does not accept the toolset says so in its first few
-lines, and does not fail in an unclear way later.
+If an engine requires a toolset newer than 14.44, update Visual
+Studio beyond the 2022 17.14 servicing build. Refresh the offline
+layout, then install from it again.
 
-**What can stop this layer from serving 5.6 - 5.8**, from most to least likely:
-
-1. **An engine that wants a toolset newer than 14.44.** 14.44 is the newest that Visual Studio 2022
-   17.14 gives. Thus the fix is not a bigger `--add`. It is a newer Visual Studio servicing build:
-   a refresh of the offline layout, and a new install. This is the only failure that the layer
-   really cannot absorb. Watch it as engines move on.
-2. **A missing Windows SDK.** This layer has `10.0.19041.0` and `10.0.26100.0`, which covers what
-   5.x asks for. If a newer engine wants a newer SDK, that is an `--add` and a new install, not a
-   rebuild.
-3. **Nothing about .NET.** Unreal has its own .NET under `Engine/Binaries/ThirdParty/DotNet`. Thus
-   the build tools do not depend on the .NET of Windows.
-
-Note what is *not* on that list: a different Visual Studio for each engine. All three are in one
-layer on purpose, for the reason above. Their SDKs, toolsets and runtimes are shared.
+The layer includes Windows SDK `10.0.19041.0` and `10.0.26100.0`. If an engine
+requires a newer SDK, add it with `--add` and run the installer again.
+Unreal's build tools use their own .NET under `Engine/Binaries/ThirdParty/DotNet`.
 
 #### Rebuilding the layouts
 
-*Only for a new build of the offline installers, or to add a toolset to them.*
-
-A layout records its own selection in `response.json`. Thus this comes from the layouts, not from
-memory. One identical line built all three (*measured*):
+Update the layout when you need a new build or a different toolset.
+Each layout records its components in `response.json`. All three
+layouts used this selection.
 
 ```json
 "add": ["Microsoft.VisualStudio.Workload.NativeGame;includeRecommended"], "addProductLang": ["en-US"]
 ```
 
-`--includeRecommended` brings the current toolset of the channel, and **only** that one. That is why
-the 2022 layout first held only 14.44, and needed 14.38 added. `--noWeb` cannot fetch a missing one
-at install time. Thus each toolset that you will ever want must be in the layout before it goes into
-a guest:
+`--includeRecommended` adds the current toolset for the release channel.
+The 2022 layout first held only 14.44. Add 14.38 to the layout
+before you use it with `--noWeb` in the guest.
 
 ```powershell
 # on the HOST. Incremental - this fetches the extra toolset, not the 4 GB again.
@@ -707,10 +700,10 @@ a guest:
                 --includeRecommended --lang en-US --wait
 ```
 
-That component id matches the own `Catalog.json` of the layout. It gives each toolset from 14.29 to
-14.44 under the same `VC.<toolset>.<product>.x86.x64` spelling. Thus a pin for any other engine is
-one `--add`, by the same pattern. A layout whose toolset set is written down is repeatable in the
-important way. It makes the same layer two times, not only a run that finishes.
+The layout's `Catalog.json` lists toolset component IDs from 14.29
+to 14.44 in the form `VC.<toolset>.<product>.x86.x64`. Use the matching ID with
+`--add` for other engine versions. Keep a record of the toolset
+versions so that you can build the same layer again.
 
 ### Layers stack, and only the top one is AppSandbox's
 
