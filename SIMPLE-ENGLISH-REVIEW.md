@@ -20,8 +20,7 @@ The two security review reports in the working directory are untracked.
 
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
-start at the section recorded in the checkpoints. In the changelog, resume
-at 0.4.0 Added.
+start at the section recorded in the checkpoints.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -304,9 +303,13 @@ Run the full test suite and lint checks.
   tests. The Forge gateway and API run passed 32 tests and skipped 15 that
   need Windows PowerShell. All four repository lint checks passed.
 
+- Finished the 0.4.0 through 0.1.0 release notes. The release headings,
+  fenced examples, and release links match. All 34 documentation and
+  repository tests passed.
+
 ## Documentation and release notes
 
-- [ ] `CHANGELOG.md`
+- [x] `CHANGELOG.md`
 - [x] `README.md`
 - [x] `docs/AGENT-SUPPORT.md`
 - [x] `docs/CLAUDE_PLUGINS.md`

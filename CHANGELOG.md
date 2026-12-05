@@ -1659,268 +1659,214 @@ indirect result to make a security decision.
 
 ### Added
 
-- **`DRAUGR_ENV`** carries arbitrary `NAME=value` pairs into the agent's session, exported from the
-  attach rcfile beside the model variables. The escape hatch for anything with no key of its own.
+- `DRAUGR_ENV` sends `NAME=value` entries to the agent in the Bash startup file.
+  One use is to set the compaction point for a local model. On the test GPU,
+  `qwen3.8:27b` advertised a 1M context to Claude Code. The card held about 50k.
 
-  It exists because of a specific hole. A local model advertises a context window it cannot honour —
-  `qwen3.8:27b` reports 1M to Claude Code on a card holding about 50k — and the variables that bring
-  the compaction point down are **undocumented**. Measured in the shipped binaries:
-  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` are absent from 2.1.63 and
-  present in 2.1.261, so they arrived between two point releases and have not reached the docs.
-  `CLAUDE_CODE_DISABLE_1M_CONTEXT` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` are in both, and documented.
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` were absent
+  from Claude Code 2.1.63 and present in 2.1.261. The documentation did not list
+  them. Both releases included `CLAUDE_CODE_DISABLE_1M_CONTEXT` and
+  `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. `DRAUGR_ENV` lets the user choose the variable
+  without waiting for a Draugr release.
 
-  A typed `DRAUGR_MODEL_CONTEXT` would have hardcoded one of those names, which is the shape that
-  rots: wrong the day it is renamed, and unroutable-around when it is. A passthrough leaves the
-  judgement with whoever is configuring the project.
+  `dr-go` stops before building the mound if an entry lacks an equals sign or
+  uses a name that Bash cannot export. It also rejects `PATH` and `HOME` because
+  replacing either can prevent the session from starting. Spaces separate
+  entries, so a value cannot contain a space.
 
-  Entries are **validated rather than passed through**, and that is the load-bearing decision. An
-  environment variable the agent does not recognise is *ignored*, not refused — so a typo'd name
-  produces a session that looks correct and behaves as though the setting were never written, which
-  is the failure the key exists to prevent, arrived at from the other side. `dr-go` refuses a
-  malformed entry before the mound is built; a name that is not a shell identifier is refused because
-  the rcfile would fail to source and take the session with it; and `PATH` and `HOME` are refused
-  outright, both replacing rather than extending, the same hazard the kit spec already warns about.
+  The entries apply after the values from `DRAUGR_MODEL`. If they replace a value,
+  Draugr reports the conflict. They apply at attach time and stay out of
+  `dr_create_facts`. They reach the agent session. `dr-shell` starts without the
+  startup file.
 
-  Values cannot contain spaces, because spaces separate entries — the limitation every list-shaped
-  key here has. Exported *after* anything `DRAUGR_MODEL` derived, so an explicit setting wins, with a
-  warning naming the collision: an escape hatch the tool can silently overrule is not one. Applied at
-  attach, so it is not a `dr_create_facts` entry and never shows as drift. Reaches the agent's
-  session only, not `dr-shell`, which starts without an rcfile at all.
+- `DRAUGR_MODEL`, `DRAUGR_MODEL_URL`, and `DRAUGR_MODEL_FAST` select a local model
+  for the agent. Use `DRAUGR_HOST_PORTS` to let the project code call a host
+  service. You can use both features together.
 
-- **`DRAUGR_MODEL`, `DRAUGR_MODEL_URL` and `DRAUGR_MODEL_FAST`** run the *agent itself* on a model you
-  host, rather than on its vendor's cloud. Distinct from `DRAUGR_HOST_PORTS`, which lets the code you
-  are working on call a local service; these change what the agent is. Both at once is ordinary.
+  Draugr generates the Bash startup file on the host when it knows the current
+  address. The sbx 0.37.1 SSH proxy ignored `AcceptEnv`, so
+  `SendEnv ANTHROPIC_BASE_URL` had no effect. `share/ssh-config.snippet` sends only
+  `LANG` and `LC_*`. Kit `environment.variables` would keep a stale IP address
+  after a reboot. To switch models, leave the session and run `dr-go` again.
 
-  The variables reach the agent through the **attach rcfile**, and that is the only place they can go.
-  `sbx`'s ssh proxy honours no `AcceptEnv` at all — measured against 0.37.1, and already the reason
-  `share/ssh-config.snippet` sends only `LANG` and `LC_*` — so `SendEnv ANTHROPIC_BASE_URL` would be a
-  setting that silently did nothing. A kit cannot carry them either: `environment.variables` is static
-  and committed, while the local address is handed out per boot. The rcfile is generated on the host
-  at every attach, which is the one moment the address is known. Consequence: these are not
-  `dr_create_facts`, so changing a model is `Ctrl+D` and another `dr-go`, never a rebuild.
+  The agent module defines `dr_agent_model_supported` and `dr_agent_model_env`.
+  For Claude Code, it exports `ANTHROPIC_BASE_URL`, a placeholder
+  `ANTHROPIC_AUTH_TOKEN`, and all three `ANTHROPIC_DEFAULT_*_MODEL` values.
+  Claude Code requires a token value to send a request. Without a local model
+  for a tier, it can send a cloud model name and get "model not found". This
+  release does not support a local Codex provider. Codex reads its provider
+  from `config.toml`.
 
-  Which variables an agent reads is per-agent, so it joins the module interface as
-  `dr_agent_model_supported` and `dr_agent_model_env`. For `claude` that is `ANTHROPIC_BASE_URL`, a
-  placeholder `ANTHROPIC_AUTH_TOKEN` — Claude Code sends no request without one even where it is
-  ignored, and a real credential has no business on a local port — and **all three**
-  `ANTHROPIC_DEFAULT_*_MODEL` tiers, because an unmapped tier reaches the endpoint as a cloud model
-  name it has never heard of and fails as "model not found" at an unrelated moment. `codex` declines:
-  it takes its provider from `config.toml`, not the environment, and guessing has not been measured.
+  If `DRAUGR_MODEL_URL` is a port, `dr-go` requires it in `DRAUGR_HOST_PORTS`
+  before it builds the mound. This grants access to the named port. `dr-go`
+  also stops if the agent module cannot select an alternate endpoint.
 
-  Two refusals rather than warnings, because neither has a working outcome. A bare `DRAUGR_MODEL_URL`
-  that is not in `DRAUGR_HOST_PORTS` is refused by `dr-go` before anything is built — the two keys are
-  not redundant, and Draugr will not manufacture consent for a hole into your machine out of the fact
-  that you named an address. An agent whose module cannot point it anywhere is refused too: ignoring
-  the setting would leave it talking to the cloud while you believed otherwise, which is the one
-  failure this feature must not have.
+  `DRAUGR_MODEL_URL` defaults to `11435`, the query-only proxy in
+  `share/ollama-proxy/`. Ollama's native port `11434` also accepts
+  `DELETE /api/delete`. `dr_model_probe` reports `proxy`, `stalled`, `bare`,
+  `alive`, `dead`, or `unknown`. A company endpoint can return 404 for
+  `/healthz` and still answer prompts. The probe reports that endpoint as `alive`.
 
-  `DRAUGR_MODEL_URL` defaults to `11435`, the query-only proxy in `share/ollama-proxy/`, not Ollama's
-  own `11434` — the port that serves inference there also serves `DELETE /api/delete`. A default that
-  assumes a piece of software is a default that has to verify it, so `dr_model_probe` asks what is
-  actually answering and reports one of `proxy`, `stalled`, `bare`, `alive`, `dead` or `unknown`.
-  `alive` is why it is not a boolean: a company endpoint has never heard of `/healthz`, answers 404,
-  and works perfectly, so "not the proxy" must not mean "not working".
+  `dr-go` stops before attach if the result is `dead` or `stalled`. Otherwise
+  the first prompt can fail with `500 dial tcp ...: connectex: No connection could be made`.
+  `dr-doctor`, `dr-status`, and `dr-go` share the probe. `dr-status` reports the
+  model and the result if you set a model. `dr-doctor` skips the `anthropic`
+  secret hint when `DRAUGR_MODEL` is set.
 
-  **`dr-go` refuses to attach on `dead` and `stalled`.** Neither has a partial session to offer -
-  every prompt fails with `500 dial tcp ...: connectex: No connection could be made`, which names an
-  address and nothing else. One probe serves `dr-go`, `dr-doctor` and `dr-status`, because a check
-  that refuses and a check that explains have to be the same check or the second cheerfully approves
-  what the first is about to reject. `dr-status` shows the model with its reachability whenever one
-  is configured: a model that is not answering otherwise looks exactly like one that is, right up
-  until the first prompt. `dr-doctor` also stops recommending the `anthropic` secret when
-  `DRAUGR_MODEL` is set, since signing in to a service this session will not call is advice that
-  makes things worse.
-  Measured on nginx 1.24.0 against Ollama 0.32.14: `POST /v1/messages` — Claude Code's own endpoint —
-  answers `200` through the shipped allowlist unchanged, while `/api/pull`, `/api/create` and
-  `/api/delete` stay `403`. Nobody added a rule for it: `/v1/` was passed through whole because that
-  surface carried no management verbs, and Ollama's Anthropic compatibility landed inside it. Which is
-  also the limit of that reasoning, now written down — "no management verbs" is a claim about a surface
-  that moves.
+  With nginx 1.24.0 and Ollama 0.32.14, `POST /v1/messages` returned `200`
+  through the shipped allowlist. `/api/pull`, `/api/create`, and `/api/delete`
+  returned `403`. The proxy allowed all of `/v1/` because that version had no
+  administration endpoints there. That assumption depends on what the API adds.
 
-  **What this does not do is keep your code on the machine.** It closes the channel Draugr builds; it
-  changes nothing about what the mound can reach, and `sbx`'s ~190 default allow rules cover the AI
-  service endpoints along with everything else. Making that claim true needs kit `deny` rules as well,
-  and `docs/SECURITY.md` is explicit about what narrowing the policy costs — a mound that cannot reach
-  the package managers cannot install anything.
+  If the mound must stay off external AI services, add kit `deny` rules.
+  sbx allowed about 190 hosts by default, including AI service endpoints.
+  Denying package registries also prevents installs from them.
+  [Local model network policy](docs/SECURITY.md#running-the-agent-on-a-local-model)
 
 ### Changed
 
-- **The credential story is measured now, not inferred.** [SECURITY.md](docs/SECURITY.md) argued that
-  the agent's token never enters the mound from `SBX_CRED_ANTHROPIC_MODE=none`, which proves nothing —
-  that variable reports `none` for an OAuth login exactly as for no credential at all. Measured from
-  inside a mound instead: a junk bearer token, sbx's own sentinel, and no authorization header at all
-  all draw the same answer from `api.anthropic.com`, the one that exists only if a real token reached
-  Anthropic. The property is stronger than was claimed, and it cuts both ways — the mound cannot
-  present a credential of its own to those hosts, so `DRAUGR_ENV` cannot change it either.
+- [The safety guide](docs/SECURITY.md) now reports a credential test from inside
+  the mound. A junk bearer token, the sbx placeholder, and an absent
+  authorization header each received the same authenticated response from
+  `api.anthropic.com`. This showed that the proxy supplies the credential and
+  replaces the mound's value. `SBX_CRED_ANTHROPIC_MODE=none` alone could not show
+  this because sbx also reports `none` for OAuth sign-in.
 
-- `DRAUGR_MODEL_URL` may name the vendor's own API. Documented in
-  [CONFIG.md](docs/CONFIG.md#draugr_model_url), along with the case `dr-doctor` gets wrong there: it
-  suppresses the missing-credential advice whenever `DRAUGR_MODEL` is set, including when the
-  endpoint is the vendor's own and the secret is still load-bearing.
+- `DRAUGR_MODEL_URL` can name the vendor API. `dr-doctor` skips the missing
+  credential hint whenever `DRAUGR_MODEL` is set, even if the vendor endpoint
+  still needs a secret.
+  [Model endpoint configuration](docs/CONFIG.md#draugr_model_url)
 
-- [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) gained two entries: running `sbx` yourself from WSL,
-  where it is not on `PATH` and an alias cannot work because the path contains a space; and the 401
-  that every prompt fails with once the host-side token has expired.
+- The troubleshooting guide explains how to run sbx from WSL when its path
+  contains spaces and it is absent from `PATH`. It also covers HTTP 401 on
+  every prompt after a host token expires.
+  [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 ### Fixed
 
-- `docs/CONFIG.md` rendered "machinery." as a heading. A `---` with no blank line above it is a
-  setext underline, not a horizontal rule.
+- A blank line in `docs/CONFIG.md` keeps `---` from turning "machinery."
+  into a heading.
 
-- `docs/TROUBLESHOOTING.md` had an unclosed ```` ```bash ```` fence under the `500 Internal Server
-  Error` entry, so three paragraphs and two YAML examples rendered as one code block. The snippet it
-  opened could not work either: it located the daemon log with `command -v sbx.exe`, which finds
-  nothing under WSL. It uses `$DRAUGR_SBX` now.
+- An unclosed Bash fence under the `500 Internal Server Error` entry in
+  `docs/TROUBLESHOOTING.md` made three paragraphs and two YAML examples render
+  as code. The example now uses `$DRAUGR_SBX` to find the daemon log because
+  `command -v sbx.exe` found nothing in WSL.
 
-- **`install.sh`'s default mode produced commands that could not run.** It symlinks `bin/*` into
-  `~/.local/bin`, and every command then resolved its library with
-  `dirname "${BASH_SOURCE[0]}"` — which through a symlink is the *link's* directory, so `../lib`
-  became `~/.local/lib`:
+- The 28 commands installed by the default `install.sh` mode now resolve their
+  symbolic links with `readlink -f` before locating the library. Previously,
+  `dirname "${BASH_SOURCE[0]}"` gave the directory of the link in
+  `~/.local/bin`. That made the relative path point to `~/.local/lib`.
 
   ```
   /home/you/.local/bin/dr-config: line 16: /home/you/.local/bin/../lib/common.sh: No such file or directory
   ```
 
-  Every one of the 28 commands, on the documented default install. It went unnoticed because
-  `./install.sh --path` puts the repo's own `bin/` on `PATH` instead, where `BASH_SOURCE` is already
-  the real file — so the author's machine never saw it. `readlink -f` now resolves the link first,
-  which leaves the `--path` case and a copied directory identical.
+  `./install.sh --path` already pointed to the repository's `bin/` directory.
+  The same fix lets a linked `share/ollama-proxy/ollama-proxy` find its template.
+  Previously it could report
+  `template not found: /home/you/.local/bin/nginx.conf.template`.
 
-  `share/ollama-proxy/ollama-proxy` had the same bug in the same shape, and it is the one that
-  surfaced it: symlinked onto a `PATH` it looked for its template next to the link and failed with
-  `template not found: /home/you/.local/bin/nginx.conf.template`, naming a path nobody had chosen.
-
-- **A repository whose directory name is an agent's name produced a kit that could not be created.**
-  `dr-init` slugs the kit's `name:` from the directory, so `C:\Code\claude` wrote `name: claude` — and
-  sbx puts the agent's own kit in the same composition and refuses two that share one:
+- `dr-init` avoids a kit name that collides with an agent. For example,
+  `C:\Code\claude` previously generated `name: claude`, which collided with the
+  built-in agent kit. sbx reported this error at composition time.
 
   ```
   ERROR: request failed: 400 Bad Request: kit_artifacts: compose:
   duplicate kit name "claude" — each kit in a composition must have a unique name
   ```
 
-  which arrives at `dr-up` in sbx's vocabulary with nothing pointing back at the file that caused it —
-  the same shape as the capitals bug the slug function was written for.
-
-  The worse half was the diagnosis. `dr-up` tells you to run `dr-kit validate`, and that command
-  replied **`valid, and composable with claude`**. It checked `requires: agent:` and nothing else, so
-  it was answering a narrower question than the one it appeared to answer, and confidently. `sbx kit
-  validate` passes such a kit too: the name is perfectly legal and the collision exists only at
-  compose time.
-
-  `dr_kit_slug` now steps aside from a reserved name (`claude` becomes `claude-project`), and
-  `dr_kit_name_conflicts` catches the kits already written, since nothing regenerates those. The
-  reserved set is `$DRAUGR_AGENT` plus the modules in `lib/agents/` — deliberately not a hardcoded
-  list of sbx's ten agents, which would be wrong the day sbx adds one and silently. Both sources are
-  derived, and an agent outside them is still caught the moment you configure it.
+  `dr-kit validate` previously reported `valid, and composable with claude`
+  because it checked only `requires: agent:`. `sbx kit validate` also accepted
+  the name before composition. `dr_kit_slug` now changes a reserved name such
+  as `claude` to `claude-project`. `dr_kit_name_conflicts` finds collisions in
+  existing kits. The reserved names come from `$DRAUGR_AGENT` and the modules
+  in `lib/agents/`.
 
 ## [0.3.0] — 2026-09-02
 
 ### Added
 
-- **`.githooks/pre-commit` sets the executable bit that `git add` cannot.** This repository is
-  developed on `/mnt/c`, where `core.fileMode=false` makes git ignore the filesystem's executable bit
-  entirely: `chmod +x` changes nothing git records, `git add` cannot carry it, and the mode exists
-  only in the index. A new script therefore runs perfectly locally and arrives on Linux as a file
-  nothing can execute — so remembering `git update-index --chmod=+x` was the only thing standing
-  between a new command and a red build.
+- `.githooks/pre-commit` sets the executable bit in the Git index for staged
+  files that need it. With `core.fileMode=false` on `/mnt/c`, Git ignores
+  mode changes from `chmod +x`. A script can therefore work locally and fail
+  to run after checkout on Linux. Previously, a contributor had to remember
+  `git update-index --chmod=+x`.
 
-  `tests/repo.bats` already failed over this and CI already went red, but both happen *after* the
-  commit, which is too late to be a reminder. It had cost one red release, and ten commits during
-  which `tests/mocks/ssh` sat at `100644` while the attach tests quietly resolved a **real** `ssh` on
-  the runner — PATH lookup skips a non-executable file and keeps searching rather than failing, which
-  is the quietest way this can go wrong.
+  For ten commits, `tests/mocks/ssh` had mode `100644`. Bash skipped it during
+  PATH lookup, and the attach tests found the real `ssh` instead.
+  `tests/repo.bats` checks the mode in CI, after the commit is already made.
 
-  The hook fixes rather than refuses, because there is no judgement to make: a file is on the list
-  precisely because something executes it. It touches only files already in the index, so it never
-  pulls anything into a commit that was not offered to it, and it names what it changed. Enable it
-  once per clone with `git config core.hooksPath .githooks`; `tests/repo.bats` still fails the build
-  independently, so a clone that never ran that is still caught.
+  The hook updates only files already in the index. It reports each change.
+  Enable it once per clone with `git config core.hooksPath .githooks`.
+  `tests/repo.bats` also checks clones without the hook.
 
-- **`share/ollama-proxy/`** — a query-only front door for a local Ollama, and the worked answer to the
-  question `DRAUGR_HOST_PORTS` raises: you have opened a port to a service on your own machine, so
-  what is on the other side of it?
+- `share/ollama-proxy/` provides a query-only nginx endpoint for Ollama. Ollama
+  has no authentication or read-only mode. The same port accepts inference
+  and `POST /api/pull`, `POST /api/create`, and `DELETE /api/delete`. Model creation
+  can read local files. The proxy uses an allowlist for inference.
 
-  For Ollama the answer is uncomfortable. It has no authentication and no read-only mode, so the port
-  that serves inference also serves `POST /api/pull`, `POST /api/create` — which reads local files —
-  and `DELETE /api/delete`. "Let the agent use my GPU" and "let the agent delete my models" are the
-  same permission. This puts nginx in front with a default-deny allowlist and separates them.
+  The proxy runs on the host and needs no mound or Draugr configuration.
+  Start it from a trusted `post-up` hook. That hook runs on every `dr-up`.
 
-  Optional and standalone: it imports nothing from `lib/`, reads no Draugr config and needs no mound.
-  Start it from a `post-up` hook rather than a config key — that hook already runs on the host at
-  every `dr-up` and is trust-checked, whereas a `DRAUGR_*` key would mean `dr-up` supervising a
-  long-lived host daemon, which Draugr does not otherwise do.
+  With nginx 1.28.3, permitted requests returned 200 and administration
+  requests returned 403. The proxy also refused `GET /api/chat`,
+  `POST /api/tags`, and a path that Ollama did not serve. In that Ollama
+  version, `/v1/` had no file or fine-tuning endpoints.
+  `/v1/files` returned 404.
 
-  Measured end to end against nginx 1.28.3: every allowed endpoint 200, every management endpoint 403,
-  methods enforced (`GET /api/chat` and `POST /api/tags` both refused), and an endpoint Ollama has not
-  shipped yet refused by default — it is an allowlist, so a future release cannot widen it. `/v1/` is
-  passed through whole because that surface carries no management verbs at all: `/v1/files` is a 404,
-  Ollama implementing no file or fine-tune endpoints.
-
-  It runs a **private** nginx — own prefix, config, pid, logs and all five temp paths, as an ordinary
-  user, touching nothing under `/etc/nginx`. Also measured: `nginx -T` resolves zero references to
-  `/etc/nginx`, a system instance on `:80` and this one serve simultaneously, and `-s quit` stops only
-  this one. Redefining the temp paths is not decoration — omit one and the instance starts cleanly,
-  then fails the first time a response needs buffering.
+  The proxy runs nginx as a regular user with its own prefix,
+  configuration, PID, logs, and five temporary paths. `nginx -T` showed no
+  references to `/etc/nginx`. The test ran an unrelated system instance on
+  `:80` at the same time. `-s quit` stopped only the proxy instance.
+  Without the temporary paths, nginx can start and then fail when a response
+  needs buffering.
 
 ### Changed
 
-- **The list of files that must be executable moved to `tests/executable-paths.sh`**, so the test and
-  the new commit hook read one list and cannot drift. Widened at the same time from `tests/mocks/sbx`
-  to every mock and every hook, which is what surfaced `tests/mocks/ssh`.
+- `tests/executable-paths.sh` now holds the list that the test and pre-commit
+  hook both read. The list includes every mock and hook. It previously
+  included only `tests/mocks/sbx` among the mocks.
 
-- **`docs/HACKING.md` said "CI runs exactly these" over a command that no longer did.** Its shellcheck
-  line still named four paths while the workflow had gained `lib/agents/`, `.githooks/`,
-  `tests/executable-paths.sh` and `share/ollama-proxy/`, and the comment-density lint was missing from
-  the section entirely - so running the documented checks locally examined less than CI, which is the
-  one thing that section exists to prevent. Both lists now agree, verified by expanding them.
+- `docs/HACKING.md` now lists the same checks as CI. The older ShellCheck
+  command missed `lib/agents/`, `.githooks/`, `tests/executable-paths.sh`, and
+  `share/ollama-proxy/`. The guide now also lists the comment lint.
 
 ### Fixed
 
-- **The host address is written into the mound**, at `~/.draugr/host.env`, on every `dr-up`:
+- `dr-up` writes the current host address into a running mound at
+  `~/.draugr/host.env`.
 
   ```
   DRAUGR_HOST_ADDR=172.19.192.26
   DRAUGR_HOST_PORTS="11435"
   ```
 
-  `DRAUGR_HOST_PORTS` opens a path to a service on your machine, and then the application inside has
-  to be *told where that machine is* - which it cannot find out. There is no `ip` command in the
-  image, and `host.docker.internal` resolves to the mound own gateway rather than the host. Nor can
-  the value be committed anywhere: it changes with every boot, so a kit or config carrying it is right
-  until the next restart. Only the host knows, only at `dr-up`, which is exactly when `dr-hostport`
-  runs.
+  A service that the mound can reach still needs a host address.
+  The image has no `ip` command, and `host.docker.internal` points to the
+  mound gateway. `dr-hostport` gets the address from the host at each
+  `dr-up` because the address changes after reboot.
 
-  **Nothing sources the file.** Draugr does not touch the agent dotfiles or anything else inside the
-  mound that the agent owns, so a project that wants the value asks for it, in its own run script or a
-  kit startup command. The port list is read back from the rules in force rather than from
-  `DRAUGR_HOST_PORTS`, so it describes what is true rather than what was asked for, and a `--close` is
-  reflected without special-casing. Nothing is written into a mound that is not already running.
+  Read this file from a project script or kit startup command if you need
+  its values. Draugr leaves the agent's startup files alone. It uses the
+  rules in force for the port list so the file also reflects `--close`.
 
-- **The recreate guard no longer fires on rules `DRAUGR_HOST_PORTS` owns.** `dr-up --recreate`
-  refused with `1 host(s) are open ... and not in the kit`, naming `172.19.192.26:11435` and advising
-  `dr-kit adopt`. Following that would have committed a per-boot address to the repository - the one
-  value the whole feature exists to stop anyone writing down - and `dr-up` re-created the rule
-  seconds later anyway, unprompted.
+- `dr_policy_unadopted` now skips rules for a bare IPv4 address on a port in
+  `DRAUGR_HOST_PORTS`. These rules come from `dr-hostport` and use an IP
+  address that changes at reboot. Previously, `dr-up --recreate` suggested
+  `dr-kit adopt` for `172.19.192.26:11435` and reported
+  `1 host(s) are open ... and not in the kit`. Now `dr-up --recreate` and
+  `dr-rm` leave those rules out of the warning. `dr-kit adopt` omits them too.
+  Hostnames on the same port still count as manual rules.
 
-  `dr_policy_unadopted` now skips them, which fixes all three callers at once: `dr-up --recreate` and
-  `dr-rm` stop warning about a loss that undoes itself, and `dr-kit adopt` stops offering to make it
-  permanent. The exemption is narrow - only a bare IPv4 on a port this project declared can have come
-  from `dr-hostport`, so a hostname on the same port is still reported.
+- The README and configuration guide explain that a kit can publish a
+  container port but cannot select a fixed host port. `spec.PublishedPort`
+  rejects `host`, `hostPort`, `published`, and `publishedPort` with
+  "field not found". sbx picks a host port that can change on each rebuild.
+  Use `DRAUGR_PORTS` to set the host port.
 
-- **The docs said to declare a project port in the kit. A kit cannot pin one.** `spec.PublishedPort`
-  has no host-port field at all - `host`, `hostPort`, `published` and `publishedPort` are each
-  rejected as "field not found" - so sbx assigns an ephemeral host port that changes on every
-  recreate, and the service is never twice at the same URL. README and CONFIG.md both framed the
-  choice as permanent-versus-temporary, which sent you to the one place that cannot give a stable
-  address. Corrected: the kit declares that a port exists, `DRAUGR_PORTS` decides where it lands.
-
-- **A staged mode-only change is now named as one.** `dr-merge` refused with `M  run.sh` under
-  "uncommitted changes", which reads as a rewrite. It was the executable bit and nothing else - the
-  same blob at a different mode, and the *same* change the mound's incoming commit was carrying. So
-  the refusal was correct, the file looked untouched when opened, and the way out was not obvious.
-
-  It now reads:
+- `dr-merge` names a staged mode-only change. The previous report said
+  `M  run.sh` under "uncommitted changes", even when only the executable
+  bit changed and the incoming commit already carried that change.
 
   ```
   M  run.sh   (mode 100644 => 100755, no content change)
@@ -1928,25 +1874,23 @@ indirect result to make a security decision.
     Unstage it and let the merge carry it:  git restore --staged <path>
   ```
 
-  Worth distinguishing here more than elsewhere: this project is developed on `/mnt/c` with
-  `core.fileMode=false`, where a mode cannot reach the index through `git add` at all - only through
-  `git update-index --chmod`, a checkout, or a merge. The note is deliberately narrow, requiring the
-  index and HEAD to hold the same blob under different modes, so an ordinary edit never attracts it.
+  The note appears when the index and HEAD have identical file contents
+  with different modes. On `/mnt/c` with `core.fileMode=false`, a mode can
+  reach the index through `git update-index --chmod`, checkout, or merge.
 
-- **`dr-status` no longer recommends `dr-send` when there is no mound.** With the sandbox removed it
-  reported `2 commit(s) not in draugr/main - dr-send`, and `dr-send` then refused, because it
-  delivers *into* a mound. The count was identical afterwards, so following the advice changed
-  nothing — twice, before anyone suspected the advice rather than the repository.
+- When the mound is absent, `dr-status` points to `dr-up` for commits already
+  in HEAD. Previously it reported `2 commit(s) not in draugr/main - dr-send`,
+  and `dr-send` refused because there was no mound. `dr-rm` keeps the
+  tracking ref because it can hold the agent's only copy of a fetched
+  commit. A new clone starts from HEAD and already includes the host commits.
+  With a mound present, the answer is still `dr-send` or `dr-send --merge`
+  if the commits arrived but the mound did not merge them.
 
-  The tracking ref survives `dr-rm` deliberately: once fetched, it is the only copy of anything the
-  agent committed, so deleting it would destroy work. But it then describes a mound that no longer
-  exists, and the commits sitting ahead of it are not stranded at all — a new mound is cloned from
-  `HEAD`, so `dr-up` brings them in from the start. That is what the row says now.
-
-  Only the absent case changed; with a mound present the answer is still `dr-send`, or
-  `dr-send --merge` once the commits have been delivered but not merged.
-
-- **On git 2.49 or newer, every `dr-sync` invented a branch to warn you about.** The report read:
+- `dr_other_branches` ignores the full remote HEAD ref. On Git 2.49 or later,
+  `git fetch` can add `refs/remotes/<remote>/HEAD` by default
+  (`remote.<name>.followRemoteHEAD=create`). Git shortens
+  `refs/remotes/draugr/HEAD` to `draugr`. The old filter looked for the short
+  form `draugr/HEAD`, so `dr-sync` warned about a branch that did not exist.
 
   ```
   dr-sync: the agent also worked on 1 branch(es) you are not tracking:
@@ -1954,361 +1898,299 @@ indirect result to make a security decision.
     Review one with:  DRAUGR_BRANCH=draugr dr-diff
   ```
 
-  `draugr` is not a branch. It is the branch you are already on, reported under the heading reserved
-  for work that would otherwise be invisible - so the one warning in Draugr that has to be believed on
-  the day it matters cried wolf on every single sync. Worse, when the agent *had* invented a branch,
-  the phantom sorted first and took the review hint with it: the line pointing at the work pointed at
-  `DRAUGR_BRANCH=draugr dr-diff`, which shows nothing. `dr-status` carried the same phantom row.
-
-  git 2.49 made `git fetch` create `refs/remotes/<remote>/HEAD` by default
-  (`remote.<name>.followRemoteHEAD=create`); before that, nothing in Draugr's use of git ever created
-  it. The ref was already meant to be skipped - but the guard tested the *short* name, and
-  `refs/remotes/draugr/HEAD` shortens to `draugr`, not to `draugr/HEAD`, because
-  `refs/remotes/<name>/HEAD` is one of git's own rev-parse rules. So the guard never fired.
-  `dr_other_branches` now filters on the full refname.
-
-  Only CI ever saw this: the runner's git is 2.49 or newer and this machine's is 2.43, so three tests
-  were green locally and red on every push. The regression tests create the ref by hand rather than
-  relying on the fetch, so they fail on the old code at both git versions - a test that only fails on
-  the machines that already have the bug is not much of a test.
+  The phantom row also appeared in `dr-status`. If a real new branch existed,
+  the review hint could point to the phantom row first. CI found this on Git
+  2.49 or later while the test machine used 2.43. The regression test
+  creates the ref itself so it exercises both versions.
 
 ## [0.2.0] — 2026-08-30
 
 ### Added
 
-- **`DRAUGR_HOST_PORTS` and `dr-hostport`** — a service on your own machine that the agent is allowed
-  to call, a local Ollama on the GPU being the case it was written for. The mirror image of
-  `DRAUGR_PORTS`/`dr-ports`, and deliberately the same shape: declare it once in `.draugr.conf`, or
-  reach for the command mid-session.
+- `DRAUGR_HOST_PORTS` grants the mound access to a service on the WSL host,
+  such as a local Ollama server. Set it in `.draugr.conf` or use `dr-hostport`
+  during a session. `DRAUGR_PORTS` and `dr-ports` open ports in the other direction.
 
-  The reason it exists as a feature rather than a line in the README telling you to run
-  `dr-policy --allow 172.19.192.26:11434` is that the address in that line stops being true. WSL sits
-  on a NAT'd network whose subnet is chosen per Windows boot and whose address within it comes from
-  DHCP, and neither can be pinned — WSL 2.6.1 parses `networkingMode`, `dhcpTimeout` and
-  `vmIdleTimeout` out of `.wslconfig` and contains no `natNetwork` or `natGateway` at all. So the
-  rule is right until the next reboot and then fails **closed and silently**: measured, the
-  connection is accepted by the sandbox's interception layer and dropped with no error to read, which
-  is indistinguishable from the service being down.
+  Define the port without the host address. WSL's NAT subnet can change on each
+  Windows boot, and DHCP assigns its address. WSL 2.6.1 reads `networkingMode`,
+  `dhcpTimeout`, and `vmIdleTimeout` in `.wslconfig` but has no `natNetwork` or
+  `natGateway` keys. With a stale address, the sandbox accepted the connection
+  and dropped it without an error in the test.
 
-  So only the port is ever named. `dr-up` re-resolves the address on every start — not only on the
-  create, because the start that matters is the first one after a reboot — and removes the rules left
-  behind for addresses this machine no longer has, which otherwise accumulate one per boot. Pruning
-  is narrow on purpose: a rule is only ours if it is editable, scoped to this mound, and holds
-  exactly one resource that is a bare IPv4 address on that port. A kit's rule, a rule naming a
-  domain, and a rule bundling several hosts are all left alone, because the next thing that happens
-  to a matched rule is `sbx policy rm`.
+  `dr-up` resolves the address on every start. It removes older rules only if
+  they are editable, apply to this mound, and hold one bare IPv4 address on the
+  declared port. It leaves kit rules, domain rules, and rules with several
+  resources in place.
 
-  Two things worth knowing independently of this feature, both measured against sbx 0.37.1:
-  `sbx policy allow network` **accepts a CIDR and silently ignores it** — `172.19.192.0/20:11434` is
-  stored as a rule, and then denied by both `sbx policy check` and real traffic. A wildcard last
-  octet does work (`172.19.192.*:11434`), but only one label: `172.19.*` matches nothing. And
-  `host.docker.internal` resolves inside a mound but does not reach the WSL host, so the Docker
-  Desktop recipe for this does not transfer.
+  sbx 0.37.1 saved a CIDR rule for `172.19.192.0/20:11434` but denied it in
+  `sbx policy check` and in a traffic test. The wildcard `172.19.192.*:11434`
+  matched the final label. `172.19.*` matched nothing. `host.docker.internal`
+  resolved in the mound but did not reach the WSL host.
 
-  `dr-hostport` also warns when the port is bound to loopback only, which is the mistake that sits
-  next to this one: from inside the mound `127.0.0.1` is the mound, so the rule is perfect and the
-  connection still fails.
+  `dr-hostport` warns when a service binds only to loopback. Inside the mound,
+  `127.0.0.1` points to the mound itself.
 
-- **The build-your-own-kit loop.** A new project's kit is the one thing you cannot write in advance,
-  because you do not know what a build needs until it fails. Three additions make working it out an
-  iteration inside one session rather than one recreate per host:
+- Three commands support building a project kit while the mound runs.
 
-  - **`dr-policy --denied`** — the hosts this mound was refused, from `sbx policy log`. That is the
-    proxy's own record, so it is right whatever the toolchain, and build output is not: measured
-    against a single blocked host, `curl` printed nothing at all, `git` named it exactly, and `pip`
-    reported `Could not find a version that satisfies the requirement`. One silent, one perfect, one
-    actively misleading — the proxy logged all three identically.
-  - **`dr-kit adopt`** — writes the hosts that were actually opened into the project's kit, read back
-    from the daemon rather than remembered by hand. Skips what the kit already declares, so running
-    it twice is a no-op, and edits only `caps.network.allow`. A kit whose shape it does not recognise
-    is reported and left untouched rather than guessed at.
-  - **`dr-skills install`** — puts Draugr's own skills into the shared store. `sbx skills import`
-    cannot: it scans five fixed host directories and takes no path. Its own verb rather than
-    something `dr-setup` does quietly, because the store is shared by every mound and its contents
-    are instructions.
+  - `dr-policy --denied` reads blocked hosts for the mound from `sbx policy log`.
+    In a test, `curl` printed nothing, `git` named the host, and `pip` reported
+    `Could not find a version that satisfies the requirement`. The proxy logged
+    all three requests the same way.
+  - `dr-kit adopt` reads manual allow rules from the daemon and adds hosts
+    that are missing from `caps.network.allow`. A second run adds nothing.
+    If it cannot identify where to write entries, it reports the problem and
+    keeps the kit file as it is.
+  - `dr-skills install` copies Draugr's skills into the shared store.
+    `sbx skills import` scans five fixed directories and accepts no path. Draugr
+    makes skill installation a separate command because all mounds can see
+    the shared instructions.
 
-  The loop turns on a measured fact: **`dr-policy --allow` takes effect on the running mound.** A
-  host that answered `Blocked by network policy` answered with its own 404 immediately afterwards,
-  same mound, no restart. So the kit is written once at the end rather than being the mechanism
-  during. What stays manual is the grant itself — you see each host before it opens, which is the
-  review gate and is deliberately not automated.
+  `dr-policy --allow` takes effect in a running mound. A test host first
+  answered `Blocked by network policy`, then gave its own 404 after the grant.
+  Review and allow each host, then record the rules in the kit when the build works.
 
-- **A `draugr-kit` skill**, shipped in `share/skills/` and installed with `dr-skills install`. It
-  teaches the agent its half of that loop: run the build, do **not** guess which host was refused,
-  stop and ask for `dr-policy --denied`. It also draws the line between the two writers of
-  `spec.yaml` — `caps.network.allow` belongs to `dr-kit adopt` on the host, `commands.install`
-  belongs to the agent — because both editing it would mean a conflicting change in the clone. One
-  `SKILL.md` serves both agents: measured, Claude Code and Codex each list a store skill by name.
+- The `draugr-kit` skill ships in `share/skills/` and installs with
+  `dr-skills install`. If a build fails on a network request, it tells the
+  agent to stop and ask for `dr-policy --denied`. The host manages
+  `caps.network.allow` through `dr-kit adopt`. The agent edits
+  `commands.install`. This avoids conflicting edits to `spec.yaml`.
+  Both Claude Code and Codex listed the same test skill from the store.
 
-- **`dr-up` prints what sandboxd recorded when a create fails.** sbx reports it as
-  `500 Internal Server Error: failed to run sandbox container` and stops, while its own daemon log
-  holds the failing command, its exit code and its captured output. Reading an undocumented file is a
-  coupling, so every step of it is best-effort: no log, no `jq`, or a shape that has moved, and the
-  advice is exactly what it was before. A byte offset taken before the attempt, rather than a
-  timestamp, keeps last week's failure out of this one's report.
+- If creation fails, `dr-up` reads the sandboxd log. sbx can report only
+  `500 Internal Server Error: failed to run sandbox container`. The log can
+  name the failing command, its status, and its output. Draugr reads from
+  the byte offset where the attempt started. If the log or `jq` is missing,
+  or the format changes, the command gives the usual advice.
 
-- **The install-time rule, which is what makes that failure worth explaining.** `commands.install`
-  runs **before the repository is in the workspace** — the working directory is empty, and the repo
-  is read-only at `/run/sandbox/source`. Measured against sbx 0.37.1 in both clone and mount mode. So
-  `uv pip install -r requirements.txt` in a kit fails with `File not found` however right it looks,
-  and until now said so only as a 500. `dr-up` now names the rule when the failure mentions
-  `commands.install`; `share/kit.example/spec.yaml` shows the working form; and the `draugr-kit`
-  skill states it outright, along with the fact that an agent **cannot test an install command** —
-  they run only at create, which is the one thing it cannot do. The kit template previously offered
-  `npm ci` as the example, which is exactly the shape that cannot work.
+- With sbx 0.37.1, `commands.install` started in an empty workspace in both
+  clone and mount mode. The repository was read-only at `/run/sandbox/source`.
+  A command such as `uv pip install -r requirements.txt` gave `File not found`.
+  The kit template and `draugr-kit` skill now show how to read project files.
+  `dr-up` reports the rule when the failure names `commands.install`. At this
+  release, an agent could not test the install command because it ran only
+  at creation.
 
-- **Codex is a supported agent.** `DRAUGR_AGENT=codex` works with the commands that already exist —
-  including Ctrl+Z, verified end to end against a real mound. Everything except memory was already
-  agent-agnostic: the attach path quotes `$DRAUGR_AGENT`, and the clone, the mirrored paths,
-  `dr-sync`, `dr-send` and `dr-data` never knew which agent was in there.
-- **`lib/agents/<agent>.sh`** — one file per agent for the parts that genuinely differ, chosen by
-  `dr_agent_load` at the end of the config cascade. `lib/agents/default.sh` is both the interface and
-  what an unmeasured agent gets, and a test fails if any module omits a function: sourcing a partial
-  one would leave the previous agent's answers standing, which is how Claude's memory path ends up in
-  a Codex mound with nothing on screen to say so.
-- The other eight agents now get an honest refusal from `dr-mem` instead of a warning followed by a
-  copy into a directory that agent will never read. Everything else about them works.
-- Documented the **Codex model trap**, which fails every prompt in a way that reads as a broken
-  login: `sbx` sets `model_provider` in the mound's `config.toml` but no `model`, so Codex falls back
-  to a built-in default that a ChatGPT-plan account is often not entitled to, and the API answers
-  `The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account`. `sbx secret ls`
-  reads `openai (oauth configured)` throughout, and `sbx` never reads `~/.codex/auth.json` from
-  either home, so there is nothing to copy and nothing to sign into. The fix is
-  `DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"`, applied at attach rather than at creation.
-  `~/.codex/models_cache.json` on a host Codex lists what the account actually has. Deliberately
-  *not* a `dr-doctor` check: Draugr cannot see the entitlements from outside the mound, and the only
-  check it could write would fire for everyone who never hits this.
-- `dr-doctor` reports a missing agent credential. `sbx` warns about one when it creates a sandbox and
-  never again, which is the wrong moment — by the time it matters you are looking at a logged-out
-  agent. The token stays on the host either way: sbx's proxy authenticates per request, so signing in
-  after a mound was built needs no rebuild. Measured — a claude mound reports
-  `SBX_CRED_ANTHROPIC_MODE=none` while `sbx secret ls` shows the OAuth token configured.
+- `DRAUGR_AGENT=codex` runs Codex in the existing workflow. A real mound test
+  verified Ctrl+Z. The attach code already passed `$DRAUGR_AGENT`, and the
+  clone, mirrored paths, Git transfers, and data transfers already worked
+  without agent-specific paths.
+
+- `dr_agent_load` selects `lib/agents/<agent>.sh` after reading all configuration
+  layers. `lib/agents/default.sh` defines the interface and provides the
+  default behavior. A test requires every module to define all the
+  interface functions so no function survives from the previous module.
+
+- `dr-mem` stops for the eight agents whose memory layout Draugr does not
+  support. Their other commands still work.
+
+- The guide explains how to select a Codex model on a ChatGPT plan. sbx writes
+  `model_provider` but leaves `model` unset in the mound's `config.toml`.
+  If the plan excludes the built-in default, the API reports
+  `The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account`.
+  `sbx secret ls` can still show `openai (oauth configured)`. Set
+  `DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"` for the next attach. Read
+  `~/.codex/models_cache.json` on a signed-in host to see the available models.
+  Draugr cannot determine the account's model access from outside the mound.
+  sbx leaves `~/.codex/auth.json` alone in both homes.
+
+- `dr-doctor` reports a missing agent credential. sbx also warns at creation.
+  The proxy authenticates each request, so you can sign in without rebuilding.
+  A test mound reported `SBX_CRED_ANTHROPIC_MODE=none` while `sbx secret ls`
+  showed the OAuth credential.
 
 ### Changed
 
-- **The memory store is now keyed by project *and agent*:** `<project-key>/<agent>/`. Two agents'
-  memories of one project are different things in different shapes — Claude Code's is a directory of
-  markdown, Codex's is markdown plus SQLite — and they must not overwrite each other. A store written
-  before this is moved under `claude/` by the first `dr-mem` or `dr-status` after upgrading, and says
-  so. Moved under `claude/` specifically, never under whatever agent is configured now.
-- **`dr-init` no longer writes `requires: agent:` into the kit it generates.** Measured: the field is
-  optional, an agent-less kit composes with any agent, and a pinned one fails at creation with
-  `400 Bad Request: … requires base agent "claude" but was composed with "codex"`. Freezing today's
-  choice into a committed file would make trying another agent an edit rather than a setting. Almost
-  nothing in a kit is agent-specific anyway — network rules, install commands and ports belong to the
-  project.
-- `DRAUGR_KIT` entries resolve `<entry>.<agent>` before `<entry>`, so `.draugr/kit.codex` beats
-  `.draugr/kit` and a library kit `lua.codex` beats `lua`. The escape hatch for kits that genuinely
-  differ, without duplicating the ninety per cent that does not. A suffix rather than a subdirectory,
-  because `.draugr/kit/codex/` would be indistinguishable from a kit that happens to contain a
-  directory of that name.
-- `dr-skills` no longer claims the store mounts at `~/.claude/skills`. There is **one** store — `sbx`
-  collapses five per-agent host directories into a single namespace, per `sbx skills import --help` —
-  and it varies only where that store appears: `~/.claude/skills` for claude, `~/.agents/skills` for
-  codex. Both are read by their agent, measured on each side by asking the agent itself to list its
-  skills with shell use forbidden. A marker sitting only in the store was named by Claude Code in a
-  claude mound and by Codex in a codex one, and a second marker added *after* the codex mound was
-  built appeared with no restart. So a skill in the store is in reach of every mound on the machine,
-  whichever agent it runs — which is what makes reviewing it worth a command of its own.
+- The memory store uses `<project-key>/<agent>/`. Claude Code memory uses
+  Markdown, and Codex uses Markdown and SQLite. The first `dr-mem` or
+  `dr-status` after an upgrade moves an older copy under `claude/` and reports it.
+
+- `dr-init` leaves `requires: agent:` out of the generated kit. sbx accepted a
+  kit without that field for any agent in the test. A pinned kit returned
+  `400 Bad Request: … requires base agent "claude" but was composed with "codex"`.
+  Network rules, install commands, and ports can stay in the shared project kit.
+
+- For each `DRAUGR_KIT` entry, Draugr looks for `<entry>.<agent>` first. For example,
+  it selects `.draugr/kit.codex` before `.draugr/kit`, and `lua.codex` before `lua`.
+  The suffix keeps a per-agent kit distinct from a regular folder inside a kit.
+
+- `dr-skills` describes the shared store without assuming one mount path.
+  sbx combines five source directories into one store when it imports skills.
+  Claude Code reads it at `~/.claude/skills` and Codex at `~/.agents/skills`.
+  In tests, both agents named a marker they could read only from the store.
+  Codex also found a second marker added after creation without a restart.
 
 ### Fixed
 
-- **`dr-skills` no longer skips hidden directories.** `list`, `diff` and `accept` globbed `*/`, which
-  does not match a name beginning with a dot — so the review commands had a blind spot exactly where
-  someone would want one. Measured against Claude Code 2.1.221: a store entry named `.hidden-probe`
-  appears in Claude's own list of available skills like any visible one, while anything a level
-  deeper is ignored. Depth is the limit, not the dot. Not hypothetical either — Codex writes
-  `.system/` into its skills directory the first time it runs.
-- **`dr-rm` and `dr-up --recreate` refuse while a host is open and not in the kit.** A rule added by
-  `dr-policy --allow` is scoped to the sandbox and does not outlive it — measured, after `sbx rm`
-  looking one up by id gives `policy or rule not found`. Recreating is exactly what you do once the
-  build finally works, so without this the list that made it work would be destroyed in the act of
-  making it permanent. Same shape as the existing refusal over unfetched commits, and cleared the
-  same way: write it down, with `dr-kit adopt`.
-- `dr-up`, `dr-kit validate` and `dr-doctor` catch a kit pinned to a different agent **before**
-  creation, naming both agents. `sbx kit validate` accepts such a kit — the mismatch exists only at
-  compose time — so Draugr reading the field itself is the only thing that could catch it. Same class
-  as the kit-slug failure fixed in 0.1.0: sbx's own words, two steps from the cause.
-- That check runs **before** `dr-up --recreate` removes anything. Written the obvious way first, it
-  refused at the point of creation — which is *after* the removal, so a working mound was destroyed
-  over a problem that had been visible on disk the whole time. Found by running it, not by reading
-  it.
-- The **first `dr-up` on a new project no longer reports "auto memory import failed"**. With
-  `DRAUGR_MEM_SYNC=auto` the import runs on every `dr-up`, and a project that has never had a session
-  has nothing in the store — which is the ordinary state of affairs, not a failure. `--if-empty` now
-  treats an empty store as the no-op it is. Asked for explicitly, `dr-mem import` still says there is
-  nothing there.
+- `dr-skills list`, `diff`, and `accept` now include hidden directories.
+  Claude Code 2.1.221 listed `.hidden-probe` in a test. It skipped skills
+  nested one level deeper. Codex creates `.system/` on its first run.
+
+- `dr-rm` and `dr-up --recreate` stop if a manual allow rule is missing from
+  the kit. A rule added by `dr-policy --allow` belongs to the sandbox.
+  After `sbx rm`, looking it up by ID gave `policy or rule not found`.
+  Save the rule with `dr-kit adopt` before rebuilding.
+
+- `dr-up`, `dr-kit validate`, and `dr-doctor` report both agent names if a kit
+  pins an agent other than the configured one. `sbx kit validate` accepts
+  the kit because the mismatch appears at composition time. `dr-up --recreate`
+  checks this before it removes the existing mound.
+
+- If a new project has an empty memory store, the automatic import skips it
+  without reporting "auto memory import failed". `--if-empty` gives this
+  behavior for `DRAUGR_MEM_SYNC=auto`. An explicit `dr-mem import` still reports
+  that the store is empty.
 
 ## [0.1.0] — 2026-08-19
 
 ### Fixed
 
-- `dr-up` notices when a **creation-time setting** has changed since the mound was built — the mounts,
-  the ports, the memory cap, the image, the agent. Those are frozen into the sandbox spec, so editing
-  one and re-running `dr-up` was a silent no-op: you add a read-only mount for a sibling project,
-  start a session, and the directory simply is not there with nothing on screen to say why. It now
-  names the settings that differ and points at `dr-up --recreate`, or `dr-ports` when only ports
-  changed. Recorded in `.draugr/create.applied`, gitignored beside `kit.applied`.
-- A mound built before that record existed is not reported as drift. Unknown is not a change, and
-  crying wolf on every `dr-up` is how a warning stops being read.
-- `dr-status` and `dr-send` count `DRAUGR_DATA` files apart from uncommitted work, the way `dr-go`
-  already did. `dr-status` was not merely noisy but **wrong**: "16 uncommitted change(s) — the clone
-  will not have them" was false of every one of those files, which arrive by rsync before the agent
-  starts. It now reads `clean apart from data` with the data on its own row, named with its
-  transport. `dr-send` no longer lists them under a warning about work it could not send, since they
-  were never travelling that way.
-- `dr-sync` and `dr-status` tell **"the mound has never seen these"** apart from **"it has them and
-  the agent has not merged them"**. `dr-send` leaves your commits at `refs/remotes/host/<branch>`
-  inside the mound and deliberately does not move the agent's branch, so `draugr/<branch>` stays
-  behind afterwards — and both commands answered "send them with `dr-send`" for ever. Sending again
-  was a no-op, so the messages had no way out of the loop. They now say `dr-send --merge` once the
-  commits are delivered. Told apart by mirroring the mound's own `host/*` refs into
-  `refs/draugr/sent/*` on the existing fetch: no extra round trip, and outside `refs/remotes/` so it
-  is never mistaken for a branch of the agent's to review.
-- `dr-go` warns when a dirty data file is exempted from the clean-tree check while
-  `DRAUGR_DATA_PUSH` is not `auto`. The exemption assumes something will carry the file; with push
-  off nothing does, and the agent silently works from whatever the clone was built with — the exact
-  staleness `DRAUGR_REQUIRE_CLEAN` exists to prevent, reached through the setting meant to make it
-  safe.
+- `dr-up` reports changes to mounts, ports, memory, image, and agent after
+  creation. The sandbox specification fixes these values when Draugr builds
+  it. The command points to `dr-up --recreate`, or to `dr-ports` when only the
+  ports changed. Draugr stores the record in `.draugr/create.applied` and
+  ignores it in Git alongside `kit.applied`.
+- If a mound predates the record, `dr-up` skips the comparison.
+- `dr-status` and `dr-send` count files that match `DRAUGR_DATA` separately
+  from other uncommitted changes. These files arrive by rsync.
+  `dr-status` reports `clean apart from data` when no other changes exist.
+  `dr-send` omits data files from its warning about unsent work.
+- `dr-sync` and `dr-status` distinguish commits that the mound has received
+  from commits you still need to send. `dr-send` writes to
+  `refs/remotes/host/<branch>` in the mound and leaves the agent's branch where it
+  was. If the commits arrived but the agent did not merge them, the hint now
+  points to `dr-send --merge`. The fetch copies the mound's `host/*` refs into
+  `refs/draugr/sent/*`, outside the remote refs used to list agent branches.
+- If a changed file matches `DRAUGR_DATA` and `DRAUGR_DATA_PUSH` is not `auto`,
+  `dr-go` warns that the mound can still hold an older copy. The clean-tree
+  check exempts these files because they can travel through `dr-data`.
 
 ### Documented
 
-- **Where an extra mount lands**, which was nowhere in the docs and is the whole question when one
-  project depends on the one next door. It appears at the mirrored path, so `C:\Code\TabuLua` is
-  `/c/Code/TabuLua` and a sibling stays a sibling — `../TabuLua` from the clone resolves unchanged.
-  Measured, along with `:ro` actually refusing writes and host edits being visible live.
-- The mount is your **live working tree**, not a clone: uncommitted changes are readable inside the
-  mound immediately. That is the difference from packaging a dependency as a kit, which freezes it at
-  whatever you last published. Also that `dr-scan` does **not** look inside extra mounts.
+- An extra mount appears at the corresponding path in the mound.
+  `C:\Code\TabuLua` appears at `/c/Code/TabuLua`. For a sibling repository,
+  `../TabuLua` still reaches it from the clone. The test also showed that
+  `:ro` refused writes and that host edits appeared immediately.
+- Extra mounts expose the live host working tree, including uncommitted changes.
+  A kit instead holds the dependency version you published. `dr-scan` scans the
+  current repository and skips extra mounts.
 
-First release that is ready to be used rather than read. Everything below was verified against
-Docker Sandboxes `v0.37.1` on Windows 11 + WSL2, and 390 tests run in CI.
+The release was tested with Docker Sandboxes `v0.37.1` on Windows 11 and WSL2.
+CI ran 390 tests.
 
 ### The daily loop
 
-- `dr-go` — preflight, create-or-start the mound, attach, launch the agent. The one command a
-  session needs.
-- `dr-sync`, `dr-log`, `dr-diff`, `dr-merge` — fetch what the agent committed onto
-  `draugr/<branch>`, review it, accept it. Your `origin` is never touched.
-- `dr-send`, `dr-cp` — push host commits into a running mound; pull uncommitted files back out.
-- `dr-up`, `dr-shell`, `dr-stop`, `dr-rm`, `dr-ls`, `dr-status` — lifecycle, all idempotent.
-- `dr-stop --all` stops every running sandbox on the machine, listing them and asking first. It
-  deliberately reaches past the ones Draugr named, because a running mound holds a Hyper-V microVM
-  open whoever created it. Needs no repository.
+- `dr-go` checks the project, creates or starts the mound, and starts the agent.
+- `dr-sync` fetches commits to `draugr/<branch>`. Review them with `dr-log` or
+  `dr-diff`. Accept them with `dr-merge`. These commands leave `origin` alone.
+- `dr-send` sends host commits to a running mound. `dr-cp` can retrieve
+  uncommitted files.
+- `dr-up`, `dr-shell`, `dr-stop`, `dr-rm`, `dr-ls`, and `dr-status` manage and
+  inspect the mound. You can run them again.
+- `dr-stop --all` lists and asks before stopping every running sandbox,
+  including ones created outside Draugr. It can run outside a repository.
 
 ### Attaching
 
-- **Ctrl+Z works.** It suspends the agent and hands you a shell inside the mound; `fg` returns to the
-  session as you left it. One window, no second connection, no restart.
-- `dr-go` and `dr-shell` attach over **ssh** rather than `sbx run` / `sbx exec`. Those reach the
-  sandbox through `sbx.exe`, a *Windows* binary WSL runs over interop, so Ctrl+Z suspends the relay
-  instead of the agent: the keystroke never arrives, the daemon stops hearing from its client, and
-  the session dies with `inspect exec: context deadline exceeded`. Job control was the reason for
-  running in WSL at all, and the original `sbx run` attach threw it away.
-- The agent runs as a job of an interactive bash, started from `PROMPT_COMMAND`. Starting it from
-  the rcfile instead hangs — bash has not enabled job control while it is still running its startup
-  files. A normal exit is unchanged: the session ends and `dr-go` returns the agent's status, which
-  works because a suspended job leaves `$?` at 148 and an exited one does not.
-- `DRAUGR_ATTACH=sbx` keeps the old transport, without Ctrl+Z. `dr-shell --root` uses `sudo -s`
-  under ssh, since ssh authenticates as the agent and the agent has passwordless sudo.
+- Press Ctrl+Z to suspend the agent and open its mound shell. Run `fg` to
+  resume the session.
+- `dr-go` and `dr-shell` use SSH. With `sbx run` or `sbx exec`, WSL runs
+  the Windows relay `sbx.exe`. Ctrl+Z suspends the relay before it reaches
+  the agent. The daemon can then report `inspect exec: context deadline exceeded`.
+- Bash starts the agent through `PROMPT_COMMAND` after it enables job control.
+  Starting it from the startup file hung in the test. A suspended job gives
+  status 148. On a normal exit, `dr-go` returns the agent's status.
+- Set `DRAUGR_ATTACH=sbx` to use the original transport. Ctrl+Z cannot reach
+  the agent in that mode. With SSH, `dr-shell --root` runs `sudo -s` because
+  SSH signs in as the agent and that user has passwordless sudo.
 
 ### Configuration
 
-- Four layers — built-in defaults, `~/.config/draugr/config`, `<repo>/.draugr.conf`,
-  `<repo>/.draugr.local.conf` — then `DRAUGR_*` environment variables, then flags.
-- `dr-config` prints the merged result with the origin of every value.
-- Trust on first use: a project config is executed when sourced, so its hash is recorded in
-  `~/.config/draugr/trusted` and an unseen one is refused until `dr-trust` accepts it.
-- A refused config is reported again, in red, at the **bottom** of `dr-config`. It was already
-  warned about at the top, which is the wrong end of a thirty-row table to put the one line
-  explaining why the table is wrong — and a skipped layer is otherwise indistinguishable from one
-  that set nothing. Exit status stays `0`: nothing failed. `--files` marks it too.
-- 29 keys, all documented in [docs/CONFIG.md](docs/CONFIG.md), with a test that fails if a key
-  exists in code but not in the documentation.
-- `DRAUGR_STOP_ON_EXIT` stops the mound when you leave the agent — last of all, after the sync, the
-  memory export and the data pull, each of which needs it alive. Off by default: an idle mound holds
-  ~1.4 GB, but a cold start costs 4.2 s against 0.36 s to attach to a live one, and stopping kills
-  anything the kit serves through `publishedPorts` or `startup` commands.
-- Every command's `--help` **is** its header comment, printed by `dr_help`, so the two cannot drift.
-  It replaced a hand-counted `sed -n '2,Np' "$0"` in each script, where `N` had gone stale in 17 of
-  27 commands — each ending its help with a stray `set -euo pipefail`, while `dr-status` had drifted
-  the other way and truncated its own help mid-sentence. A test fails if any help contains a line of
-  code.
+- Draugr reads built-in defaults, `~/.config/draugr/config`,
+  `<repo>/.draugr.conf`, and `<repo>/.draugr.local.conf` in that order. Then it
+  applies `DRAUGR_*` environment variables and flags.
+- `dr-config` reports the final values and their sources.
+- Draugr runs a project configuration as shell code. Use `dr-trust` to
+  accept its hash in `~/.config/draugr/trusted` before Draugr loads it.
+- `dr-config` reports a skipped file at the bottom of the table in red.
+  The first warning still appears above the table. `--files` marks the
+  file too. The command returns status `0`.
+- The configuration guide documents all 29 keys. A test fails if the
+  guide omits a key from the code. [Configuration reference](docs/CONFIG.md)
+- If `DRAUGR_STOP_ON_EXIT` is on, `dr-go` stops the mound after sync, memory
+  export, and data pull. The default is off. On one machine the running mound
+  used about 1.4 GB. A cold start took 4.2 seconds and attaching to a running
+  mound took 0.36 seconds. Stopping also ends services that the kit starts.
+- `dr_help` reads each command's header for `--help`. The old
+  `sed -n '2,Np' "$0"` cutoff exposed `set -euo pipefail` in 17 of 27 commands
+  and cut off a sentence in `dr-status`. A test checks help for leaked code.
 
 ### Safety
 
-- `dr-scan` finds credential-shaped files the agent could read through the read-only mount.
-  `DRAUGR_SCAN_FAIL=block` is the default, because `.gitignore` hides files from git, not from the
-  filesystem. It also reports how many stashes exist, which it cannot see into: the read-only mount
-  includes `.git`, so stashing a file removes it from the scan without removing it from the agent's
-  reach.
-- Hooks are trust-checked like configs. `.draugr/hooks/*` are scripts that run on the host, as you,
-  so an agent-authored one arriving through a merge would otherwise execute at the next `dr-up`.
-  `dr-trust` with no arguments offers the hooks alongside the configs.
-- `dr-data pull` is reviewed rather than merely reported. It classifies what is arriving, warns about
-  anything shaped like something you would run, and asks before transferring it. Paths are validated
-  by Draugr itself — absolute, `..` or control characters stop the pull — rather than left to rsync's
-  own sanitising.
-- The `*.sbx` ssh block sends `LANG LC_*` instead of `*`. The wildcard leaked nothing against
-  `sbx 0.37.1`, which honours no `AcceptEnv` at all, but it stood ready to forward every WSL variable
-  the day that changes.
-- `DRAUGR_REQUIRE_CLEAN` refuses to start a session with uncommitted work the clone cannot contain.
-- `dr-rm` refuses to destroy unfetched commits or unexported memory, checking **every** branch in the
-  mound. It previously asked about `DRAUGR_BRANCH` alone, so an agent that committed to a branch of
-  its own — which agents habitually do — was reported as "nothing to lose".
-- `dr-sync` and `dr-status` name any mound branch holding commits you have not merged. The fetch
-  always covered every branch (`+refs/heads/*`); only the report was narrow, which made a session's
-  work appear to vanish while it sat fetched on the host's own disk. Review one with
-  `DRAUGR_BRANCH=<name> dr-diff`.
-- `dr-sync --no-fetch` no longer requires the mound to exist, so "what did I keep?" is answerable
-  after `dr-rm`.
-- `dr-kit` wraps `sbx kit` and detects drift between the kits and the mound built from them.
-- The kit `name:` `dr-init` writes is a slug of the project name, because `sbx` requires lowercase
-  alphanumeric with hyphens. A repository called `TabuLua` previously produced a kit that failed at
-  `dr-up` with an sbx error two steps from the cause; `displayName` keeps the original spelling.
-  `dr-up` now names `dr-kit validate` when creation fails and kits are in play.
-- `DRAUGR_KIT` is a **list**, because `sbx` merges kits rather than choosing between them — so a
-  shared kit adds to the project's instead of replacing it. `dr-kit save <name>` and `dr-kit list`
-  keep a library of named kits at `DRAUGR_KIT_STORE` (`~/.config/draugr/kits`), which any repo can
-  name in one word. `dr-setup` creates it, alongside the ssh block — those are the only two
-  machine-level things Draugr sets up. Drift covers the whole list, so a library kit another project
-  edited shows up here.
-- `dr-policy` shows the network rules actually in force, including the ~190 machine-wide defaults
-  that apply whether or not your kit mentions them.
+- `dr-scan` reports files that can contain credentials. The read-only mount
+  lets the agent read untracked files even if `.gitignore` hides them from Git.
+  `DRAUGR_SCAN_FAIL=block` stops a session when the scan finds a possible
+  credential. The scan counts stashes without reading their contents.
+  The `.git` directory in the mount can still hold a stashed file.
+- A hook in `.draugr/hooks/*` runs on the host as your user. Review hooks you
+  receive in a merge before accepting them. `dr-trust` offers them with
+  the configuration files.
+- `dr-data pull` reports incoming files, warns about names that suggest
+  executable code, and asks before it transfers them. Draugr rejects
+  absolute paths, `..`, and control characters before rsync.
+- The `*.sbx` SSH block sends `LANG LC_*` in place of `*`. sbx 0.37.1 ignores
+  `AcceptEnv`. If that changes, the new rule still limits which WSL variables
+  SSH can send.
+- `DRAUGR_REQUIRE_CLEAN` stops a session when the working tree has uncommitted
+  work that the clone would miss.
+- `dr-rm` checks every mound branch for unfetched commits and also checks
+  for unexported memory. It previously checked only `DRAUGR_BRANCH` for commits.
+- `dr-sync` and `dr-status` report mound branches with unmerged commits.
+  The fetch already included `+refs/heads/*`. To review another branch,
+  run `DRAUGR_BRANCH=<name> dr-diff`.
+- `dr-sync --no-fetch` can report fetched work after `dr-rm`.
+- `dr-kit` wraps `sbx kit` and reports changes to kits since the mound was built.
+- `dr-init` gives each kit a `name:` with lowercase letters, digits, and hyphens.
+  `displayName` keeps the project's spelling. `dr-up` points to
+  `dr-kit validate` when creation fails and it used kits.
+- `DRAUGR_KIT` accepts a list because sbx combines kits. Keep named kits at
+  `DRAUGR_KIT_STORE` (`~/.config/draugr/kits`) with `dr-kit save <name>` and
+  `dr-kit list`. `dr-setup` creates the store and the SSH block. Changes to
+  any kit in the list count as configuration changes.
+- `dr-policy` lists active rules, including the roughly 190 machine-wide
+  defaults that also apply to projects that omit them from their kits.
 
 ### Data and context
 
-- `DRAUGR_DATA` moves large or half-processed files beside git rather than through it, by `rsync`
-  over the same `ssh://` transport. One direction at a time, always.
-- The `DRAUGR_REQUIRE_CLEAN` refusal names **only the files that blocked**, and says how many were
-  exempt. It printed `git status --short` in full, so a repo with fifteen churning `.tsv` files and
-  one stray script showed sixteen lines with the only real one at the bottom — and read as
-  "`DRAUGR_DATA` is being ignored" when the exemption was working exactly as intended.
-- `dr-data diff` shows what a pull would change as a real unified diff — the review step the data
-  channel otherwise lacks, since there is no commit to read. Text files up to `DRAUGR_DATA_DIFF_MAX`
-  are shown in full; binaries and anything larger are reported by name and size.
-- `dr-mem` carries agent memory across `dr-rm`, translating the project key — which differs on
-  every side of the boundary, and produces a directory the agent silently never reads if you copy
-  it across untranslated.
-- `dr-skills` treats the shared skills store as a reviewable artifact. It is the one path by which a
-  sandbox can leave bytes on the host.
+- `DRAUGR_DATA` moves large or unfinished files separately from Git. It uses
+  rsync over the same `ssh://` transport and transfers in one direction per run.
+- If `DRAUGR_REQUIRE_CLEAN` stops a session, it lists the blocking files and
+  counts the exempt files. The old full `git status --short` could hide
+  one changed source file among many data changes.
+- Before a pull, use `dr-data diff` to see line changes in text files up to
+  `DRAUGR_DATA_DIFF_MAX`. Larger files and binary files appear by name and size.
+- `dr-mem` saves agent memory before `dr-rm` and converts the project key for
+  the new location. The agent searches for memory under the key for its
+  current path.
+- `dr-skills` lets you review changes in the shared store. At this release,
+  a mound can write to the shared skills mount on the host.
 
 ### Directories that are not repositories
 
-- `DRAUGR_ON_MISSING_REPO=fail|create-add-all|create-data-only`. Clone mode requires a git
-  repository, so the default is to refuse rather than fall back to something weaker. `create-data-only`
-  builds a repo that tracks nothing, for folders of documents or data.
+- Clone mode needs a Git repository. The default `DRAUGR_ON_MISSING_REPO=fail`
+  stops if none exists. The other modes are `create-add-all` and
+  `create-data-only`. Use `create-data-only` for documents or data that you want
+  Git to leave untracked.
 
 ### Known limitations
 
-- WSL on Windows only. The whole path story is WSL-specific.
-- `dr-code` opens VS Code against the mound but does not manage extensions inside it.
-- Review in `create-data-only` mode is `dr-data status` and `dr-data diff` rather than `dr-diff` and
-  `dr-merge`; there are no commits, so there is no history to compare against and no partial accept.
-- `DRAUGR_DATA_CHMOD` cannot keep a pulled file non-executable. DrvFs ignores `chmod`, so anything
-  landing on a Windows drive is mode 0777 — which is why `dr-data` flags runnable-looking files by
-  name instead.
-- One repository per mound.
+- Draugr runs in WSL on Windows and uses WSL path conversion.
+- `dr-code` opens VS Code for the mound. Manage extensions inside the mound.
+- In `create-data-only` mode, review with `dr-data status` and `dr-data diff`.
+  There are no commits to pass to `dr-diff` or `dr-merge`.
+- DrvFs can ignore `chmod` and give a pulled file mode 0777.
+  `DRAUGR_DATA_CHMOD` applies to pushes into the mound. `dr-data` flags incoming
+  files whose names suggest executable code.
+- Use one repository per mound.
 
 [Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.14.1...HEAD
 [0.14.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.1
