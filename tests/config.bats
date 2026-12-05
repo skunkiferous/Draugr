@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# Configuration layers, the source of each value, and trust on first use.
+# Tests for configuration order, where each value came from, and trust.
 
 load helper
 
 setup()    { dr_test_setup; dr_load_common; }
 teardown() { dr_test_teardown; }
 
-@test "defaults apply when nothing else exists" {
+@test "uses defaults when no configuration exists" {
     dr_load_config
     [ "$DRAUGR_AGENT" = claude ]
     [ "$DRAUGR_REMOTE" = draugr ]
@@ -14,14 +14,14 @@ teardown() { dr_test_teardown; }
     [ "${DR_ORIGIN[DRAUGR_AGENT]}" = "built-in default" ]
 }
 
-@test "user config beats defaults" {
+@test "user configuration replaces defaults" {
     printf 'DRAUGR_AGENT=codex\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
     [ "$DRAUGR_AGENT" = codex ]
     [[ "${DR_ORIGIN[DRAUGR_AGENT]}" == *"/config" ]]
 }
 
-@test "project config beats user config" {
+@test "project configuration replaces user configuration" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=codex\n'  > "$DRAUGR_CONFIG_HOME/config"
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
@@ -31,7 +31,7 @@ teardown() { dr_test_teardown; }
     [[ "${DR_ORIGIN[DRAUGR_AGENT]}" == *".draugr.conf" ]]
 }
 
-@test "project-local beats project config" {
+@test "local project configuration replaces shared project configuration" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n'   > "$repo/.draugr.conf"
     printf 'DRAUGR_AGENT=opencode\n' > "$repo/.draugr.local.conf"
@@ -42,7 +42,7 @@ teardown() { dr_test_teardown; }
     [[ "${DR_ORIGIN[DRAUGR_AGENT]}" == *".draugr.local.conf" ]]
 }
 
-@test "environment beats every config file" {
+@test "environment values replace values from files" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
@@ -52,7 +52,7 @@ teardown() { dr_test_teardown; }
     [ "${DR_ORIGIN[DRAUGR_AGENT]}" = environment ]
 }
 
-@test "a flag beats the environment" {
+@test "a flag replaces an environment value" {
     DRAUGR_AGENT=droid
     dr_load_config
     dr_config_set_flag DRAUGR_AGENT kiro
@@ -66,7 +66,7 @@ teardown() { dr_test_teardown; }
     [ "${DR_ORIGIN[DRAUGR_REMOTE]}" = "built-in default" ]
 }
 
-@test "branch defaults to the checked-out branch, not literally main" {
+@test "uses the checked-out branch by default" {
     repo=$(dr_make_repo)
     git -C "$repo" checkout -qb feature/x
     dr_load_config "$repo"
@@ -80,15 +80,15 @@ teardown() { dr_test_teardown; }
     [ "$DRAUGR_SANDBOX" = draugr-myproject ]
 }
 
-@test "an untrusted project config is NOT sourced" {
+@test "skips an untrusted project configuration" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
-    # not trusted, on purpose
+    # Leave the file untrusted so Draugr skips it.
     dr_load_config "$repo" 2>/dev/null
     [ "$DRAUGR_AGENT" = claude ]
 }
 
-@test "trusting a config makes it take effect" {
+@test "loads a project configuration after trust" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     run dr_trust_is_trusted "$repo/.draugr.conf"
@@ -109,10 +109,8 @@ teardown() { dr_test_teardown; }
 
 # --- reporting a layer that was skipped ---------------------------------------
 #
-# A refused configuration is the one failure that looks like nothing happened.
-# The table shows built-in defaults, the same as for an empty file. A person who
-# runs dr-config wants to know why something does not work. Thus the refusal
-# must stay visible until the end of the output.
+# A skipped file can leave the table looking like the default
+# configuration. Keep the warning visible below the table.
 
 @test "DR_UNTRUSTED names the layer that was skipped" {
     repo=$(dr_make_repo)
@@ -131,8 +129,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "DR_UNTRUSTED does not accumulate across loads" {
-    # Each load resets it, and does not append to it. Thus a second
-    # dr_load_config in the same process cannot report the same file twice.
+    # Load again in the same process to check that the list resets.
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     dr_load_config "$repo" 2>/dev/null
@@ -140,7 +137,7 @@ teardown() { dr_test_teardown; }
     [ "${#DR_UNTRUSTED[@]}" -eq 1 ]
 }
 
-@test "dr-config: the refusal is the LAST thing printed" {
+@test "dr-config: reports the skipped file below the table" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     cd "$repo"
@@ -150,10 +147,8 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"$repo/.draugr.conf"* ]]
 }
 
-@test "dr-config: it counts them, and still exits 0" {
-    # An ignored configuration is not a failure. Nothing gave an error, and
-    # people often pipe dr-config to grep. Thus it must not return non-zero. It
-    # is loud, not fatal.
+@test "dr-config: counts skipped files and exits 0" {
+    # Keep the report usable in a pipe with exit status 0.
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n'  > "$repo/.draugr.conf"
     printf 'DRAUGR_AGENT=codex\n'   > "$repo/.draugr.local.conf"
@@ -163,7 +158,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"Draugr skipped 2 configuration files"* ]]
 }
 
-@test "dr-config: nothing is said when there is nothing to say" {
+@test "dr-config: omits the warning when no files were skipped" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
@@ -172,9 +167,8 @@ teardown() { dr_test_teardown; }
     [[ "$output" != *"Draugr skipped"* ]]
 }
 
-@test "dr-config --changed: the refusal survives there too" {
-    # This is most important with --changed. A refused file makes the view
-    # empty. That reads as "you configured nothing", not as "it was ignored".
+@test "dr-config --changed: reports skipped files" {
+    # A skipped file can leave --changed empty. Keep the warning in that view.
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     cd "$repo"
@@ -196,7 +190,7 @@ teardown() { dr_test_teardown; }
     [ "$status" -eq 0 ]
 }
 
-@test "re-trusting replaces the old hash rather than accumulating" {
+@test "replaces the hash when the user trusts a new version of the file" {
     repo=$(dr_make_repo)
     printf 'A=1\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
@@ -232,11 +226,9 @@ teardown() { dr_test_teardown; }
 
 # --- per-agent agent arguments -----------------------------------------------
 #
-# DRAUGR_AGENT_ARGS holds the own flags of the AGENT. Thus one machine-wide
-# value is wrong as soon as a second agent is used. These tests pin the key that
-# fixes that. Most of all, they pin why it must be a key, not advice. A shell
-# conditional in the user configuration cannot see DRAUGR_AGENT, because that
-# layer is sourced before the project sets it.
+# Choose the per-agent arguments after all configuration layers. A
+# conditional in the user configuration cannot see the agent set by the project
+# because Draugr reads the project file later.
 
 @test "agent args: the per-agent key beats the generic one" {
     printf 'DRAUGR_AGENT=claude\nDRAUGR_AGENT_ARGS=generic\nDRAUGR_AGENT_ARGS_CLAUDE=--continue\n' \
@@ -255,11 +247,9 @@ teardown() { dr_test_teardown; }
 }
 
 @test "agent args: a replaced generic value and its origin are kept" {
-    # The replacement overwrites the value AND its origin. Without this record,
-    # no later code can tell a deliberate value for one agent from one that
-    # threw a project value away. A user found this: a DRAUGR_AGENT_ARGS_CLAUDE
-    # for the plugin seed turned off --continue in each repo on the machine,
-    # and no command said so.
+    # Keep the general value and its origin before replacing them. This
+    # lets dr-doctor explain why a per-agent plugin setting dropped the
+    # project --continue flag.
     printf 'DRAUGR_AGENT=claude\nDRAUGR_AGENT_ARGS=--continue\nDRAUGR_AGENT_ARGS_CLAUDE="--settings x"\n' \
         > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
@@ -270,8 +260,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "agent args: with no replacement, nothing is recorded as dropped" {
-    # Thus dr-doctor stays quiet in the usual case. A note on each run is
-    # noise, and the replacement is the documented rule.
+    # The usual case has no override for dr-doctor to report.
     printf 'DRAUGR_AGENT=claude\nDRAUGR_AGENT_ARGS=--continue\n' \
         > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
@@ -280,9 +269,8 @@ teardown() { dr_test_teardown; }
     [ -z "$DR_AGENT_ARGS_REPLACED_BY" ]
 }
 
-@test "agent args: a per-agent key with no generic one is not a dropped value" {
-    # The usual case for the plugin seed on a new machine. There is nothing to
-    # warn about, because no value was lost.
+@test "agent args: records no replacement when the general key is unset" {
+    # A per-agent value can exist without replacing any arguments.
     printf 'DRAUGR_AGENT=claude\nDRAUGR_AGENT_ARGS_CLAUDE="--settings x"\n' \
         > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
@@ -290,15 +278,14 @@ teardown() { dr_test_teardown; }
     [ -z "$DR_AGENT_ARGS_REPLACED" ]
 }
 
-@test "agent args: unset falls through, empty does not" {
-    # Unset means "nothing to say about codex", so the generic value applies.
+@test "agent args: an unset key uses the general value and an empty key clears it" {
+    # Use the general value if the per-agent key is unset.
     printf 'DRAUGR_AGENT=codex\nDRAUGR_AGENT_ARGS=generic\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
     [ "$DRAUGR_AGENT_ARGS" = generic ]
 
-    # Empty means "nothing FOR codex". That is a decision, and it must win.
-    # ${!k+set} exists for this difference. It is also why these keys have no
-    # built-in default. With a default, nobody can tell the two apart.
+    # A set but empty key gives Codex no configured arguments.
+    # ${!k+set} distinguishes it from an unset key.
     printf 'DRAUGR_AGENT=codex\nDRAUGR_AGENT_ARGS=generic\nDRAUGR_AGENT_ARGS_CODEX=\n' \
         > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
@@ -306,10 +293,8 @@ teardown() { dr_test_teardown; }
     [[ "${DR_ORIGIN[DRAUGR_AGENT_ARGS]}" == *"via DRAUGR_AGENT_ARGS_CODEX"* ]]
 }
 
-@test "agent args: the agent set by the PROJECT chooses the key" {
-    # The purpose of the full feature. The user configuration cannot know which
-    # agent is used, because it is sourced first. Thus the choice must happen
-    # after all layers. A conditional in that file picks claude here.
+@test "agent args: the project agent selects the key" {
+    # Select the per-agent key after the project sets DRAUGR_AGENT.
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT_ARGS_CLAUDE=--continue\nDRAUGR_AGENT_ARGS_CODEX=resume\n' \
         > "$DRAUGR_CONFIG_HOME/config"
@@ -330,9 +315,8 @@ teardown() { dr_test_teardown; }
 }
 
 @test "agent args: every agent Draugr knows has a registered key" {
-    # dr-config lists DR_KEYS, and the environment override in dr_load_config
-    # walks it. If an agent is missing from it, its key silently works only from
-    # a configuration file.
+    # DR_KEYS controls the listing and the environment override. A missing
+    # entry would make the key work only from a configuration file.
     local a k
     for a in "${DR_AGENTS[@]}"; do
         k=$(dr_agent_args_key "$a")
@@ -352,17 +336,12 @@ teardown() { dr_test_teardown; }
 
 # --- a configuration Draugr could not read ----------------------------------
 #
-# dr_trust_check has always said that a file was not sourced. What it did not
-# say is what that MEANS for the settings in it: the run carries on with the
-# values of the layers BELOW, which are not "the safe values". They are
-# the values of somebody else. Measured with a throwaway repo whose .draugr.conf asked for
-# one mount, its own kit and DRAUGR_EXCLUSIVE=true, none of it trusted: what
-# was in force was a different mount and a different kit from
-# ~/.config/draugr/config, and exclusive=false from the built-in default. A
-# different kit is a different set of network rules, and `dr-up` was going to
-# build that mound.
+# When Draugr skips a project file, it retains values from earlier
+# layers. In a test, that left a different mount and kit active and
+# used the default exclusive=false. Check that the warning names the
+# values that would apply.
 
-# A repo whose .draugr.conf names boundary keys and is NOT trusted.
+# Create an untrusted repository file with keys that control access.
 h6_repo() {
     local body=$1
     REPO=$(dr_make_win_repo h6) || return 1
@@ -372,7 +351,7 @@ h6_repo() {
     return 0
 }
 
-@test "untrusted config: a command that acts refuses, and names the keys" {
+@test "untrusted config: stops an action and names the guarded keys" {
     h6_repo 'DRAUGR_MOUNTS="/mnt/c/secret:ro"
 DRAUGR_EXCLUSIVE=true
 ' || skip "no writable Windows drive path"
@@ -380,8 +359,7 @@ DRAUGR_EXCLUSIVE=true
     run dr-scan
     [ "$status" -ne 0 ]
     [[ "$output" == *"refusing to act on a configuration Draugr could not read"* ]]
-    # Each key, with the value in force and where that value came from. The
-    # pair is the point: "not read" sounds like "no values".
+    # Show each key with the effective value and its source.
     [[ "$output" == *"DRAUGR_MOUNTS"* ]]
     [[ "$output" == *"DRAUGR_EXCLUSIVE"* ]]
     [[ "$output" == *"in force"* ]]
@@ -389,9 +367,8 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"dr-trust"* ]]
 }
 
-@test "untrusted config: the create path refuses too" {
-    # dr_context_create is dr-up and dr-init. D4's case exactly: a mound built
-    # from a configuration Draugr could not read.
+@test "untrusted config: stops mound creation" {
+    # Check the path that both dr-up and dr-init use to create a mound.
     h6_repo 'DRAUGR_KIT=.draugr/project-kit
 ' || skip "no writable Windows drive path"
     dr_load_common
@@ -401,22 +378,20 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"refusing to act"* ]]
 }
 
-@test "untrusted config: a command that only reports carries on, with the detail" {
+@test "untrusted config: reports the skipped file and continues" {
     h6_repo 'DRAUGR_MOUNTS="/mnt/c/secret:ro"
 ' || skip "no writable Windows drive path"
 
     run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" != *"refusing to act"* ]]
-    # It still says everything. A command you run to see the state has to work
-    # in the state you are looking at, and it has to describe it.
+    # Keep the warning in a report that can run with a skipped file.
     [[ "$output" == *"DRAUGR_MOUNTS"* ]]
     [[ "$output" == *"carries on"* ]]
 }
 
-@test "untrusted config: removing a mound is never blocked by it" {
-    # D4, and the same reasoning as F09's "or destroying": a refusal here
-    # leaves no way out but trusting a file you possibly do not want to trust.
+@test "untrusted config: allows removal" {
+    # Allow removal without asking the user to trust that file.
     h6_repo 'DRAUGR_MOUNTS="/mnt/c/secret:ro"
 ' || skip "no writable Windows drive path"
 
@@ -426,7 +401,7 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" != *"refusing to act"* ]]
 }
 
-@test "untrusted config: a query verb carries on where its command's other verbs do not" {
+@test "untrusted config: allows the query action" {
     h6_repo 'DRAUGR_EXCLUSIVE=true
 ' || skip "no writable Windows drive path"
 
@@ -437,23 +412,20 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"refusing to act"* ]]
 }
 
-@test "untrusted config: a key that decides nothing about the boundary does not stop anything" {
-    # The list is a filter, not "every key". DRAUGR_AGENT is wrong in a way
-    # you see the moment the agent starts.
+@test "untrusted config: a key outside the guarded list allows the command to run" {
+    # Use a key outside the list of settings that control access.
     h6_repo 'DRAUGR_AGENT=gemini
 ' || skip "no writable Windows drive path"
 
     run dr-scan
     [[ "$output" != *"refusing to act"* ]]
-    # The old warning is still there: this adds detail, it replaces nothing.
+    # Check that the general skipped-file warning still appears.
     [[ "$output" == *"not trusted"* ]]
 }
 
 @test "untrusted config: an untrusted continue key stops a command that acts" {
-    # DRAUGR_AGENT_CONTINUE writes an argument for the agent, which is what
-    # puts the key beside it on the list. A session that resumes instead of
-    # starting fresh also carries the instructions of a conversation that was
-    # held under a configuration Draugr cannot see here.
+    # This key can resume an agent session with earlier instructions, so
+    # Draugr guards commands that act on it when its source is untrusted.
     h6_repo 'DRAUGR_AGENT_CONTINUE=true
 ' || skip "no writable Windows drive path"
 
@@ -463,14 +435,9 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"DRAUGR_AGENT_CONTINUE"* ]]
 }
 
-@test "untrusted config: a key is matched whole, not as a prefix" {
-    # The = is part of the pattern for exactly this. DRAUGR_DATA decides what
-    # leaves this host and is on the list. DRAUGR_DATA_CHMOD is not on it, and
-    # a `grep` without the = reports a line that assigns the longer key as if
-    # it had assigned the shorter one.
-    #
-    # DRAUGR_KIT_STORE is the other direction: a longer key that IS on the
-    # list, which must be reported under its own name.
+@test "untrusted config: matches the whole key name" {
+    # Match the equals sign so DRAUGR_DATA_CHMOD does not count as
+    # DRAUGR_DATA. Match DRAUGR_KIT_STORE under its own name.
     h6_repo 'DRAUGR_DATA_CHMOD=D755,F644
 DRAUGR_KIT_STORE=/mnt/c/kits
 ' || skip "no writable Windows drive path"
@@ -500,9 +467,8 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [[ " ${DR_UNTRUSTED_KEYS[*]} " == *"DRAUGR_WIN_PUBLISH "* ]]
 }
 
-@test "trusted config: nothing is reported and nothing is refused" {
-    # The other half. A guard that fires on a normal project protects nothing,
-    # because nobody keeps it.
+@test "trusted config: loads and runs without a warning" {
+    # A trusted file should load and let the command proceed.
     h6_repo 'DRAUGR_MOUNTS="/mnt/c/secret:ro"
 ' || skip "no writable Windows drive path"
     dr_load_common
@@ -514,26 +480,16 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [[ "$output" != *"in force"* ]]
 }
 
-# --- a mode is not always a permission --------------------------------------------------
+# --- Private files on Windows and WSL -----------------------------------------
 #
-# Hardening 5 of the security review: "Linux mode 600 and executable bits are
-# not reliably enforced on every DrvFs configuration. Validate Windows ACLs for
-# trusted state and keys, and document supported storage locations."
+# Hardening 5 documents the limit of Linux modes on Windows paths.
+# The test machine mounted Windows files through 9p without metadata.
+# A file still reported mode 777 after chmod 600, and C:\Temp gave
+# Authenticated Users:(M) to a new file. See tmp/h5-measure.log and
+# tmp/h5-acl.log.
 #
-# MEASURED on the machine this was written on (tmp/h5-measure.log,
-# tmp/h5-acl.log): under WSL 2 a Windows drive arrives as a 9p mount with no
-# `metadata` option, and there chmod is not weakened. It is INERT: a file
-# reports 777 before and after `chmod 600`, and a 644 file is still executable
-# to the kernel. The file keeps what NTFS hands down instead, and a new file
-# under C:\Temp inherits `Authenticated Users:(M)`: every authenticated account
-# on the machine, with write.
-#
-# WHY IT MATTERS HERE and not only in the abstract: a line in the trust file is
-# permission for Draugr to SOURCE a .draugr.conf, which is to run shell code
-# without asking. Whoever can add a line decides that.
-#
-# None of these tests needs a Windows drive. dr_path_win is a pure function on
-# the path text, so the branch that matters is reachable on the CI runner too.
+# A writable trust record can approve shell code from .draugr.conf.
+# Use the path tests on CI without a Windows drive.
 
 @test "dr_private_why: a 600 file on a Linux file system is private" {
     printf 'x\n' > "$DR_TMP/trusted"
@@ -543,9 +499,8 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [ -z "$output" ]
 }
 
-# The reason has to name the mode. "It is not private" sends somebody looking
-# at the ACL of a file whose problem is one chmod.
-@test "dr_private_why: the reason names the mode when the chmod did not take" {
+# Include the mode so the reader can identify why the file is unsafe.
+@test "dr_private_why: reports permissions that are too broad" {
     printf 'x\n' > "$DR_TMP/trusted"
     chmod 644 "$DR_TMP/trusted"
     run dr_private_why "$DR_TMP/trusted"
@@ -554,24 +509,20 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [[ "$output" == *"Draugr requires mode 600"* ]]
 }
 
-# THE CASE A MODE TEST ALONE MISSES. With `options = "metadata"` in
-# /etc/wsl.conf the mode on a Windows drive reports 600 and still keeps nobody
-# out, because a Linux mode binds Linux processes and a Windows process reads
-# the NTFS permissions instead. So the path decides this, not the mode.
+# WSL can report mode 600 with the metadata option. Windows programs
+# still use NTFS permissions, so check the resolved location too.
 @test "dr_private_why: a path on a Windows drive is refused whatever the mode says" {
     run dr_private_why /mnt/c/Users/somebody/.config/draugr/trusted
     [ "$status" -eq 1 ]
     [[ "$output" == *"Windows drive"* ]]
-    # And a path that is not on one is judged on its mode, so the test above is
-    # not passing for the wrong reason.
+    # On a Linux filesystem, judge the actual mode.
     run dr_private_why "$DR_TMP/does-not-exist"
     [ "$status" -eq 1 ]
     [[ "$output" != *"Windows drive"* ]]
 }
 
-# HOME ITSELF CAN BE A LINK onto a Windows drive, and then the path as written
-# says nothing about where the bytes are. readlink -m answers for a link whose
-# target does not exist, where -f fails, so this needs no Windows drive either.
+# Resolve links in the full path, including any home link. readlink -m
+# works when the target is missing, so the test needs no Windows drive.
 @test "dr_private_why: a link onto a Windows drive is refused too" {
     ln -s /mnt/d/elsewhere/trusted "$DR_TMP/linked"
     run dr_private_why "$DR_TMP/linked"
@@ -579,15 +530,14 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [[ "$output" == *"Windows drive"* ]]
 }
 
-# "I could not read the mode" and "the mode is 777" are different things to go
-# and look at, and neither one of them is "it is private".
-@test "dr_private_why: a mode that cannot be read is not private either" {
+# Report an unreadable mode separately from a mode that allows access.
+@test "dr_private_why: reports an unreadable mode" {
     run dr_private_why "$DR_TMP/no-such-file"
     [ "$status" -eq 1 ]
     [[ "$output" == *"could not be read"* ]]
 }
 
-@test "dr_private_file: it chmods first, and says nothing when that worked" {
+@test "dr_private_file: sets private permissions and succeeds quietly" {
     printf 'x\n' > "$DR_TMP/trusted"
     chmod 644 "$DR_TMP/trusted"
     run dr_private_file "$DR_TMP/trusted" 'the fixture'
@@ -596,22 +546,20 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     [ "$(stat -c %a "$DR_TMP/trusted")" = 600 ]
 }
 
-# Nothing calls chmod and walks away any more. The message names the file,
-# because the caller knows which file it meant and the reader does not.
-@test "dr_private_file: it warns, names the file and returns 1 when it did not" {
+# Check the updated mode and name the file if the repair failed.
+@test "dr_private_file: reports the file and returns 1 when it cannot make it private" {
     run dr_private_file /mnt/c/nowhere/trusted 'the trust file'
     [ "$status" -eq 1 ]
     [[ "$output" == *"the trust file is not private"* ]]
     [[ "$output" == *"/mnt/c/nowhere/trusted"* ]]
     [[ "$output" == *"Windows drive"* ]]
-    # The cure, which is the same sentence everywhere it is needed.
+    # Make sure that the hint explains how to fix the path.
     [[ "$output" == *"DRAUGR_CONFIG_HOME"* ]]
 }
 
-# The wiring, judged where it is used rather than only where it is defined.
-# dr_private_why is redefined here because the failing case needs a file system
-# that the CI runner does not have, and the question is the seam.
-@test "dr_trust_add: the trust file is left private, and a failure to be is said out loud" {
+# Exercise the failure in the caller. Replace dr_private_why here
+# because CI lacks the filesystem that would fail the check.
+@test "dr_trust_add: keeps the trust file private and reports a failure" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=codex\n' > "$repo/.draugr.conf"
     run dr_trust_add "$repo/.draugr.conf"
@@ -623,22 +571,16 @@ DRAUGR_KIT_STORE=/mnt/c/kits
     run dr_trust_add "$repo/.draugr.conf"
     [ "$status" -eq 0 ]
     [[ "$output" == *"the trust file is not private"* ]]
-    # And it says what that costs, which is the whole reason the file exists.
+    # Report that Draugr will skip a recorded approval if it cannot trust the file.
     [[ "$output" == *"not a decision only you can make"* ]]
 }
 
-# --- a key that was renamed is not read, and Draugr says so ------------------
+# --- Retired configuration keys ----------------------------------------------
 #
-# WHY THIS MECHANISM EXISTS. Nothing in Draugr reports an unknown DRAUGR_* key.
-# Measured in the 0.12.0 cycle: with the installed copy one version behind,
-# DRAUGR_AGENT_CONTINUE=true was accepted, did nothing, and exited 0 -- no row
-# in dr-config, no warning. So renaming a key would silently drop the setting
-# from every project on every machine, and a mound would come up with no
-# published port and nothing to say why.
-#
-# DR_KEYS_RETIRED IS EMPTY IN THIS RELEASE, on purpose: the mechanism lands and
-# is proven before any key is retired. These tests therefore drive it with a
-# fixture entry. What is under test is the mechanism, not a particular key.
+# An older version accepted DRAUGR_AGENT_CONTINUE=true without using it.
+# Report retired keys so an old configuration cannot silently lose a
+# value such as its published port. Use a fixture entry because the
+# retired-key map has no entries in this release.
 
 retired_fixture() {
     DR_KEYS_RETIRED=(
@@ -659,16 +601,15 @@ retired_fixture() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"were renamed"* ]]
     [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
-    # The headline, so that deleting it is a failure and not just a blank line.
+    # Check the label that identifies the retired key.
     [[ "$output" == *"names a renamed key"* ]]
     [[ "$output" == *".draugr.conf"* ]]
-    # The name to use, and the sentence that says which one and why.
+    # Check the replacement key and the reason.
     [[ "$output" == *"use DRAUGR_AGENT"* ]]
     [[ "$output" == *"same thing"* ]]
 }
 
-# SET-NESS, NOT EMPTINESS. `DRAUGR_OLD_TEST=` in a file is still a reader who
-# believes that line does something, and the refusal is about that belief.
+# An empty assignment still names a retired key.
 @test "retired key: an empty value is refused too" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
@@ -678,15 +619,13 @@ retired_fixture() {
     [ -n "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]+set}" ]
 }
 
-# A value that was exported must not be blamed on a file. After a file is
-# sourced the two look identical, which is why the scan runs before sourcing.
-@test "retired key: one from the environment is not blamed on a file" {
+# Record the environment before sourcing files so the report gives
+# the right origin.
+@test "retired key: keeps an environment value attributed to the environment" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
-    # THERE MUST BE LAYERS TO SOURCE. Sourcing a file does not unset a variable
-    # the environment already set, so a scan that asks only "is it set now"
-    # re-attributes it to every layer in turn. With no file present there is
-    # nothing to do that, and this test passed while the code was wrong.
+    # Include a configuration file. A broken scan could blame it for a
+    # variable that the environment set first.
     printf 'DRAUGR_AGENT=codex\n' > "$DRAUGR_CONFIG_HOME/config"
     printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
@@ -694,14 +633,12 @@ retired_fixture() {
     DRAUGR_OLD_TEST=5173
     dr_load_config "$repo"
     [ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" = "the environment" ]
-    # And the layers really were read, or the test proves nothing again.
+    # Make sure that the loader read the fixture configuration.
     [ "$DRAUGR_AGENT" = gemini ]
 }
 
-# FIRST WINS, unlike DR_ORIGIN for a live key. Any place that really sets the
-# key is a correct answer, and first-wins is what keeps an exported value from
-# being blamed on a file. The broader layer is named first, and the next run
-# names the next one.
+# Name the first source that sets the retired key. After the user
+# fixes it, a later run can report the next source.
 @test "retired key: the layer named is the first one that set it" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
@@ -713,23 +650,18 @@ retired_fixture() {
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" != *".draugr.conf" ]]
 }
 
-# A SKIPPED LAYER IS THE CASE THE RENAME LOST. Before the rename these keys
-# were in DR_KEYS_BOUNDARY, so an untrusted file that named one was reported and
-# the gate stopped. They are now in neither list, and the scan that records a
-# retired key asks whether the VARIABLE is set -- which a file nobody sourced
-# can never make true. So the file was passed over in silence and the machine
-# configuration decided what the mound may reach.
-@test "retired key: one in a file Draugr did not read is still refused" {
+# Scan skipped files as text for retired keys. A variable scan alone
+# misses them because Bash never sources those files.
+@test "retired key: stops for an assignment in a skipped file" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
     printf 'DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
-    # Deliberately NOT trusted: that is the whole case.
+    # Leave the project file untrusted for this test.
     dr_load_config "$repo"
 
     [ -n "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]+set}" ]
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"$repo/.draugr.conf"* ]]
-    # And it says the file was not read, so the reader is not sent to edit a
-    # line that Draugr never looked at without being told why.
+    # Make sure that the warning explains why Draugr skipped the file.
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"did not read"* ]]
 
     DR_PROG=dr-up
@@ -739,10 +671,8 @@ retired_fixture() {
     [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
 }
 
-# The same anchor as the boundary scan, for the same reason: a commented
-# example sets nothing, so it must stop nothing. A guard that fires on every
-# shipped config.example is a guard somebody turns off.
-@test "retired key: a commented one in an unread file stops nothing" {
+# Ignore commented examples because they assign no value.
+@test "retired key: ignores a comment in a skipped file" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
     printf '#DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
@@ -754,23 +684,20 @@ retired_fixture() {
     [[ "$output" != *"renamed"* ]]
 }
 
-# First-wins has to hold across the two scans as well, or the file that is
-# named is the one the reader cannot edit the value in.
-@test "retired key: an unread file does not take the origin from a layer that set it" {
+# Keep the earlier origin when the text scan finds a second assignment.
+@test "retired key: a skipped file keeps the earlier source" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
     printf 'DRAUGR_OLD_TEST=1\n' > "$DRAUGR_CONFIG_HOME/config"
     printf 'DRAUGR_OLD_TEST=2\n' > "$repo/.draugr.conf"
-    # The project file is not trusted, so it is scanned as text, not sourced.
+    # Draugr reads this file as text because it is untrusted.
     dr_load_config "$repo"
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" == *"/config" ]]
     [[ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" != *"did not read"* ]]
 }
 
-# The same exemption as every other configuration problem, through the one
-# function that owns that list. A command you run to see the state has to work
-# in the state you are looking at, and it still has to describe it.
-@test "retired key: a command that only reports carries on, and still says it" {
+# A report must show the retired key while it loads the other values.
+@test "retired key: a report names the key and carries on" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
     printf 'DRAUGR_OLD_TEST=5173\n' > "$repo/.draugr.conf"
@@ -784,9 +711,8 @@ retired_fixture() {
     [[ "$output" == *"carries on"* ]]
 }
 
-# The other half: a guard that fires on an ordinary project protects nothing,
-# because nobody keeps it.
-@test "retired key: an ordinary config is not touched by any of this" {
+# A configuration without retired keys continues normally.
+@test "retired key: a current configuration continues normally" {
     local repo; repo=$(dr_make_repo)
     retired_fixture
     printf 'DRAUGR_AGENT=codex\n' > "$repo/.draugr.conf"
@@ -800,10 +726,8 @@ retired_fixture() {
     [[ "$output" != *"renamed"* ]]
 }
 
-# A STRUCTURAL GUARD ON THE MAP ITSELF, which passes while it is empty and
-# starts earning its keep the moment a key is retired. A replacement that is
-# not a real key sends the reader to a name that does nothing either, and a
-# name that is both live and retired means the refusal fires on a working key.
+# Check each retired key and its replacement. A suggested key must
+# exist, and a retired key must not also be active.
 @test "retired key: every replacement names a live key, and no key is both" {
     local old new bad=0
     for old in "${!DR_KEYS_RETIRED[@]}"; do
@@ -815,7 +739,7 @@ retired_fixture() {
         case " ${DR_KEYS[*]} " in
             *" $old "*) printf '%s is retired and still live\n' "$old"; bad=1 ;;
         esac
-        # The sentence is optional, the key is not.
+        # Require the replacement key. Leave its explanation optional.
         [ -n "$new" ] || { printf '%s names no replacement\n' "$old"; bad=1; }
     done
     [ "$bad" -eq 0 ]

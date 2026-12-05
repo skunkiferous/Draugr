@@ -334,6 +334,9 @@ Run the full test suite and lint checks.
   license notes. The headings and fenced examples match. All 34 docs and
   repository tests passed. Resume at "What is a layer, not the base".
 
+- Reviewed the configuration test comments and names. The commands and
+  assertions match the previous revision. All 65 configuration tests passed.
+
 ## Documentation and release notes
 
 - [x] `CHANGELOG.md`
@@ -488,7 +491,7 @@ Run the full test suite and lint checks.
 - [ ] `tests/archive.bats`
 - [x] `tests/attach.bats`
 - [x] `tests/codex.bats`
-- [ ] `tests/config.bats`
+- [x] `tests/config.bats`
 - [x] `tests/cp.bats`
 - [ ] `tests/data.bats`
 - [x] `tests/dep.bats`
