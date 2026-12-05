@@ -1,12 +1,7 @@
 #!/usr/bin/env bats
-# The shared receive path: the four questions every channel asks before bytes
-# that came out of a mound are allowed to stay on this host.
-#
-# Hardening 1 of the security review asks for one quarantine shared by the data
-# pull, the memory export and the Codex plugin build. Draugr shares every step
-# that DECIDES, and leaves each channel its own transfer, so these tests are
-# about the decisions and need no mound, no sbx and no network.
-
+# Test the shared checks for data pulls, memory exports, and Codex plugin
+# builds. The checks run on the host after each command stages its files.
+# These tests need no mound or network.
 load helper
 
 setup()    { dr_test_setup; dr_load_common; }
@@ -24,14 +19,13 @@ mktree() {
 
 # --- dr_size_bytes ----------------------------------------------------------
 
-@test "dr_size_bytes: a bare number is bytes" {
+@test "dr_size_bytes: a number without a suffix means bytes" {
     run dr_size_bytes 262144
     [ "$status" -eq 0 ]
     [ "$output" = 262144 ]
 }
 
-# One test for the four suffixes, because a missing multiplier is the same bug
-# four times and a reader wants to see the table.
+# Test the four size suffixes together so that each multiplier is visible.
 @test "dr_size_bytes: K, M, G and T multiply, in either case" {
     [ "$(dr_size_bytes 1K)" = 1024 ]
     [ "$(dr_size_bytes 1m)" = 1048576 ]
@@ -39,9 +33,8 @@ mktree() {
     [ "$(dr_size_bytes 2t)" = 2199023255552 ]
 }
 
-# A typo in a limit must not read as "no limit", which is what a parser that
-# guesses does with 8GB.
-@test "dr_size_bytes: anything that is not a size is a refusal" {
+# Reject malformed sizes. An invalid limit must not disable the limit.
+@test "dr_size_bytes: rejects invalid sizes" {
     local bad
     for bad in 8GB eight '' '-1' '8 G' 1.5G 10X; do
         run dr_size_bytes "$bad"
@@ -57,9 +50,8 @@ mktree() {
     [ "$status" -eq 0 ]
 }
 
-# The entry is named, because "somewhere in this tree" sends you to look at
-# every file in it.
-@test "dr_incoming_validate_tree: a link in the tree is refused, and named" {
+# Name the rejected entry so that the reader can find it.
+@test "dr_incoming_validate_tree: rejects a link and prints its name" {
     mktree linked 1 16 > /dev/null
     ln -s /etc/passwd "$DR_TMP/linked/sub/escape"
     run dr_incoming_validate_tree "$DR_TMP/linked"
@@ -68,7 +60,7 @@ mktree() {
     [[ "$output" == *"escape"* ]]
 }
 
-@test "dr_incoming_validate_tree: a fifo is refused too" {
+@test "dr_incoming_validate_tree: rejects a named pipe" {
     mktree fifo 1 16 > /dev/null
     mkfifo "$DR_TMP/fifo/sub/pipe"
     run dr_incoming_validate_tree "$DR_TMP/fifo"
@@ -76,8 +68,8 @@ mktree() {
     [[ "$output" == *"link or a special file"* ]]
 }
 
-# A backslash is one component on a Windows destination and part of a name
-# here, and the hash-list protocol cannot carry a control character.
+# Windows treats a backslash as a path separator. The hash list cannot
+# carry control characters in a name.
 @test "dr_incoming_validate_tree: a backslash or a control character in a name is refused" {
     mktree odd 1 16 > /dev/null
     touch "$DR_TMP/odd/sub/we\\ird"
@@ -86,7 +78,7 @@ mktree() {
     [[ "$output" == *"unsafe file name"* ]]
 }
 
-@test "dr_incoming_validate_tree: the tree itself may not be a link" {
+@test "dr_incoming_validate_tree: rejects a link at the root" {
     mktree real 1 16 > /dev/null
     ln -s "$DR_TMP/real" "$DR_TMP/pointer"
     run dr_incoming_validate_tree "$DR_TMP/pointer"
@@ -102,7 +94,7 @@ mktree() {
     [ "$status" -eq 0 ]
 }
 
-@test "dr_incoming_within_limits: too many files is a refusal that names the key" {
+@test "dr_incoming_within_limits: reports the setting when the file count exceeds the limit" {
     mktree many 6 10 > /dev/null
     DRAUGR_INCOMING_MAX_FILES=5 DRAUGR_INCOMING_MAX_SIZE=1G \
         run dr_incoming_within_limits "$DR_TMP/many"
@@ -111,9 +103,8 @@ mktree() {
     [[ "$output" == *"6 files"* ]]
 }
 
-# The message gives the value as written AND in bytes: the surprise is usually
-# in the difference between the two.
-@test "dr_incoming_within_limits: too many bytes is a refusal that names the key" {
+# Report the original limit and the number of bytes it represents.
+@test "dr_incoming_within_limits: reports the setting when the byte count exceeds the limit" {
     mktree big 4 1024 > /dev/null
     DRAUGR_INCOMING_MAX_FILES=100 DRAUGR_INCOMING_MAX_SIZE=2K \
         run dr_incoming_within_limits "$DR_TMP/big"
@@ -122,8 +113,7 @@ mktree() {
     [[ "$output" == *"4096 bytes"* ]]
 }
 
-# Turning a limit off is a decision the user is allowed to make, and it has to
-# work for both of them at once.
+# Allow the user to disable both limits.
 @test "dr_incoming_within_limits: empty and 0 mean no limit" {
     mktree nolimit 6 1024 > /dev/null
     DRAUGR_INCOMING_MAX_FILES= DRAUGR_INCOMING_MAX_SIZE= \
@@ -134,9 +124,8 @@ mktree() {
     [ "$status" -eq 0 ]
 }
 
-# The dangerous reading of a bad value is "no limit", so it is the one the
-# test pins.
-@test "dr_incoming_within_limits: a size that cannot be read is a refusal" {
+# An invalid size must not disable the limit.
+@test "dr_incoming_within_limits: rejects an invalid size limit" {
     mktree typo 1 10 > /dev/null
     DRAUGR_INCOMING_MAX_SIZE=8GB run dr_incoming_within_limits "$DR_TMP/typo"
     [ "$status" -eq 1 ]
@@ -159,9 +148,9 @@ mktree() {
     [[ "$output" == *"not a directory of its own"* ]]
 }
 
-# The rename publishes into whatever the link names, and the receipt afterwards
-# still prints the path that was asked for.
-@test "dr_incoming_dest_ok: a link on the way down is refused" {
+# Reject a link in the destination path. A rename can follow it and write
+# outside the store.
+@test "dr_incoming_dest_ok: rejects a link in the destination path" {
     mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
     ln -s "$DR_TMP/outside" "$DR_TMP/root/corner"
     run dr_incoming_dest_ok "$DR_TMP/root" "$DR_TMP/root/corner/memory"
@@ -169,8 +158,8 @@ mktree() {
     [[ "$output" == *"is a link, or is absent"* ]]
 }
 
-# Moving a link aside leaves the tree it pointed at exactly where it was, so
-# the publication does not replace what the user thinks it replaces.
+# Reject a symlink at the final path. Renaming that link would leave its
+# target in place.
 @test "dr_incoming_dest_ok: a destination that exists as a link is refused" {
     mkdir -p "$DR_TMP/root/corner" "$DR_TMP/outside"
     ln -s "$DR_TMP/outside" "$DR_TMP/root/corner/memory"
@@ -186,7 +175,7 @@ mktree() {
     [[ "$output" == *"not inside"* ]]
 }
 
-# Strict: nothing here is allowed to replace the root it is confined to.
+# Keep the root directory itself in place.
 @test "dr_incoming_dest_ok: the root itself is not a destination" {
     mkdir -p "$DR_TMP/root"
     run dr_incoming_dest_ok "$DR_TMP/root" "$DR_TMP/root"
@@ -195,7 +184,7 @@ mktree() {
 
 # --- dr_incoming_publish ----------------------------------------------------
 
-@test "dr_incoming_publish: the staged tree lands, and the old copy is kept" {
+@test "dr_incoming_publish: publishes the staged tree and keeps the previous copy" {
     mkdir -p "$DR_TMP/stage/seed" "$DR_TMP/store/seed"
     printf 'new\n' > "$DR_TMP/stage/seed/f"
     printf 'old\n' > "$DR_TMP/store/seed/f"
@@ -206,9 +195,8 @@ mktree() {
     [ ! -e "$DR_TMP/stage/seed" ]
 }
 
-# A kept copy is REPLACED, not merged: a file from two exports ago must not
-# come back inside the one you think is the previous one.
-@test "dr_incoming_publish: an older kept copy is replaced, not merged" {
+# Remove files from older backups when saving the last copy.
+@test "dr_incoming_publish: replaces the entire previous backup" {
     mkdir -p "$DR_TMP/stage/seed" "$DR_TMP/store/seed" "$DR_TMP/store/seed.old"
     printf 'new\n' > "$DR_TMP/stage/seed/f"
     printf 'old\n' > "$DR_TMP/store/seed/f"
@@ -219,7 +207,7 @@ mktree() {
     [ "$(cat "$DR_TMP/store/seed.old/f")" = old ]
 }
 
-@test "dr_incoming_publish: with no name to keep it under, the old copy goes" {
+@test "dr_incoming_publish: removes the old copy if no backup path is set" {
     mkdir -p "$DR_TMP/stage/seed" "$DR_TMP/store/seed"
     printf 'new\n' > "$DR_TMP/stage/seed/f"
     printf 'old\n' > "$DR_TMP/store/seed/f"
@@ -229,8 +217,7 @@ mktree() {
     [ ! -e "$DR_TMP/store/seed.old" ]
 }
 
-# The destination must survive a publication that had nothing to publish. This
-# is the case where the transfer of a caller failed and its status was discarded.
+# If a transfer failed and left no staging tree, keep the destination.
 @test "dr_incoming_publish: no staged tree leaves the destination alone" {
     mkdir -p "$DR_TMP/store/seed"
     printf 'old\n' > "$DR_TMP/store/seed/f"
@@ -249,10 +236,9 @@ mktree() {
     [ ! -e "$DR_TMP/store/seed" ]
 }
 
-# The count is read the same way the size is. A value that is not a number
-# reaches `[ "$files" -gt "$maxf" ]`, which answers 2 and takes no branch, and
-# a function that then returns 0 has turned a typo into "no limit".
-@test "dr_incoming_within_limits: a file count that is not a number is a refusal" {
+# Reject nonnumeric counts before comparing them. A failed numeric test
+# must not disable the file limit.
+@test "dr_incoming_within_limits: rejects a nonnumeric file limit" {
     mktree typo2 1 10 > /dev/null
     DRAUGR_INCOMING_MAX_FILES=lots run dr_incoming_within_limits "$DR_TMP/typo2"
     [ "$status" -eq 1 ]
@@ -264,7 +250,7 @@ mktree() {
 # The incoming name alone cannot show whether the destination contains
 # a link. These tests cover the helpers that inspect the destination.
 
-@test "dr_incoming_dir_under: makes the chain under the root" {
+@test "dr_incoming_dir_under: creates the directories under the root" {
     mkdir -p "$DR_TMP/root"
     run dr_incoming_dir_under "$DR_TMP/root" a/b/c
     [ "$status" -eq 0 ]
@@ -283,7 +269,7 @@ mktree() {
     run dr_incoming_dir_under "$DR_TMP/root" a/b
     [ "$status" -eq 1 ]
     [[ "$output" == *"through a link"* ]]
-    # And nothing was created on the other side of it.
+    # Make sure that the link target stayed empty.
     [ ! -e "$DR_TMP/outside/b" ]
 }
 
@@ -327,8 +313,7 @@ mktree() {
 }
 
 @test "dr_incoming_file_dest_ok: a destination that resolves out of the root is refused" {
-    # Resolve both paths so that a chain of links cannot hide an outside
-    # destination.
+    # Resolve both paths before deciding whether the destination is inside the root.
     mkdir -p "$DR_TMP/root" "$DR_TMP/outside"
     run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/outside/f"
     [ "$status" -eq 1 ]
@@ -354,10 +339,9 @@ mktree() {
     [ "$(stat -c %a "$DR_TMP/f")" = 600 ]
 }
 
-@test "dr_replace_private: the temporary name is created, never spelled" {
-    # `$file.tmp` is a name anything able to write the directory can plant in
-    # advance, as a link, and then the write lands where it points and the mode
-    # is set there instead.
+@test "dr_replace_private: creates a new temporary name" {
+    # Create the temporary name at write time. A link at a predictable name
+    # can redirect the write and the permission change.
     mkdir -p "$DR_TMP/d"
     ln -s "$DR_TMP/victim" "$DR_TMP/d/f.tmp"
     printf 'new\n' | dr_replace_private "$DR_TMP/d/f"
@@ -375,7 +359,7 @@ mktree() {
     [ -z "$output" ]
 }
 
-# --- text that came from somewhere else, on its way to a terminal -----------
+# --- Untrusted text for the terminal -----------
 
 @test "dr_text_printable: every C0 control and DEL becomes a question mark" {
     [ "$(dr_text_printable "$(printf 'a\tb')")" = 'a?b' ]

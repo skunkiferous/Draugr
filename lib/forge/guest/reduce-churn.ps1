@@ -48,7 +48,7 @@ function Say([string]$m) { Write-Host "  $m" }
 $defragPath = '\Microsoft\Windows\Defrag\'
 $defrag = Get-ScheduledTask -TaskName 'ScheduledDefrag' -TaskPath $defragPath -ErrorAction SilentlyContinue
 if (-not $defrag) {
-    Say 'scheduled defrag: no such task'
+    Say 'scheduled defrag: task not found'
 } elseif ($defrag.State -eq 'Disabled') {
     Say 'scheduled defrag: already disabled'
 } else {
@@ -58,7 +58,7 @@ if (-not $defrag) {
         $changed = $true
         Say 'scheduled defrag: disabled'
     } else {
-        Say "scheduled defrag: NOT disabled (state $($now.State))"
+        Say "scheduled defrag: could not disable the task (state $($now.State))"
     }
 }
 
@@ -84,11 +84,10 @@ if (-not $sm) {
 }
 
 # --- System Restore ------------------------------------------------------------------------
-# Shadow copies are churn at the block level, and a rollback mechanism INSIDE a
-# VM that already has one. The own baseline and rollback of the forge work on
-# the whole machine, from outside it (docs/FORGE.md, "Backup and rollback").
-# ue-427-test had two shadow copies, and about 1 GiB written into System Volume
-# Information since the creation of the VM.
+# System Restore keeps shadow copies, which are snapshots inside the VM.
+# Forge can also restore the entire VM from the host. See "Backup and
+# rollback" in docs/FORGE.md. The ue-427-test guest had two shadow copies
+# and wrote about 1 GiB to System Volume Information.
 $shadows = @(Get-WmiObject Win32_ShadowCopy -ErrorAction SilentlyContinue)
 $srKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
 $srInterval = $null
@@ -98,9 +97,7 @@ catch { $srInterval = $null }
 if ($shadows.Count -eq 0 -and $srInterval -eq 0) {
     Say 'system restore: already off. No shadow copies'
 } else {
-    # Disable-ComputerRestore removes the restore points of the drive. The code
-    # removes each shadow copy that stays, because a disabled feature that holds
-    # a GiB still holds it.
+    # Disable System Restore on C:. Remove any shadow copies it leaves behind.
     try { Disable-ComputerRestore -Drive 'C:\' -ErrorAction Stop } catch { Say "system restore: $($_.Exception.Message)" }
     foreach ($s in $shadows) {
         try { $s.Delete() } catch { }
@@ -111,11 +108,9 @@ if ($shadows.Count -eq 0 -and $srInterval -eq 0) {
 }
 
 # --- hibernation ---------------------------------------------------------------------------
-# Kept, although the test found no hiberfil.sys on an AppSandbox guest. It costs
-# one registry read. A guest that creates one pays 40-75% of RAM for a file that
-# nobody reads. Insurance, not a fix for a seen problem. Read from the registry,
-# not parsed from `powercfg /a`. The words of that output depend on the
-# language, and changed between releases. This value is the switch itself.
+# A guest can reserve 40-75% of RAM size for hiberfil.sys. The AppSandbox
+# sample had no such file. Read HibernateEnabled directly because
+# `powercfg /a` output varies by language and Windows release.
 $powerKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
 $hib = $null
 try { $hib = (Get-ItemProperty -Path $powerKey -Name HibernateEnabled -ErrorAction Stop).HibernateEnabled }
@@ -124,23 +119,21 @@ catch { $hib = $null }
 if ($hib -eq 0) {
     Say 'hibernation: already off'
 } else {
-    # powercfg, not the registry value, because powercfg off DELETES
-    # hiberfil.sys. The flag alone leaves the file there, and the file is the
-    # whole cost.
+    # Use powercfg to turn off hibernation and remove hiberfil.sys.
+    # Changing the registry value alone leaves the file in place.
     $out = & powercfg.exe /hibernate off 2>&1
     $after = $null
     try { $after = (Get-ItemProperty -Path $powerKey -Name HibernateEnabled -ErrorAction Stop).HibernateEnabled }
     catch { $after = $null }
     if ($after -eq 0) {
         $changed = $true
-        Say 'hibernation: turned off, and hiberfil.sys goes with it'
+        Say 'hibernation: turned off'
     } else {
-        Say "hibernation: NOT turned off. $(($out | Out-String).Trim())"
+        Say "hibernation: could not turn it off. $(($out | Out-String).Trim())"
     }
 }
 
-# Always reported, because "is it gone?" is the question for the disk, and the
-# registry flag is only the intent.
+# Report whether the file remains after the registry value changes.
 $hf = 'C:\hiberfil.sys'
 if (Test-Path -LiteralPath $hf) {
     $sz = (Get-Item -LiteralPath $hf -Force).Length / 1GB
@@ -150,9 +143,8 @@ if (Test-Path -LiteralPath $hf) {
 }
 
 # --- the pagefile --------------------------------------------------------------------------
-# WMI, not CIM, for the write. A set of AutomaticManagedPagefile and a new
-# Win32_PageFileSetting have decades of documented behavior. The guest runs
-# Windows PowerShell 5.1, where Get-WmiObject is present and supported.
+# Use Get-WmiObject to write the page file configuration in Windows
+# PowerShell 5.1.
 if ($PageFileInitialMb -le 0) {
     Say 'pagefile: not changed'
 } else {
@@ -160,9 +152,8 @@ if ($PageFileInitialMb -le 0) {
     $cur = @(Get-WmiObject -Class Win32_PageFileSetting)
     $want = "C:\pagefile.sys"
 
-    # Already exactly as asked? Then nothing changes. "Already" must mean all
-    # three things. Otherwise a second run reports a change that it did not
-    # make.
+    # A match needs the requested path and both sizes. Also make sure that
+    # Windows does not manage the file and that there is one setting.
     $match = $cur | Where-Object {
         $_.Name -ieq $want -and $_.InitialSize -eq $PageFileInitialMb `
             -and $_.MaximumSize -eq $PageFileMaxMb
@@ -175,11 +166,9 @@ if ($PageFileInitialMb -le 0) {
             $null = $cs.Put()
             Say 'pagefile: system management turned off'
         }
-        # Each value for another volume goes. A second pagefile on a disk that
-        # this VM does not have does nothing. A second one on C: next to ours
-        # doubles the cost.
+        # Keep one page file on C: so that the guest allocates space only once.
         foreach ($p in $cur) {
-            if ($p.Name -ine $want) { Say "pagefile: removing a setting for $($p.Name)"; $p.Delete() }
+            if ($p.Name -ine $want) { Say "pagefile: removing the setting for $($p.Name)"; $p.Delete() }
         }
         $existing = @(Get-WmiObject -Class Win32_PageFileSetting | Where-Object { $_.Name -ieq $want })
         if ($existing.Count -gt 0) {
@@ -192,108 +181,79 @@ if ($PageFileInitialMb -le 0) {
         }
         $changed = $true
         $rebootNeeded = $true
-        Say "pagefile: $PageFileInitialMb-$PageFileMaxMb MB. It applies at the next boot"
+        Say "pagefile: $PageFileInitialMb-$PageFileMaxMb MB. Restart the guest to apply this."
     }
 
-    # The size of the file NOW, so that you see the difference between intent
-    # and effect. The running pagefile keeps its old size until the guest
-    # restarts.
+    # Report the current size. The guest applies the new settings at restart.
     $pf = 'C:\pagefile.sys'
     if (Test-Path -LiteralPath $pf) {
         try {
             $sz = (Get-Item -LiteralPath $pf -Force).Length / 1GB
-            Say ("pagefile.sys: {0:N1} GiB on disk right now" -f $sz)
+            Say ("pagefile.sys: {0:N1} GiB on disk" -f $sz)
         } catch { Say 'pagefile.sys: present (in use, size not readable)' }
     }
 }
 
-# --- Defender: read it, report it, change nothing -------------------------------------------
-# NOTHING HERE CHANGES DEFENDER, and no file in Draugr holds a command that
-# changes it. A test keeps it that way (tests/repo.bats).
+# --- Defender settings ---------------------------------------------------------------------
+# Compare the guest settings with DRAUGR_FORGE_NOSCAN. This script reports
+# differences and continues because the build can still run. Defender scans
+# build files, which can increase build time and writes to the child disk.
+# See docs/CONFIG.md for the guest settings.
 #
-# THE REASON IS MEASURED, not caution. The signature of Defender called
-# Trojan:PowerShell/Killav.VDA matches the TEXT of a real-time-protection-off
-# command, in any file, and does not care whether anything ever runs it. It
-# removed the session transcript of an agent that had only READ the earlier
-# version of this block: a data file that nothing executes. The signature is
-# right about what that line does. A project that ships the line hands the same
-# incident to everybody who clones it, and to every agent whose log, patch or
-# transcript then quotes what it read.
-#
-# THE REASON TO WANT THE CHANGE IS UNCHANGED. Real-time protection reads each
-# file that a build writes and reads back, and that scattered pattern is what a
-# 2 MB differencing block punishes most. Thus DRAUGR_FORGE_NOSCAN now DECLARES
-# the state that you want, this reads the state of the guest, and the two are
-# compared. You make the change yourself, once, in the guest. Windows Security
-# > Virus & threat protection > Manage settings has both settings, and needs no
-# command at all. docs/CONFIG.md says it in full.
-#
-# A DIFFERENCE IS NOT A FAILURE. The build works either way. It is slower, and
-# the disk grows faster. Thus this never fails the step, and never reports a
-# change: there is nothing here to apply.
+# tests/repo.bats guards the read-only design. In a test, Defender matched a
+# command as text in an agent transcript and removed the transcript. The
+# signature was Trojan:PowerShell/Killav.VDA.
 if (-not $NoScanFile) {
-    Say 'defender: nothing declared, nothing checked'
+    Say 'defender: no settings declared'
 } elseif (-not (Test-Path -LiteralPath $NoScanFile)) {
     Say "defender: no list at $NoScanFile"
 } else {
-    # Filtered, because in PowerShell @($null).Count is 1. Thus an EMPTY list
-    # looks like one blank entry. A test showed this: a probe reported
-    # "1 exclusion" for a guest with none. Without the filter, a missing path
-    # can look present.
+    # Trim whitespace and drop blank lines so that an empty list has no entries.
     $wanted = @(Get-Content -LiteralPath $NoScanFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $rtp = $null
     try { $rtp = (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled }
     catch { Say "defender: cannot read the state. $($_.Exception.Message)" }
 
     if ($wanted.Count -eq 0) {
-        Say 'defender: the list is empty, nothing to check'
+        Say 'defender: the list is empty'
     } elseif ($wanted -contains '*') {
-        # "*" declares OFF, not narrower. The list is also the switch, because
-        # one key with a special value is easier to keep correct than two keys
-        # that can disagree, and "*" cannot be a path.
+        # * declares that real-time protection is off. Other paths add nothing.
         if ($wanted.Count -gt 1) {
-            Say 'defender: the list contains "*", so the other entries declare nothing more'
+            Say 'defender: "*" takes precedence over the paths in the list'
         }
         if ($null -eq $rtp) {
-            Say 'defender: "*" declares real-time protection off, and the state is unreadable here'
+            Say 'defender: "*" declares real-time protection off. This shell cannot read its state.'
         } elseif ($rtp) {
-            Say 'defender: real-time protection is ON. Your list declares it off'
+            Say 'defender: real-time protection is on. The list declares it off.'
             Say '  Nothing here changes that, by design. In the guest: Windows Security >'
             Say '  Virus & threat protection > Manage settings. See docs/CONFIG.md'
         } else {
             Say 'defender: real-time protection is off, as the list declares'
         }
     } else {
-        # READING THE EXCLUSIONS NEEDS ADMINISTRATOR RIGHTS, AND A SHELL WITHOUT
-        # THEM DOES NOT FAIL. Measured, and the first version of this block had
-        # it wrong: the call RETURNS, and ExclusionPath holds one entry that is a
-        # MESSAGE and not a path: "N/A: Must be an administrator to view
-        # exclusions". A comparison against that reports every declared path as
-        # missing, which is a false alarm and not a report.
-        #
-        # An exclusion is a path, so it has a separator in it, also when it holds
-        # an environment variable or a wildcard. A message does not. Thus the
-        # test is for the separator, and it needs no English. An ssh session into
-        # the guest is elevated, so the normal case reads the real list.
+        # Reading exclusions requires administrator rights. Without them, the
+        # PowerShell call can return a message in place of the paths. It returned
+        # "N/A: Must be an administrator to view exclusions" in a test.
+        # Use the path separator to detect this case in any language. The guest's
+        # SSH shell normally has administrator rights.
         $have = $null
         $unreadable = $false
         try { $have = @((Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ }) }
         catch { Say "defender: cannot read the exclusions. $($_.Exception.Message)" }
         foreach ($e in $have) { if ($e -notmatch '\\') { $unreadable = $true } }
         if ($null -eq $have -or $unreadable) {
-            Say "defender: $($wanted.Count) path(s) declared, and this shell cannot read the exclusions"
-            Say '  That needs administrator rights. An ssh session into the guest has them'
+            Say "defender: the list declares $($wanted.Count) path(s). This shell cannot read the exclusions."
+            Say '  To read the exclusions, use an SSH session in the guest. It runs with administrator rights.'
         } else {
-            # Compared without case, and without a trailing separator, because
-            # Windows treats those as the same path and a report must too.
+            # Compare paths without case or a trailing separator, as Windows does.
             $haveKeys = @($have | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() })
             $missing = 0
             foreach ($p in $wanted) {
                 if ($haveKeys -contains $p.TrimEnd('\').ToLowerInvariant()) {
-                    Say "defender: excluded, as declared: $p"
+                    Say "defender: excluded as declared: $p"
                 } else {
                     $missing++
-                    Say "defender: NOT excluded: $p"
+                    Say "defender: exclusion missing for $p"
                 }
             }
             if ($missing -gt 0) {
@@ -305,14 +265,13 @@ if (-not $NoScanFile) {
             }
         }
         if ($null -ne $rtp -and -not $rtp) {
-            Say 'defender: real-time protection is off here, so the exclusions change nothing'
+            Say 'defender: real-time protection is off. These exclusions do not affect scanning.'
         }
     }
 }
 
-# bin/dr-forge reads this marker to know "applied" from "already was". In all
-# other scripts of this family, unknown counts as changed. Thus this always
-# prints it explicitly.
+# Always print both markers. bin/dr-forge reads them to report whether
+# this run changed anything and whether the guest needs to restart.
 if ($changed) { Write-Output 'DRAUGR_CHANGED=1' } else { Write-Output 'DRAUGR_CHANGED=0' }
 if ($rebootNeeded) { Write-Output 'DRAUGR_REBOOT=1' } else { Write-Output 'DRAUGR_REBOOT=0' }
 exit 0

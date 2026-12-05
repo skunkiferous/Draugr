@@ -5,21 +5,17 @@
 # lives here so it can run with a gateway project in any location.
 # Start the AppSandbox daemon with elevation before the VM needs it.
 #
-# WHAT IT FORWARDS, and why:
+# SSH forwards these ports.
 #
-#   -R guest 3128 -> host 18888   the proxy of the guest. Its proxy configuration points at its
-#                                 own 127.0.0.1:3128. The far end is the published port of the
-#                                 gateway mound. This is the ONLY way out of the VM.
-#   -R guest 445  -> host 18445   the vault, read-only. It must be 445 in the guest, because the
-#                                 Windows SMB client connects only to that port. That is why
-#                                 the LanmanServer of the guest is disabled.
-#   -L host 18765 -> guest 8765   the UIA MCP server, to drive the UI of the guest.
-#   -L host 18000 -> guest 8000   the in-editor MCP plugin of UE, while an editor runs. With no
-#                                 editor, it costs nothing. -L connects to the target only
-#                                 when something connects to the local port.
-#   -L host 18022 -> guest 22     THE MOVING PORT, PINNED. The sshd of the guest, so that the
-#                                 normal git and data commands of Draugr can reach the VM.
-#                                 The code and the data are in the VM, not in a mound.
+#   -R guest 3128 -> host 18888   The guest's proxy uses the gateway mound's
+#                                 published port for outbound connections.
+#   -R guest 445  -> host 18445   The read-only vault. Windows SMB connects
+#                                 on port 445. LanmanServer is off in the guest.
+#   -L host 18765 -> guest 8765   The guest's UIA MCP server.
+#   -L host 18000 -> guest 8000   The Unreal Editor MCP plugin.
+#   -L host 18022 -> guest 22     The guest's SSH server for Git and data.
+#
+# -L opens the target connection when a client connects to the host port.
 #
 # Read the relay port from the AppSandbox sshInfo API at each reconnect.
 # vms.cfg can report a stale port. A test found 57351 in the file while
@@ -37,11 +33,9 @@ param(
     [int]   $MaxLogKb = 512
 )
 
-# No [Parameter()] attribute above, and not for style. One makes this script
-# cmdlet-bound, and then $PSScriptRoot is EMPTY while PowerShell evaluates the
-# defaults. Thus this script tests the values itself. That is also why -Vm is
-# tested and not Mandatory. A Mandatory parameter PROMPTS, and a prompt in a
-# logon task hangs forever.
+# Leave off [Parameter()] so that $PSScriptRoot is available when PowerShell
+# reads defaults. Test -Vm here. A mandatory parameter can wait for input
+# that a logon task cannot supply.
 if (-not $Vm) { [Console]::Error.WriteLine('forge-tunnel: -Vm is required'); exit 2 }
 
 $dir = Split-Path $LogFile -Parent
@@ -56,9 +50,8 @@ function Write-Log([string]$msg) {
     Add-Content -Path $LogFile -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $msg)
 }
 
-# The daemon, read again each time. If AppSandbox restarts, its endpoint and
-# bearer token both change. A supervisor with the old pair then waits forever at
-# a door that moved.
+# Read the current AppSandbox endpoint and token each time.
+# AppSandbox can change both when it restarts.
 function Get-RelayPort([string]$Name) {
     $hostJson = Join-Path $env:ProgramData 'AppSandbox\host.json'
     if (-not (Test-Path $hostJson)) { return 0 }
@@ -71,10 +64,8 @@ function Get-RelayPort([string]$Name) {
     return 0
 }
 
-# Does something listen? The port number alone says nothing. sshInfo reports one
-# for a VM that is only registered. A connect first, and a read of the error
-# after, gave a screen full of refusals. A question first costs one connect(),
-# and keeps a stopped VM quiet.
+# Make sure that SSH is listening. sshInfo can return a port for a VM that
+# is registered but stopped. Testing first keeps the SSH log quiet.
 function Test-Listening([int]$Port) {
     $c = New-Object Net.Sockets.TcpClient
     try {
@@ -83,65 +74,41 @@ function Test-Listening([int]$Port) {
     } catch { return $false } finally { $c.Dispose() }
 }
 
-# One supervisor at a time. Two can easily happen. A retry loop on a 10 s timer
-# races each thing that restarts it. Windows does not complain. ssh sets
-# SO_REUSEADDR, so a SECOND process that binds 127.0.0.1:18000 SUCCEEDS
-# silently, and the two answer in turn. A test showed this, with two identical
-# supervisors on the same forward.
+# A mutex is a lock that prevents two supervisors from serving the same VM.
+# Two restarts can overlap. A test found that ssh could bind the same listener
+# twice with SO_REUSEADDR and that both processes could receive connections.
 #
-# EACH FAILURE HERE HAS EXPLICIT HANDLING, because the silent ones let two run.
-# This script does not set $ErrorActionPreference = 'Stop'. Thus a .NET method
-# that throws in an `if` condition is a NON-terminating error. PowerShell leaves
-# the `if`, and CONTINUES. Here, that means a fall into the loop as if it got
-# the mutex. A TEST SHOWED THIS: pid 15272 logged "supervisor started" while pid
-# 19500 was alive and held it. Then the two took turns.
+# Handle lock failures explicitly. This script uses the default error action.
+# An exception in a .NET call can leave a condition and continue the script.
 #
-# A TEST SHOWED THE MECHANISM, and it is not an integrity mismatch. A logon task
-# runs its supervisor in SESSION 0, and creates this mutex there. The default
-# DACL of a token grants its own LOGON SID, which is different in each session.
-# Thus an interactive run of this script, as the same user, gets DENIED when it
-# opens the object: "Access to the path 'Global\Draugr.forge.tunnel' is denied".
-# A test from session 2 on the live session-0 supervisor showed this. A
-# catch-all reads that as "no guard available", and runs anyway. That is how two
-# supervisors held one forward, the one state that this mutex must prevent.
+# A default Windows access list (DACL) can grant access only to the logon
+# session that creates the mutex. A test could not open the logon task's
+# mutex from an interactive session under the same user. The explicit DACL
+# below grants the user access from either session.
 #
-# TWO HALVES, AND THE SECOND IS NECESSARY. An explicit DACL that grants the SID
-# of this user lets each session of the user open the object. But then "held by
-# someone else" is only a $false from WaitOne. To stop on that is WRONG. -Vm is
-# fixed at the start and never read again. Thus a supervisor for another VM can
-# never serve this one. A stop for it leaves the guest with no way out. Thus the
-# holder must say WHICH VM it serves. The only channel across sessions is a
-# file, because the command line of a session-0 process reads back empty. Hence
-# the claim file, beside the log, in the LOCALAPPDATA that both sessions share.
-# That is also why both supervisors always wrote one log.
-#
-# THE NAMES AND PATHS ARE THE SAME AS IN THE GATEWAY VERSION, on purpose: the
-# same mutex, the same claim file, the same log. lib/forge/probe.ps1 and
-# lib/forge/vm.ps1 both read that claim to find who holds the forward. This one
-# must also see a supervisor that still runs from the old copy. A new name for
-# one of them hides the two from each other. That is the two-supervisor state
-# above.
+# Each supervisor uses the VM name it received at startup. The next supervisor
+# reads the claim file to find that name because it cannot read the command
+# line of a session-0 process. Use the same mutex, claim file, and log names
+# as the old gateway copy so that it can recognize a supervisor still running.
+# lib/forge/probe.ps1 and lib/forge/vm.ps1 also read the claim file.
 $ClaimFile = Join-Path $dir 'forge-tunnel.claim'
 
 function Write-Claim {
-    # pid first, because a reader must make sure that the holder is still alive.
-    # A supervisor that is killed never deletes this.
+    # Write the process ID first so that readers can test if it still runs.
+    # A supervisor that stops unexpectedly can leave its claim file behind.
     try {
         Set-Content -Path $ClaimFile -Encoding ASCII -Force -ErrorAction Stop `
             -Value @("$PID", $Vm, (Get-Date -Format 's'))
     } catch {
-        # Not a reason to fail. The claim helps the NEXT supervisor, not this
-        # one. But say it. If not, its absence later looks like a holder that
-        # never wrote one.
+        # Continue and report the failure. The next supervisor uses the claim.
         Write-Log "could not write the claim file ($($_.Exception.GetType().Name)). Another supervisor cannot learn which VM this one serves"
     }
 }
 
 function Read-Claim {
-    # $null means "cannot tell": absent, unreadable, malformed, or the name of a
-    # process that is gone or is not a PowerShell. For the caller, those are one
-    # answer. The last guards against a RECYCLED PID. Without it, that PID looks
-    # like a live holder, and can stop the one supervisor that this host needs.
+    # Return $null if the claim is missing, unreadable, or invalid.
+    # Make sure that the process is still a PowerShell process. Windows
+    # can reuse a process ID after the supervisor exits.
     try {
         if (-not (Test-Path $ClaimFile)) { return $null }
         $l = @(Get-Content $ClaimFile -ErrorAction Stop)
@@ -157,10 +124,8 @@ function Read-Claim {
 $mutex = $null
 $held  = $false
 try {
-    # Only the four-argument constructor takes a security descriptor. It applies
-    # it ONLY when it creates the object. An existing mutex keeps its first
-    # DACL. Thus a mutex from a supervisor older than this one stays closed, and
-    # goes to the UnauthorizedAccessException branch.
+    # The four-argument constructor applies the access list to a new mutex.
+    # An existing mutex keeps its original access list.
     $sec = New-Object Security.AccessControl.MutexSecurity
     $sec.AddAccessRule((New-Object Security.AccessControl.MutexAccessRule(
         [Security.Principal.WindowsIdentity]::GetCurrent().User,
@@ -170,47 +135,41 @@ try {
     $mutex = New-Object Threading.Mutex($false, 'Global\Draugr.forge.tunnel', [ref]$createdNew, $sec)
     $held  = $mutex.WaitOne(0)
 } catch [Threading.AbandonedMutexException] {
-    # The previous supervisor was killed, not asked to stop. This one HAS the
-    # ownership, because the exception comes after the hand-over. Thus this is a
-    # note, not a failure.
+    # WaitOne assigned the mutex to this process before it threw.
     $held = $true
-    Write-Log 'the previous supervisor was killed. Taking over the forwards'
+    Write-Log 'The previous supervisor stopped without releasing the lock. Taking over the forwards.'
 } catch {
-    # THE REAL TYPE IS THE INNER ONE. If a .NET constructor throws, the error
-    # comes in a MethodInvocationException. Thus a `catch
-    # [UnauthorizedAccessException]` clause above never fires. That is why an
-    # earlier version reported only the name of the wrapper.
+    # A .NET call can wrap the underlying exception. Read it before testing
+    # for an access error.
     $e = $_.Exception
     if ($e.InnerException) { $e = $e.InnerException }
     if ($e -is [UnauthorizedAccessException]) {
-        # The object EXISTS, and this session cannot open it, so somebody HOLDS
-        # it. A mutex lives only while a process holds a handle. That is
-        # information, not a failed test. The VM that they serve must still come
-        # from the claim file.
-        Write-Log 'the tunnel mutex exists, but this session cannot open it (it is older than the explicit DACL, or was created elevated)'
+        # Another process still has a handle to this mutex.
+        # Read the claim to find the VM that the other supervisor serves.
+        Write-Log 'This session cannot open the tunnel lock. An older or elevated supervisor can create a lock with different permissions.'
     } else {
-        Write-Log "WARNING the single-supervisor guard is not available ($($e.GetType().Name)). Continuing without it"
+        Write-Log "WARNING This supervisor could not use the tunnel lock ($($e.GetType().Name)). It will continue without the lock."
     }
 }
 
-# NO MUTEX IS NOT A REASON TO STOP. The VM that the holder serves is the reason.
+# If a supervisor already serves this VM, exit. A different VM still
+# needs a supervisor.
 if (-not $held) {
     $claim = Read-Claim
     if ($claim -and $claim.Vm -eq $Vm) {
-        Write-Log "another supervisor (pid $($claim.ClaimPid)) already serves vm '$Vm'. Exiting"
+        Write-Log "Another supervisor (PID $($claim.ClaimPid)) already serves VM '$Vm'. This supervisor will exit."
         return
     }
     if ($claim) {
-        Write-Log "the holder (pid $($claim.ClaimPid)) serves vm '$($claim.Vm)', not '$Vm', and can never serve it. Continuing, so that the guest has a way out"
-        Write-Log "  both hold forwards now. Only one can own each listener. If you want this VM served, end pid $($claim.ClaimPid)."
+        Write-Log "The lock holder (PID $($claim.ClaimPid)) serves VM '$($claim.Vm)'. This supervisor will continue for VM '$Vm'."
+        Write-Log "  Both supervisors can try to open the same port. To free it for this VM, stop PID $($claim.ClaimPid)."
     } else {
-        Write-Log "a supervisor holds the forwards, but did not say which VM it serves (no usable claim). Continuing. This one wants vm '$Vm'"
+        Write-Log "The other supervisor's claim is missing or invalid. This supervisor will continue for VM '$Vm'."
     }
 }
 
-# The supervisor that REACHES THE LOOP writes it, holder or not. The claim
-# answers "who serves what", not "who owns the mutex". That is the question of
-# the next supervisor.
+# Record which VM this loop serves, including when it runs without
+# ownership of the mutex.
 Write-Claim
 
 Write-Log "supervisor started (pid $PID, vm '$Vm', user '$User')"
@@ -220,9 +179,8 @@ while ($true) {
     if ($port -and (Test-Listening $port)) {
         $waiting = ''
         Write-Log "connecting to 127.0.0.1:$port"
-        # If a forward is refused, the output of ssh is the only diagnosis. Thus
-        # it goes to the log, not to a console that nobody watches. The
-        # "administratively prohibited" came from that log. No port test saw it.
+        # Save SSH output in the log so that the logon task can report
+        # details such as "administratively prohibited".
         & ssh.exe -N -i $Key -p $port -o IdentitiesOnly=yes -o BatchMode=yes `
             -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
             -o ExitOnForwardFailure=yes `
@@ -235,14 +193,12 @@ while ($true) {
             ForEach-Object { Write-Log "  ssh: $_" }
         Write-Log "ssh exited ($LASTEXITCODE)"
     } else {
-        # Said once for each idle PERIOD, not once for each attempt. If not, a
-        # VM that is off for the night writes 8,640 identical lines before
-        # breakfast. The two reasons are different, because "no daemon" and "VM
-        # switched off" need different fixes.
+        # Report each wait reason once until it changes. A stopped VM can
+        # stay idle all night, so avoid logging every retry.
         $why = if ($port) { 'vm' } else { 'daemon' }
         if ($waiting -ne $why) {
             if ($port) { Write-Log 'waiting for the VM (nothing listening on its ssh port)' }
-            else { Write-Log 'waiting for the AppSandbox daemon (no host.json, or it answers nothing)' }
+            else { Write-Log 'Waiting for the AppSandbox daemon. host.json is missing or the daemon did not return a port.' }
             $waiting = $why
         }
     }

@@ -220,6 +220,18 @@ Run the full test suite and lint checks.
   changelog. Resume at the paragraph that introduces the ten security review
   fixes.
 
+- Finished the safety guide, including skills opt-out, host ports,
+  credentials, local models, and Forge. The headings, explicit link
+  anchors, and fenced examples match. All 34 documentation and
+  repository tests passed.
+- Reviewed the remaining Forge tunnel and guest disk comments and messages.
+  The Forge run passed 296 tests and skipped 96 that require Windows.
+  The PowerShell scripts still need a Windows run for live verification.
+- Reviewed the incoming-file and local-model test descriptions and
+  comments. All 76 tests passed. The commands and assertions match the
+  previous revision. The CI ShellCheck command and all four repository
+  lint checks passed for this session.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -232,7 +244,7 @@ Run the full test suite and lint checks.
 - [x] `docs/FORGE-DISKS.md`
 - [ ] `docs/FORGE.md`
 - [ ] `docs/HACKING.md`
-- [ ] `docs/SECURITY.md`
+- [x] `docs/SECURITY.md`
 - [x] `docs/SETUP.md`
 - [x] `docs/TODO-host-vscode.md`
 - [x] `docs/TROUBLESHOOTING.md`
@@ -318,7 +330,7 @@ Run the full test suite and lint checks.
 - [ ] `lib/forge/guest/install-windows-online.ps1`
 - [x] `lib/forge/guest/mount-vault.ps1`
 - [x] `lib/forge/guest/preflight.ps1`
-- [ ] `lib/forge/guest/reduce-churn.ps1`
+- [x] `lib/forge/guest/reduce-churn.ps1`
 - [x] `lib/forge/guest/revoke-key.ps1`
 - [x] `lib/forge/guest/set-computer-name.ps1`
 - [x] `lib/forge/guest/write-manifest.ps1`
@@ -336,7 +348,7 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/sizing.ps1`
 - [x] `lib/forge/snap.ps1`
 - [x] `lib/forge/sshauth.ps1`
-- [ ] `lib/forge/tunnel.ps1`
+- [x] `lib/forge/tunnel.ps1`
 - [x] `lib/forge/vault-access.ps1`
 - [ ] `lib/forge/vm.ps1`
 - [x] `lib/forge/vmscfg.ps1`
@@ -391,7 +403,7 @@ Run the full test suite and lint checks.
 - [x] `tests/guards.bats`
 - [x] `tests/harness.bats`
 - [x] `tests/helper.bash`
-- [ ] `tests/incoming.bats`
+- [x] `tests/incoming.bats`
 - [ ] `tests/kits.bats`
 - [ ] `tests/layer.bats`
 - [x] `tests/lint-comments.sh`
@@ -408,7 +420,7 @@ Run the full test suite and lint checks.
 - [ ] `tests/mocks/sbx`
 - [x] `tests/mocks/ss`
 - [x] `tests/mocks/ssh`
-- [ ] `tests/model.bats`
+- [x] `tests/model.bats`
 - [ ] `tests/mound.bats`
 - [x] `tests/names.bats`
 - [x] `tests/paths.bats`

@@ -98,23 +98,23 @@ The same shared entries can reach both Claude Code and Codex mounds.
 
 ### The opt-out works, but it is hidden
 
-`sbx skills --help` says to use `--no-share-skills`. But that flag is not on `sbx create` or
-`sbx run` until you switch on a feature flag. That feature flag is off by default, and `sbx --help`
-does not show it:
+Enable the sbx feature flag before you use `--no-share-skills`.
+The flag is off by default. `sbx skills --help` mentions the option,
+and `sbx create` and `sbx run` show it after you enable the feature.
 
 ```bash
 sbx settings set feature.shareSkills true    # now the flag exists
 sbx create --no-share-skills claude .        # and this mound has no skills mount
 ```
 
-We measured all three states. With the feature off, the store is mounted read-write, and no visible
-option removes it. With it on, the flag shows, **and it works**. A mound created with it has no
-`skills` line in `/proc/mounts`, and no `~/.claude/skills` directory. But it applies **only at
-creation**. To close the door on an existing mound, you must recreate it.
+In tests with the feature off, sbx mounted the store read-write.
+With the feature on and `--no-share-skills` set at creation, the mound
+had no skills entry in `/proc/mounts` and no `~/.claude/skills` directory.
+Recreate an existing mound if you want to remove its skills mount.
 
-`dr-skills list` reports which of the two states your machine is in. Also, a remote source can set
-`sbx` feature flags. Here, `feature.ssh` reads as `enabled:true` from the source `remote`. Thus this
-statement is true only today.
+Run `dr-skills list` to see the current setting. sbx can receive feature
+settings from a remote source. For example, one test reported
+`feature.ssh` as `enabled:true` from `remote`.
 
 ---
 
@@ -505,40 +505,34 @@ add the rule to its kit.
 
 ## Opening a port of your own machine to the mound
 
-[`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach), [`DRAUGR_WSL_REACH`](CONFIG.md#draugr_wsl_reach)
-and `dr-reach` let a mound reach a service on your own machine. It is the most serious hole that
-Draugr opens for you. Know why. All else here is about what the agent can do *inside* a box. This is
-a door in the wall of the box, and on the other side is a process that runs as you, outside it.
+A reach rule gives a mound access to a service that runs on your host.
+Use `dr-reach` or the setting for the system where the service runs.
+[`DRAUGR_WIN_REACH`](CONFIG.md#draugr_win_reach)
+[`DRAUGR_WSL_REACH`](CONFIG.md#draugr_wsl_reach)
 
-**"Your own machine" is two machines, and each key opens one of them.** Draugr runs in WSL, on
-Windows. `DRAUGR_WSL_REACH` opens a port at the address of the WSL machine. `DRAUGR_WIN_REACH`
-opens a port on the Windows loopback, `127.0.0.1` as Windows means it. The retired
-`DRAUGR_HOST_PORTS` named only the first one and called it the host, which is why the keys are now
-named after their machine. See [Which machine do you mean?](CONFIG.md#which-machine-do-you-mean).
+`DRAUGR_WSL_REACH` uses the address of the WSL machine.
+`DRAUGR_WIN_REACH` uses the Windows loopback address, `127.0.0.1`.
+The retired `DRAUGR_HOST_PORTS` setting applied to WSL.
+[Which machine do you mean?](CONFIG.md#which-machine-do-you-mean)
 
-Three results follow, and the first two differ by machine.
+For WSL, bind the service to `0.0.0.0` so that the mound can reach the
+WSL address. Inside the mound, `127.0.0.1` refers to the mound itself.
+If the sandbox drops the connection, the agent can wait without an
+error message. `dr-reach wsl` warns when it can detect this.
 
-**On the WSL side, the service must be bound to `0.0.0.0`, not `127.0.0.1`.** Inside the mound,
-`127.0.0.1` is the *mound*. Know this mistake in advance, because it fails in the same way as a
-policy denial. The interception layer of the sandbox accepts the connection and drops it, with no
-error to read. If `dr-reach wsl` can see it, it warns.
+For Windows, the reach rule uses `localhost:<port>`. In a test, the
+sandbox proxy reached a Windows service bound to `127.0.0.1`. Review
+what the service lets callers do before you open its port.
 
-**On the Windows side there is no such lever, which makes it the wider door.** The rule that
-`DRAUGR_WIN_REACH` writes names `localhost:<port>`, and that reaches a service bound to Windows
-`127.0.0.1` through the proxy of the mound (*measured*). So on that side "it only listens on
-loopback" is not a defence, and the proxy pattern below does not give you one: it works because the
-WSL side demands `0.0.0.0`, and a Windows service is reachable on its own loopback port as soon as
-you name that port. The only lever you have there is which number you write. Name the port of
-something you have read the API of, and nothing else.
+Many local services have no authentication. For example, Ollama
+uses the same port for model queries and administration. Access
+to the port also grants access to `POST /api/pull`, `POST /api/create`,
+and `DELETE /api/delete`. The create operation can read local files.
 
-**Most local services have no authentication**, because they were written for a threat model where
-only you can reach them. That assumption becomes false when you open the port. A local Ollama is the
-clearest example. The port that serves inference also serves `POST /api/pull`, `POST /api/create`
-(which reads local files) and `DELETE /api/delete`. "Let the agent use my GPU" and "let the agent
-delete my models" are one permission.
-
-The answer is not to keep the port shut, but to open a narrower one. Put a reverse proxy in front,
-with a default-deny allowlist. Bind the *service* to loopback, and open only the port of the proxy:
+To limit access to queries, run a reverse proxy in front of the service
+in WSL. A reverse proxy forwards requests to another service. Allow
+only the paths that the agent needs. Bind Ollama to WSL loopback.
+Open the proxy port for the mound.
 
 ```
 Ollama        127.0.0.1:11434    loopback only - not even the mound can reach it
@@ -546,43 +540,33 @@ proxy         0.0.0.0:11435      the only way in, query-only
 the mound     DRAUGR_WSL_REACH="11435"
 ```
 
-That is strictly **less** exposed than the service itself on `0.0.0.0`, because the management API
-then has no listener that anything outside the WSL machine can reach.
+On WSL, `0.0.0.0` listens on every interface of the distribution.
+With the default NAT network, callers on the Windows host and its
+WSL distributions can reach it. Two Windows settings can extend
+access to the local network (LAN).
 
-**But "outside the WSL machine" depends on a setting that does not belong to Draugr.** Inside WSL, `0.0.0.0` means
-every interface *of the distro*, and on the default NAT networking those sit behind the host: the
-audience is this machine and its other WSL distros, not the LAN. Two host settings change that, and
-both belong to whoever owns the machine:
-
-| setting | what the same bind then reaches |
+| Setting | Effect |
 |---|---|
-| `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` | the distro shares the interfaces of the host, so the proxy answers the whole network |
-| a `netsh interface portproxy` rule into the distro | Windows forwards a port of the LAN in, whatever the mode is |
+| `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` | WSL shares the host interfaces. The proxy can answer on the LAN. |
+| A `netsh interface portproxy` rule into WSL | Windows can forward a LAN port to WSL in either mode. |
 
-Draugr can change neither, and deliberately does not bind somewhere else instead: a mound reaches
-that proxy from *outside* the distro, so a loopback bind turns the feature off. What it does is
-measure and report. `dr-doctor` reads `networkingMode` from the `[wsl2]` section and asks `netsh`
-for the rules, and prints which of three answers it got: confined to this machine, also on your
-LAN, or not established.
+`dr-doctor` reads `networkingMode` from `[wsl2]` and checks the rules from
+`netsh`. It reports that access stays on this machine, also reaches the
+LAN, or could not be established.
 
-**It never prints the reassuring answer for a mode it has not measured.** `consomme`, and a
-`networkingMode` written in a section other than `[wsl2]`, both report as *not established*.
-The first is because WSL falls back to it from a failed NAT, so it is only probably confined. The
-second is because the key shipped under `[experimental]` once, and ignoring it is the one path that
-can print a false "not on your LAN". A value WSL itself does not recognize reports as confined,
-because its own documentation says such a value means NAT.
+It reports "not established" for `consomme`, which WSL can use if NAT
+fails. It gives the same answer if it finds `networkingMode` outside
+`[wsl2]`, because older versions used `[experimental]`. WSL treats
+unrecognized values as NAT, so Draugr uses the NAT result for them.
 
-[`share/ollama-proxy/`](../share/ollama-proxy/) is a worked example of exactly this, for Ollama. It is
-a private nginx instance that touches nothing under `/etc/nginx`, and needs no root. It is optional,
-and independent of Draugr. Read its README before you run it. Start it from a `post-up` hook, and do
-not make up a configuration key. That hook already runs on the host at each `dr-up`, and has a trust
-test.
+The Ollama example uses its own nginx instance. It can run without root
+and leaves `/etc/nginx` alone. Read its README before you start it.
+To start it on each `dr-up`, use the trusted `post-up` hook on the host.
+[Ollama proxy example](../share/ollama-proxy/)
 
-Also know what a proxy cannot do. It cannot stop an application from using all of your GPU with
-fully legitimate requests. It cannot see which model a request asks for without a look at the body.
-It cannot stop the use of prompt content as a channel: the application can send all that it can
-read. Path filtering gives you the difference between a *query* and *administration*. That is a
-large difference, but not the same as safety.
+Path filtering can limit access to administration. It does not limit
+GPU use or the data in a prompt. To restrict requests by model, a proxy
+would need to read the request body.
 
 ### Reach ports in shared configuration
 
@@ -620,102 +604,75 @@ A problem it already found still returns `1`. It returns `0` only when the revie
 
 ## The credential a mound never needs
 
-An agent that cannot reach something will ask for a way in, and the way it names is usually a token.
-For *reading*, there is a cheaper answer, and it is the same answer twice:
+For read access to a private repository or SDK, clone it on the host.
+Then add a read-only mount such as `/mnt/c/Code/SomeEngine:ro`. Keep the
+host credential on the host. [`DRAUGR_MOUNTS`](CONFIG.md#draugr_mounts)
 
-- **Something that is not yours.** A private repository you have access to but do not own, such as an
-  engine or a partner SDK, is not something a mound needs your account for. Clone it on the host,
-  where you already accepted whatever you accepted, and mount it read-only with
-  [`DRAUGR_MOUNTS`](CONFIG.md#draugr_mounts): `/mnt/c/Code/SomeEngine:ro`.
-- **Something that is yours.** The same command, for the same reason. A read-only copy is what the
-  agent actually wanted. Your credential was only the route it knew.
+In clone mode, `origin` points to the read-only source mount.
+Fetch and review the agent's work on the host with `dr-sync` and
+`dr-diff`. Use `dr-merge` if you accept the changes. Open pull requests
+or publish packages from the host after review.
 
-Thus the rule is short. **A mound never needs a credential of yours to look at something.** That is
-not a restriction laid on top of Draugr. It is the boundary Draugr already draws, said for
-credentials. The working tree is a clone, the real repository is mounted read-only, a `git push` to
-`origin` cannot work because that remote *is* the read-only mount, and everything that leaves does
-so on the host, where you look at it first: `dr-sync`, then `dr-diff` and `dr-merge`.
+The agent still needs its own sign-in. sbx holds that credential on
+the host and adds it to the agent's requests.
+[Running the agent on a local model](#running-the-agent-on-a-local-model)
 
-Two things the rule does not say. The sign-in of the agent **itself** is a credential and it is required.
-`sbx` keeps it on the host and its proxy adds it to each request, so it is not in the mound either,
-and [Running the agent on a local model](#running-the-agent-on-a-local-model) has the measurement.
-And **writing** to a service, such as opening a pull request or publishing a package, is a different
-question whose answer is also the host: you do it, having read what the agent produced.
+If you add a credential with `sbx secret`, scope it to
+`--sandbox <mound>` and give it only the access it needs. A token from
+`gh auth token` can have broad access to repositories under your account.
 
-If you do decide to store one, `sbx secret` is the place, and it is not a Draugr command. Scope it
-with `--sandbox <mound>` instead of globally, and give it the narrowest token that does the job.
-`gh auth token` is not that token: it is your whole account, read and write, on every repository you
-can reach.
-
-And the part that no mount setting changes: **whatever the mound can read, the model provider can
-read.** For source under a licence you accepted, that is a decision to take before an agent opens
-the directory, not after.
+The agent can send any file it can read to its model provider.
+Before you mount source under a license, read the license terms.
 
 ## Running the agent on a local model
 
-[`DRAUGR_MODEL`](CONFIG.md#draugr_model) points the agent at a model that you host, not at the cloud
-of its vendor. People make two claims about that, and only one of them survives this document.
+Set `DRAUGR_MODEL` to select the model. Set `DRAUGR_MODEL_URL` to name
+its server. The sandbox network policy still controls where programs
+in the mound can connect. The default rules include AI service endpoints,
+package managers, and code hosts. [`DRAUGR_MODEL`](CONFIG.md#draugr_model)
+[The network policy](#the-network-policy)
 
-**It is not about the credential.** The token of the agent never entered the mound. The proxy of
-`sbx` authenticates each request on the host, for the agent. Measured from inside a mound against
-`api.anthropic.com`: a junk bearer token, the own sentinel of the proxy, and *no authorization
-header* all gave the same answer. That answer exists only if a real token reached Anthropic. The
-same requests from the host, outside the proxy, came back `Invalid bearer token` and
-`x-api-key header is required`. The proxy rewrites the header for `api.anthropic.com`,
-`console.anthropic.com`, `claude.ai` and `mcp-proxy.anthropic.com`, whatever the mound sent.
+The sbx proxy adds credentials from the host. In a mound test, a request
+to `api.anthropic.com` gave the same result with a junk bearer token,
+the proxy sentinel, and no authorization header. Outside the proxy,
+requests returned `Invalid bearer token` and
+`x-api-key header is required`. The proxy rewrites the header for
+`api.anthropic.com`, `console.anthropic.com`, `claude.ai`,
+and `mcp-proxy.anthropic.com`.
 
-That property is stronger than "the token is not in the mound", and it works in both directions.
-**The mound also cannot give a credential of its own to those hosts.** No environment variable
-changes it: not `DRAUGR_ENV`, and not the placeholder `ANTHROPIC_AUTH_TOKEN` that `DRAUGR_MODEL`
-writes. The one control is `sbx secret` on the host, where an entry for one sandbox wins over the
-global one.
+Set credentials for these endpoints with `sbx secret` on the host.
+A credential for one sandbox takes priority over a global one.
+The proxy replaces credentials set inside the mound, including through
+`DRAUGR_ENV` or the placeholder `ANTHROPIC_AUTH_TOKEN`.
 
-That is also why a sign-in after the build of a mound needs no rebuild. It is also why an expired
-token shows as a 401 on each prompt, not as a login screen. `SBX_CRED_ANTHROPIC_MODE` cannot tell
-those apart. It reports `none` for an OAuth login exactly as for no credential. Thus do not base
-anything on it. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) has the symptom. `DRAUGR_MODEL` improves
-none of this, because there was nothing to improve.
-
-**And alone, it does not guarantee anything about egress.** We say this clearly, because the feature
-invites exactly the wrong conclusion. `DRAUGR_MODEL` changes where the agent sends your code *by
-design*: the one channel that Draugr builds for it. It changes nothing about what the mound can
-*reach*. Each of the ~190 default allow rules of `sbx` is still in force. As [The network
-policy](#the-network-policy) says, those cover the common code hosts, the package managers **and the
-AI service endpoints**. Thus with the default policy, the mound with a local model can still connect
-to the very service that you left.
-
-> **A local model closes the designed channel, not the network.** "My code does not leave this
-> machine" is a claim about the policy, not about `DRAUGR_MODEL`. If you set one and do not narrow
-> the other, you get a feeling, not a property.
+Sign-in applies to existing mounds. If a token expires, prompts can fail
+with 401. `SBX_CRED_ANTHROPIC_MODE` reports `none` for an OAuth login and
+for a missing credential. [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 
 ### Making the claim true, and what it costs
 
-The other half is kit `deny` rules, which win over the machine allows. First read what you will
-close. `dr-policy --defaults` lists the rules that you did not write, and `dr-policy --check <host>`
-answers for one host. Then deny what the work does not need.
+If the code must stay on the machine, restrict the network policy as
+well as the model URL. Run `dr-policy --defaults` to read the inherited
+rules. Use `dr-policy --check <host>` to read the result for one host.
+Add kit `deny` rules for hosts the work does not need.
 
-The cost is not small, and it is why this is a stance, not a default. A mound that cannot reach the
-package managers cannot install anything. For most projects, that means that the setup commands in
-the kit must finish the job at creation, from a cache, once. A mound that cannot reach `github.com`
-cannot fetch a dependency that the agent wants. Whether that is acceptable fully depends on the use.
-For review, refactoring, and work on a tree that is already complete, you barely notice it. For new
-work in a language with a live dependency resolver, it does not work.
-
-Thus the honest order: narrow the policy until the work stops, widen it one rule at a time, and
-treat `DRAUGR_MODEL` as the thing that lets you close the largest hole, not as the thing that closes
-it.
+A mound without access to package repositories cannot install packages
+from them. Arrange for the kit to install dependencies from a cache if
+the project needs them. Blocking code hosts can also stop dependency
+fetches. Add access one rule at a time for the work you need to do.
 
 ### The trade runs both ways
 
-To reach a model on your own machine, you open a port of that machine to the mound. The section above calls that the most
-serious hole that Draugr opens for you. Thus this gives a narrower egress surface, but a new ingress
-surface. That is usually a good trade, but only if the port that you open is narrow.
+A model on your host needs a port that the mound can reach.
+Open only the port that exposes the model operations you want.
+[Opening a port of your own machine to the mound](#opening-a-port-of-your-own-machine-to-the-mound)
+
 ### Why the default port is 11435
 
-Ollama has no authentication and no read-only mode. Thus `11434` serves inference and administration
-through one door. Thus [`DRAUGR_MODEL_URL`](CONFIG.md#draugr_model_url) has the default `11435`, the
-query-only proxy in [`share/ollama-proxy/`](../share/ollama-proxy/). Thus the setup that you get
-without reading anything is the safe one:
+Ollama serves queries and administration on port `11434`.
+`DRAUGR_MODEL_URL` defaults to port `11435` for the query proxy.
+[`DRAUGR_MODEL_URL`](CONFIG.md#draugr_model_url)
+[Ollama proxy example](../share/ollama-proxy/)
 
 ```
 Ollama        127.0.0.1:11434    loopback only - not even the mound can reach it
@@ -723,8 +680,7 @@ proxy         0.0.0.0:11435      the only way in, query-only
 the mound     DRAUGR_WSL_REACH="11435"
 ```
 
-Measured against that proxy on nginx 1.24.0 and Ollama 0.32.14, with the shipped allowlist
-unchanged:
+The example rules gave these results with nginx 1.24.0 and Ollama 0.32.14.
 
 ```
 POST /v1/messages            200      POST /api/pull        403
@@ -733,172 +689,146 @@ GET  /v1/models              200      DELETE /api/delete    403
 GET  /api/version            200      GET  /v1/files        404
 ```
 
-The first column is what an agent needs, and the second is what it must not have. `/v1/messages` is
-the endpoint of Claude Code, and it was already inside the allowlist. The full `/v1/` prefix passed
-through, because that surface had no management verbs, and the Anthropic compatibility of Ollama
-arrived inside it.
+Claude Code uses `/v1/messages`. The proxy rules allow that path as part
+of the `/v1/` prefix. In this test, that prefix contained no management
+operations.
 
-That default assumes the proxy. Thus Draugr tests for it, and does not trust it. A `GET /healthz`
-that answers `200` is the proxy. A `404` means that the agent points directly at an Ollama that it
-can also administer. No answer means that the session cannot work. Then `dr-go` refuses to attach,
-and does not give you an agent that fails at its first prompt. Refer to [What checks that the model
-is really there](CONFIG.md#what-checks-that-the-model-is-really-there).
+Draugr probes the configured endpoint. For this setup, `GET /healthz`
+returns `200` from the proxy and `404` from Ollama itself. If no server
+answers, `dr-go` stops before it attaches. [Model endpoint checks](CONFIG.md#what-checks-that-the-model-is-really-there)
 
-
-`DRAUGR_ENV` sets any variables in the session of the agent. That gives no more reach than a project
-configuration already has, because it is shell, and Draugr runs it. Thus the same `dr-trust`
-acceptance controls it, and it has no rule of its own. Draugr fully refuses `PATH` and `HOME`,
-because both replace, and do not extend. A replacement inside the mound breaks the session before it
-starts.
+`DRAUGR_ENV` sets variables in the agent session. The same `dr-trust`
+decision covers the shell code in the project configuration.
+Draugr rejects `PATH` and `HOME` because those values replace the
+session's existing paths and can stop the agent from starting.
 
 ### What this does not buy
 
-- **Not a reason to relax anything else.** A local model is still an agent that runs commands in a
-  sandbox. Each other boundary in this document applies unchanged.
-- **Not privacy from the operator of the model**, when `DRAUGR_MODEL_URL` names the endpoint of
-  somebody else. A company LLM gateway is the server of somebody, with the logs of somebody. Only a
-  URL that resolves to your own machine makes the egress argument above available. The key cannot
-  tell the difference, and does not try.
-- **Not protection from what the agent puts in a prompt.** It can send all that it can read to the
-  endpoint that it has. A narrower endpoint narrows the audience, not the channel.
-- **Not the same quality.** A model that fits on one GPU is clearly worse at long tool chains than
-  the hosted one, and the loop of Draugr is only long tool chains. Use this level for work that
-  cannot leave the machine. It is not a cheaper way to do the same work.
+The model location leaves the other sandbox boundaries in place.
+If you use a company gateway or another hosted endpoint, its operator
+can read requests and keep logs. The agent can include any data it
+can read in its requests.
+
+A model that fits on one GPU can have trouble with long sequences of
+tool calls. Try the model on the kind of work your project needs.
 
 ## The forge, if you turn it on
 
-[`DRAUGR_FORGE`](CONFIG.md#draugr_forge) is empty by default, and nothing on this page changes while
-it stays empty. All below applies only to projects that name a VM in it. That is a configuration
-file that you had to `dr-trust` before Draugr read it.
+Forge gives a mound access to a Windows VM. To enable it, name the VM in
+the trusted project configuration. `DRAUGR_FORGE` is empty by default.
+[`DRAUGR_FORGE`](CONFIG.md#draugr_forge)
 
-**The claim of this page about the forge is weaker than its claim about a mound, on purpose.** If
-you enable it, the mound still cannot reach your machine. It can now reach *a machine that you own*,
-over one port, with no network of its own except through the same policy that controls the mound.
+Inside the guest, the agent signs in as a Windows Administrator.
+In tests, the SSH session could write to System32, read HKLM, and control
+services without a prompt. The mound's source mount and credential scans
+do not protect files inside the guest. The agent can recover the guest
+passwords. [Forge passwords](FORGE.md#the-two-passwords-and-why-they-are-not-one)
 
-**It is not a mound, and almost none of the guarantees of this page apply.** No read-only source
-mount, no four-mounts rule, no credential scan. All that the agent does in the guest, it does as a
-Windows user who is an administrator there. An ssh session is elevated, with a full token
-(*measured: writes System32, reads HKLM, controls services, never prompted*). The guest keeps no
-secrets from it, and neither of the two passwords of the forge is a boundary against it. The agent
-can recover both from inside the guest, in cleartext or almost so
-([FORGE.md](FORGE.md#the-two-passwords-and-why-they-are-not-one) has the measurements).
+`dr-forge key add` asks the mound to generate a key and transfers the
+public key. It adds the key to
+`%ProgramData%\ssh\administrators_authorized_keys`. Windows OpenSSH uses
+this file for Administrator logins, including the account named `forge`.
+The WSL Forge key also grants Administrator access. When you accept a
+key from a running mound, you trust it to supply the right public key.
+Draugr cannot tell who else holds the private key.
 
-**Authorizing a mound key grants Administrator access inside the guest.** `dr-forge key add`
-authorizes login as `forge`, a Windows Administrator, by writing the public key to
-`%ProgramData%\ssh\administrators_authorized_keys`. Windows OpenSSH uses that file for Administrators.
-The WSL forge key grants the same access. This is the premise of the forge, where a mistake costs
-a rebuild. Draugr asks the mound to generate a key and transfers only the public key. An operator
-who enrolls a running mound trusts the public key it supplies. Draugr cannot verify who else has
-the private key. `dr-forge key rm <mound-name>` blocks new logins using the removed authorization.
-An existing SSH session keeps its access. A compromised guest Administrator can create other
-credentials or persistence, so recover by rebuilding the guest from a trusted source.
+To block new logins with a managed key, run `dr-forge key rm <mound-name>`.
+Existing SSH sessions keep their access. An Administrator can leave
+other credentials or programs that keep running. If the guest is
+compromised, rebuild it from a trusted source.
 
-An Administrator can edit the authorized-key comments in the guest. Draugr replaces control
-characters when displaying those comments and suggests a host revocation command only for
-comments that match the managed mound-name format.
+An Administrator can edit the key comments inside the guest. Draugr
+replaces control characters when it displays them. It suggests a host
+revocation command only for a comment that matches a managed mound name.
 
-**Additional gateway SMB shares require explicit approval.** On a gateway whose `post-up`
-hook serves the vault, `dr-up` publishes read-only mounts listed in
-[`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports) as shares named `mount-<slug>`.
-The list defaults to empty and only the gateway's trusted `.draugr.conf` or
-`.draugr.local.conf` can set it.
+On a gateway that serves the vault in its `post-up` hook, `dr-up` can
+share additional read-only mounts named in `DRAUGR_FORGE_EXPORTS`.
+It names the additional shares `mount-<slug>`. The list defaults to empty. Set it in the gateway's
+trusted `.draugr.conf` or `.draugr.local.conf`.
+[`DRAUGR_FORGE_EXPORTS`](CONFIG.md#draugr_forge_exports)
 
-Who can take the offer is wider than the forge. The gateway publishes SMB on Windows
-`127.0.0.1:18445`, and Windows loopback is reachable by every process on the host, and by any other
-mound that holds a `localhost:18445` reach rule (*measured*: a rule of that shape reaches a service
-bound to the Windows `127.0.0.1`, [CONFIG.md](CONFIG.md#draugr_win_reach)). Each of them needs the
-Samba password of `agent`, which lives in `~/.ssh/draugr_vault_smb.pass` on the host and in the
-guest, so this is a wider surface and not an open one. It is still wider than the one VM you
-authorized.
+The gateway publishes SMB on Windows `127.0.0.1:18445`.
+Other host processes can reach it. In tests, other mounds with a
+`localhost:18445` reach rule could also reach that listener. SMB requires
+the Samba password for `agent`. The host keeps it in
+`~/.ssh/draugr_vault_smb.pass`. The guest also has a copy.
+[Windows reach rules](CONFIG.md#draugr_win_reach)
 
-`lib/forge/gateway-shares.sh` uses `findmnt` to check that the exact mount point carries
-`ro`. Generated shares set `guest ok = no` and require the `agent` credential. They set
-`follow symlinks = no` to keep links inside the share from reaching outside it.
+`lib/forge/gateway-shares.sh` uses `findmnt` to make sure that the exact
+mount point has `ro`. Generated shares set `guest ok = no` to require
+sign-in and `follow symlinks = no` to prevent access through links.
 
-The current gateway template stops Samba when its vault path is unset or its password file is missing.
-Previously generated gateways retain their own hooks. Removing the host password file alone
-can leave those gateways serving SMB with the credential stored in Samba's database. Run
-`dr-forge doctor` in the gateway project to detect this condition, and update its
-`post-up` hook or stop Samba before relying on password-file removal to disable sharing.
-Apply export removals before removing the gateway role or its hook, or stop Samba when
-retiring the gateway.
+The current gateway template stops Samba if the vault path is unset or
+the password file is missing. An older gateway can still serve shares
+with the credential in Samba's database. Run `dr-forge doctor` in the
+gateway project to detect this. Update its `post-up` hook or stop Samba
+before you rely on password-file removal to stop sharing.
 
-**The network protection does apply.** The VM has no adapter, no route and no DNS of its own. All
-traffic leaves through the `sbx` policy of the gateway mound, and an administrator in the guest
-cannot get out in another way (*measured*). And the bearer token of the daemon, which can create,
-start, stop and delete VMs, **never enters the mound**. The agent holds one ssh key to one port.
-That split is why a compromised mound cannot destroy the VM that it works in.
+Remove exports before you remove the gateway role or its hook.
+If you retire the gateway, stop Samba.
+
+The guest has no network adapter, IP route, or DNS server of its own.
+Its network requests use the gateway mound's sbx policy. Tests found
+that a guest Administrator could not reach the network another way.
+The AppSandbox daemon manages VM creation, startup, shutdown, and
+removal. Its bearer token stays on the host. The mound receives SSH
+access to the guest on one port.
 
 ### Four things worth knowing before you enable it
 
-**The agent can spend with a store account in the guest.** If you sign the guest in to the launcher
-of a vendor, for example the Epic Games Launcher, its session is in the guest, where the agent can
-read it. Stores such as Fab sell paid assets. With the Unreal kit, the gateway allows `**.fab.com`
-and `**.epicgames.com`. Thus the allowlist does not stop a purchase, and `dr-scan` cannot see inside
-a VM. **Use an account with no saved payment method**, ideally one that you use for nothing else.
-The cost: the library of that account is separate.
-
-**GPU passthrough makes the attack surface of the *host* wider.** A paravirtualised GPU is a path
-from guest code into the real GPU driver and display driver of your machine. `gpuMode=1` makes that
-trade, and a VM boundary does not undo it.
-
-**The guest photographs its own desktop.** `dr-forge init` installs a scheduled task with an
-**interactive** principal, and `dr-forge pull` brings the image to the host. That makes the forge
-usable by an agent, which cannot look at a screen. But it means that all that is visible on the
-autologin desktop can reach the host, also what a browser or a signed-in application shows. The task
-has no trigger, and runs only on request.
-
-**`DRAUGR_FORGE_NOSCAN` set to `*` declares that the guest runs with real-time protection off**
-([`DRAUGR_FORGE_NOSCAN`](CONFIG.md#draugr_forge_noscan)). Draugr does not turn it off, and holds no
-command that turns it off: `dr-forge init` reads the state of the guest and reports it, and the change is
-yours to make there. The caution stands all the same, because the state is what matters and not who
-set it. You are deciding to run a machine that reaches the internet through the gateway with its
-protection off, and the forge is already the weaker of the two boundaries in this project.
+- An agent can use a store account that you sign in to inside the guest.
+  Stores such as Fab sell assets. The Unreal kit allows `**.fab.com` and
+  `**.epicgames.com`. Use a store account without a saved payment method.
+  That account has its own library.
+- `gpuMode=1` gives guest code access to the real host GPU and display
+  drivers through GPU passthrough. This exposes those drivers to guest code.
+- `dr-forge init` installs a task that can capture the guest desktop.
+  `dr-forge pull` copies the image to the host. It can contain open apps,
+  including signed-in pages. The task runs on request and has no trigger.
+- If `DRAUGR_FORGE_NOSCAN` is `*`, it declares that real-time protection
+  is off in the guest. `dr-forge init` reports the setting. The guest can
+  still connect to the internet through the gateway.
+  [`DRAUGR_FORGE_NOSCAN`](CONFIG.md#draugr_forge_noscan)
 
 ### One alias, every VM
 
-The ssh alias of each forge VM resolves to the same pinned Windows loopback port, `18022`. Thus **the name that you type
-does not identify the far end**. The VM that answers is the VM that the tunnel supervisor serves. An
-ssh block for one VM that stays after the deletion of its VM thus reaches a *different* guest, and
-does not fail. That is how a `push` arrives in the wrong machine. `dr-setup --forge` writes one
-wildcard block for exactly this reason, and `dr-forge doctor` tells the two apart.
+Each Forge SSH alias resolves to Windows loopback port `18022`.
+The tunnel supervisor chooses which VM answers. A stale alias can reach
+a different guest after you delete the VM it names. Use `dr-forge doctor`
+to see which VM answers before you push. `dr-setup --forge` writes one
+wildcard SSH block for this shared port.
 
 ### What claims a layer, and the one file that remembers
 
-`dr-layer thaw` and `dr-layer drop` refuse for a layer that another layer differences from, because
-a write to the parent of a differencing child damages the child with no message anywhere. That guard
-used to find children by **scanning** three places, and a scan is bounded by where it looks: a child
-outside all of them was invisible, and both verbs then reported "children none".
+A differencing disk stores changes from its parent disk. A write to
+the parent can damage a child disk. `dr-layer thaw` and `dr-layer drop`
+stop when they find a child. Earlier versions scanned three locations
+and could report "children none" if the child was elsewhere.
 
-A parent cannot be asked for its children, because `Get-VHD` has no such property *(measured)*. Thus
-Draugr records each edge where it is made, in `%ProgramData%\Draugr\forge-parents.json`, as the pair
-`(child, parent, chain id)`. [FORGE.md](FORGE.md#which-disks-difference-from-this-one-and-why-a-scan-is-not-enough)
-has the table of what each disagreement means.
+`Get-VHD` does not list a disk's children. When Draugr creates a child,
+it records the child, parent, and chain ID in
+`%ProgramData%\Draugr\forge-parents.json`.
+[How Forge tracks disk children](FORGE.md#which-disks-difference-from-this-one-and-why-a-scan-is-not-enough)
 
-**It is host state, and it is deliberately not a trust decision.** The file can only ever *add* a
-refusal: nothing in it authorizes a delete, a write or a publication, and `drop` still resolves what
-it removes from `-Name` and `-Root` through the same two checks as before. Thus the worst a corrupt or
-hostile entry can do is make a layer verb refuse to run, and the worst a *deleted* entry can do is
-take the guard back to what the scan alone can see. Both are visible: `dr-layer list` prints the
-file and its contents without elevation, and the refusal names the file and says that deleting it
-is safe.
+A record can stop an operation. It grants no permission to delete or
+write a disk. `dr-layer drop` still uses `-Name` and `-Root` and checks
+the disk it resolves. A bad record can stop a command. A missing record
+leaves only the results from the scan. Use `dr-layer list` to see the file
+and its contents without elevation. A refusal names the file.
 
-It is under `%ProgramData%` rather than `%LOCALAPPDATA%` because `dr-layer` re-launches itself
-elevated, and with over-the-shoulder elevation that child runs as *another account*. Under `%LOCALAPPDATA%`, the verb that
-records a child and the verb that reads the record use two different files, and the
-protection disappears without a message. That choice has a cost, and it was measured rather
-than assumed: a new directory under `%ProgramData%` grants **every local user read** and keeps write
-to the owner, Administrators and SYSTEM. Thus another account on the machine can learn which layers
-exist and where, and cannot plant an entry. Because the index only ever adds a refusal, an
-entry is not a permission anyway. [Where the trust record itself can live](#where-the-trust-record-itself-can-live)
-has the full table.
+Draugr uses `%ProgramData%` so that regular and elevated commands use
+one record. Elevation can run the command as a different account.
+Under `%LOCALAPPDATA%`, each account would use a separate record.
+In tests, all local users could read a new directory in `%ProgramData%`.
+The owner, Administrators, and SYSTEM could write it. Local users can
+therefore see layer names and paths in the record.
+[Where the trust record itself can live](#where-the-trust-record-itself-can-live)
 
 ---
 
 ## Things Draugr refuses to do
 
-Each of these is a refusal by default, with an explicit override. A guard that you can silence
-forever has no clear purpose.
+Draugr stops in the cases below. When a way to continue exists, the table lists it.
 
 | Refusal | Override |
 |---|---|
@@ -917,40 +847,38 @@ forever has no clear purpose.
 | `dr-forge base` when the guest does not shut down gracefully | none: Draugr takes no baseline from a guest whose power was cut |
 | `dr-forge rollback` without confirmation | `dr-forge rollback -y` |
 
-A bind-mounted working tree is the one with no override in a configuration file. It gives the agent
-your real files read-write, which is exactly what this project exists to prevent. Thus `dr-go` asks
-you to confirm it each time. If you want no prompt, you are outside the purpose of the product.
+A writable mount gives the agent access to the files in your working
+tree. `dr-go` asks before you attach to a mound with that mount.
 
-**And the question is asked of the mound, not of `DRAUGR_CLONE`.** The key says what you want for
-the *next* mound; `dr-up` reuses the one you have. Thus a mound built with `DRAUGR_CLONE=false` keeps
-your tree read-write after the key is set back to `true`, and that mound used to be attached to in
-silence. `dr-go` now asks sandboxd: measured on sbx 0.53, `sbx inspect <name> --json` reports each
-`host_mount` with its `read_only` flag, and `--clone` means this repository is mounted **read-only**
-at `/run/sandbox/source`. Only a confirmed clone is quiet. A writable mount of your repository asks,
-and so does an answer Draugr cannot read, or no answer at all. `dr-status` describes the mound the
-same way, and names the key beside it only when the two disagree.
+`DRAUGR_CLONE` applies when Draugr creates a mound. A mound created with
+`DRAUGR_CLONE=false` can keep its writable mount after you change the
+setting. `dr-go` reads the mount state from `sbx inspect <name> --json`.
+In tests on sbx 0.53, each `host_mount` listed its `read_only` flag. With
+`--clone`, the repository mount at `/run/sandbox/source` was read-only.
+`dr-go` prompts if the repository mount is writable or its mode is unknown.
+`dr-status` reports the current mode. It names the setting if it differs.
 
-A missing kit is in the same family, and is also a refusal rather than a warning: a kit is where
-the deny rules of a project live, so a mound that is created without a kit you asked for by name is
-more open than your configuration describes. The built-in default *location* stays silent, because
-nobody asked for it.
+Draugr stops if it cannot find a named kit. Otherwise it could create a
+mound without the kit's deny rules. If the default kit location is
+absent and you did not name a kit, Draugr continues.
 
 ---
 
 ## What Draugr itself touches
 
-Nothing is written outside three places: the repository, `~/.config/draugr`, and
-`$DRAUGR_MEM_STORE`. Inside the repository, it writes only `.draugr.conf`, `.draugr/`, `.gitignore`
-entries, and, in the create modes of `DRAUGR_ON_MISSING_REPO`, a `.git`.
+Project setup can write `.draugr.conf`, `.draugr/`, and entries in
+`.gitignore`. The create modes of `DRAUGR_ON_MISSING_REPO` also create
+`.git`. Draugr writes user configuration to `~/.config/draugr` and
+memory exports to `$DRAUGR_MEM_STORE`.
 
-`~/.config/draugr/trusted` holds the hashes of the project configurations that you accepted, mode
-600. Trust is for the *content*. An edit of a trusted file changes its hash, and silently removes the
-trust until you accept it again.
+The trust record `~/.config/draugr/trusted` uses mode 600. It stores a hash
+for each accepted configuration. Editing a trusted file changes the hash.
+Draugr skips that configuration until you accept it again.
 
 ---
 
 ## Reporting something
 
-If you find a case where the boundary is not where this page says, that is a security bug in Draugr,
-whether or not `sbx` works as documented. The full value here is that the claims are true. Please
-include the shape of the repo path, the output of `dr-doctor`, and `sbx version`.
+If Draugr gives access that this guide says it blocks, report it as a
+security bug. Include the repository path format and the output of
+`dr-doctor` and `sbx version`.
