@@ -2990,78 +2990,50 @@ dr_data_dirty_blockers() {
 # Kits
 # ---------------------------------------------------------------------------
 
-# DRAUGR_KIT is a LIST, because sbx kits combine.
-#
-# A test on sbx 0.37.1 showed this. `--kit` accepts the flag more than one time.
-# Two mixins on one sandbox gave BOTH their install commands and BOTH their
-# network allow rules, merged into one policy. That is why a shared kit is
-# useful. "The Lua toolchain" is a fact about you, not about one repo. A library
-# kit ADDS to the kit of the project. It does not replace it.
+# DRAUGR_KIT lists kits to combine. In an sbx 0.37.1 test,
+# two --kit flags combined both sets of install commands and
+# both sets of network allow rules. A shared kit can add tools
+# to the project kit.
 
-# dr_kit_reserved_names: the names that a kit must not use, one on each line.
+# dr_kit_reserved_names: print names reserved for the agent's own kit.
 #
-# The combination always contains the own kit of the agent. Thus the name of
-# the agent is taken. There are two sources, and neither is a list by hand:
-#
-#   $DRAUGR_AGENT        today, the only name that can break a create
-#   lib/agents/*.sh      so that a change to a known agent does not break a
-#                        kit that works
-#
-# sbx has ten agents, and this function names three of them at most, on
-# purpose. A fixed list of the other seven becomes wrong over time. When sbx
-# adds an agent, the list is wrong, with no message. The names here come from
-# data: one from a directory list, one from your configuration. dr-up catches
-# an agent that is in neither source, and `dr-kit validate` then names it. The
-# reason is that DRAUGR_AGENT is always the agent that you just changed to.
+# Read DRAUGR_AGENT and the names of modules in lib/agents/.
+# The configured agent can come from sbx even if it has no
+# Draugr module. Reading the configuration avoids a fixed list
+# that can go out of date.
 dr_kit_reserved_names() {
     { printf '%s\n' "${DRAUGR_AGENT:-claude}"; dr_agent_known | tr ' ' '\n'; } | sort -u
 }
 
-# dr_kit_slug <text>: a string that sbx accepts as the `name:` field of a kit.
+# dr_kit_slug <text>: make a name that sbx accepts in spec.yaml.
 #
-# The rule of sbx, from its own error: "must be lowercase alphanumeric with
-# hyphens, 1-64 chars". Before, dr-init used the directory name of the
-# repository with no change. Thus each project with a capital letter (TabuLua,
-# MyApp) wrote a kit that was INVALID. It failed at `dr-up` with an sbx error
-# that was two steps away from the cause.
-#
-# Only `name:` has this limit. `displayName:` is free text and keeps the
-# capitals. Thus dr-init sets the two fields from different values.
+# sbx requires "must be lowercase alphanumeric with
+# hyphens, 1-64 chars". Keep the original text for displayName.
+# This lets dr-init handle a directory with uppercase letters.
 dr_kit_slug() {
     local s a
-    # Change to lowercase. Then each character outside the set becomes a
-    # hyphen. -c is the complement of tr: "each character NOT in this set".
+    # Convert to lowercase. Use tr -c to replace characters outside the set.
     s=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')
 
-    # Change each run of hyphens into one hyphen, then remove the hyphens at the
-    # ends. If not, "My App" gives "my--app". A hyphen at the start or the end
-    # is not alphanumeric.
+    # Collapse repeated hyphens and remove them at both ends.
     while [ "$s" != "${s//--/-}" ]; do s=${s//--/-}; done
     s=${s#-}; s=${s%-}
 
-    # Cut to 64 characters, then remove an end hyphen again. The cut at 64 can
-    # put a hyphen from the middle at the end.
+    # Cut to 64 characters. Remove a hyphen if the cut puts it at the end.
     s=${s:0:64}
     s=${s%-}
 
-    # A kit with the name of an agent is legal, but it cannot combine. sbx puts
-    # the own kit of the agent in the same combination, and it refuses two
-    # kits with the same name. Thus a repository in a directory "claude" or
-    # "codex" gives a kit that passes validation. It then fails at dr-up with
-    # an sbx message, two steps away from the cause. That is the same problem
-    # as the capitals above.
-    #
-    # The code compares the name with EACH known agent, not only the
-    # configured one. The kit does not depend on the agent, on purpose. A name
-    # that fails when you change DRAUGR_AGENT is a trap, not a kit.
+    # Keep the name usable with each known agent. sbx includes the
+    # chosen agent's kit and refuses two kits with the same name.
+    # For example, a project directory named claude needs a
+    # different kit name to work with the Claude agent.
     while IFS= read -r a; do
         [ "$s" = "$a" ] || continue
         s="$s-project"
         break
     done < <(dr_kit_reserved_names)
 
-    # A name of only punctuation becomes empty. A plain placeholder is better
-    # than an empty field, which fails validation for a second reason.
+    # Use a placeholder if punctuation leaves the name empty.
     [ -n "$s" ] || s=project
     printf '%s' "$s"
 }
@@ -3071,45 +3043,31 @@ dr_kit_store() {
     printf '%s' "${DRAUGR_KIT_STORE%/}"
 }
 
-# dr_kit_resolve <entry>: change one DRAUGR_KIT item into a value that sbx accepts.
+# dr_kit_resolve <entry>: turn one DRAUGR_KIT item into an sbx argument.
 #
-# Four forms. The most specific form comes first:
+#   /abs/path            a directory at an absolute path
+#   sub/dir              a directory in the project
+#   name                 a directory in the project or kit store
+#   ghcr.io/org/kit:tag  an OCI or Git reference with ":" or "@"
 #
-#   /abs/path            an absolute path, used as it is
-#   sub/dir              a directory in the repo (the documented default)
-#   name                 a directory in the kit store: a named library kit
-#   ghcr.io/org/kit:tag  any value with ":" or "@", that is, an OCI or git ref
+# Search the project before the shared store. Try a directory
+# with the .<agent> suffix before the plain name. For example,
+# .draugr/kit.codex wins over .draugr/kit for Codex. The suffix
+# keeps both kits separate because sbx reads whole directories.
 #
-# The code searches the repo before the store, on purpose. If a project
-# contains a directory `lua`, it means its own directory. The more specific
-# answer wins. All configuration layers follow the same rule.
-#
-# The code tries each form two times: first with ".<agent>" added, then plain.
-# Thus with DRAUGR_AGENT=codex, ".draugr/kit.codex" wins over ".draugr/kit",
-# and a library kit "lua.codex" wins over "lua". Most kits do not need this.
-# Network rules and install commands do not depend on the agent. But a kit
-# that really differs can use it, and it costs only one loop.
-#
-# It is a suffix and not a subdirectory, on purpose. ".draugr/kit/codex/" looks
-# the same as a kit that contains a directory with that name, and sbx reads
-# full directories.
-#
-# It prints the directory that it found (or the reference, unchanged), and
-# returns 0. When the item names nothing that exists, it prints nothing and
-# returns 1. The callers treat that as normal, because a kit is optional.
+# Print the matching directory or the reference. If there is
+# no match, print nothing and return 1.
 dr_kit_resolve() {
     local entry=$1 cand name
     [ -n "$entry" ] || return 1
 
     for name in "$entry.${DRAUGR_AGENT:-claude}" "$entry"; do
         case "$name" in
-        # An absolute path means exactly itself. There is no search, only the
-        # suffix.
+        # Try the agent suffix and the original absolute path.
         /*)
             if [ -d "$name" ]; then printf '%s' "$name"; return 0; fi
             ;;
-        # If not, first the repo, then the library. A local directory with the
-        # same name always wins over a shared one.
+        # Look in the project before the shared kit store.
         *)
             cand="$DR_REPO/$name"
             if [ -d "$cand" ]; then printf '%s' "$cand"; return 0; fi
@@ -3119,39 +3077,30 @@ dr_kit_resolve() {
         esac
     done
 
-    # Nothing on this disk. A ":" or "@" means a reference format that Draugr
-    # does not own. Thus it goes through unchanged, and sbx can reject it with
-    # its own words. There is no agent suffix here. Draugr must not add it to
-    # the registry tag of a different owner.
+    # Pass an OCI or Git reference to sbx unchanged. sbx checks its format.
     case "$entry" in
         *[:@]*) printf '%s' "$entry"; return 0 ;;
     esac
     return 1
 }
 
-# dr_kit_agent_conflicts: the found kits that need a different agent, one on
-# each line as "<kit> <agent it wants>".
+# dr_kit_agent_conflicts: list local kits that require another agent.
+# Each line contains the kit path and its required agent.
 #
-# A kit CAN fix its agent with `requires: agent: claude`. sbx then refuses to
-# combine it with a different agent:
+# For a kit with requires.agent set to claude, sbx can report:
 #
 #   ERROR: request failed: 400 Bad Request: kit_artifacts: compose:
 #   kit "x" requires base agent "claude" but was composed with "codex"
 #
-# The user sees this at `dr-up`, in the words of sbx, two steps away from the
-# cause. The kit slug had the same problem. Also, `sbx kit validate` accepts
-# such a kit. The conflict exists only when sbx combines the kits. Thus nothing
-# else can find it before the create. That is why Draugr reads the field itself.
-#
-# Only directories. Draugr cannot read a ZIP or an OCI reference here. A guess
-# is worse than the answer of sbx.
+# sbx kit validate can accept that kit by itself. Read the
+# requirement before sbx creates the mound. Leave remote
+# references and ZIP kits to sbx.
 dr_kit_agent_conflicts() {
     local ref want
     while IFS= read -r ref; do
         [ -d "$ref" ] || continue
-        # The field is two levels deep in the YAML. But in this schema, "agent:"
-        # occurs only under requires:. Thus one sed is enough. A wrong read here
-        # gives a false warning, not a wrong mound.
+        # In this schema, agent: occurs only under requires:.
+        # This check reports a conflict without changing the kit.
         want=$(sed -n 's/^[[:space:]]*agent:[[:space:]]*//p' "$ref/spec.yaml" 2>/dev/null | head -1)
         [ -n "$want" ] || continue
         [ "$want" = "${DRAUGR_AGENT:-claude}" ] && continue
@@ -3160,32 +3109,23 @@ dr_kit_agent_conflicts() {
     return 0
 }
 
-# dr_kit_name_conflicts: the found kits whose `name:` is the name of an agent,
-# one on each line as "<kit> <name>".
+# dr_kit_name_conflicts: list local kits that use a reserved agent name.
+# Each line contains the kit path and name.
 #
-# sbx combines the own kit of the agent with the kit of the project. It refuses
-# two kits with the same name:
+# sbx can accept the kit alone and reject it when combined.
+# For example:
 #
 #   ERROR: request failed: 400 Bad Request: kit_artifacts: compose:
 #   duplicate kit name "claude" - each kit in a composition must have a unique name
 #
-# The user sees this at dr-up, in the words of sbx. Nothing in it points to the
-# file that caused it. `sbx kit validate` accepts such a kit. The name is legal,
-# and the conflict exists only when sbx combines the kits. Thus this is the
-# second test that dr-kit must do and sbx does not. The reason is the same as
-# for dr_kit_agent_conflicts above.
-#
-# The names come from dr_kit_reserved_names. They are the agent that you
-# configured, and the agents that have a Draugr module. They are not all ten
-# agents of sbx. dr_kit_reserved_names tells why.
-#
-# Only directories, as above. Draugr cannot read a ZIP or an OCI reference here.
+# Use dr_kit_reserved_names for the reserved list. Leave
+# remote references and ZIP kits to sbx.
 dr_kit_name_conflicts() {
     local ref name a
     while IFS= read -r ref; do
         [ -d "$ref" ] || continue
-        # Anchored at column 0. `name:` also occurs with an indent under
-        # publishedPorts. Only the top-level `name:` is the name of the kit.
+        # Match name: at the start of the line. An indented name:
+        # can belong to publishedPorts.
         name=$(sed -n 's/^name:[[:space:]]*//p' "$ref/spec.yaml" 2>/dev/null | head -1)
         [ -n "$name" ] || continue
         while IFS= read -r a; do
@@ -3195,19 +3135,14 @@ dr_kit_name_conflicts() {
     return 0
 }
 
-# dr_kit_refs: each DRAUGR_KIT item that the code found, one on each line, in order.
-#
-# The order stays the same, because sbx applies the kits in the order that it
-# gets them. A later item goes on top of an earlier one. If the code found no
-# item, it returns 1. Thus "this project has no kit" stays one fast test.
+# dr_kit_refs: print each resolved DRAUGR_KIT item in configuration order.
+# sbx applies later items over earlier ones. Return 1 when no item resolves.
 dr_kit_refs() {
     local entry resolved rc=1
     local -a entries=()
     [ -n "${DRAUGR_KIT:-}" ] || return 1
 
-    # read -ra splits on white space WITHOUT globbing. _dr_data_entries
-    # documents the same trap. There, an expansion with no quotes changes a
-    # pattern into a list of the files in the current directory.
+    # Split without expanding any wildcard characters.
     read -ra entries <<< "$DRAUGR_KIT"
     for entry in "${entries[@]}"; do
         if resolved=$(dr_kit_resolve "$entry"); then
@@ -3218,11 +3153,8 @@ dr_kit_refs() {
     return "$rc"
 }
 
-# dr_kit_missing: the items that the code did not find, one on each line.
-#
-# The report uses the name, not a path. An item with a typing error HAS no
-# path, and that is the problem. "no kit at /repo/lua" hides that the
-# code also searched the kit store.
+# dr_kit_missing: print each kit item that did not resolve.
+# Use the requested name because multiple locations can be missing.
 dr_kit_missing() {
     local entry
     local -a entries=()
@@ -3233,11 +3165,8 @@ dr_kit_missing() {
     done
 }
 
-# dr_kit_repo_dir: the first found kit that is in this repo.
-#
-# `dr-kit save` copies this kit. dr-policy names it when it suggests to move a
-# rule into the kit. The list can contain project kits and library kits. An
-# instruction for the repo means the kit of the project.
+# dr_kit_repo_dir: print the first kit that resolves inside the project.
+# dr-kit save copies this kit. dr-policy can suggest adding a rule to it.
 dr_kit_repo_dir() {
     local ref
     while IFS= read -r ref; do
@@ -3248,11 +3177,8 @@ dr_kit_repo_dir() {
     return 1
 }
 
-# dr_dir_hash <dir>: one digest for a full directory tree.
-#
-# The code sorts with -z and hashes the names and contents together. Thus the
-# result depends on the contents and the names. It does not depend on the
-# order in which find found the files.
+# dr_dir_hash <dir>: hash the names and contents of the directory tree.
+# Sort the null-separated entries so find's order cannot change the hash.
 dr_dir_hash() {
     find "$1" -type f -print0 2>/dev/null \
         | sort -z \
@@ -3261,21 +3187,14 @@ dr_dir_hash() {
         | cut -d' ' -f1
 }
 
-# dr_kit_hash <dir>: a digest of the full kit, not only of spec.yaml. initFiles
-# and the other files in the directory change what the sandbox gets.
+# dr_kit_hash <dir>: hash the full kit, including initFiles and spec.yaml.
 dr_kit_hash() { dr_dir_hash "$1"; }
 
-# dr_kit_hash_all: one digest for all kits in DRAUGR_KIT, in order.
+# dr_kit_hash_all: hash all kits in DRAUGR_KIT in application order.
 #
-# The order is part of the digest, because it is part of the meaning. The same
-# two kits in the opposite order can build a different sandbox.
-#
-# For a remote reference, the digest uses the reference STRING, not the
-# contents. No other choice is correct. A hash of the contents needs a
-# download of an OCI image at each dr-up, and a tag that can change makes it
-# useless. Thus Draugr cannot see a drift when a tag moves. It can see a
-# drift when a local directory changes. dr-kit drift says so. It does not
-# suggest that it examined all kits.
+# Changing the order can change the mound. For a remote kit,
+# hash the reference text. This detects a change to the reference.
+# Detecting content changes at the same tag needs a download.
 dr_kit_hash_all() {
     local ref
     {
@@ -3285,36 +3204,29 @@ dr_kit_hash_all() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# Where dr-up records the hash of its build. Thus dr-kit drift is a comparison,
-# not a guess. The file is in .draugr/, because it describes this checkout,
-# not the project. dr-init adds it to .gitignore, with .draugr/tmp/.
+# dr-up records the checkout's kit hash here for dr-kit drift.
+# dr-init adds the file to .gitignore.
 dr_kit_stamp() {
     printf '%s/.draugr/kit.applied' "$DR_REPO"
 }
 
-# dr_kit_spec_name <dir>: the name of the kit, from its spec.yaml.
+# dr_kit_spec_name <dir>: read the kit name from spec.yaml.
 #
-# sbx combines kits by this name, and refuses the same name two times. A test
-# on 0.37.1 showed this. If you add a kit again, and the sandbox already has
-# its name, sbx fails with
+# A test on sbx 0.37.1 reported this when adding a kit twice:
 # 'duplicate kit name "x" - each kit in a composition must have a unique name'.
 dr_kit_spec_name() {
     sed -n 's/^name:[[:space:]]*"\{0,1\}\([^"#[:space:]]*\).*/\1/p' "$1/spec.yaml" 2>/dev/null | head -1
 }
 
-# The stamp, line by line:
+# The first line holds the combined hash. Any later lines use:
 #
-#   <combined hash>                     line 1, the same as in all versions
-#   kit<TAB><ref><TAB><name><TAB><hash>  one for each kit, in DRAUGR_KIT order
+#   kit<TAB><ref><TAB><name><TAB><hash>
 #
-# Line 1 stays alone and first. Thus a stamp from an older Draugr (one line,
-# nothing else) still gives a correct drift. With the lines for each kit,
-# dr-kit apply can tell "a kit was added at the end" from "a kit changed".
-# sbx can do the first in place, but not the second.
-#
-# THE NAME IS EMPTY for a v3 kit, which has no `name:` field, and for a remote
-# reference, whose spec.yaml is not here to read. Such a line carries two tabs
-# together, and dr_kit_stamp_split below is the only correct way to read one.
+# Keep the first line compatible with stamps from older Draugr.
+# The per-kit lines let dr-kit apply tell an added kit from
+# a changed kit. sbx can add a kit in place.
+# A v3 or remote kit has an empty name field. Use
+# dr_kit_stamp_split to read both tabs around that field.
 dr_kit_stamp_write() {
     local ref
     {
@@ -3323,8 +3235,7 @@ dr_kit_stamp_write() {
             if [ -d "$ref" ]; then
                 printf 'kit\t%s\t%s\t%s\n' "$ref" "$(dr_kit_spec_name "$ref")" "$(dr_dir_hash "$ref")"
             else
-                # A remote reference. Its string is the only correct value to
-                # record, for the reason that dr_kit_hash_all gives.
+                # Record the remote reference text as in dr_kit_hash_all.
                 printf 'kit\t%s\t\t%s\n' "$ref" "$ref"
             fi
         done < <(dr_kit_refs)
@@ -3336,28 +3247,21 @@ dr_kit_stamp_hash() {
     head -1 "$(dr_kit_stamp)" 2>/dev/null
 }
 
-# The per-kit lines, as "<ref>\t<name>\t<hash>". For an old stamp, empty. An old
-# stamp recorded only the combined hash. "Draugr does not know which kits" is
-# an answer that the callers must handle, and must not hide.
+# Read the per-kit lines as "<ref>\t<name>\t<hash>".
+# An older stamp has only the combined hash.
 dr_kit_stamp_kits() {
     sed -n 's/^kit\t//p' "$(dr_kit_stamp)" 2>/dev/null
 }
 
-# dr_kit_stamp_split <line>: the three fields of one such line, into
-# DR_KIT_REF, DR_KIT_NAME and DR_KIT_HASH. Nothing, and a failure, for a line
-# with fewer than three fields.
+# dr_kit_stamp_split <line>: fill DR_KIT_REF, DR_KIT_NAME, and DR_KIT_HASH.
+# If there are fewer than three fields, return an error.
 #
-# NOT `IFS=$'\t' read -r ref name hash`. A tab is IFS WHITESPACE, so bash
-# treats a RUN of tabs as one separator, whatever IFS holds. A v3 kit has no
-# `name:` field, and a remote reference has no name either, so those lines
-# carry two tabs together. read then puts the hash in `name` and leaves `hash`
-# empty, and every comparison with it fails. That made `dr-kit apply` report
-# "changed after" for an untouched v3 kit, and send you to the one command that
-# destroys the clone and the home of the agent. The split below reads the same
-# line correctly, and a test covers the empty name.
+# Bash read with a tab in IFS collapses repeated tabs. That
+# puts the hash in the name field for a v3 or remote kit.
+# Split at each tab to preserve an empty name. An empty-name
+# test covers a past false change report in dr-kit apply.
 #
-# It reads exactly the first three fields. A fourth, from a later Draugr, is
-# left out rather than read as the hash.
+# Read the first three fields and ignore later fields.
 # shellcheck disable=SC2034  # bin/dr-kit reads all three, as the only way out of a
 # function that must hand back three values
 dr_kit_stamp_split() {
@@ -3375,35 +3279,23 @@ dr_kit_stamp_split() {
 }
 
 # ---------------------------------------------------------------------------
-# Network policy, and the loop that it makes possible
+# Network policy
 #
-# The allow list of a kit is frozen into the sandbox when sbx creates it. To
-# change it, you must recreate the sandbox. But `sbx policy allow --sandbox`
-# adds a rule to a RUNNING mound, and the rule works at once. A test showed
-# this. A host that answered "Blocked by network policy" then answered with
-# its own 404, in the same mound, with no restart. Thus you can fix a build in
-# small steps, not one recreate at a time. At the end, you write the kit once.
+# sbx applies a kit's rules at mound creation. To change
+# those rules, recreate the mound. sbx policy allow --sandbox
+# can add a rule while a mound runs. One test reached a host
+# after adding the rule and without restarting the mound.
 #
-# For that loop, Draugr must answer two questions. sbx can answer both, and no
-# build tool can:
-#
-#   what was refused?   `sbx policy log` is the record of the PROXY, so it is
-#                       the same for each client. A test with one blocked host
-#                       showed this: curl printed nothing, git named the host,
-#                       and pip reported "Could not find a version that
-#                       satisfies the requirement". Those are three different
-#                       messages. One says nothing, and one is wrong. The proxy
-#                       logged all of them.
-#   what did I open?    so that you do not have to remember it during the loop.
+# Use sbx policy log to see blocked hosts. Clients can give
+# different errors for the same block. In one test curl
+# printed nothing, Git named the host, and pip reported
+# "Could not find a version that satisfies the requirement".
+# The proxy recorded all three attempts.
 # ---------------------------------------------------------------------------
 
-# dr_policy_denied: the hosts that this mound was refused, one host name on
-# each line.
-#
-# The log records "host:port". The code removes the port, because
-# `sbx policy allow network` and the allow list of a kit do not take it. The
-# code removes duplicates. A build that retries connects to the same host many
-# times, and the count is not useful.
+# dr_policy_denied: print each blocked host for this mound once.
+# The log includes ports. Remove them because kit allow rules
+# and sbx policy allow network take host names here.
 dr_policy_denied() {
     dr_sbx policy log "$DRAUGR_SANDBOX" --json 2>/dev/null         | jq -r --arg n "$DRAUGR_SANDBOX" '
               (.blocked_hosts // [])[]
@@ -3411,20 +3303,13 @@ dr_policy_denied() {
               | .host | sub(":[0-9]+$"; "")' 2>/dev/null         | sort -u
 }
 
-# dr_policy_adhoc: the hosts that a person opened for this mound, one on each line.
+# dr_policy_adhoc: print the hosts opened by editable rules for this mound.
 #
-# All rules for this sandbox are in one table, also the rules of the kit. Thus
-# the code must separate the two. `editable` is the field with that meaning. A
-# rule from the kit artifact is not editable. A rule from `dr-policy --allow`
-# is editable. A test showed this. The rule of the kit also has the name
-# "kit:<sandbox>", and an ad-hoc rule has only a UUID. Both fields agree.
-#
-# Status 2 means "cannot tell". The query is captured, not piped straight into
-# jq and sort, because the status of a pipeline is the status of its LAST
-# command, and sort is content with nothing. A sandbox that sbx cannot reach
-# thus gives an empty list, which reads as "nobody opened a host here".
-# dr-rm and dr-up --recreate use this list to refuse, so an empty list removes
-# their reason to refuse, at the one moment where the rules are destroyed.
+# A rule from a kit has editable=false. dr-policy --allow
+# writes an editable rule. Return 2 if the query fails.
+# Collect the result before sorting because sort accepts empty
+# input. dr-rm and dr-up --recreate need to distinguish a
+# failed query from an empty list before they remove a mound.
 dr_policy_adhoc() {
     local _json _hosts
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
@@ -3441,29 +3326,20 @@ dr_policy_adhoc() {
 # Host ports: from a mound, connect to a service that runs on THIS machine
 # ---------------------------------------------------------------------------
 #
-# This is the opposite of DRAUGR_WIN_PUBLISH. DRAUGR_WIN_PUBLISH publishes a port where the
-# mound listens, so that the host can connect in. This opens a port where the
-# HOST listens, so that the mound can connect out. Both are holes, and this
-# direction is the more dangerous one. On the other side is a process on your
-# machine, outside the sandbox, and the agent can talk to it.
+# A host reach rule gives an agent access to a service outside
+# the sandbox. DRAUGR_WIN_PUBLISH lets the host reach a service
+# in the mound.
 
-# dr_host_ip: the address that a mound must use for a service on this host.
+# dr_host_ip: print the host address a mound can use.
 #
-# The address is not a constant. That is the reason for this function. WSL is
-# on a Hyper-V network with NAT. Windows selects the subnet when it creates the
-# network, at each boot. The address in the subnet comes from DHCP. You cannot
-# fix either. WSL 2.6.1 reads networkingMode, dhcpTimeout, and vmIdleTimeout
-# from .wslconfig, and it has no natNetwork or natGateway. Thus an address that
-# you write down today is wrong after the next reboot. The sandbox policy
-# denies by default, so the connection then fails CLOSED and SILENTLY. The
-# sandbox accepts the connection and drops it, with no error. That is very
-# difficult to debug. Thus the code finds the address when it opens the hole,
-# and never stores it.
+# Windows can choose a new WSL NAT subnet and DHCP address at
+# boot. Read the current address when adding a reach rule.
+# A stale rule can cause a timeout without an error from the
+# proxy. WSL 2.6.1 has no natNetwork or natGateway setting.
 #
-# Use `route get`, not a named interface. The question is "which source
-# address does this machine use for outgoing traffic". A mound can send back
-# to that address. The answer does not need the interface to be eth0. No packet
-# is sent. It is a query of the routing table.
+# Use route get to find the source address for outgoing
+# traffic. This reads the routing table and sends no packet.
+# It works when the interface has a name other than eth0.
 dr_host_ip() {
     local ip
     ip=$(ip -4 route get 1.1.1.1 2>/dev/null |
@@ -3476,37 +3352,22 @@ dr_host_ip() {
 # What a 0.0.0.0 bind inside WSL actually reaches
 # ---------------------------------------------------------------------------
 #
-# share/ollama-proxy binds 0.0.0.0, and its README said, as a flat fact, that
-# nothing off this host can reach it. That holds for a WSL on NAT, and NAT is
-# the default. It was measured on the machine this was written on: WSL 2.6.1,
-# no .wslconfig, no portproxy rule, eth0 on a 172.19.192.0/20 subnet behind the
-# host. It does not hold everywhere, and the two settings that break it both
-# belong to the owner of the machine, not to Draugr:
+# The Ollama proxy binds all WSL interfaces so the mound can
+# reach it. In a WSL 2.6.1 test with NAT and no portproxy rule,
+# it stayed off the LAN. Mirrored networking can expose its
+# interfaces to the LAN. A netsh portproxy rule can also
+# forward a Windows LAN port into WSL.
 #
-#   networkingMode=mirrored   the distro shares the interfaces of the host, so
-#                             the same bind is on the LAN
-#   a netsh portproxy rule    Windows forwards a port of the LAN into the distro
-#
-# Draugr can change neither, and must not bind somewhere else instead: a mound
-# reaches that proxy from OUTSIDE the distro, so a loopback bind turns the
-# feature off. What it can do is stop asserting, and report. The two reporters
-# below are the measurement, and dr-doctor is the report.
-#
-# BOTH FOLLOW THE THREE-ANSWER CONTRACT of docs/HACKING.md: 0 the claim holds,
-# 1 it definitely does not, 2 could not find out. A 2 must never collapse into
-# a 0 here, because a 0 is a sentence about the network of somebody else.
+# Use the current host settings for the report. The tests
+# below return 0 when the claim holds, 1 when it fails, or
+# 2 when the settings do not give a definite answer.
+# See docs/HACKING.md.
 
-# _dr_win_home: the Windows user profile of this machine, as WSL sees it.
+# _dr_win_home: print the Windows user profile as a WSL path.
 #
-# WSL does not export USERPROFILE into the distro. Measured: unset inside WSL,
-# while cmd.exe answers C:\Users\<name>. Thus the second branch is the one that
-# runs in practice, and it is the same method, with the same test for an
-# unexpanded %VAR%, that dr_find_sbx uses for LOCALAPPDATA.
-#
-# `dr_agent_mem_host_dir` in lib/agents/claude.sh resolves the same profile with
-# its own copy of these four lines. It should call this instead, and that is
-# deliberately NOT part of this change: it would change where the memory of an
-# agent is looked for, which is not a security fix, and this batch is one.
+# In a test, WSL left USERPROFILE unset and cmd.exe printed
+# C:\Users\<name>. Like dr_find_sbx, reject the unexpanded
+# %VAR% returned for a variable that does not exist.
 _dr_win_home() {
     local profile=${USERPROFILE:-}
     if [ -z "$profile" ] && command -v cmd.exe >/dev/null 2>&1; then
@@ -3518,50 +3379,36 @@ _dr_win_home() {
     dr_path_from_win "$profile"
 }
 
-# _dr_wslconfig: the path of %USERPROFILE%\.wslconfig, as WSL sees it. A
-# function of its own because it is the seam: a unit test sources common.sh,
-# replaces this one, and points it at a fixture.
+# _dr_wslconfig: print the WSL path to %USERPROFILE%\.wslconfig.
+# Tests can replace this function to read a fixture.
 _dr_wslconfig() {
     local home
     home=$(_dr_win_home) || return 1
     printf '%s/.wslconfig' "$home"
 }
 
-# dr_wsl_net_mode: which networkingMode this host sets, and whether a 0.0.0.0
-# bind inside the distro stays off the LAN. It PRINTS the mode as it found it.
-# The STATUS is the verdict:
+# dr_wsl_net_mode: print the mode and report whether it stays off the LAN.
 #
-#   0  default, nat, none, or a value that WSL does not recognise
-#   1  mirrored, bridged
-#   2  consomme, a networkingMode outside [wsl2], or no file to read
+#   0  default, nat, none, or an unrecognized mode
+#   1  mirrored or bridged
+#   2  consomme, a setting outside [wsl2], or a read failure
 #
-# The values and the default are from the wsl-config documentation of Microsoft,
-# not from a guess: none, nat, bridged (deprecated), mirrored, and consomme
-# (named virtioproxy in the past), the default is NAT, and "if the value is nat
-# or an unknown value, NAT network mode is used". That sentence is the reason an
-# unrecognised value answers 0 and not 2. consomme answers 2 on purpose: WSL
-# falls back to it when NAT fails, so it is probably as confined as NAT is, and
-# "probably" is not a thing to print about the LAN of somebody.
-#
-# [wsl2] is the documented section. The key shipped under [experimental] in WSL
-# 2.0.0, and errors in the wild still name experimental.networkingMode, so a
-# networkingMode found in another section answers 2 instead of being ignored.
-# Ignoring it is the one path that can print a false "not on your LAN".
+# Microsoft documents NAT for an unknown mode. WSL can fall
+# back to consomme if NAT fails. Its earlier name was
+# virtioproxy. This check reports unknown for consomme.
+# Current WSL uses [wsl2]. WSL 2.0.0 used [experimental],
+# so a setting in another section also reports unknown.
 dr_wsl_net_mode() {
     local file line section='' key value mode='' outside=''
     file=$(_dr_wslconfig) || { printf 'unknown\n'; return 2; }
 
-    # No file is the documented default, and the documented default is NAT. A
-    # file that exists and cannot be read is not an answer at all.
+    # Use the NAT default for a missing file. Report an unreadable file as unknown.
     if [ ! -f "$file" ]; then printf 'default\n'; return 0; fi
     [ -r "$file" ] || { printf 'unknown\n'; return 2; }
 
     while IFS= read -r line || [ -n "$line" ]; do
-        # The file is edited on Windows, so it arrives with CRLF line ends and,
-        # from Notepad, a UTF-8 BOM. Only the BOM needs its own strip: a
-        # carriage return IS in [:space:], so the trim below takes it off, and
-        # a second strip for it was dead code that no test was able to tell from its
-        # absence. A mutation run established that, and the CRLF test stayed.
+        # Remove the UTF-8 byte order mark that Notepad can add.
+        # The white-space trim below also removes a trailing carriage return.
         line=${line#$'\xef\xbb\xbf'}
 
         # Trim both ends, then drop blank lines and comments.
@@ -3577,17 +3424,15 @@ dr_wsl_net_mode() {
                 section=${section,,}
                 ;;
             *=*)
-                # key = value. The documentation itself varies the spacing, so
-                # both ends of both halves get trimmed.
+                # Trim both halves of key = value.
                 key=${line%%=*}
                 value=${line#*=}
                 key=${key%"${key##*[![:space:]]}"}
                 value=${value#"${value%%[![:space:]]*}"}
                 value=${value%"${value##*[![:space:]]}"}
 
-                # The keys are not case-sensitive: that page spells one of its
-                # own keys two ways. A repeated key takes the last value, as an
-                # INI reader does.
+                # Match keys without regard to letter case. Use the last value
+                # when a key repeats.
                 if [ "${key,,}" = networkingmode ]; then
                     if [ "$section" = wsl2 ]; then mode=${value,,}
                     else                           outside=${value,,}
@@ -3597,14 +3442,13 @@ dr_wsl_net_mode() {
         esac
     done < "$file"
 
-    # The key only outside [wsl2]: name what was found, and vouch for nothing.
+    # If the key is only outside [wsl2], print the mode and return 2.
     if [ -z "$mode" ] && [ -n "$outside" ]; then
         printf '%s\n' "$outside"
         return 2
     fi
 
-    # The verdict. Every arm prints what was read, so that the report can name
-    # the mode instead of translating it.
+    # Print the recorded mode so the caller can name it in the report.
     case "${mode:-default}" in
         default|nat|none)     printf '%s\n' "${mode:-default}"; return 0 ;;
         mirrored|bridged)     printf '%s\n' "$mode";            return 1 ;;
@@ -3613,16 +3457,14 @@ dr_wsl_net_mode() {
     esac
 }
 
-# dr_wsl_portproxy: the netsh portproxy rules of this machine, if it has any.
+# dr_wsl_portproxy: report Windows port forwarding rules.
 #
-#   0  none, so nothing on the Windows side forwards a LAN port into the distro
-#   1  at least one. The lines are PRINTED, because which rule it is decides
-#      whether it matters, and only a reader can judge that
-#   2  no netsh.exe, so not a Windows host, or netsh answered with an error
+#   0  no rules
+#   1  at least one rule, with the original output
+#   2  netsh.exe is unavailable or failed
 #
-# EMPTINESS IS THE TEST, not a match on the header. The output of netsh is
-# localised, so a header in English is not a fact about every machine. Measured
-# here with no rules: status 0 and one byte, a newline, thus no non-blank line.
+# netsh translates its headings, so check for nonblank output.
+# A test with no rules returned 0 and one newline.
 dr_wsl_portproxy() {
     local out
     command -v netsh.exe >/dev/null 2>&1 || return 2
@@ -3633,14 +3475,12 @@ dr_wsl_portproxy() {
     return 1
 }
 
-# dr_reach_resource <side> <port>: what the policy rule has to name.
+# dr_reach_resource <side> <port>: print the resource for the rule.
 #
-# THIS IS THE WHOLE DIFFERENCE BETWEEN THE TWO SIDES, and everything else about
-# them is the same. `win` is Windows 127.0.0.1, which a mound reaches through its
-# own proxy as host.docker.internal, and the rule for it names no address, so it
-# stays correct across reboots. `wsl` is the address of the machine Draugr runs
-# in, which changes at every boot, so the rule has to be written again each time
-# and must never be committed anywhere.
+# On win, the mound reaches Windows loopback at
+# host.docker.internal and the rule uses localhost:<port>.
+# On wsl, use the current host IP address. Refresh it after
+# a reboot and keep it out of the committed kit.
 dr_reach_resource() {
     local side=$1 port=$2 ip
     case "$side" in
@@ -3651,19 +3491,12 @@ dr_reach_resource() {
     esac
 }
 
-# dr_reach_rules <side> <port>: the ids of the rules that dr-reach wrote for it.
+# dr_reach_rules <side> <port>: print rule IDs that dr-reach can replace.
 #
-# The selection is narrow on purpose, because the code gives these ids to
-# `policy rm`. A rule came from here only if all of these are true. It is
-# editable (thus not from the kit). It is for this mound. It holds EXACTLY ONE
-# resource, and that resource is an IPv4 address on <port>. The code does not
-# touch a rule that a person wrote for several hosts, or a rule that names a
-# domain, even if <port> is in it.
-#
-# Without this cleanup, each reboot adds one dead rule on the wsl side. Each
-# dead rule names an address that does not exist now. The win side has no such
-# problem, and the narrow match is still worth having there: it keeps this code
-# away from a `localhost:` rule that a kit declared, which it must not remove.
+# policy rm uses these IDs. Select editable rules for this
+# mound with exactly one matching resource. Leave kit rules,
+# domain rules, and rules with several resources in place.
+# On the WSL side, this removes stale addresses after a reboot.
 dr_reach_rules() {
     local side=$1 port=$2 re
     case "$side" in
@@ -3681,32 +3514,22 @@ dr_reach_rules() {
               | .id? // empty' 2>/dev/null
 }
 
-# dr_reach_record <side> <sandbox>: the file listing the ports that Draugr
-# opened for this mound, on this side, from project configuration.
+# dr_reach_record <side> <sandbox>: print the path to the list of managed ports.
 #
-# A rule alone cannot show whether Draugr or a person requested it.
-# Keep the list in $DR_RUN_DIR because it only applies to this host and
-# mound. If the record is absent, --only reports unrequested ports and
-# leaves them open.
-# ONE FILE PER SIDE, so that `dr-reach wsl --only` can never close a port that
-# the win list asked for. The two sides are independent lists of independent
-# rules, and a single record would make each reconcile a danger to the other.
+# The record identifies which ports Draugr opened from project
+# configuration. If the record is missing, --only reports
+# other open ports without closing them. Keep one file per
+# side so a WSL reconciliation cannot remove a Windows rule.
 dr_reach_record() {
     printf '%s/reach-%s/%s' "$DR_RUN_DIR" "$1" "$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
 }
 
-# dr_reach_record_legacy <sandbox>: the record dr-hostport wrote, at the path
-# it used before the rename split the two sides.
+# dr_reach_record_legacy <sandbox>: print the old dr-hostport record path.
 #
-# WHY IT IS STILL READ. $DR_RUN_DIR is under $XDG_STATE_HOME, not under /run, so
-# it survives a reboot and a record written months ago is still there. The old
-# key only ever opened the WSL machine, so there is no `win` equivalent and
-# asking for one is a mistake, not an empty answer.
-#
-# Without this, an upgrade loses ownership of the rules it already applied: the
-# ports stay allowed in the sandbox policy, the new record is empty, and dr-up
-# skips the side entirely, so nothing ever reconciles them. Changing a port
-# would then leave the old one open with nothing claiming it.
+# Read this record for WSL ports during an upgrade.
+# $DR_RUN_DIR is under $XDG_STATE_HOME, so the file can persist
+# across reboots. Without it, Draugr cannot locate old rules
+# that it should update. dr-hostport managed only WSL ports.
 dr_reach_record_legacy() {
     printf '%s/hostports/%s' "$DR_RUN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
 }
@@ -3726,11 +3549,8 @@ dr_reach_recorded() {
     grep -xE '[0-9]{1,5}' "$f" || true
 }
 
-# dr_reach_has_record <side> <sandbox>: is there a record with a port in it?
-#
-# Its own function because dr-up asks the question to decide whether it can skip
-# a side, and a `-s` test on dr_reach_record alone cannot see the legacy file.
-# One answer, so the skip and the reconcile cannot disagree about what exists.
+# dr_reach_has_record <side> <sandbox>: test for a record with any ports.
+# Use the same legacy fallback as reconciliation before dr-up skips a side.
 dr_reach_has_record() {
     [ -n "$(dr_reach_recorded "$1" "$2")" ]
 }
@@ -3747,21 +3567,17 @@ dr_reach_record_set() {
     else
         printf '%s\n' "$@" > "$f"
     fi
-    # The carry-forward is complete once this side has written its own record,
-    # so the old file goes. Only then: while it is the only record, it is the
-    # only thing that owns those rules. Removed in both branches, because an
-    # empty list is a decision too -- "Draugr opens nothing here now" -- and
-    # leaving the legacy file would make the next run reconcile all over again.
+    # Remove the old file only after updating the WSL record.
+    # An empty new list also ends the migration.
     if [ "$side" = wsl ]; then
         legacy=$(dr_reach_record_legacy "$sandbox")
         [ "$legacy" = "$f" ] || rm -f -- "$legacy"
     fi
 }
 
-# dr_reach_open <side> <port>: what is now allowed on <port> for that side, one
-# on each line. For `wsl` those are addresses, and for `win` it is the single
-# literal `localhost:<port>`, which is why the caller compares it to the
-# resource dr_reach_resource builds rather than to an address.
+# dr_reach_open <side> <port>: print the resources allowed for this port.
+# Compare with dr_reach_resource. WSL rules name an IP address,
+# and Windows loopback rules use localhost:<port>.
 dr_reach_open() {
     local side=$1 port=$2 re
     case "$side" in
@@ -3777,14 +3593,11 @@ dr_reach_open() {
               | .resources[]? | select(test($re))' 2>/dev/null | sort -u
 }
 
-# dr_kit_allow_list <kit-dir>: the hosts that a kit already declares.
+# dr_kit_allow_list <kit-dir>: read the hosts allowed by the kit.
 #
-# This is a small reader written by hand, not a YAML parser. Thus it is narrow
-# on purpose. It finds `allow:` under `network:`. Then it takes the `- item`
-# lines directly below it, and stops at the first line that is not an item.
-# That is enough for the format that dr-init writes, and for the files that a
-# person writes by hand. It CANNOT go into `deny:` or `publishedPorts:` lower
-# in the file. A plain grep for each "-" line does that.
+# Read the indented allow: list under network:. Stop at the
+# first line outside the list so rules in other blocks, such
+# as deny: or publishedPorts:, stay out of the result.
 dr_kit_allow_list() {
     [ -f "$1/spec.yaml" ] || return 0
     awk '
@@ -3815,23 +3628,15 @@ dr_kit_allow_list() {
     ' "$1/spec.yaml" 2>/dev/null | sort -u
 }
 
-# dr_reach_managed <resource>: true when a reach key owns this rule.
+# dr_reach_managed <resource>: test whether a reach setting owns the rule.
 #
-# Nobody must keep such a rule, and that changes the answer to two questions.
-# A recreate removes it, but dr-up writes it again some seconds later, with the
-# address of the day. A warning about the loss makes you look for a way to keep
-# a rule that comes back. Also, `dr-kit adopt` must never take it. The kit is
-# COMMITTED, and the address is correct only until the next reboot. This
-# feature exists so that nobody writes that address down.
+# Match an IPv4 address on a port from DRAUGR_WSL_REACH or
+# localhost:<port> for DRAUGR_WIN_REACH. A domain using those
+# ports can belong to another rule. Kit rules are not editable
+# and the caller filters them out before this test.
 #
-# The test is narrow on purpose, and it is narrow in two ways now. An IPv4
-# address on a port that DRAUGR_WSL_REACH declared comes from here. So does
-# `localhost:<port>` for a port that DRAUGR_WIN_REACH declared. A host name on
-# either port belongs to a different owner, and the code still reports it.
-#
-# A `localhost:` rule that a KIT declared is a different thing again: the kit is
-# committed, the rule names no address, and it survives a rebuild. That rule is
-# not editable, so it never reaches this test.
+# dr-up restores these rules after recreation with the current
+# address. Keep them out of committed kits.
 dr_reach_managed() {
     local res=$1 port p
     port=${res##*:}
@@ -3850,48 +3655,31 @@ dr_reach_managed() {
     return 1
 }
 
-# dr_policy_unadopted: the ad-hoc hosts that the kits of this repo do not declare.
+# dr_policy_unadopted: print editable host rules missing from the kits.
 #
-# A recreate LOSES these hosts. dr-rm and dr-up protect them. A test showed
-# this. A rule for a sandbox does not last longer than the sandbox. After
-# `sbx rm`, a lookup of the rule by id gives "policy or rule not found". Thus
-# a recreate discards, with no message, the list that you wanted to write down.
-#
-# If the repo has no kit, each ad-hoc host is unadopted. There is no file
-# where it can be written.
-#
-# Status 2 means "cannot tell", from dr_policy_adhoc.
+# sbx removes these rules with the mound. dr-rm and dr-up use
+# the list to warn the user. If the project has no kit, every
+# editable host rule can be unadopted. Return 2 if the policy
+# query cannot give an answer.
 dr_policy_unadopted() {
     local kit have host adhoc
-    # Use EACH kit, not only the kit of the repo. dr-kit adopt writes into one
-    # kit, but a host is adopted in any kit that holds it. If not, a project
-    # with several kits gets a warning that it will lose hosts that are already
-    # written down. The warning offers --force. With --force, you lose the hosts
-    # that really were unadopted.
-    #
-    # The code is written out, not as have=$(...). With set -e, have=$(...)
-    # stops the full function when there is no kit. Then "each host is
-    # unadopted" becomes "there is nothing to report", with no message. That is
-    # the wrong answer in the one direction that loses data.
+    # Check every kit. A host in any kit survives recreation.
+    # Keep the loop working when no kit resolves. Under set -e,
+    # an unchecked assignment could stop before listing any hosts.
     have=
     while IFS= read -r kit; do
         [ -d "$kit" ] || continue
         have="$have
 $(dr_kit_allow_list "$kit")"
     done < <(dr_kit_refs)
-    # Captured before the loop, and not `done < <(dr_policy_adhoc)`, because a
-    # process substitution throws the status away. The loop ends because
-    # the input ended, and input that ended because the query failed looks
-    # exactly like input with no hosts in it.
-    #
-    # The kit list above is different, on purpose. If dr_kit_refs fails, every
-    # host counts as unadopted, and the caller warns about hosts that are
-    # already written down. That is noise. This one loses them.
+    # Capture dr_policy_adhoc before the loop so a failure remains
+    # visible. A process substitution would present a failed query
+    # as a list with no hosts. If kit lookup fails, still report
+    # the editable host rules.
     adhoc=$(dr_policy_adhoc) || return 2
     while IFS= read -r host; do
         [ -n "$host" ] || continue
-        # Draugr restores a rule from dr-reach by itself. Thus a recreate does
-        # not lose it, and it must not go into the kit.
+        # Skip dr-reach rules because Draugr restores them from configuration.
         if dr_reach_managed "$host"; then continue; fi
         printf '%s
 ' "$have" | grep -qxF "$host" || printf '%s

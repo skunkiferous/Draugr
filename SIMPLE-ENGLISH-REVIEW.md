@@ -441,6 +441,10 @@ Run the full test suite and lint checks.
   Clarified daemon and rsync errors and updated the mound test assertions.
   The 661-test run found one outdated state assertion. After the update,
   all three focused state tests passed. Resume at "Kits".
+- Reviewed kit selection, kit stamps, network policy, and host ports in
+  lib/common.sh. All 309 targeted tests passed. Bash syntax, ShellCheck,
+  and the comments and exit-status lint checks passed.
+  Resume at "Values that are fixed at creation".
 
 ## Documentation and release notes
 
