@@ -429,6 +429,9 @@ Run the full test suite and lint checks.
 - The full suite at `9bd8f66` found an outdated assertion for invalid
   DRAUGR_AGENT_CONTINUE values. Updated it to match the current message.
   The baseline path-case test still failed.
+- Finished the Forge guide, including rollback, security, command setup,
+  gateway generation, and layers. Its headings, anchors, and fenced
+  examples match. All 34 documentation and repository tests passed.
 
 ## Documentation and release notes
 
@@ -440,7 +443,7 @@ Run the full test suite and lint checks.
 - [x] `docs/DEPENDENCIES.md`
 - [x] `docs/DESIGN.md`
 - [x] `docs/FORGE-DISKS.md`
-- [ ] `docs/FORGE.md`
+- [x] `docs/FORGE.md`
 - [x] `docs/HACKING.md`
 - [x] `docs/SECURITY.md`
 - [x] `docs/SETUP.md`

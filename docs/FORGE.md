@@ -1981,208 +1981,188 @@ A Windows MCP server can return screenshots to that agent.
 
 ## Backup and rollback
 
-The snapshot API of AppSandbox, as documented:
+AppSandbox provides these snapshot calls.
 
-| | |
+| Call | Effect |
 |---|---|
-| `snap_take(name, snapname)` | take a snapshot. **The VM must be stopped** |
-| `start(name, snap_index=N, branch_name="x")` | boot a *branch*: a writable disk forked from that snapshot |
-| `start(name, snap_index=-2, branch_name="x")` | branch directly from the base disk |
-| `snap_delete` / `snap_delete_branch` | discard a snapshot, or one branch of it |
+| `snap_take(name, snapname)` | Take a snapshot of a stopped VM. |
+| `start(name, snap_index=N, branch_name="x")` | Start the VM from a new writable disk based on the snapshot. This disk is a branch. |
+| `start(name, snap_index=-2, branch_name="x")` | Start the VM from a branch of the base disk. |
+| `snap_delete` / `snap_delete_branch` | Delete a snapshot or one of its branches. |
 
-You cannot delete the base disk itself (*read*). That is the right default for the thing that you
-most want to keep.
+AppSandbox protects the base disk from snapshot deletion.
 
 ### It has a bug that decides the design
 
-**Only the first snapshot captures the current state of the VM.** `snapshot_take` builds each
-snapshot as a differencing child of the disk recorded at the *first* snapshot. It never uses the
-disk that the VM runs on. Then it switches the VM onto a new branch of it (*read*:
-`src/backend_win/snapshot.c`, still present in 0.1.8):
+Only the first snapshot captures the current state of the VM.
+In AppSandbox 0.1.8, `snapshot_take` makes each snapshot a child
+of the disk from the first snapshot. It then switches the VM
+to a branch of the new snapshot. The call in
+`src/backend_win/snapshot.c` shows which disk it uses.
 
 ```c
 hr = vhdx_create_differencing(vhdx_path, tree->base_vhdx);
 ```
 
-Thus a second snapshot silently saves the old baseline, and the work of the VM since then stays
-behind on a branch that nobody knows about. The work is not deleted. If you select that branch
-again, it comes back. But the snapshot does not contain it.
+A second snapshot saves the old state. Work since the first
+snapshot stays on the previous branch. Select that branch to
+get the work back.
 
-The fix is not one line. If a snapshot becomes a child of the *current* disk, that disk becomes a
-parent, and nothing must write to it again. But AppSandbox still lists it as a branch that you can
-boot, and a boot of it corrupts each later snapshot. How to prevent that is a data-model decision
-for the author. It is reported upstream as
-[#152](https://github.com/jamesstringer90/appsandbox/issues/152), with a tested fix offered as a
-suggestion, [#199](https://github.com/jamesstringer90/appsandbox/pull/199), in the form that the
-author asks for. The fix freezes the branch of the VM as the new snapshot, and continues on a new
-branch of it.
+A later snapshot needs the current disk as its parent. Once a
+disk has a child, it must stay read-only. AppSandbox still lists
+that disk as a bootable branch. Booting it can corrupt the
+snapshots that depend on it. The proposed fix freezes the
+current branch as the new snapshot and makes a new branch for
+the VM. See [issue #152](https://github.com/jamesstringer90/appsandbox/issues/152)
+and [pull request #199](https://github.com/jamesstringer90/appsandbox/pull/199).
 
-**Until a release fixes it, `dr-forge` uses a single baseline.** The first snapshot is correct.
-Thus:
+Draugr uses the first snapshot as its only baseline.
 
-- `dr-forge base` takes the baseline **once**, and refuses to take a second one.
-- `dr-forge rollback` discards the working branch, and starts a new one from that baseline.
-- A move of the baseline forward waits for upstream.
+- `dr-forge base` takes the baseline once. It refuses to take a second snapshot.
+- `dr-forge rollback` discards the working branch and starts a new branch from the baseline.
+- Updating the baseline depends on the AppSandbox fix.
 
-If the first snapshot also fails with the GPU attached, the fallback is to stop the VM and copy its
-disk file. That takes minutes, not seconds. It happens behind the back of AppSandbox, and is
-*unmeasured*.
+If the first snapshot fails with the GPU attached, a possible
+fallback is to stop the VM and copy its disk file. A copy takes
+minutes and runs outside AppSandbox. This fallback has no test
+result.
 
-> **Until the fix ships, never take a snapshot of a VM that holds work that you did not save in a
-> different place.** This bug already left real work behind on this machine.
+> Save the work from the VM in a separate location before you
+> take a snapshot. This bug left work on a previous branch in a
+> live test.
 
 ### Two properties of rollback, whatever the implementation
 
-- **A rollback is for the full machine, so it also discards the derived data cache.** You get back
-  what is in the baseline. An earlier version of this section said that you must therefore take the
-  baseline **after a warm build**. That was advice with no measurement. It is now an open question,
-  because the saving depends fully on how much of the cache a rollback invalidates anyway. A warm DDC
-  inside the baseline helps only if the discarded work did not already make it old. Nobody measured
-  that. The first baseline on this machine was taken cold, with no clear harm. Take it when it is
-  convenient. If somebody later measures the difference, put that number here.
-- **Snapshots need the VM stopped.** Thus `base` and `rollback` both cause a stop, and both say so
-  before it.
+- Rollback restores the whole machine, including the derived data
+  cache (DDC). It discards cache entries that the working branch
+  added. A warm cache helps only if its entries stay valid after
+  rollback. The first local test took a cold baseline. There is
+  no measurement of the difference.
+- AppSandbox requires a stopped VM for snapshot operations.
+  `base` and `rollback` both report the stop before it happens.
 
 ### The call sequence was read, not guessed *(built)*
 
-The gate on this item was whether to wait for the upstream fix (then #153, now
-[#199](https://github.com/jamesstringer90/appsandbox/pull/199)). The answer is **no**. It was still
-open with no answer, and the single-baseline design above needs nothing from it. A wait left the
-forge with no undo for more than a month.
+The single-baseline design works while the AppSandbox fix is
+pending. The calls below come from `asb.py` and
+`examples\full_lifecycle.py` under `C:\AppSandbox\headless-api\`.
+An earlier call based on a nearby endpoint returned 405 during
+`dr-forge rm`.
 
-The four calls came from the client, and from the worked example that AppSandbox ships at
-`C:\AppSandbox\headless-api\`: `asb.py` and `examples\full_lifecycle.py`. They did not come from
-the shape of the calls near them. That habit cost a failed `dr-forge rm` and a 405 the day before:
-
-| | |
+| Request | Effect or response |
 |---|---|
 | `GET /vms/<n>/snapshots` | `{snapshots:[{index,name,branchCount,branches}], baseBranches, current:{snapIndex,branchIndex}}` |
-| `POST /vms/<n>/snapshots` `{"name":…}` | take one. The VM must be **stopped**, else `409` |
-| `POST /vms/<n>/start` `{"snapIndex":i,"branchName":n}` | the **only** way to make a branch |
-| `DELETE /vms/<n>/snapshots/<i>/branches/<b>` | drop one branch. The VM must be stopped |
+| `POST /vms/<n>/snapshots` `{"name":…}` | Take a snapshot. If the VM runs, AppSandbox returns `409`. |
+| `POST /vms/<n>/start` `{"snapIndex":i,"branchName":n}` | Create the branch by starting the VM. |
+| `DELETE /vms/<n>/snapshots/<i>/branches/<b>` | Delete a branch of a stopped VM. |
 
-**Two of those decide the design, and we did not choose either.** A *boot* from a snapshot creates a
-branch. Thus `rollback` cannot leave the VM stopped. It ends with the VM running. And you can delete
-a branch only while the VM is stopped. Thus the old branch must go **before** the start of the new
-one. `full_lifecycle.py` does exactly that. It shuts the VM down, then drops the branch that it just
-ran on. That also proves that a delete of the *current* branch is legal. If the delete succeeds and
-the start then fails, the baseline does not change, and a new run makes the new branch. Thus the
-discard first is safe, and also necessary.
+Rollback stops the VM, deletes the working branch, and starts
+the VM on a new branch. Starting the VM creates the branch.
+`full_lifecycle.py` demonstrates that AppSandbox can delete
+the current branch after a shutdown. If the next start fails,
+the baseline stays intact. A later run can create the new branch.
 
-**`base` must not cut the power, but `rollback` can.** Both stop the VM, because a snapshot needs it
-stopped. But a baseline from a guest whose power was cut is a crash-consistent image of the one disk
-that you least want to guess about. Thus `base` stops and says so, and does not force one. What
-`rollback` force-stops is the working branch that it will delete. Nothing is lost there that was not
-already to be discarded.
+`base` requires a graceful stop because its snapshot must keep
+the current work. A forced stop leaves a disk image that
+reflects an abrupt loss of power. `rollback` can force a stop
+because it discards that branch.
 
-**Draugr never deletes the baseline itself.** Upstream refuses `snap_delete(name, -2)`, because a
-deletion of the base disk *is* a deletion of the VM. A deletion of a VM is the job of `dr-forge rm`,
-with its guard. Thus only branches are dropped here, and a test asserts that each `DELETE` in
-`lib/forge/snap.ps1` goes to a `/branches/` path.
+AppSandbox refuses `snap_delete(name, -2)`. Deleting the base
+disk deletes the VM, which requires the safeguards in
+`dr-forge rm`. A test checks that each `DELETE` in
+`lib/forge/snap.ps1` uses a `/branches/` path.
 
-**Tested on the live daemon** *(on `test`, while it was still empty)*. A marker file was written
-**after** the baseline, so it existed only on the working branch. The test told *gone* apart from
-*unreachable*. `Test-Path` that answers `False` is positive evidence that the guest ran a command and
-the file was absent. A failed `exec` proves nothing. The result:
+The live test used an empty VM named `test`. It wrote a marker
+file after taking the baseline. `Test-Path` returned `False`
+after rollback, which showed that a command ran and the file
+was gone. A failed `exec` alone cannot show whether the file
+exists.
 
-| | |
+| Step | Result |
 |---|---|
-| graceful shutdown | accepted, stopped inside the grace period |
-| `base` two times | second run refused, exit 1, before it stopped anything |
-| `Default Branch` | a normal branch: it deleted cleanly |
-| the new branch | `work-20261021-2139`, booted from snapshot 0 |
-| the marker | `Test-Path` → `False`: discarded with the branch |
+| Graceful shutdown | Stopped within the grace period. |
+| Second `base` | Returned 1 before stopping anything. |
+| Delete `Default Branch` | AppSandbox deleted it as a normal branch. |
+| Start a new branch | `work-20261021-2139` started from snapshot 0. |
+| Check the marker | `Test-Path` returned `False`. |
 
-Two side results. **Branch indices are used again.** The new branch took index 0, the index of the
-branch just deleted. Thus an index is not a stable handle, and only `current` can say where the VM
-is. And **the snapshot does switch the VM onto a new branch of itself**, as the bug description
-says. Thus after `base`, the VM is already on a working branch, not on the baseline. `rollback` was
-written for that state, and it is now confirmed, not assumed.
+AppSandbox reused index 0 from the deleted branch. Use
+`current` to identify the active branch. The snapshot also
+moved the VM to a working branch. That is the state that
+`rollback` expects after `base`.
 
-The two bugs from the live run were both in the *report*, not in the action. The rename worked, but
-the report was wrong. The baseline was taken, but the count was wrong. Both are in the
-[technique notes](#technique-notes-that-cost-hours-to-find).
+The live test found two errors in the output. The rename
+report gave the wrong result, and the snapshot report gave the
+wrong count. See the [technique notes](#technique-notes-that-cost-hours-to-find).
 
 ---
+
 ## Security
 
-The safety model of the README says that exactly four host paths cross the boundary, and one of
-them is writable. The forge adds something that is not a path: **a general-purpose Windows machine
-with a GPU and a shell on it.**
+A Forge gives the agent a shell in a Windows VM with a GPU.
+The [safety guide](SECURITY.md#the-forge-if-you-turn-it-on)
+explains how this changes the mound's access.
 
-**What got better, because of the gateway:**
+- The guest has no network adapter, default route, or DNS. In a
+  live test, even a guest administrator could reach the network
+  only through the gateway's `sbx` policy. Leave the VM's
+  `networkMode` at `0`.
+- The mound uses an SSH key to reach one port. The AppSandbox
+  bearer token stays on the host. Turn off password logins
+  before you give the mound its `localhost:<SshPort>` rule.
+- The guest has its own checkout and no credential scan.
+  Commands run as a Windows user who usually has administrator
+  access in the guest.
+- The agent can use a signed-in Epic Games Launcher and read its
+  session token. The gateway rules for `**.fab.com` and
+  `**.epicgames.com` also allow purchases. Use an Epic account
+  without a saved payment method. A separate account has its
+  own Fab library.
+- GPU partitioning (GPU-PV) lets guest code reach the host GPU
+  driver. This driver runs in the host kernel and drives the
+  display.
+- Rollback can restore the single baseline. Save work that you
+  need before you roll back.
 
-- **The forge has default-deny egress.** No adapter, no route, no DNS. All traffic leaves through
-  the `sbx` policy of the gateway, and an administrator in the guest cannot get out in another way
-  (*measured*). The worst case of the first draft, a VM bridged to your LAN, is not something that
-  you must remember to avoid. It is a `0` that you must not change.
-- **The control/data split.** The agent holds one ssh key to one port. It does not hold the bearer
-  token of the daemon.
-
-**What stays true, and must still be said:**
-
-- **The forge is still not a mound.** No read-only source mount, no credential scan. All that the
-  agent does there, it does as a Windows user who is probably an administrator in the guest.
-- **The agent can use the Epic account.** The agent controls a signed-in Launcher. Thus its session
-  token is in the guest, where the agent can read it, and Fab sells paid assets. The gateway allows
-  `**.fab.com` and `**.epicgames.com`, so the allowlist does not stop a purchase. **Sign the forge
-  in to an Epic account with no saved payment method**, ideally one that you use for nothing else.
-  The cost: the Fab library of that account is separate. `dr-scan` cannot see inside a VM.
-- **Password logins must be off** before the mound gets its `localhost:<SshPort>` rule.
-- **GPU-PV makes the attack surface of the *host* wider.** A paravirtualised GPU is a path from guest
-  code into the GPU driver of the host. That is a real kernel driver on your machine, and your
-  display driver.
-- **Rollback is the protection that really works**, and today it is one baseline, not a history.
-
-**That section now exists** *(written)*: [SECURITY.md](SECURITY.md#the-forge-if-you-turn-it-on),
-"The forge, if you turn it on", only when `DRAUGR_FORGE` is set. It has the sentence that this plan
-drafted for it: *if you enable it, the mound still cannot reach your machine. It can now reach a
-machine that you own, over one port, with no network of its own except through the same policy that
-controls the mound*. It also has the four warnings that a reader needs **before** the decision:
-the spending power of the Epic account, the wider attack surface of the host from GPU-PV, the
-desktop camera, and `DRAUGR_FORGE_NOSCAN=*`, which declares that the guest runs with real-time
-protection off. The own refusals of the forge went into the refusals table of that page, with the others.
+The safety guide also covers desktop access and
+`DRAUGR_FORGE_NOSCAN=*`. That setting declares that the guest
+runs with real-time protection off. The guide's refusals
+table lists the checks that can stop Forge commands.
 
 ---
 
 ### The two passwords, and why they are not one
 
-There are exactly two. A provision run asks for both once at the start, with a generated default,
-and keeps both in files beside the ssh keys. They are never in the repository, and never in the
-head of a person.
+Provisioning asks for the Windows and VNC passwords at the
+start and offers generated defaults. It saves both on the
+host beside the SSH keys, outside the repository.
 
-| | Where it comes from | Where it lives |
+| Password | How the guest gets it | Host file |
 |---|---|---|
-| Windows account | `adminUser`/`adminPass` of `create()`. The unattend makes the account | `~/.ssh/draugr_forge.pass` on the host |
-| VNC | 8 generated characters, pushed in with the MSI, then the guest copy is deleted | `~/.ssh/draugr_vnc.pass` on the host |
+| Windows account | The unattended setup creates the account from `adminUser` and `adminPass` in `create()`. | `~/.ssh/draugr_forge.pass` |
+| VNC | The MSI gets eight generated characters. The installer deletes the guest copy afterward. | `~/.ssh/draugr_vnc.pass` |
 
-**The agent needs neither.** It authenticates with an ssh key, and that session is elevated, with a
-full token (*measured: writes System32, reads HKLM, controls services, never prompted*). The guest
-user name for the connection comes from `ssh_info()`. The code base uses the Windows password in
-exactly one place, `adminPass` at create time, and never again. It exists for a **human**, for the
-case where autologon breaks or the desktop locks, because ssh is not a login prompt. It is also not
-a boundary against the agent, because it is cleartext in the guest registry, and the agent is
-elevated there.
+The agent signs in with an SSH key. `ssh_info()` gives it the
+guest user name. In a live test, the session could write to
+System32, read HKLM, and control services without a prompt.
 
-One shared secret for both looks tidy, but it is a bad trade:
+Draugr uses the Windows password once, as `adminPass` at VM
+creation. Keep it for a locked desktop or a failure of
+automatic sign-in. AppSandbox stores it as a cleartext
+`String` at `Winlogon\DefaultPassword`. The agent can read
+that value with its guest permissions.
 
-- **The auth key of VNC is eight bytes.** TightVNC silently cuts a longer one. Thus a shared password
-  is really *the first eight characters of* the Windows password. It is not shared, only related in
-  a confusing way. If you match them by hand, the Windows account gets a limit of eight characters.
-- **The stored password of TightVNC is reversible.** It is in `HKLM\SOFTWARE\TightVNC\Server` as 8
-  bytes of DES under the fixed, published VNC key (*measured in the guest: an 8-byte `Byte[]`,
-  readable by Administrators and SYSTEM*). That is plaintext with extra steps.
-- **The agent is elevated.** ssh into the guest gives a full token, so the agent can read that value
-  at any time. A shared secret also gives it the Windows account.
-
-The agent can also recover the Windows password inside the guest. The autologon of AppSandbox
-writes it to `Winlogon\DefaultPassword` as a **cleartext string** (*measured: type `String`*). That
-is why the forge assumes that the guest keeps no secrets, and why a shared password gives nothing.
-Nobody types either password from memory, so one password is not more convenient than two.
+TightVNC uses eight bytes of a password and cuts longer
+values. It stores the eight bytes in
+`HKLM\SOFTWARE\TightVNC\Server` as a `Byte[]` encrypted
+with a public, fixed DES key. Administrators and SYSTEM can
+recover the password. Keep the two generated passwords.
+Using the same value either limits the Windows password or
+makes the VNC password match its first eight characters.
 
 ## Config surface
 
-New keys, by the standing rule that Draugr sets up the boundary, and never the inside:
+Draugr reads these settings to set up access to Forge.
 
 ```bash
 DRAUGR_FORGE=                        # BUILT. VM name. EMPTY = no forge, invisible
@@ -2198,456 +2178,330 @@ DRAUGR_FORGE_LINGER=10m              # planned. grace after the last user, befor
 DRAUGR_FORGE_SNAPSHOT=               # planned. the baseline rollback returns to. Empty = base disk
 ```
 
-**The code reads two keys today**, `DRAUGR_FORGE` and `DRAUGR_FORGE_NOSCAN`. The others are the
-planned surface. Each gets its `docs/CONFIG.md` section and its `share/config.example` line when it
-is built. If not, `tests/docs.bats` fails. That is why none of them is there yet.
+Draugr currently reads `DRAUGR_FORGE` and `DRAUGR_FORGE_NOSCAN`.
+The other keys in the example are planned. When a key is
+implemented, add it to `docs/CONFIG.md` and
+`share/config.example`. `tests/docs.bats` checks both.
 
-**There is no `DRAUGR_FORGE_GATEWAY`, on purpose.** An earlier draft of this section had one.
-`DRAUGR_REQUIRES` replaced it *(decided)*. The gateway is the required repository whose mound
-publishes `127.0.0.1:18888`. That is a declared fact, readable while all is down. Thus a second key
-that names the same repository can only disagree with the first. Refer to **Commands**, below.
+`DRAUGR_REQUIRES` names the required repositories. The gateway
+is the one whose mound publishes `127.0.0.1:18888`. Draugr can
+read the declaration while the mound is stopped. This replaces
+the earlier proposed `DRAUGR_FORGE_GATEWAY` key.
 
-Also no `DRAUGR_FORGE_USER` or `DRAUGR_FORGE_PORT`, because `ssh_info()` reports both.
+`ssh_info()` supplies the user and port. AppSandbox sets
+`gpuMode`, `networkMode`, `ramMb`, and `hddGb`.
+`dr-forge status` reports them. A planned command for
+maintenance over NAT would make network access an explicit
+operator action.
 
-**On purpose, these are not keys: `gpuMode`, `networkMode`, `ramMb`, `hddGb`.** They describe the
-inside of the VM. That belongs to AppSandbox, as the inside of a mound belongs to a kit. Draugr
-reports them in `dr-forge status`, and sets none of them. If a script ever sets up a base over NAT,
-it becomes a verb (`dr-forge maintenance`), not a key. Thus a forge open to a network is always
-something that you did, never something that a file did.
-
-House rule 7, *"nothing is written outside the repo, `~/.config/draugr`, and `$DRAUGR_MEM_STORE`"*,
-stays unchanged. Draugr calls a daemon that owns its own storage, exactly as it calls `sbx`.
+The usual file locations still apply. AppSandbox owns its
+storage, just as `sbx` owns mound storage.
 
 ---
 
 ## Commands
 
-`dr-forge` is a dispatcher over a family, the shape that `dr-data` and `dr-mem` already use:
+Use `dr-forge` to manage a Windows VM from the project directory.
 
-| | |
+| Command | What it does |
 |---|---|
-| `dr-forge` | status: VM state, ssh reachability, `gpuMode`, `networkMode`, current branch, the gateway |
-| `dr-forge init` | make a registered VM usable: its name, keys-only `sshd`, the tunnel key, the vault and the screen server. Idempotent |
-| `dr-forge up` | in order: the `dr-up` of the gateway, the VM, the tunnel, then a test from inside the guest |
-| `dr-forge up --screen` | the same, and the desktop of the guest on screen at the end. Does not block |
-| `dr-forge screen` | only the desktop, on a forge that is up |
-| `dr-forge down` | `shutdown`, then `stop` after a timeout: exactly those two daemon calls |
-| `dr-forge rm` | delete the VM. Refuses when its disk is in a folder that you keep |
-| `dr-forge exec <cmd>` | run in the guest, streamed |
-| `dr-forge key add` | authorize the current project's mound and configure its SSH alias |
-| `dr-forge key list` | list the guest's authorized SSH keys by comment |
-| `dr-forge key rm <name>` | revoke a managed mound SSH key |
-| the normal git and data commands | the git loop and the file loop, host ↔ forge. `dr-forge` adds no verbs of its own for these: the clone is in the VM |
-| `dr-forge base` | stop, take the baseline **once**, while the snapshot bug exists |
-| `dr-forge rollback` | discard the working branch, branch again from the baseline. Stops the VM, and leaves it **running**, because a boot creates a branch. Refuses without confirmation |
-| `dr-forge doctor` | each link, each with its own fix |
-| `dr-forge gateway <dir>` | write the gateway mound into `<dir>` from the template of Draugr, and start nothing |
+| `dr-forge` | Report the VM state, SSH access, `gpuMode`, `networkMode`, working branch, and gateway. |
+| `dr-forge init` | Prepare a registered VM for use. You can run it again. |
+| `dr-forge up` | Start the gateway, VM, and tunnel in order. Then test the connection from the guest. |
+| `dr-forge up --screen` | Start Forge and open its desktop viewer without holding the terminal. |
+| `dr-forge screen` | Open the desktop viewer for a running Forge. |
+| `dr-forge down` | Request `shutdown`. If it times out, use `stop`. |
+| `dr-forge rm` | Delete the VM. Refuse when its disk is in a folder that must be kept. |
+| `dr-forge exec <cmd>` | Run a command in the guest and stream its output. |
+| `dr-forge key add` | Authorize the current project's mound and configure its SSH alias. |
+| `dr-forge key list` | List the guest's authorized SSH keys by comment. |
+| `dr-forge key rm <name>` | Revoke a managed mound SSH key. |
+| Git and data commands | Use the usual commands to transfer files between WSL and the clone in the VM. |
+| `dr-forge base` | Stop the VM and take its one baseline snapshot. |
+| `dr-forge rollback` | Ask for confirmation. Stop the VM, discard its working branch, and start it on a new branch from the baseline. |
+| `dr-forge doctor` | Test each connection and report how to fix each failure. |
+| `dr-forge gateway <dir>` | Write the gateway project into `<dir>`. Leave it stopped. |
 
-**One `dr-up` in the project starts all, if necessary.** That is the requirement. Go to the game
-project and run `dr-up`. The gateway, the VM and the tunnel come up first, if they do not run yet,
-in that order, before the mound of the agent. That makes the mounds depend on each other at run
-time. Draugr never had that before, because each mound stood alone. Thus it has its own plan:
-[run-state dependencies](#run-state-dependencies-planned-separately).
+Run `dr-up` in the game project to start missing dependencies.
+Draugr starts the gateway, VM, and tunnel before it starts the
+agent's mound. See [run-state dependencies](#run-state-dependencies-planned-separately).
 
-**All after the daemon belongs to Draugr, and so does each file that it needs** *(built,
-corrected)*. The AppSandbox daemon is the one step that `up` cannot take, because its start needs
-elevation. Thus `up` reports that, and gives you `AppSandbox.exe --headless`. Schedule that at
-logon. The mound, the VM and the tunnel are then the work of Draugr, and the code for them ships
-here.
+Start the AppSandbox daemon with `AppSandbox.exe --headless`
+and approve its elevation prompt. You can schedule that at
+Windows logon. Once the daemon runs, Draugr handles the mound,
+VM, and tunnel. The tunnel supervisor is
+`lib/forge/tunnel.ps1`, beside the `vm.ps1` that starts it.
+Earlier versions depended on a separate gateway checkout for
+the supervisor and gave the wrong recovery instruction when
+the daemon was down.
 
-The first version got that wrong in two places, and both were the same mistake. It told the reader
-to run `forge-screen.ps1` when the daemon was down. It also started the tunnel with a supervisor
-script **from outside this repository**, a file that Draugr does not ship. Thus `dr-forge` depended
-on the layout of another directory. A checkout in a different place, or with a different name,
-broke `up`, with a message about the files of somebody else. The supervisor is now at
-**`lib/forge/tunnel.ps1`**, beside the `vm.ps1` that starts it, and nothing is passed in.
+Both the old gateway copy and the shipped supervisor use
+`Global\Draugr.forge.tunnel` and
+`%LOCALAPPDATA%\Draugr\forge-tunnel.{log,claim}`.
+`probe.ps1` and `vm.ps1` use the claim to find the owner.
+Keeping the same names lets them see a supervisor from
+either copy. A live test detected the claim of an older
+logon-task supervisor that held the mutex for another VM.
 
-Its mutex, claim file and log keep the paths of the copy of the gateway:
-`Global\Draugr.forge.tunnel` and `%LOCALAPPDATA%\Draugr\forge-tunnel.{log,claim}`. That is on
-purpose. `probe.ps1` and `vm.ps1` read that claim to find who holds the forward. A supervisor that
-still runs from the old copy must be visible to the new one. With new names, the two generations do
-not see each other. That is exactly the two-supervisor state that the guard exists to prevent.
-Measured: the supervisor of Draugr started while a logon-task supervisor for a different VM held the
-mutex. It read the claim of that supervisor, and continued, and did not stand down. The guest kept a
-way out, as intended.
+`Get-ForwardOwner` checks the claim even when nothing
+listens on port 18022. A supervisor between reconnects can
+hold a claim with no open port for up to ten seconds.
+Earlier code skipped the claim in that situation. It started
+a second supervisor, which read the claim and exited.
+The first could recover after `up` reported *"the forward
+never carried"*.
 
-**A supervisor is not the same thing as a bound port, and a read of only the port hid one**
-*(found)*. `Get-ForwardOwner` started with `Get-NetTCPConnection -LocalPort 18022 -State Listen`,
-and returned `$null` when nothing held it. Thus it read the claim file *only when a port holder
-already existed*. A supervisor that claimed a VM, but is **between reconnects**, holds no port, and
-was thus invisible. Its `ssh` exited, and the next try is up to ten seconds away. `vm.ps1 -Mode
-tunnel` then started a second supervisor. That one read the claim, saw the first one, and exited,
-as designed. The stalled first supervisor recovered on its own schedule, and `up` reported *"the
-forward never carried"*.
+`Write-Claim` runs after the supervisor decides to stay.
+A supervisor that exits leaves the first claim intact.
+`Read-Claim` checks that the process is still a PowerShell
+process before it trusts the PID.
 
-The claim file answers this without a port, and `tunnel.ps1` already writes it in the right order.
-`Write-Claim` runs **after** the stand-down decision, so a supervisor that exits never overwrites
-it. `Read-Claim` rejects a pid that the system used again, because it makes sure that the process
-is a PowerShell. Thus the three states are distinct, and Draugr now tells them apart:
+| Forward | Live claim | Result |
+|---|---|---|
+| Carries traffic | Any | Return without changes. |
+| Listens but cannot pass traffic | This VM | End the SSH child so the supervisor can reconnect. The guest or its `permitopen` rule can have changed. |
+| No listener | This VM | Wait for that supervisor to reconnect. |
+| No listener | Another VM | Refuse and report the other supervisor's PID. |
+| No listener | None | Start a supervisor. |
 
-| forward | live claim | what it means | what `-Mode tunnel` does |
-|---|---|---|---|
-| carries | — | healthy | nothing: early exit |
-| bound, dead | this VM | old `permitopen`, or a far end that went away | end the `ssh` child. Its loop reconnects |
-| **none** | **this VM** | **between reconnects** | **wait for the first supervisor. Do not start a second** |
-| none | another VM | that supervisor can never serve this one | refuse, and name its pid |
-| none | none | nothing serves this VM | start a supervisor |
+During a reconnect there is no SSH child to end. Draugr waits
+and reports the PID if the wait fails. A logon task or a
+manual command can own the supervisor. Stopping a session-0
+supervisor can require elevation. `dr-forge doctor` reports
+`sup_pid` and `sup_vm` from the claim, even with no listener.
 
-**It waits, and does not kill.** You cannot prod a stuck first supervisor as you can a bound but
-dead one, because there is no `ssh` child to end. Thus the choice is to wait, or to kill the
-supervisor itself. Draugr refuses to kill it, for the same reason as the refusal beside it. This
-script cannot know what started it, a logon task or a run by hand. A session-0 supervisor possibly
-needs elevation for a kill. Thus it waits. If the first supervisor still does not carry, it says so
-**and names the pid**. You can act on that, which was not true of "the forward never carried".
+The supervisor asks the AppSandbox `sshInfo` API for the
+relay port and waits if the daemon is down. In one test,
+`vms.cfg` listed port `57351` when the guest used `54501`.
 
-`probe.ps1` had the same gate, and thus `dr-forge doctor` did not report this state either. It now
-gives `sup_pid` and `sup_vm` from the claim, whoever holds the port. The branch of `doctor` that says
-"nothing holds the tunnel forwards" now says when a supervisor for this VM is alive, and only
-between tries. That is a wait, not a break.
-
-It also stopped its parse of `vms.cfg` for the relay port, and asks the `sshInfo` of the daemon. That
-file has no documentation, and it was measured wrong: it said `57351` while the guest was on
-`54501`. A request to the API also makes the absence of the daemon visible. Thus a supervisor that
-starts before AppSandbox waits for it, and does not connect to a port that nobody serves.
-
-**The mound comes up through `DRAUGR_REQUIRES`, and the forge adds no key of its own.** That key
-already means "this repo needs the mound of that one to run", and the own header of `bin/dr-dep`
-calls the forge gateway *the case it was written for*. `up` does not need to find **which** required
-repository is the gateway, because `dr-dep up` starts all of them. Thus the only question left is
-whether the gateway is *this* repository. Its own `DRAUGR_WIN_PUBLISH` answers that. The gateway is
-the mound that publishes Windows `127.0.0.1:18888`. That is a declared fact, readable while all is down, which
-is when it must be read. Through `dr-dep`, it also gets the full protocol, not a copy: trust before
-anything is sourced, the claim written before anything starts, a clean environment so that the own
-configuration of each dependency decides what it is, the cycle guard, and the warden that stops the
-automatic stop of an idle mound by `sbx` after 30 s.
-`up` then **claims** `vm:<name>`. `down` refuses to stop the VM under another project that holds a
-valid claim, unless you ask two times.
+`dr-dep up` starts each repository named in
+`DRAUGR_REQUIRES`. The gateway declares
+`127.0.0.1:18888` in `DRAUGR_WIN_PUBLISH`.
+Draugr checks trust, records a claim before startup, and uses
+a clean environment for each dependency. It also checks for
+cycles and keeps `sbx` from stopping an idle dependency after
+30 seconds. `up` claims `vm:<name>`. If another project
+holds a valid claim, `down` requires a second request before
+it stops the VM.
 
 ### The pinned port has a price: a far end is not identified by the VM being up
 
-*(measured)* The pin on `18022` lets the mound have one rule, not one for each VM. The price: the
-alias of **each** VM resolves to the same place. `ssh -G` on two of them:
+A fixed port lets the mound use one rule for all Forge VMs.
+Two aliases from a live `ssh -G` test resolved to the same
+destination.
 
 ```text
 test          hostname host.docker.internal  port 18022
 ue-427-test   hostname host.docker.internal  port 18022
 ```
 
-They are identical, byte for byte. The name of the VM is only in the `Host` line for the look-up,
-and is dropped at the first hop. Thus the VM that answers is the VM that the **supervisor** serves.
+SSH uses the `Host` name to look up that destination. The
+supervisor decides which VM receives the connection.
 
-That gave a false pass in `dr-forge doctor`. A run for a *stopped* `ue-427-test` reported
-`ok 10 WSL reaches the VM — a command ran over the alias`, because the command ran in `test`. Link
-10 is the only effect test in that direction. Thus a pass there certified the wrong guest. It now
-refuses to measure when the VM does not run, or when the forward serves a different VM.
+A test for the stopped VM `ue-427-test` used to report
+`ok 10 WSL reaches the VM — a command ran over the alias`
+because the command ran in `test`. Link 10 now stops before
+it tests a stopped VM or a forward that serves another VM.
 
-The same confusion on the **data** path is worse than a misleading report. `dr-sync`, `dr-send`,
-`dr-merge` and `dr-data` all reach the VM through that alias. Thus a push for one VM arrives in the
-other. `dr_forge_far_end_running`, the forge branch of `dr_sandbox_exists`, thus requires that the
-pin of the supervisor names **this** VM, not only that the VM runs.
-
-**A pin that cannot be read refuses**, and that is different from link 7 on purpose. Link 7 treats
-unknown as a pass. Thus a session-0 supervisor that it cannot examine does not cause warnings about
-a forge that is fine. The gate controls *writes of files into a VM*. A wrong guess there cannot be
-undone, so it needs the pin stated, not assumed.
+`dr-sync`, `dr-send`, `dr-merge`, and `dr-data` also use the
+alias. `dr_forge_far_end_running` checks that the requested
+VM runs and that the supervisor names it. If Draugr cannot
+read the supervisor's VM, it refuses the transfer. Link 7 of
+`doctor` can accept unknown because it only reports status.
 
 ### Naming the phases you want: `provision --only` *(designed)*
 
-The same two phases that finish a base also finish a layer above layer-0. `cleanup` empties the temp
-trees that a build leaves behind. `manifest` records what is in the disk. All else that `provision`
-does (Windows, the toolchain, the components) is already in the parent, and must not run again.
+`cleanup` empties temporary directories. `manifest` records
+what the disk contains. A layer above layer-0 can run both
+without reinstalling Windows or the toolchain from its parent.
 
-**Twelve `--skip-` flags are not an interface. They are a copy.** That is the cost of those two
-phases today, and the cost is not the typing. The list is a *copy of the phase table*, in the
-repository of somebody else. On the day that a fifteenth phase is added, each copy of it silently
-starts to run that phase on a finished layer. A flag list that you must update in a different place
-on each change of this repository is drift that the type system cannot see.
+Use `--only <phase>[,<phase>...]` to select the phases.
+For example, run
+`dr-layer provision layer-2-ue412 --only cleanup,manifest`.
+Draugr calculates the skip flags from `_DR_LAYER_PHASES`.
+If a later release adds a phase, the same command still runs
+only the phases you named. `provision.ps1` receives its usual
+skip arguments.
 
-**Thus `--only <phase>[,<phase>...]` says it the other way round**, and that is the full purpose.
-`--skip` names what you do not want, which has no end. `--only` names what you want, which is short
-and stable. `dr-layer provision layer-2-ue412 --only cleanup,manifest`.
+Draugr refuses `--only` together with a `--skip-` flag.
+If a phase name is unknown, it lists the available names.
+Use `--netfx <path>` to enable `netfx`. That phase is off by
+default and does not belong in `--only`.
 
-**It is a shortcut for `--skip`, computed from the phase list, not from a second table.** Each phase
-that you do not name becomes a skip. Thus `provision.ps1` gets nothing new, learns nothing, and
-cannot disagree with the front end. A phase added to `_DR_LAYER_PHASES` tomorrow is skipped by each
-existing `--only`, with no edit. The inversion is the feature. A hand-written map from `--only` to
-`-Skip*` arguments is the same drift, with a different owner.
-
-**Draugr refuses `--only` and `--skip-` together**, for the same reason that it refuses
-`--skip-netfx`. Two switches for one decision can disagree, and a run that obeys both obeys
-neither. The same refusal catches a phase name that is not a phase, and names the alternatives. It
-does not ignore the word. That is why Draugr matches the spellings against the list, and does not
-list them as flags.
-
-**`netfx` is not an `--only` name**, because it is not on by default. `--netfx <path>` turns that
-phase on. Thus a request for it here is a second switch for a decision that one flag already makes.
-Draugr refuses it with that sentence, and does not silently accept and ignore it.
-
-**Who needs it.** Draugr builds layer-0 and stops. What is above belongs to the project ([where the
-line falls](#where-the-line-falls-draugr-owns-the-mechanism-you-own-the-contents)). But each project
-that builds a layer above it needs the same two phases at the end, and must not write them again.
-Thus this is the seam where a project gives a finished guest back for a clean-up. That is why it
-belongs here, and not in the repository that asked for it first.
+Draugr builds layer-0. The project owns the layers above it.
+Use the same cleanup and manifest phases when the project's
+installations are complete. See [what Draugr manages](#where-the-line-falls-draugr-owns-the-mechanism-you-own-the-contents).
 
 ### Taking the daemon down is a command, not a recipe *(built)*
 
-`dr-layer adopt`, `freeze`, `thaw`, `drop` and `new` all rewrite `vms.cfg`. Thus they refuse while
-AppSandbox is up. The daemon has no window, so *"close it"* is not an instruction that anyone can
-follow. Thus `layer.ps1` printed six lines to paste into an elevated PowerShell. They read
-`host.json`, built an auth header, shut down each running VM, waited, and shut down the daemon. A
-seventh line started it again. The request was to make that one thing to run.
+`dr-layer adopt`, `freeze`, `thaw`, `drop`, and `new`
+rewrite `vms.cfg`. Stop AppSandbox before you run one of
+these commands. Use `dr-forge daemon <verb>`.
 
-**Only one of those steps needs elevation, and it is not the step that the instructions said.** The
-own README of the headless API says explicitly that the gate is on a *run* of the daemon. HCS and
-the `http.sys` bind both need it. A call to it does not. An authenticated request carries the
-bearer token and nothing else. Measured the same day: `POST /vms/<n>/stop` succeeds from a normal
-shell. Thus the VM shutdowns and the daemon shutdown need no elevation, and **only the `--headless`
-start does**. `Start-Process -Verb RunAs` shows one prompt for it. The instruction to open an
-elevated PowerShell for the full recipe taught people to elevate for work that never needed it.
-
-`lib/forge/daemon.ps1` is that one thing, as `dr-forge daemon <verb>`:
-
-| verb | what it does | elevation |
+| Verb | What it does | Elevation |
 |---|---|---|
-| `status` | daemon up or down, its version, and which VMs run | none |
-| `stop` | each running VM gracefully, with a wait, then the daemon | none |
-| `start` | `AppSandbox.exe --headless` | one UAC prompt |
-| `restart` | `stop` then `start` | one UAC prompt |
+| `status` | Report the daemon state, version, and running VMs. | None |
+| `stop` | Shut down each running VM gracefully. Then stop the daemon. | None |
+| `start` | Run `AppSandbox.exe --headless`. | One UAC prompt |
+| `restart` | Run `stop`, then `start`. | One UAC prompt |
 
-**A list of VMs that it could not read is not an empty one.** `GET /v1/vms` is the only way this
-verb knows what runs, and a failed query used to arrive as an empty list: `status` then said "no VM
-runs, so the daemon can stop directly", and the per-VM wait in `stop` counted a guest that was
-missing from a listing nobody could read as one that had shut down. `status` now reports that it
-cannot say which VMs run and exits **4**, and `stop` changes nothing and exits **20**. This is the same
-code as a VM that did not stop, because both are the refusal that happens before anything changed.
-The same rule holds one level down, for a single VM: `lib/forge/vmstate.ps1` answers running,
-stopped, absent **or unknown**, and the waits that `down`, `base`, `rollback` and `rm` are built on
-never read unknown as stopped. "It is gone" is only the documented 404, checked against the list of
-VMs first, because the API uses that one code for an unknown VM *and* an unknown route.
+AppSandbox needs elevation for HCS and the `http.sys`
+listener when it starts. An authenticated API call uses the
+bearer token. A test ran `POST /vms/<n>/stop` from a normal
+shell. `Start-Process -Verb RunAs` prompts only for daemon
+startup.
 
-**The VMs go down gracefully, with a wait**, in that order. While a VM runs, `POST /shutdown` is
-refused with **409**, unless `{"force":true}`, which *terminates* the guests. A terminated guest has
-a dirty disk, and these commands exist to freeze disks. Thus force is not offered. **Draugr asks the
-running process for the path of the exe**, and does not guess it from a list of likely directories.
-The default install is the only fallback. `status` records it while the daemon is up. Thus `start`
-can still find it when there is no process to ask.
+If `GET /v1/vms` fails, `status` reports the unknown state
+and returns 4. `stop` leaves the daemon running and returns
+20, the same code it returns if a VM fails to stop.
+`lib/forge/vmstate.ps1` reports running, stopped, absent, or
+unknown. `down`, `base`, `rollback`, and `rm` wait for a
+known state. A 404 can mean an unknown route or an unknown VM,
+so Draugr also checks the VM list.
 
-**AND THE SAME PIN CONFUSES `known_hosts`** *(measured)*. One address shown by many guests over time
-is exactly what the host-key memory of ssh complains about. Thus the second guest served through
-`18022` gets the refusal `REMOTE HOST IDENTIFICATION HAS CHANGED`. Each Draugr test through the
-forward then reports the *far end* as dead. Thus each ssh and scp of Draugr to a guest passes
-`-o HostKeyAlias=draugr-<vm>`. The key is then remembered for the VM, not for a port that moves and
-is shared. The technique note [above](#technique-notes-that-cost-hours-to-find) has the measurement,
-and why `no` is the wrong answer.
+AppSandbox returns 409 from `POST /shutdown` if a VM is
+running. The API can force shutdown with `{"force":true}`,
+which can leave a dirty disk. The daemon command waits for
+a graceful stop. It reads the executable path from the
+running process and saves it for later starts. The default
+install path is the fallback.
 
-**None of this applies to a mound**, and the reason is structural, not care. The route of a mound is
-`sbx ssh proxy %n`, so the name travels to the resolver, and `dr_sandbox_state` also matches on the
-name. Both sides name the same thing. Thus "it exists" and "I will reach that" cannot disagree. Only
-the forge drops the name, and only the forge needs the extra test.
+Many Forge VMs can use port `18022` over time. In a live
+test, SSH refused the second VM with
+`REMOTE HOST IDENTIFICATION HAS CHANGED`. Draugr passes
+`-o HostKeyAlias=draugr-<vm>` to SSH and SCP so that each
+VM gets its own entry. See the [technique notes](#technique-notes-that-cost-hours-to-find).
+A mound uses `sbx ssh proxy %n`, so its name reaches the
+proxy and `dr_sandbox_state` can check the same name.
 
-**`up` and `doctor` exist mostly because of the gateway.** Its liveness chain is long: AppSandbox →
-VM → tunnel supervisor → keeper → tinyproxy → gateway. A restart after a reboot is four ordered steps
-across two operating systems. That is exactly the kind of recipe that `dr-plugin` replaced, and a
-`doctor` test of each link is the best defense of the chain.
-
-**Test each link by its effect, not by its existence** *(learned)*. The tunnel makes this concrete.
-A running supervisor process is not the same as a working forward. An open forward on the host is
-not the same as an answer inside the guest. The same mistake happened one layer up on the same day.
-`forge-screen.ps1` reported a healthy tunnel, because `ssh -L` opened the local port, but the guest
-end led nowhere. Thus `doctor` tests link 4 by a question to the **guest**: does `127.0.0.1:3128`
-answer? It does not look for an `ssh.exe` on the host. That is also why link 5, the guest
-preflight, stays a separate test, and does not merge into link 4.
-
-This prevents the expensive failure. Each link was healthy except the tunnel supervisor, which a
-host reboot silently removed. The symptom showed three links away, as *Unreal Engine reporting no
-internet connection*. Nothing in the VM looked wrong, because nothing in the VM was wrong.
-
-House rule 5 applies more widely: **AppSandbox stays visible.** Each error names the API call that
-failed. Thus you can repeat the problem without Draugr.
+`up` starts AppSandbox dependencies in order. `doctor`
+tests whether traffic reaches each destination. For link 4
+it asks if `127.0.0.1:3128` answers inside the guest.
+Link 5 runs the separate guest preflight. An open tunnel
+port on the host can lead to a guest port that does not
+answer. After a host reboot in one test, the missing tunnel
+supervisor made Unreal Engine report no internet connection.
+If an AppSandbox request fails, Draugr names the API call.
 
 ### `down` asks the daemon, not the guest *(corrected)*
 
-`down` ran `shutdown /s /t 0` inside the guest over ssh, and let `vm.ps1` wait for it. The stated
-reason was that *a stop of a VM through the daemon pulls its plug*. That was half right.
-`POST /vms/<name>/stop` is the plug, and the API README calls it "force power-off (pull the plug)".
-But `POST /vms/<name>/shutdown` beside it is a **graceful ACPI power-off**, with a documented
-`stopping` state for the interval. The premise was right about `/stop`, but wrong that `/stop` was
-the only call.
+`vm.ps1` calls `POST /vms/<name>/shutdown` to send a
+graceful ACPI power-off. The API reports `stopping` while
+the VM shuts down. This also reaches a guest whose SSH
+server does not respond. `POST /vms/<name>/stop` is the
+separate forced power-off call. See the API README and
+reference client in `C:\AppSandbox\headless-api\`.
 
-Thus the ssh step is gone, and `vm.ps1` makes the graceful call itself. Two things improve. The mode
-no longer depends on a caller that started something first, a coupling that its own comment had to
-explain. And ACPI is a *hardware* event. Thus it reaches a guest whose `sshd` stopped answering.
-That is exactly the guest that you most want to shut down cleanly.
-
-The wider lesson is the same as from [the 405 of `dr-forge rm`](#making-a-forge-usable-and-unmaking-it-init-and-rm)
-on the same day. This API ships its own README and reference client at
-`C:\AppSandbox\headless-api\`. To read them costs less than to reason about what it probably offers.
 ### Making a forge usable, and unmaking it: `init` and `rm`
 
-*(planned, not built)* `forge-layer.ps1 new` registers a VM on a frozen parent, and stops there. The
-VM boots, but three things that it needs are in its **own** writable disk, not in the layer below:
-its computer name, the password value of its `sshd`, and its authorized keys. Today a gateway script
-gives them. Thus a working data path depends on the directory layout of another project. That is
-the same mistake that we [corrected
-above](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up) for the tunnel.
+`dr-layer new` registers a VM on a frozen parent disk.
+The VM needs its own computer name, SSH server settings,
+and authorized keys on its writable disk. Bring up the
+daemon before you run `dr-forge init`. You can run it again
+to apply the same setup.
 
-**`dr-forge init` is one verb, because nobody ever wants one of its steps alone.** A VM with keys but
-no name is the trap where each VM called itself `layer-0`. Nobody can address a VM with a name but no
-alias. A VM with both but no screen server breaks `dr-forge screen`. It is idempotent and you can run
-it again. It reports one line for each phase, and needs the daemon **up** and normal rights.
+`init` checks that the SSH server offers only `publickey`.
+A server can offer password prompts through
+`keyboard-interactive`. The command also sets `permitopen`
+for the tunnel key, asks the supervisor to reconnect if
+needed, adds the WSL public key, and sets the computer name
+last because that change needs a reboot.
+`lib/forge/init.ps1` uses the shipped guest scripts.
+Pass a file path to `-WslPubKey`. A key's text contains
+spaces. `dr_path_win_kit` gives Windows a WSL path in the
+form `\\wsl.localhost\<distro>\...`.
 
-**A phase that failed decides the exit code.** Each phase reports one line, and a line is
-not a result: `FAILED (<rc>)` used to go into the row while the command still ended with success,
-so `init` was able to say that a VM is set up over a run in which the restricted tunnel key never arrived
-and the guest still offered password logins. The failures are collected and exit **13**, which
-`dr-forge` turns into a refusal that points at the detail. The disk-churn phase below is *not* in
-that set, because it is tuning that a guest can refuse, and `--no-tune` exists for exactly that. A
-phase skipped because its input was not given (no tunnel key, no WSL key) is a declaration by
-absence, not a failure. The keys-only phase is the strictest of them: it requires **every** method the
-server offers to be `publickey`, because a list without the word `password` in it can still offer
-`keyboard-interactive`, which is where a Windows `sshd` password prompt comes back.
+The command reports one line for each phase. A required
+phase that reports `FAILED (<rc>)` makes it return 13.
+It can skip a phase when you did not supply its key.
+The disk tuning phase is optional. Use `--no-tune` to
+skip it.
 
-**Built, as far as *reachable and correctly identified*.** `lib/forge/init.ps1` has the phases that
-make a new VM answer to Draugr. Those are a keys-only `sshd`, confirmed by effect, the `permitopen`
-of the tunnel key, with a nudge to the supervisor when it moves, the authorized WSL key, and last the
-computer name, because only that change needs a reboot. It uses the own copies of Draugr of four
-guest scripts in `lib/forge/guest/`. The `-WslPubKey` argument is a **path**, never the text of the
-key. A public key contains spaces, and an unquoted argument with one already caused a silent failure
-in `vm.ps1`. `dr_path_win_kit` spells a file native to WSL as `\\wsl.localhost\<distro>\...`. Thus
-the Windows side reads it in place.
+A test in `ue-427-test` found a 31.0 GiB child disk above
+a 21.6 GiB parent. The change since creation was 6.63 GiB
+across 3,907 files. A 4 KB change to a file on the parent
+can allocate a 2 MB block on the child. In the same test
+there was no `hiberfil.sys`. `pagefile.sys` was 512 MB,
+with a peak use of 71 MB.
 
-**It also stops writes of the guest into the child that give nothing back** *(built)*. A measurement
-decided the list, not reasoning. The first draft of this phase targeted the wrong two things.
-
-*Measured inside `ue-427-test`:* a differencing block of **2 MB** means that a 4 KB change to a file
-in the parent costs 2 MB. Thus scattered small writes grow very much. Its child was 31.0 GiB over a
-21.6 GiB parent. But all that was written since the creation of the VM was only **6.63 GiB across
-3,907 files**. The gap came from that growth, not from one file. In the same run, `hiberfil.sys` was
-**absent** (an AppSandbox guest never creates one), and `pagefile.sys` was **512 MB, with a peak use
-of 71 MB**. The two files that the phase was first written for were not problems.
-
-Thus it targets what writes **often, and in scattered places**:
-
-| | |
+| Setting | Default change and reason |
 |---|---|
-| **Scheduled defrag** | disabled. The worst thing that can run on a differencing disk. It rewrites large parts of the volume for a contiguity that the guest cannot control, because the real layout is the VHDX chain of the host |
-| **SysMain** | stopped and disabled. Continuous small scattered writes to predict launches that a build VM does not make |
-| **System Restore** | off, and existing shadow copies deleted. Block-level changes, and a rollback mechanism inside a VM that already has [one](#backup-and-rollback) |
-| **Hibernation** | off. Kept as insurance, though `hiberfil.sys` was absent: one registry read, against 40–75% of RAM if a guest ever made one |
-| **Pagefile** | pinned to 512–8192 MB. Windows itself chose the floor, so it adds nothing. The ceiling is the useful part. WMI needs both numbers, and that is the only reason to name a floor |
+| Scheduled defrag | Disable it. It rewrites large parts of the guest volume, while the host VHDX chain controls the disk layout. |
+| SysMain | Stop and disable it. It writes many small records to predict program launches. |
+| System Restore | Turn it off and delete existing shadow copies. Forge provides [rollback](#backup-and-rollback) at the VM level. |
+| Hibernation | Turn it off. A hibernation file can take 40–75% of RAM. |
+| Pagefile | Set the range to 512–8192 MB. WMI requires both limits. Windows chose the same minimum in the test. |
 
-`--no-tune` declines all of it. None of these needs a reboot except the pagefile, so `init` advises
-a restart only for that. They are on by default, and that is an exception on purpose to *Draugr sets
-up the boundary and never the inside*. Draugr needs neither of them to work. But both are a direct
-cost of the **own** layer mechanism of Draugr. Thus the part that pays for them must fix them. Only
-the pagefile change needs a reboot, and hibernation applies at once. Thus the guest script reports
-the two separately, and `init` advises a restart only for the change that needs one.
+Restart the VM to apply a pagefile change. Hibernation
+changes take effect immediately. The optional tuning reduces
+writes that make child disks grow.
 
-**Defender is read, and never written.** Real-time protection reads each file that a build writes
-and reads back, and a 2 MB block suffers most from that pattern. But `init` is generic, and cannot
-know which trees are output that you can make again, and which hold something to scan. Thus
-`DRAUGR_FORGE_NOSCAN` declares the state that you want, and `init` reports whether the guest matches
-it. An empty key declares nothing.
+`init` reads Defender settings and compares them with
+`DRAUGR_FORGE_NOSCAN`. An empty value declares no state.
+If you need to change Defender, use Windows Security in
+the guest. See [the configuration guide](CONFIG.md#draugr_forge_noscan).
+Draugr omits commands that change real-time protection.
+Defender once quarantined a transcript because the command
+appeared as text. `tests/repo.bats` enforces this for code
+and docs. Tamper Protection can also block a scripted change
+without a command error.
 
-**Draugr makes that change nowhere, and holds no command that makes it.** The signature that Defender has for
-a real-time-protection-off command matches the **text** of it in any file: it quarantined the
-session transcript of an agent that had only **read** the earlier version of that script block, a
-data file that nothing executes. The signature is right about what the line does, so Draugr stopped
-shipping the line rather than argue with it. `tests/repo.bats` keeps it out, docs included, because
-an agent copies what it reads into files that this project does not control. You make the change in
-the guest, in Windows Security, which needs no command.
-[`DRAUGR_FORGE_NOSCAN`](CONFIG.md#draugr_forge_noscan) says where, and says when a lone **`*`**,
-which declares that real-time protection is off, is defensible. Tamper Protection refuses
-the scripted change anyway, while the call returns with no error: a success reported
-because a call returned is exactly the false green that this family of scripts suffers from.
-*(decided)*
+Windows reserved storage stays enabled. In a live test,
+`fsutil storagereserve query C:` showed about 6.9 GB
+reserved and 291 MB in use, with 467 GB free in the guest.
+Turning off the reservation would reclaim little host
+storage. The Windows shell, Themes, and UWP stack stay
+because UI Automation needs a working desktop. The derived
+data cache stays inside the VM so rollback can restore it.
 
-**Considered and not done: reserved storage.** Windows 11 enables it, and the published VDI lists
-suggest that you disable it. *Measured* with `fsutil storagereserve query C:` inside the guest: the
-reserves **guarantee** about 6.9 GB, but have **291 MB actually used**. It is an amount subtracted
-from the free space that Windows *reports*, not blocks written to the disk. The cost that this phase
-controls is blocks written into a differencing child. Thus to disable it frees almost nothing on the
-host, and the guest also had 467 GB free. Thus: we can, but we do not.
+The vault mount and screen server need the setup described
+above. The design adds guest setup to `init` as commands need
+it. The desktop camera goes with screenshot retrieval, and
+the automation server goes with UI commands. Bash tests use
+a mock. `tests/forge-api.bats` runs the PowerShell calls
+against a mock daemon. Guest changes to the registry,
+scheduled tasks, Defender, and SSH need a live Windows guest.
 
-**Considered and refused: the shell, Themes and the UWP stack.** The VDI lists remove them freely,
-because they assume a human on RDP who wants a fast response. Two reasons against it. The narrow
-reason: session 1 with a working desktop is the main door of the agent. UI Automation controls it.
-The measurement that selected the automation server found that *Microsoft frameworks expose all,
-while Slate exposes nothing*. Thus the Microsoft UI stack is necessary here. The broader reason is
-more important: **this is a public tool, and we do not know what other people want their forge to
-do.** An optimization that breaks a use case that we never imagined is a worse trade than a few
-megabytes. *(decided)*
+`dr-forge rm` checks the directory AppSandbox will delete.
+AppSandbox derives that directory from the disk path. See
+[the disk guide](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+In a live test, each VM reported `diskDirectory: C:\ForgeLayers`.
+Each actual disk lived in its own subfolder beside the frozen
+layers. A disk one level higher can put the whole store at
+risk.
 
-**Considered and dropped: a move of the derived data cache out of the VM.** It keeps gigabytes out of
-the child. But a DDC is project data, not something to share between projects. The normal recovery
-for a forge is [rollback](#backup-and-rollback), not delete-and-recreate. Thus you want the cache
-inside the VM, where it stays in the baseline. *(decided)*
+`lib/forge/rm.ps1` confirms the directory by finding a disk
+in it. It refuses to delete the layer store, a directory
+with a read-only `.vhdx` anywhere under it, or a directory
+with another nested disk. In other cases it lists the
+directory, its size in GiB, and its contents before it asks
+for confirmation. A refusal still applies if Draugr cannot
+read its details.
 
-**Still a specification: *equipped*.** The vault credential and mount, and the screen server, are
-still in the gateway. Thus `dr-forge screen` still works only on a guest that was prepared there.
-They join `init` under the rule below, as does the desktop camera. Know this when you read
-`init.ps1`. `tests/forge.bats` covers its bash side against a mock, and `tests/forge-api.bats`
-*runs* the PowerShell that talks to the daemon against a mock daemon. The guest half is not tested,
-and cannot be. `reduce-churn.ps1`, `install-shot.ps1` and `harden-sshd.ps1` touch scheduled tasks,
-the registry, Defender and `sshd`, which no mock can make exist. Thus they still rest on an exact
-port of measured code, and a live run.
+`rm` also clears the shared port entry from the
+separate Forge known-hosts file. Review `DRAUGR_FORGE` in
+the project if you replace the VM. The command keeps that
+configuration value.
 
-**A thing joins `init` when the contract of a Draugr verb depends on it.** That paces the migration,
-and does not demand it all at once. The desktop camera joins when screenshots through `pull` exist.
-The automation server joins if the UI verb exists.
+`dr-setup --forge` writes one `*.forge` SSH block in WSL,
+like the `*.sbx` block for mounds. A later plain
+`dr-setup` keeps the block. The setup creates a WSL key
+separate from the Windows admin key. SSH refuses the key
+with the permissions it sees under `/mnt/c`. Forge has its
+own `UserKnownHostsFile` so key cleanup does not affect
+other servers.
 
-**`dr-forge rm` needed a guard that nothing had** *(built)*. `asb_vm_delete` calls
-`remove_dir_recursive` on the folder *derived from the disk path*, with a guard only against a drive
-root ([the delete hazard](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name)).
-Thus the question is never "is this VM disposable", but "what else is in its folder".
+The block's `ProxyCommand` names the gateway mound. The
+default is `draugr-gateway`. To override it, run
+`dr-setup --forge-gateway <mound>`. A rewrite of the
+block keeps the recorded gateway. Git can call SSH from
+any directory because the block already names the route.
 
-**And the answer is closer to the edge than it looks.** *Measured:* each VM on this machine reports
-`diskDirectory: C:\ForgeLayers`, the store that holds `layer-0`, `layer-1` and `layer-2-ue427`. It is
-safe only because each VM gets a **subfolder** of its own. Thus the frozen layers are siblings, not
-children. A VM pointed one level higher puts the full store at risk.
-
-Thus `lib/forge/rm.ps1` finds the folder that will go. It confirms it by a disk in it, and does not
-trust the name. It **refuses fully** on three shapes: the VM pointed at the store itself, a read-only
-`.vhdx` in any place under it (that is what frozen means, and each child depends on a frozen parent),
-or another disk nested under it. Draugr never offers a refusal as a confirmation, because a request
-to confirm something unsafe invites a yes. In other cases, it reports the folder, its size in GiB
-and its contents, and `dr-forge rm` shows all three before it asks. The verdict decides, and the
-reasons explain. A verdict that arrives without reasons still refuses.
-
-It also clears the **shared** forge host key. Each forge VM shows on the same pinned `host:port`, so
-they have one `known_hosts` entry between them. If it stays, the next VM on that port looks like a
-man-in-the-middle, not a new machine. Its removal cannot touch the key of a real server, because
-`dr-setup --forge` gives forge hosts a file of their own. `rm` does **not** rewrite `DRAUGR_FORGE`.
-The VM that a project uses is a declared choice, and the replacement does not exist yet. Thus it
-says so, and does not guess.
-
-**The ssh alias is one wildcard block, not a file for each VM** *(built)*. `dr-setup` already solved
-this problem for mounds. Its own header says that without a matching block in the `~/.ssh/config`
-of WSL, neither `ssh <name>.sbx` nor the `ssh://` transport of git works. It used **one** block for
-`*.sbx`. The pinned port makes the forge case even easier. The resolved configuration of each forge
-VM is [identical except for the `Host`
-line](#the-pinned-port-has-a-price-a-far-end-is-not-identified-by-the-vm-being-up). Thus one
-`*.forge` block covers each VM, there is no write step for each VM, and **an old alias is no longer
-possible**. That is the class of bug that made `ue-427-test` reach `test`.
-
-`dr-setup --forge` writes it. It is **opt-in, and it stays**. A machine that never asked for it never
-has a block that mentions a forge, and a later plain `dr-setup` puts back what it found, and does not
-delete it. The key that the block names is made at the same time. It is separate from the admin key
-on the Windows side, because ssh refuses a key read from `/mnt/c`. Forge host keys get their own
-`UserKnownHostsFile`, because each VM shows on the same pinned `host:port`, and the keys otherwise
-collide on one line. Thus the removal of the key of a rebuilt guest cannot touch the key of a real
-server.
-
-**The two results, as settled.** The `ProxyCommand` names the gateway mound. That name is put in
-when the block is written, not resolved at connect time. git calls `ssh` directly, so the command
-must work from any directory, with no Draugr process in the path. The default is `draugr-gateway`,
-the name that Draugr itself uses when it
-[makes the gateway](#which-directories-exist-and-which-of-them-you-keep). You can override it with
-`dr-setup --forge-gateway <mound>`. A rewrite remembers it from the existing block, so that a new run
-cannot silently move the route. And the far end is now **`<vm>.forge`**, which
-`dr_sandbox_ssh_host` builds for `dr-sync`, `dr-data` and `dr-code` alike. That suffix is spelled in
-both `lib/common.sh` and `lib/forge/common.sh`, because no core script can source the forge library.
-A test asserts that the two agree.
+`dr_sandbox_ssh_host` builds `<vm>.forge` for `dr-sync`,
+`dr-data`, and `dr-code`. The suffix appears in
+`lib/common.sh` and `lib/forge/common.sh` because core
+scripts can run without the Forge library. A test checks
+that the suffixes match.
 
 ### SSH from a mound to its forge
 
@@ -2678,271 +2532,196 @@ changed. This cuts off `dr-sync`, `dr-send`, `dr-merge`, and `dr-data` access to
 
 ### The gateway, generated: `dr-forge gateway` *(designed and built)*
 
-The [topology](#which-directories-exist-and-which-of-them-you-keep) decided that Draugr makes the
-gateway, and nobody keeps it. This verb makes it. The design is here before the code, because the
-important parts are all refusals.
+Generate the gateway project from `share/gateway.example/`.
+The command writes files and leaves the gateway stopped.
 
 ```text
 dr-forge gateway <dir> [--vault <host path>] [--scratch <host path>] [-y]
 ```
 
-**What it writes.** The template is `share/gateway.example/`, beside `config.example` and
-`kit.example`. It makes this tree:
-
-| generated | from the template | substituted |
+| File | Template | Values the generator fills in |
 |---|---|---|
-| `.draugr.conf` | `draugr.conf.in` | the name of the VM, the name of the mound, the two host paths |
-| `.draugr/kit/spec.yaml` | `kit/spec.yaml` | nothing: the deny list stays exactly the same |
-| `.draugr/hooks/post-up` | `hooks/post-up` | the two host paths, **and the mode** |
-| `kits/base/spec.yaml` | `kits/base/spec.yaml` | nothing |
-| `kits/unreal/spec.yaml` | `kits/unreal/spec.yaml` | nothing |
-| `README.md` | `README.md.in` | the paths, so that you can paste its commands |
+| `.draugr.conf` | `draugr.conf.in` | VM name, mound name, and host paths. |
+| `.draugr/kit/spec.yaml` | `kit/spec.yaml` | None. The deny list stays fixed. |
+| `.draugr/hooks/post-up` | `hooks/post-up` | Host paths. The generator also sets the executable bit. |
+| `kits/base/spec.yaml` | `kits/base/spec.yaml` | None. |
+| `kits/unreal/spec.yaml` | `kits/unreal/spec.yaml` | None. |
+| `README.md` | `README.md.in` | Paths for the commands in the README. |
 
-**Only three things in a gateway are not mechanism**, and the arguments are for them: the name of
-the forge VM, taken from `DRAUGR_FORGE`, and the vault holder and scratch directories, which are
-host paths of this machine. All else is identical on each machine: tinyproxy with no destination
-filter, the keeper, the SMB share, and the deny list. The deny list narrows the ~190 defaults of
-`sbx` to the hosts that the tools were *seen* to use. That is why this is a template, not a
-tutorial.
+The VM name comes from `DRAUGR_FORGE`. Pass the vault and
+scratch paths for this host. The template supplies tinyproxy,
+the keeper, the SMB share, and the deny list. The deny list
+narrows about 190 defaults in `sbx` to the hosts the tools
+used in tests.
 
-**No `.gitignore` in the template, on purpose.** The gateway is a data-only repository, and
-`create-data-only` writes that file itself, always, with `*` and nothing else. Thus the first
-command that creates the repo overwrites a template copy. Thus the generator writes
-`DRAUGR_ON_MISSING_REPO=create-data-only` into the configuration, and leaves the repository to
-`dr-up` or `dr-init`. *Measured*: only those two call `dr_context_create`. Thus only those commands
-can make one. Either creates it on first use, with the `*` `.gitignore` and two commits. After that,
-`git status` is always empty. The protocol stays in one place, and the generator only writes files.
+The generator writes
+`DRAUGR_ON_MISSING_REPO=create-data-only`. On first use,
+`dr-up` or `dr-init` can create the repository. Draugr uses
+a `.gitignore` with `*` and two initial commits. The
+generated template does not need its own `.gitignore`.
 
-**The executable bit is necessary, and `share/` must not have it.** `dr_hook` is
-`[ -x "$hook" ] || return 0`. A hook that is not executable is **silently skipped**. A gateway made
-with a mode-644 `post-up` comes up with no keeper, no tinyproxy and no vault share, and `dr-up` says
-nothing. The mound then stops answering 30 s later. Meanwhile `tests/executable-paths.sh` keeps
-`share/` not executable on purpose (*"share/ is mostly examples that must not be"*). Thus the bit
-cannot come from the template. The generator sets it, and a test asserts it on the generated copy,
-not on the template.
+`dr_hook` skips a hook that lacks the executable bit.
+Without an executable `post-up` hook the mound can start
+without its keeper, proxy, or vault share. It can stop after
+30 seconds. The source template stays non-executable as
+required by `tests/executable-paths.sh`. A test checks the
+mode of the generated hook.
 
-**Draugr gives trust, because Draugr wrote the file.** `.draugr.conf` is sourced, and `post-up`
-runs on the host as you. Thus both get a trust test, and Draugr refuses a hook that is not trusted
-during a command. There is a precedent. `create-data-only` calls `dr_trust_add` on the
-`.draugr.conf` that it writes itself. The generator does the same for the two files that it writes,
-for the same reason: you ran the command that wrote them. It does this **only** for files that it
-really wrote. A file kept because it is different does not get trust again, because nobody here
-read it.
+Draugr records trust for the configuration and hook it
+writes. Both files can run code on the host. A file that
+Draugr keeps because it differs does not receive a new
+approval. The command reports whether it created a file,
+found identical content, or kept your version. If you want
+to overwrite a changed template file, use `-y`. Files
+outside the template stay in place, including `.git/`,
+`.draugr/tmp/`, `.applied` stamps, `.draugr.local.conf`,
+and passwords beside the gateway.
 
-**A new run is the normal case, so it must not overwrite.** The allowlist changes by the kind of
-work, not by VM (the hosts of Epic are the same for 4.27 as for 5.8). Thus you make a gateway again
-when the work changes, and after a Draugr upgrade that improves the deny list. Each file arrives in
-one of three states, reported for each file: **created**, **already current** when the content is
-identical, or **kept your version**. The last one is a refusal that names the file and the command that
-overwrites it. `-y` overwrites. The generator does not touch files that the template does not name.
-That covers `.git/`, `.draugr/tmp/`, the `.applied` stamps, `.draugr.local.conf` and the password
-files beside a gateway.
+Use an empty directory or regenerate an existing gateway
+that declares port 18888. An earlier check let the command
+write into the Draugr checkout because it had no
+`.draugr.conf`. The current check refuses that directory.
 
-**A generated gateway is not a second gateway that you can run.** `DRAUGR_WIN_PUBLISH` publishes the
-fixed Windows `18888` and `18445`. `18022` is pinned, and the tunnel supervisor holds one mutex. Thus
-[only one gateway can run](#which-directories-exist-and-which-of-them-you-keep), generated or made
-by hand. To make another costs nothing, and we recommend it, while the first one stays in use. A
-start of it beside the first is the one thing that does not work. On Windows, it fails *silently*,
-because a second process can bind a port that is already bound, and the two then take turns to
-answer. Thus `gateway` makes it and stops. It starts nothing, and `dr-forge up` reaches the gateway
-through `DRAUGR_REQUIRES`, exactly as before.
-
-**What the build changed.** Two things, both refusals, and a run of the verb found both, not a
-read of it. The guard against a mistyped directory was "an existing `.draugr.conf` that does not
-publish 18888". The checkout of a *tool* has no `.draugr.conf`. Thus `dr-forge gateway` into the
-own directory of Draugr wrote a configuration, a hook and two kit specs into it, and did not refuse.
-It kept the README, and only that made the mistake clear within a second. The guard is now
-**emptiness**. Draugr refuses a directory that is not empty, unless it already publishes 18888. That
-also identifies the gateway that you make again. And the report for each file printed
-`overwrittenyes`, because `${had:+overwritten}${had:-written}` fires *both* arms when `had` is set.
-`:-` returns the value of a variable that has one.
-
-**The name is the weak part of this.** `gateway` is a noun among verbs (`up`, `down`, `init`,
-`base`, `rollback`), and `dr-forge gateway <dir>` reads as a question, not an instruction. The other
-names were worse. `mkgateway` is unlike all else in Draugr. `init-gateway` collides with `init`,
-which means the VM. A top-level `dr-gateway` puts a command in a public `bin/` for a feature that
-almost nobody turns on. It stays `gateway` until somebody has a better name. `dr-layer` has the same
-open question.
+Stop the first gateway before starting another. Windows
+port `18888`, optional SMB port `18445`, and the forward
+on `18022` are shared. Windows can allow two listeners
+on a port and send requests to both. The tunnel supervisor
+uses one mutex. `dr-forge up` starts the required gateway
+through `DRAUGR_REQUIRES`. See the [directory layout](#which-directories-exist-and-which-of-them-you-keep).
 
 ### The layer mechanism as a command: `dr-layer`
 
-*(planned, built)* The layer verbs are **not** `dr-forge` verbs, and the reason is structural, not
-tidiness. Two things separate them:
+Run the disk commands with AppSandbox stopped. The daemon
+rewrites `vms.cfg` and can lose edits made while it runs.
+`dr-forge` uses the daemon API. `dr-layer` can create
+a VM before a project sets `DRAUGR_FORGE`.
 
-- **The conditions are opposite.** All that `dr-forge` does needs the daemon **up**. Each disk verb
-  needs it **down**, with AppSandbox closed. The daemon rewrites `vms.cfg` on each change, and an
-  edit under it is lost. In one command whose verbs disagree about such a basic condition, a symptom
-  shows three steps from its cause.
-- **The gate is also opposite.** `dr-forge` is inert unless `DRAUGR_FORGE` names a VM. That is the
-  full claim of optionality. But these verbs *create* the thing that the key names. Thus they cannot
-  have that gate, or you can never build a first forge.
+Run `dr-layer` from a normal terminal. If a Draugr command
+starts `sandboxd` from an elevated shell, the keeper can
+keep the elevated daemon alive. Normal terminals then fail
+to read its process details. In a live test, `dr-up`
+reported `Status: stopped` while the daemon still served
+requests. Draugr elevates only the disk work that needs the
+VHD cmdlets and returns the output through a transcript.
 
-**Verbs:** `list`, `adopt`, `new`, `freeze`, `thaw`, `drop`, `set`, and `provision` to build a
-layer-0 from an ISO. Not `base`. That word belongs to `dr-forge`, and the two mean different things.
-
-**It must never run elevated. That is the most important trap, so it comes first.** Integrity works
-in one direction. An elevated client can use a `sandboxd` that a normal shell started, but not the
-reverse. A `dr-*` command, run elevated with no `sandboxd` up, starts an **elevated** one. The keeper
-of `post-up` pins it for the full life of the mound. Each later command from a normal terminal then
-fails in the worst way. `dr-up` reports `Status: stopped` about a daemon that serves perfectly,
-because its command line reads as DENIED from medium integrity. *Measured, and it cost an evening.*
-Thus `dr-layer` stays normal, and elevates only the short steps that really need it, the VHD
-cmdlets. It returns their output through a transcript. `forge-engine-layer.ps1` did the same, for
-the same reason.
-
-**The edits of `vms.cfg` are in one file, alone.** They work around two upstream gaps at the same
-time. There is no route to promote a VM to a template, so a template can only be clean Windows
-(*read from source*). The [snapshot bug](#it-has-a-bug-that-decides-the-design) rules out the other
-route. The format has no documentation, and a measurement showed it out of date. In one clearly
-marked file, if [#199](https://github.com/jamesstringer90/appsandbox/pull/199) lands, the fix is to
-delete a file, not to untangle it from the orchestration.
-
-**Nobody types PowerShell now.** It cannot go. The VHD cmdlets exist only in PowerShell. The API of
-the daemon binds the Windows loopback, and *(measured)* WSL cannot reach it. The guest is a Windows
-machine. But the pattern is already here. `bin/dr-forge` is bash, and each `lib/forge/*.ps1` says
-**not meant to be typed**. The front ends become bash. What stays PowerShell becomes library files
-behind a verb.
+The disk commands edit `vms.cfg` because AppSandbox lacks
+a call to promote a VM to a template. The
+[snapshot bug](#it-has-a-bug-that-decides-the-design)
+also prevents use of later snapshots as layers. One file
+handles the undocumented format. The Bash commands call
+PowerShell for disk access, the Windows loopback API, and
+guest setup.
 
 #### What it is, verb by verb
 
-The mechanism first existed as a hand-written script, 955 lines that work and are measured.
-`dr-layer` is that script **adopted**, not rewritten. The order of its verbs is the full difficulty,
-and nobody guessed any of it right the first time.
-
-| verb | what it does | needs elevation |
+| Verb | What it does | Elevation for disk work |
 |---|---|---|
-| `list` | the registered VMs, the chain of each disk, and each layer under the root | no: it gives less, and says so |
-| `adopt` | the disk of a finished VM becomes a frozen layer: capture the configuration, move, prove, freeze, deregister, remove the empty folder | yes |
-| `new` | a differencing child on a frozen parent, with a VM block and an ssh port | yes |
-| `freeze` | read-only on, and with `--unregister`, the VM block off | yes |
-| `thaw` | the undo: read-only off, `vm_state.json` back, the VM block rebuilt from `layer.json` | yes |
-| `drop` | the layer directory and its VM block go | yes |
-| `set` | the RAM or the cores of a layer that exists, in the VM block **and** in `layer.json` | yes |
+| `list` | Report registered VMs, disk chains, and layers. Report limits when access is missing. | No |
+| `adopt` | Save the configuration, move the disk, check its new path, freeze it, unregister the VM, and remove its empty folder. | Yes |
+| `new` | Create a child disk from a frozen parent. Register it with an SSH port. | Yes |
+| `freeze` | Mark the disk read-only. If you pass `--unregister`, remove its VM block. | Yes |
+| `thaw` | Make the disk writable, restore `vm_state.json`, and rebuild the VM block from `layer.json`. | Yes |
+| `drop` | Remove the layer directory and VM block. | Yes |
+| `set` | Change RAM or cores in the VM block and `layer.json`. | Yes |
 
-**Three files, split along what goes if a fix of the upstream bug arrives.**
+`lib/forge/vmscfg.ps1` reads and writes the VM blocks and
+preserves the UTF-8 byte order mark and CRLF line endings
+that AppSandbox writes. `lib/forge/layer.ps1` does the disk
+work and saves `layer.json`. `bin/dr-layer` handles
+commands, flags, and refusals. An AppSandbox API for
+promoting templates would remove the need for the
+configuration format workaround.
 
-- `lib/forge/vmscfg.ps1`: all that knows the shape of `vms.cfg`. That is the block reader, the
-  writer that keeps UTF-8-with-BOM and CRLF because AppSandbox wrote that, and the VM-block layout
-  that `new` and `thaw` both write. This is the workaround, alone, as the paragraph above requires.
-  If [#199](https://github.com/jamesstringer90/appsandbox/pull/199) ever lands, and a VM can become a
-  template, this file goes.
-- `lib/forge/layer.ps1`: the seven verbs, the disk work, the elevation relaunch, and `layer.json`. The
-  sidecar is *not* in the file above, because it is not a workaround for the configuration format.
-  It exists because the deregistration of a layer deletes the only record of the RAM, cores, GPU
-  mode and network mode that its children must get.
-- `bin/dr-layer`: the bash front end, with the verbs, the flags and the refusals.
+A frozen layer can have no registered VM block.
+`layer.json` keeps `RamMB`, `CpuCores`, `GpuMode`,
+`GpuName`, and `NetworkMode` for later children. An
+earlier fallback copied values from the first unrelated VM
+in `vms.cfg`. A child could get the wrong GPU or network
+mode.
 
-**Draugr wrote `RamMB` and had no way to set it.** `new` copies that key from its source, and
-`$script:carried` lists it as a key a child inherits, so the 8192 MB that `provision` uses **for
-the build** propagated down a whole chain. The comment on that default says what the number is
-for: *"for the BUILD. A working forge wants ~48 GB. Edit it later."* Nobody edited it later,
-because there was nothing to edit it with -- `--ram` and `--cores` existed only on `provision`,
-which creates a VM from an ISO. Measured on this host: two layers both carrying `RamMB=8192`.
+Pass `--ram` and `--cores` to `new` to override the
+inherited values. Use `set` to change them on an existing
+layer. Earlier layers could inherit the 8192 MB build
+default through the whole chain. `set` writes both records
+when both exist, so `thaw` does not restore an old value.
+For an unregistered layer it writes only `layer.json`.
+`new` supplies both writers with the same values.
+A manual edit of `vms.cfg` bypasses the backup in
+`Write-Cfg`. A freeze with `--unregister` also rewrites
+`layer.json` before it removes the block.
 
-Both halves of that are fixed. `new` takes `--ram` and `--cores`, and `set` changes them on a layer
-that exists. The three routes that existed before were all bad: an elevated hand edit of `vms.cfg`
-loses the backup that `Write-Cfg` makes and risks the byte format; the API's `edit` needs the
-daemon up, which every other layer verb forbids; and freeze, edit `layer.json`, thaw is three steps
-with an ordering trap, because `freeze -Unregister` rewrites `layer.json` from the block *before*
-removing it, so an edit made first is overwritten.
+`set` supports RAM and cores. `thaw` reads the real disk
+capacity, and the parent bounds the size of a child disk.
+AppSandbox 0.1.14 can grow a stopped VM disk through its
+`hddGb` edit call. It refuses snapshots and base branches.
+There is no test result for growing a differencing child.
 
-**`set` writes BOTH records, and that is the whole difficulty.** The VM block is what AppSandbox
-reads now; `layer.json` is what `thaw` builds the next block from. A value written to only one of
-them is reverted by an unrelated later command -- a number that is right until something else runs.
-For the same reason, `new` applies its override to the **source block**, which feeds both writers.
-A frozen, unregistered layer has only `layer.json`, and that is normal rather than an error: that
-is what a base is. `set` refuses `HddGB` -- it can only ever grow, `thaw` reads the capacity from the real disk rather
-than from the record, and a layer is a *differencing* disk whose size is bounded by its parent, so
-growing one means growing every disk below it. AppSandbox 0.1.14 did add `hddGb` to its `edit` call
-(it grows the disk of a stopped VM in place, and refuses one with snapshots or base branches), which
-removes the third of those obstacles and not the other two: nothing has measured what that call does
-to a differencing child. `set` also does not touch `GpuMode`, `GpuName` or
-`NetworkMode`, for the reason in the paragraph below: that kind of difference shows three steps
-away, so it needs its own confirmation rather than a ride on a sizing flag.
+`lib/forge/sizing.ps1` serves all three sizing callers.
+It rounds odd megabytes down because the API refuses
+them, refuses less than 512 MB, and warns above half of the
+host's RAM or above its core count. It reads
+`Win32_ComputerSystem` so it can work with the daemon
+stopped.
 
-**The sizing rules are in `lib/forge/sizing.ps1`, read by all three callers.** Round an odd number
-of megabytes down, because the API refuses one and the refusal arrives as a plain 400 three steps
-later; refuse below 512; warn above half the host's RAM or above its core count. **The host figure
-comes from Windows (`Win32_ComputerSystem`), not from the daemon's `/host` call**, because that call
-needs the daemon **up** while `set` needs it **down**. One source answers for all three. The file is
-not part of `vmscfg.ps1` on purpose: that file is the workaround that gets deleted if
-[#199](https://github.com/jamesstringer90/appsandbox/pull/199) lands, and these rules outlive it.
+`freeze`, `thaw`, `set`, and `new --parent` can resolve
+a layer name across stores. `Get-LayerCandidates` checks
+`-Root`, the `ForgeLayers` directory on each fixed drive,
+and the `VhdxPath` entries in `vms.cfg`. If a name matches
+two stores, Draugr lists both and refuses. If it cannot
+list a store, it reports that it cannot tell. Use `--root`
+to select a store. For `drop`, use the intended store or
+give the full path because it deletes a directory.
 
-**A layer outside `-Root` was invisible, and the message named a path you never typed.** `-Root` is
-recorded nowhere, so a layer created with `--root D:\ForgeLayers` could not be found by any later
-verb unless the flag was repeated, and what it printed was `no disk at
-C:\ForgeLayers\<name>\disk.vhdx`. Draugr could already see that disk: `Get-LayerCandidates`
-enumerates `-Root`, every fixed drive's `ForgeLayers`, and each `VhdxPath` in `vms.cfg`. The
-resolver did not use it. Now `freeze`, `thaw`, `set` and the `--parent` of `new` resolve a bare name
-across every store, `--root` is a disambiguator instead of something to remember, **and a name that
-matches in two stores is a refusal that lists them** -- picking one would write to a disk on another
-drive, which is the failure this prevents. A store that could not be listed gives a third answer,
-"cannot tell", for the same reason the child guard has one. **`drop` is the exception and keeps
-requiring `--root` or a full path**: it removes a directory, so it names where the layer is and
-never resolves one for you.
+Before `drop` calls `Remove-Item`, Draugr makes sure
+that the target meets these requirements.
 
-**`layer.json` makes a chain describe itself.** `new` copies `RamMB`, `CpuCores`, `GpuMode`,
-`GpuName` and `NetworkMode` from a VM block. But the full purpose of a frozen layer is that no VM
-block points at it now. Without the sidecar, the fallback was *the first VM block in `vms.cfg`*:
-some unrelated VM, whose GPU and network values were then copied into the layer **silently**. A
-layer with a different `GpuMode` or `NetworkMode` from its parent acts differently from the thing
-that it was built on, and that shows three steps away.
-
-**`drop` deletes a directory recursively, so it asks what that directory is.** `-Name` was a bare
-string: `drop` joined it to the root, accepted whatever directory existed there, and removed it.
-Thus `..\..\something` left the layer store, and `.` selected the **root**, which is every layer in
-one elevated call. A security review reproduced the first of those against a fixture root. Three
-questions now stand in front of that `Remove-Item`, and they are different questions:
-
-| | what it rules out |
+| Check | Requirement |
 |---|---|
-| the **name** is one name | letters, digits, `.`, `_`, `-`, starting with a letter or digit. `..\..\x`, `.`, `C:`, `-Recurse` and `layer-0.` are not names. Checked once for every verb that takes one |
-| the **place** is under the root | canonical, a *strict* descendant, and no junction or symlink at any level on the way. A junction has an ordinary name and another destination, and a recursive delete follows it |
-| the **contents** are a layer | `disk.vhdx` and `layer.json` beside it. An existing directory is not a layer, and `drop` removes only what this tool made |
+| Name | Start with a letter or digit. Use letters, digits, `.`, `_`, or `-`. Names such as `..\..\x`, `.`, `C:`, `-Recurse`, and `layer-0.` fail. |
+| Location | Use a directory strictly under the store, with no junction or symlink on the path. |
+| Contents | Keep `disk.vhdx` and `layer.json` together in the directory. |
 
-The predicates are in `lib/forge/layerpath.ps1` rather than inside `layer.ps1`, because dot-sourcing
-`layer.ps1` *runs* it. `tests/forge-ps.bats` executes them under the real `powershell.exe`,
-junction included. The cleanup of the old VM folder in `adopt` got the same treatment from the other
-side: it lists with `-Force` (a hidden `.vhdx` was invisible before), an enumeration that **failed**
-is no longer read as "no disks in there", and it refuses outright when that folder is the layer root
-or holds it. This is the case this document warns about three sections above, where a VM built inside the
-store is one delete from taking every layer with it.
+`tests/forge-ps.bats` runs the checks in
+`lib/forge/layerpath.ps1` with Windows PowerShell, including
+a junction test. `adopt` uses `-Force` to find hidden disks
+before it cleans the old folder. It refuses a failed
+directory listing or a folder that contains the layer store
+or is the store itself.
 
-**The most important guard looks wider than the root.** `thaw` and `drop` both refuse when a disk
-differences from this one. A write to a parent that a child differences from silently corrupts the
-child, and nothing in the stack reports it. *Measured*: `C:\ForgeLayers\layer-1` is the parent of
-`D:\ForgeLayers\layer-2-ue411`. A test that scanned only the root found no children for `layer-1`.
-One `drop` then removes the parent of each engine layer on the other drive. Thus the search covers
-the root, `<drive>\ForgeLayers` on each **fixed** drive, and each `VhdxPath` in `vms.cfg`. Draugr
-reports a disk that it cannot examine as **unreadable**, not absent, and the caller decides.
+`thaw` and `drop` check for disks that depend on the target.
+A write to a parent can corrupt its children. The search
+includes every fixed drive and the registered disk paths.
+One test found `D:\ForgeLayers\layer-2-ue411` using
+`C:\ForgeLayers\layer-1` as its parent. If Draugr cannot
+read a disk, it reports that state so the caller can refuse.
 
-**Exit codes**, because a front end must tell a refusal from a failure: `0` done, `2` wrong
-arguments, `3` AppSandbox is up and nothing changed, `20` a guard stopped it (a writable parent, a
-layer with children, a name or ssh port already in use, a size below that of the parent), `21` a
-named thing does not exist, `24` elevation was declined.
+| Exit code | Meaning |
+|---|---|
+| `0` | Completed. |
+| `2` | Invalid arguments. |
+| `3` | AppSandbox is running. Nothing changed. |
+| `20` | A guard refused the request. Examples include a writable parent, children, a name or port in use, or a disk size below its parent's. |
+| `21` | The named item does not exist. |
+| `24` | The user declined elevation. |
 
-**Where layers live** is [`DRAUGR_FORGE_LAYERS`](CONFIG.md#draugr_forge_layers), empty by default,
-which means `C:\ForgeLayers`. `--root` overrides it for one call. It must be your **fastest** disk,
-not your biggest. Reads walk the chain, so the frozen parents that hold Windows, Visual Studio and
-the engine are the busy read path. A store on each drive is the normal shape here. The engine layers
-are the big ones.
+Set [`DRAUGR_FORGE_LAYERS`](CONFIG.md#draugr_forge_layers)
+to choose the store. Its default is `C:\ForgeLayers`.
+`--root` overrides it for one call. Put busy parent disks
+on a fast drive because reads can pass through several
+parents to reach Windows, Visual Studio, or the engine.
+
 #### What the build changed
 
-**Draugr tests the daemon before it asks for elevation.** The script that this came from did it the
-other way round. `Get-Process` needs no elevation, and the relaunch shows a UAC prompt. Thus with
-the original order, you accepted a prompt, and *then* it told you that AppSandbox ran and nothing
-was done. A refusal that costs a prompt first teaches people to click through prompts. Tested on
-this machine with the daemon up: `dr-layer freeze test` printed the shutdown recipe, and exited 3,
-with no prompt.
+Draugr checks the daemon before requesting elevation.
+With the daemon running, `dr-layer freeze test` returned 3
+and showed how to stop it. There was no UAC prompt.
 
-**A flag for the wrong verb is a refusal.** `layer.ps1` takes all flags, and uses each one where it
-means something. Thus it silently accepted a flag for the wrong verb, and `dr-layer drop x --force`
-looked like "I forced it", but forced nothing. Only the front end knows what you *typed*. Thus it
-catches that there, and also a missing `--parent` on `new`. The answer then arrives without a trip
-to Windows, and the daemon test does not answer something else first.
+The Bash command rejects flags for other verbs, including
+`--force` for `drop`. It also reports a missing
+`--parent` for `new` before it calls Windows.
 
-**Tested live, with the elevation round trip.** `dr-layer new my-test-layer3 --parent
-layer-2-ue427 --dry-run`, run from WSL with the daemon still up:
+A live `dr-layer new my-test-layer3 --parent layer-2-ue427 --dry-run`
+test ran from WSL while AppSandbox was up.
 
 ```text
   the VHD cmdlets need elevation - asking for it once (accept the UAC prompt).
@@ -2954,296 +2733,220 @@ layer-2-ue427 --dry-run`, run from WSL with the daemon still up:
   nothing was created (-WhatIfOnly)
 ```
 
-That showed four things at once, and none of them was certain before. `Start-Process -Verb RunAs`
-works when the chain *starts in WSL*: bash, `powershell.exe`, UAC, an elevated child. The
-**transcript** carries the output of that child back. Its console is a separate window that closes
-when the script ends. Thus each line above came from a file. `Get-VHD` answered under elevation, and
-that is the full reason for the relaunch. And `--dry-run` skipped the daemon test while AppSandbox
-ran. That is on purpose, because a rehearsal of a layer while the forge is up is most of its value.
-The parent was already frozen, so the writable-parent refusal correctly stayed silent.
+The elevated child called `Get-VHD`. The transcript
+returned its output to WSL. The dry run left the daemon
+running and created no disk.
 
 #### What is deliberately not in it
 
-- **Engine layers.** `forge-engine-layer.ps1` makes one engine version into one frozen layer. It
-  controls the Launcher, names the layer `layer-2-ue412`, and calls the verbs above. That is the
-  build logic of the forge *project*, which the
-  [topology](#which-directories-exist-and-which-of-them-you-keep) puts in your private repository,
-  not in Draugr. It still works, because it calls `dr-layer new` and `dr-layer freeze`, not a
-  sibling script.
-- **`provision`**, which builds a layer-0 from a Windows ISO. By the verb list above, it belongs
-  here, and it is **stage two**. It is designed below, in three parts, because it is ~3,980 lines
-  of adopted script, and one change for review cannot be that large.
+Engine layers belong to the Forge project. For example,
+`forge-engine-layer.ps1` controls the Launcher, names the
+layer `layer-2-ue412`, and calls `dr-layer new` and
+`dr-layer freeze`. See [the repository layout](#which-directories-exist-and-which-of-them-you-keep).
+The next section covers the separate provision command
+that installs the shared base from an ISO.
 
 #### Stage two: `dr-layer provision` *(designed and built, in three stages)*
 
-A layer-0 is a generic Windows guest that an agent can control. It has no network adapter of its
-own, ssh reaches it, it can get out only through the gateway, and it has the components [judged
-unconditional above](#where-the-line-falls-draugr-owns-the-mechanism-you-own-the-contents). The
-`forge-provision.ps1` of the gateway builds one in a single idempotent run, with the creation of
-the VM and an unattended install of Windows. This verb adopts that script.
+`dr-layer provision` prepares layer-0, a Windows guest
+that an agent can control. It uses SSH and reaches the
+network through the gateway. The provision command adapts
+the original `forge-provision.ps1` and guest scripts.
 
-**The size, measured, because it decides the shape of the work:**
+The original main script had 1,243 lines. Guest scripts
+that Draugr did not yet ship added 2,738 lines. Provision
+reuses `authorize-key`, `harden-sshd`, `install-shot`,
+`install-tunnel-key`, `reduce-churn`, and
+`set-computer-name`.
 
-| | lines |
-|---|---|
-| `forge-provision.ps1` | 1,243 |
-| guest scripts that Draugr does not have yet | 2,738 |
-| guest scripts that it already has, used again, not adopted again | — |
+The first stage installs the base. Phase 0 creates the
+VM from an ISO and runs unattended Windows setup. It
+sets the network to `None` and installs an SSH key.
+The next phases record host keys, configure the guest,
+set the Windows online state, install the restricted
+tunnel key, and test gateway access. Cleanup and the
+manifest come at the end. The Windows password is needed
+at VM creation. The VNC password is needed only if the
+screen phase runs.
 
-The six that are already here (`authorize-key`, `harden-sshd`, `install-shot`,
-`install-tunnel-key`, `reduce-churn`, `set-computer-name`) are called where the original called its
-own copies.
+The second stage added these standard components between
+the gateway access test and cleanup.
 
-**Three parts, each one ends at a point that you can test:**
+| Phase | Component | Source |
+|---|---|---|
+| `msys2` | MSYS2 with one mirror set before its first sync. | `repo.msys2.org`, allowed by `kits/base`. |
+| `tools` | 19 Unix tools, including git, rsync, jq, ripgrep, make, and openssl. | The same pinned mirror. |
+| `automation` | `uv`, Python, a session-1 UIA MCP task, and AutoHotkey. | Hosts allowed by `kits/base`. |
+| `shot` | Desktop screenshots that the agent can get from a shell. | `install-shot.ps1`. |
+| `screen` | TightVNC on loopback. | A vendor MSI that the host checks against a SHA-256 pin. |
+| `vault` | Mount credentials and `mount-vault.ps1`, then a reboot. | The gateway's SMB share. |
+| `vscode` | VS Code, 233 MB at the time of the test. | A copy in the vault or a vendor download. |
 
-- ~~**2a, the base.**~~ **Built**: `lib/forge/provision.ps1` (1,050 lines, adopted by patches to a
-  copy), the five guest scripts (`install-guest-base`, `install-windows-online`, `write-manifest`,
-  `cleanup`, `preflight`), and `dr-layer provision` in front of them. Phase 0 creates the VM and
-  installs Windows unattended, with the network already `None` and a key already in place. The
-  phases after it are the host keys, the OS settings of the guest, *make Windows believe it is
-  online*, the restricted tunnel key, the egress proof, cleanup and the manifest. **One password,
-  not two.** The second is that of VNC, for a screen server that stage 2b installs. A request for a
-  password for something that nothing installs makes a person believe that a secret was set.
+Mount the vault before installing VS Code so the guest
+can use a copy of the installer there. Otherwise it
+downloads the installer through the gateway again.
 
-  *Tested* as far as possible without an hour and an ISO: the argument surface and each refusal from
-  bash, and the conditions against the live daemon. It reported AppSandbox 0.1.8, and refused an
-  unknown VM, and named the one that exists. **Not run yet:** phase 0 itself, and the phases that
-  need ssh. Those need the guest up, and the gateway with it.
-- ~~**2b, the unconditional components.**~~ **Built**: six more guest scripts and the two scripts on
-  the host, ~1,430 lines, again adopted by patches to copies. Seven phases between the egress proof
-  and cleanup, in this order:
+The third stage added optional .NET Framework 3.5.
+Installing UE 4.27 prompted for it in a test. Windows
+usually downloads `NetFx3` as a Feature on Demand.
+This guest has Windows Update off and no network adapter.
+Use `--netfx <path>` with a host path to the CAB or
+its directory under `\sources\sxs` on a matching ISO.
+If you also pass `--iso`, use the CAB from that ISO.
+A mismatched build can cause `DISM` to return
+`0x800f081f`.
 
-  | phase | what it puts in the guest | where it comes from |
-  |---|---|---|
-  | `msys2` | MSYS2, pinned to one mirror *before* its first sync | `repo.msys2.org`, which `kits/base` already allows |
-  | `tools` | the Unix set: git, rsync, jq, ripgrep, make, openssl, 19 in all | the same pinned mirror |
-  | `automation` | `uv`, a real `python`, the UIA MCP server as a **session 1** task, AutoHotkey | hosts that `kits/base` already allows |
-  | `shot` | the desktop camera: how an agent with only a shell can *see* | already adopted: `install-shot.ps1` |
-  | `screen` | the server of TightVNC, loopback-only, pinned by SHA-256 | the vendor, fetched **on the host** |
-  | `vault` | the share password and `mount-vault.ps1`, then a reboot | the SMB share of the mound |
-  | `vscode` | VS Code, 233 MB | the vault if it holds a copy, else the vendor |
+Draugr checks the path before phase 0 and sends the
+68 MB payload by SCP over loopback. This works even
+before the vault phase adds credentials and reboots the
+guest. Manual runs of `install-netfx3.ps1` can still
+use `-Share` and `-SubDir`. Draugr asks you to locate
+the payload because `Mount-DiskImage` needs elevation.
+Without `--netfx`, the phase stays off. Draugr refuses
+`--skip-netfx`.
 
-  **`vault` before `vscode` is the reason for an order at all.** The installer is 233 MB. The only
-  way out of the guest is the proxy over the ssh tunnel, and the vault phase puts the share
-  credential in the guest. In the other order, each rebuild pays for the download again.
+The original checks covered the Bash flags and refusals,
+PowerShell parsing, and conditions against a live
+AppSandbox 0.1.8 daemon. A test checks that the CAB path
+test comes before phase 0. Moving the block below phase 0
+made that test fail. Those checks did not run the full
+ISO install or guest phases.
 
-  Nothing in that table is specific to Unreal, and that makes it a base, not a layer. It is what
-  each Windows VM that an agent controls wants. Two of the seven are **not** guest scripts. The
-  screen server and the vault reach *into* the guest from the host. That is the first of the own
-  decisions of 2b below.
+Run provisioning from the project that names the
+gateway. Phase 4 uses `DRAUGR_REQUIRES` and `dr-dep up`
+to check trust, record claims, prevent cycles, and keep
+idle dependencies running. If there is no gateway,
+Draugr refuses phases that need network access. Phase 5
+uses `vm.ps1 -Mode tunnel` to start the shipped supervisor.
+It does not depend on a logon task or another checkout.
 
-  *Tested* in the same way as 2a, and no further: the argument surface and each refusal from bash,
-  each file parsed by the own parser of PowerShell, and `--skip-netfx` refused while its seven new
-  siblings are accepted. **Not run:** anything that needs the guest up. Each phase in that table
-  installs something over ssh, so nobody ran the full table. Its comments have the measurements of
-  the gateway, cited as those of the gateway, and not measured again here.
-- ~~**2c, the optional component.**~~ **Built**: `.NET Framework 3.5`, one guest script,
-  `install-netfx3.ps1`, 126 lines. Unreal wants it. The install of UE 4.27 showed the own prompt of
-  Windows for it (measured). It belongs in the base, not in an engine layer, because each engine
-  version needs it separately.
-
-  **It cannot install itself, and that shapes the stage.** `NetFx3` is a *Feature on Demand*. The
-  payload is not on the installed system, and Windows fetches it from Windows Update. This guest has
-  Windows Update off *and* no network adapter. Thus the button of the prompt fails for two reasons,
-  and reports neither. The payload exists in exactly one place, the `\sources\sxs` folder of a
-  Windows ISO, and **it must match the build of the guest**. If not, `DISM` fails with `0x800f081f`,
-  which reads as a missing file, not as a version mismatch.
-
-  **Thus a human must make the payload, and that is why the phase is off.** A phase whose condition
-  no script can satisfy fails on each new machine. A provision run that always ends with one red row
-  teaches you to ignore red rows.
-
-  **One flag that is both the switch and the condition**: `--netfx <path>`, which names the cab or
-  the folder that holds it, **on the host**. Its presence turns the phase on, and its value makes the
-  phase possible. Thus "off by default" and "refuses early" become one mechanism, not two. The
-  refusal is a `Test-Path` in the conditions block, *before* phase 0. Thus a missing payload costs a
-  second, not an hour.
-
-  **The host holds it and pushes it in**, as `screen-access.ps1` does with the pinned MSI. The guest
-  does not fetch it from the vault. Three reasons, the most important first. The test must happen
-  before phase 0, and the guest cannot reach the vault until phase 11 installs a credential and
-  reboots it. Also, `--netfx` then works on a gateway that serves no vault. Last, the 68 MB goes
-  over `scp` on loopback, which takes seconds. The guest script keeps its vault route for people who
-  run it by hand (`-Share` and `-SubDir` do not change). It is only not the route of `provision`.
-
-  **`--iso` is where the matching cab comes from**, and the error message says so. If the run
-  created the VM, the ISO that it installed from is the matching build. Draugr does not mount it
-  itself, because `Mount-DiskImage` needs elevation, and nothing in `provision` asks for any. The
-  third change above removed the last of it. In its place, it tells you the path inside the ISO.
-
-  **Draugr still refuses `--skip-netfx`**, now for a different reason. The phase is off unless
-  `--netfx` names a payload. Thus without that flag, it *is* off, and a second switch for the same
-  decision can disagree with the first.
-
-  *Tested*, as for 2a and 2b: the argument surface and both refusals from bash, and the files
-  parsed. One test is worth a name. It reads the **line numbers**, to assert that the payload test
-  is above the heading of phase 0. "Before the hour" is a claim about position, and nothing else
-  catches a move of it. Mutation-tested by a move of the block below phase 0. **Not run:** the
-  phase itself, which needs a guest, a cab and `DISM`.
-**Two phases must change, and not only be copied.** Settle this part before any code moves.
-
-- **The gateway (phase 4).** The original runs `dr-kit validate` and `dr-up` on a hard-coded gateway
-  directory. Draugr already has the answer to "start the gateway": `DRAUGR_REQUIRES` and
-  `dr-dep up`. `dr-forge up` does it that way, and gets the full protocol: trust before anything is
-  sourced, the claim written before anything starts, the cycle guard, and the warden that stops the
-  automatic stop of an idle mound by `sbx`. Thus you run `provision` **from the project that names
-  the gateway**, and the bash front end starts it that way. If nothing requires a gateway, it says
-  so, and refuses the phases that need egress. It does not build a base that cannot download
-  anything.
-- **The tunnel (phase 5).** The original calls the `install-tunnel-autostart.ps1` of the gateway.
-  That is a different file, and also a *logon task*, and [minimal host
-  changes](#considered-and-rejected) ruled that out. The supervisor is now at
-  `lib/forge/tunnel.ps1`, started by `vm.ps1 -Mode tunnel`, and `provision` calls that. `dr-forge`
-  already has the same correction, for the same reason. A dependency on the directory layout of
-  another project is how `up` broke when a gateway got a new name.
-
-**A third change happened that the design did not predict.** The original *runs elevated*, and
-started the mound itself. That made the integrity hazard real. Its `-AllowElevatedGateway` existed
-to overrule the refusal that followed. Here the front end starts the gateway through `dr-dep`, in
-the normal shell where you typed. The script only talks to the daemon over HTTP, which needs no
-elevation. The token is in `host.json`, and each other `dr-*` command does the same. Thus the claim,
-the flag and the three helpers that existed only to run `dr-up` from inside PowerShell are all
-gone. The measurement that explains *why* nothing here starts a daemon stays. A port that kept the
-flag keeps a switch with nothing left to allow.
+Start provisioning from a normal shell. The Bash
+command starts the gateway there. PowerShell talks to
+the daemon using the token in `host.json`. Those calls
+do not need elevation. The original
+`-AllowElevatedGateway` flag was for an elevated script
+that started the mound itself.
 
 ##### 2b's own five decisions
 
-- **`install-` means "runs in the guest".** Forge scripts on the host are `lib/forge/<thing>.ps1`.
-  All that is copied into the guest and runs there is in `lib/forge/guest/`. Two installers of the
-  gateway run on the host, despite their names. They hold a pinned MSI and a share password that the
-  guest must never select for itself, and push them in over ssh. Thus they are adopted as
-  `lib/forge/screen-access.ps1` and `lib/forge/vault-access.ps1`, and the prefix no longer lies.
-- **A provision run does not install the VNC viewer of the host.** The screen installer of the
-  gateway also puts the *viewer* half of TightVNC on the host, behind `Start-Process -Verb RunAs`.
-  That is a UAC prompt in the middle of an unattended run of an hour, which is exactly what "ask each
-  question at the start" exists to prevent. [Minimal host changes](#considered-and-rejected) point
-  the same way. Thus it is skipped by default and named in the summary, and `--install-viewer` asks
-  for it. Nothing is lost by the wait. `lib/forge/screen.ps1` already handles a host with no viewer.
-  It leaves the forward up, and says that any viewer pointed at `127.0.0.1:15900` works.
-- **The vault phase asks whether there is a vault, and the question first had to become
-  answerable.** The phase writes a share password into the guest, then **reboots** it, because the
-  own `LanmanServer` of the guest holds port 445 until a restart. For a share that nobody serves,
-  that spends a reboot on nothing. The clear test is the `18445` of the mound, which phase 4 already
-  probes. *As first written, this was wrong.* The generated configuration published `18445`
-  **always**, and the publisher binds a published port on the host, not the service behind it. The
-  host answered for a service that nobody ran.
+- Guest installers run from `lib/forge/guest/`.
+  `lib/forge/screen-access.ps1` and
+  `lib/forge/vault-access.ps1` run on the host. They send
+  the pinned MSI and the share password to the guest.
+- Pass `--install-viewer` to install the TightVNC viewer
+  on the host. It needs a UAC prompt. Without it,
+  `lib/forge/screen.ps1` can leave the forward open for
+  any viewer at `127.0.0.1:15900`.
+- The vault phase needs a gateway with port `18445`
+  and a host file named `draugr_vault_smb.pass`. The
+  generator publishes that port only with a valid
+  `--vault` path. Without the share or the password
+  the phase reports the skip and does not reboot.
+  A restart can free port 445 from the guest's
+  `LanmanServer`.
+- The screen phase uses an eight-byte VNC password.
+  If `Get-Secret` cuts a long password, it warns and
+  saves the same value it sends to the server.
+- The guest scripts keep copies of
+  `Add-ToMachinePath` so each script can run by itself.
 
-  Thus the generator also changed. `dr-forge gateway` publishes `18445` only when you give a
-  `--vault`, with the same path test that `post-up` uses for the share itself. The port is now a
-  fact about this gateway, not a line in a template. That makes it readable from the other side.
-  `post-up` also skips the share in a **second** case, when there is no `draugr_vault_smb.pass` on
-  the host. The phase reads that one directly, because the file is on its own side. Both report and
-  skip, and neither reboots.
-- **The second password arrives now, not in 2a.** 2a asks for one, because nothing that it installs
-  has a second. `screen` makes the eight-byte key of VNC real. The truncation branch of
-  `Get-Secret` (warn, cut to 8, write the cut value back, so that the file and the server cannot
-  disagree) was adopted in 2a, unused, for this.
-- **`Add-ToMachinePath` stays duplicated in two guest scripts.** Each guest script is copied in
-  alone and runs alone. A shared helper makes "copy one file, run it" false. The forty lines are
-  identical in both, and both say which other file has the twin.
+The guest MCP server uses port `8765`. The tunnel
+forwards `18765` to it. `provision.ps1` passes the
+same port to the automation phase and manifest. The
+Bash command has no `--mcp-port` flag.
 
-**One parameter gets no flag, on purpose.** The port of the MCP server is `8765` inside the guest,
-because `lib/forge/tunnel.ps1` forwards `18765` to it. A `--mcp-port` lets somebody move the server
-away from the tunnel that reaches it. It stays a `provision.ps1` parameter with a default, passed to
-the automation phase and to the manifest so that the two cannot drift, and the front end does not
-offer it.
+Install AppSandbox, enable `VirtualMachinePlatform`,
+and obtain a Windows ISO before provisioning. Enabling
+the Windows feature requires a reboot. If an existing VM
+has its own network access, provisioning reports the
+network mode and refuses. Make the network change in
+AppSandbox before you provision it.
 
-**What provision must never do**, all three kept on purpose: install AppSandbox, enable
-`VirtualMachinePlatform` (it needs a reboot), or make a Windows ISO. Those stay with a human, and it
-says so. It also does not change the network of an **existing** VM to `None`. It reports the value
-and refuses. A provision of a guest that still has its own way out puts a hole into the base image.
-The API can make that change, but a forge open to a network stays something that you did.
-
-**`-DiskGb` is the number that you cannot take back**, and it binds each layer above. You can never
-resize this disk. A child gets the capacity and can only grow, and the own snapshots of AppSandbox
-take no size argument. The VHDX expands dynamically, so a large number costs nothing until it is
-used. 512 GB leaves room for an engine, a project and a warm cache.
+Choose `-DiskGb` before you build children from the
+disk. They inherit its capacity. The VHDX file grows
+as you use it, and AppSandbox snapshots take no sizing
+argument. The 512 GB default allows room for an engine,
+a project, and a warm cache.
 
 #### The one tension, stated rather than hidden
 
-All else about the forge is invisible unless `DRAUGR_FORGE` names a VM. `dr-layer` cannot be. It
-*creates* the thing that the key names, and with that gate, you can never build a first forge. The
-cost is a command in a public `bin/` that almost nobody wants. The only protection is that it says
-so. On a machine with no AppSandbox, it refuses with one line and a pointer here, and does not
-explain layers to somebody who looked for something else.
+`dr-layer` can create the VM before you set
+`DRAUGR_FORGE`. If AppSandbox is missing on the host,
+the command reports that requirement and points to this
+guide.
 
 ### Run-state dependencies, planned separately
 
-**The requirement:** in the game project, one `dr-up` starts each mound that the mound of the agent
-depends on and that does not run yet, then the mound itself. Nothing starts two times, and nothing
-that runs restarts.
+Run `dr-up` in the game project to start missing
+dependencies, then the agent's mound. Dependencies that
+already run stay up. The [dependency guide](DEPENDENCIES.md)
+describes the claims, optional lock, stop delay, and
+trust checks.
 
-That is a general Draugr feature with no forge in it, so it has its own plan:
-**[DEPENDENCIES.md](DEPENDENCIES.md)**. It has the six-link chain, the claim model, the optional
-lock, the counted stop with its linger, the security results of a requirement on another
-repository, and the acceptance criteria. The decisions (elevation stays manual, the mechanism is in
-core, the lock is optional and the dependency declares it, the stop is counted) are recorded there.
-They are not repeated here, so that the two cannot drift apart.
+Draugr core starts the gateway mound for link 2.
+Forge checks the AppSandbox daemon, VM, tunnel, and
+guest for links 1, 3, 4, and 5. It does this when the
+project sets `DRAUGR_FORGE`.
 
-**What stays on the side of the forge**, planned here and not there: the test of the AppSandbox
-daemon (link 1), the VM (3), the tunnel (4) and the guest preflight (5). None of them is a mound.
-The gateway (2) is a mound. Thus core starts it, and `dr-forge` only asks whether it answers. That
-keeps [optional by construction](#optional-by-construction) intact. Core gets a general mechanism,
-and each forge step stays behind `DRAUGR_FORGE`.
-
-One result to keep in view here: the plan makes **core** responsible for the keeper session. That
-session stops `sbx` from stopping an idle dependency 30 s after its last session *(measured)*. The
-`post-up` hook of the gateway does that today. It keeps doing it for the times that you start the
-gateway by hand, not as a dependency. The two keepers do not fight.
+A keeper session prevents `sbx` from stopping an idle
+dependency. The 30-second delay came from a live test.
+The gateway's own `post-up` hook also starts a keeper
+for manual starts. Both keepers can run together.
 
 ---
 
 ## What runs where
 
-The daemon is a Windows process, and Draugr runs in WSL. Thus `dr-forge` reaches it as Draugr
-already reaches `sbx.exe`: through `powershell.exe`, with path translation. `asb.py` has no
-dependencies, so the shim is a call of Windows Python, not a packaging project.
+The AppSandbox daemon runs on Windows. Draugr runs in
+WSL and calls `powershell.exe` with Windows paths.
+The reference client `asb.py` can run with Windows Python
+and needs no extra packages.
 
-**The daemon must run elevated** (*read*, and how each test here ran). The first draft said that it
-did not need elevation, but it does. `dr-forge` cannot elevate for you. Thus it tests, and says so.
-
-The tunnel supervisor and the keeper of the gateway are long-running Windows processes. They start
-as the `post-up` hook of the gateway already starts the keeper: `Start-Process -WindowStyle Hidden`
-through `powershell.exe`.
+Start the daemon with elevation. Once it is up,
+normal shells can use its authenticated API.
+The tunnel supervisor and gateway keeper run as
+Windows processes. Draugr starts them through
+PowerShell with `Start-Process -WindowStyle Hidden`.
 
 ---
 
 ## Considered and rejected
 
-- **ExHyperV as the backend.** No CLI, so it cannot be part of a loop. GPL-3.0. It also needs the
-  Hyper-V role, whose ban on checkpoints for VMs with a GPU partition made rollback hard.
-- **Our own scripts for the GPU-PV setup.** Driver injection is tied to the version of the host
-  driver, and breaks on each GPU driver update. `gpuMode=1` removes the question.
-- **The agent inside the forge**, also the computer use of Claude Desktop there. Then there is no
-  mound and no boundary, and this is no longer Draugr. The forge is a machine that the agent *talks
-  to*, never one that it lives in.
-- **The bearer token of the daemon in the mound.** That gives the agent the power to create and
-  delete VMs on your machine. The control/data split is the full reason why this is safe to build.
-- **`netsh portproxy` into WSL, then the key that is now `DRAUGR_WSL_REACH`.** Needs administrator
-  rights on Windows and a second hop. The `localhost:` rule that `DRAUGR_WIN_REACH` writes reaches
-  Windows loopback directly.
-- **A guest firewall in place of no adapter.** The agent is a guest administrator, so it can turn
-  off any guest firewall (*measured* in NAT mode).
-- **A separate project, not a Draugr feature.** The channel is the own proxy of the mound. The code
-  loop is that of `dr-send`, the file loop that of `dr-data`, the egress that of `dr-policy`, and the
-  consent model that of `dr-trust`. A sibling project copies five things that Draugr already does,
-  and an optional part inside Draugr costs nothing.
+- ExHyperV has no CLI and uses GPL-3.0. Its Hyper-V
+  role cannot take checkpoints of VMs with a GPU
+  partition.
+- Custom GPU-PV driver injection can break if the host
+  GPU driver updates. AppSandbox supplies `gpuMode=1`.
+- Running the agent or Claude Desktop computer use
+  inside the guest would remove the mound boundary.
+  The agent runs in the mound and accesses the VM
+  through SSH.
+- Putting the daemon bearer token in the mound would
+  let the agent create and delete VMs on the host.
+  Keep the token on the host.
+- A `netsh portproxy` hop into WSL needs Windows
+  administrator rights and a second connection.
+  `DRAUGR_WIN_REACH` reaches Windows loopback directly.
+- A guest firewall gives an administrator in the guest
+  control over network access. A live NAT test showed
+  that the administrator can turn it off.
+- A separate project would duplicate the mound proxy,
+  Git transfer, file transfer, network policy, and
+  trust checks that Draugr already supplies.
 
 ---
 
 ## Open questions
 
-*Resolved: whether to share one forge between projects. The disk layers answered it
-([above](#one-forge-per-project-which-the-layers-decided)). What happens to a gateway directory, and
-whether Draugr ships a gateway template. The
-[topology](#which-directories-exist-and-which-of-them-you-keep) answered both. It ships one, and the
-gateway is no longer a repository that somebody keeps.*
+Draugr uses disk layers to give each project
+[its own Forge](#one-forge-per-project-which-the-layers-decided).
+The [directory layout](#which-directories-exist-and-which-of-them-you-keep)
+describes the generated gateway.
 
-1. **Which Epic account.** A dedicated one is safest, and has its own empty Fab library. Your own is
-   convenient, but puts your library and your account in reach of the agent. Refer to
-   [Security](#security).
-2. **What is the cost of the young age of AppSandbox?** The snapshot bug is the first real answer.
-   The position of the author on pull requests is the second: fixes arrive on the schedule of the
-   author. Watch it before you build much on top of it.
-3. **Is `dr-layer` the right name?** It is beside `dr-up` and `dr-mem` in a public `bin/`, where
-   "layer" means nothing until you read the forge docs. No better name yet.
+1. Choose which Epic account to use. A dedicated account has
+   its own Fab library. See [Security](#security) for the risks
+   of using an account with purchases or a payment method.
+2. Track AppSandbox fixes before depending on newer behavior.
+   The snapshot bug affects rollback, and AppSandbox determines
+   when a fix ships.
+3. Review whether `dr-layer` is clear as a public command name.
