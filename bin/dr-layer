@@ -10,73 +10,56 @@
 #   layer-2    one engine version                frozen
 #   layer-3    the work                          the VM points here
 #
-#   dr-layer                       list: the registered VMs, their chains, and each layer
+#   dr-layer                       list the registered VMs, their disk chains, and each layer
 #   dr-layer list
-#   dr-layer adopt <name>          the disk of a finished VM becomes a frozen layer
-#   dr-layer new <name> --parent <layer>        a differencing child on a frozen parent
-#   dr-layer new <name> --parent <layer> --disk-gb 768     ... larger. It can never shrink
-#   dr-layer new <name> --parent <layer> --ram 49152 --cores 16   ... its own sizing
+#   dr-layer adopt <name>          turn the disk of a finished VM into a frozen layer
+#   dr-layer new <name> --parent <layer>        create a differencing disk from a frozen parent
+#   dr-layer new <name> --parent <layer> --disk-gb 768     ... increase the capacity of the child disk
+#   dr-layer new <name> --parent <layer> --ram 49152 --cores 16   ... set memory and processor count
 #   dr-layer set <name> --ram 49152             change the RAM of a layer that exists
-#   dr-layer set <name> --cores 16              ... or its cores. Both records are written
-#   dr-layer freeze <name>         read-only on
+#   dr-layer set <name> --cores 16              ... change its processor count. Draugr writes both records
+#   dr-layer freeze <name>         make the disk read-only
 #   dr-layer freeze <name> --unregister         ... and remove its VM block
-#   dr-layer thaw <name>           the undo: writable again, and registered again
+#   dr-layer thaw <name>           make the disk writable and register the VM again
 #   dr-layer drop <name>           remove the layer directory and its VM block
-#   any verb --dry-run             tell what happens, and touch nothing
+#   any verb --dry-run             show what would change
 #
-#   dr-layer provision <name>      make a layer-0: set up an existing guest, idempotently
+#   dr-layer provision <name>      set up an existing guest for layer-0
 #   dr-layer provision <name> --iso <path>   ... create the VM and install Windows first
-#   dr-layer provision <name> --verify-only  ... change nothing, only report the state
+#   dr-layer provision <name> --verify-only  ... report the state without changing the guest
 #   dr-layer provision <name> --skip-vscode  ... skip one phase. --help lists the names
-#   dr-layer provision <name> --only cleanup,manifest   ... run ONLY these phases
-#   dr-layer provision <name> --netfx <path> ... and .NET 3.5, from a cab from the ISO
+#   dr-layer provision <name> --only cleanup,manifest   ... run only these phases
+#   dr-layer provision <name> --netfx <path> ... install .NET 3.5 from the CAB on the ISO
 #
-# PROVISION IS THE ONE VERB THAT NEEDS THE DAEMON UP, and the gateway too. The
-# guest has no network adapter, so all that it installs comes through the proxy
-# of the gateway mound, over the ssh tunnel. Thus this verb starts the gateway
-# first, as dr-forge up does, through DRAUGR_REQUIRES and dr-dep. You must run
-# it from the project that names the forge. All the other verbs need the daemon
-# DOWN. If it runs, they say so.
+# Run provision from the project that names the Forge VM. It needs the
+# AppSandbox daemon and the gateway mound. The gateway provides the
+# proxy that the guest uses for downloads. dr-dep starts the gateway.
+# Other actions require the daemon to be stopped because AppSandbox
+# rewrites vms.cfg while it runs.
 #
-# THIS IS NOT A dr-forge VERB. The reason is the structure, not tidiness:
+# Use dr-layer to create the disks before DRAUGR_FORGE names a VM.
+# See docs/FORGE.md for setup and layer management.
 #
-#   - The preconditions are OPPOSITE. All of dr-forge needs the AppSandbox daemon UP. Each
-#     verb here needs it DOWN, because the daemon rewrites vms.cfg at each change, and an
-#     edit below it is lost.
-#   - The gate is also opposite. dr-forge does nothing until DRAUGR_FORGE names a VM. That
-#     makes the forge optional. But these verbs CREATE what that key names. With the key as a
-#     condition, nobody can build a first forge.
-#
-# Thus this command is for the few people who want a Windows VM. It says so, and
-# does not explain layers to a person who found it by accident. See
-# docs/FORGE.md.
-#
-# DO NOT RUN THIS FROM AN ELEVATED SHELL. Integrity works in one direction. An
-# elevated client can use a sandboxd that an ordinary shell started, but not the
-# reverse. Thus an elevated dr-* command with no sandboxd starts an ELEVATED
-# one. Then each later command from an ordinary terminal fails in the worst way:
-# dr-up reports "Status: stopped" about a daemon that works. A TEST SHOWED THIS,
-# and it cost an evening. The VHD cmdlets need elevation. lib/forge/layer.ps1
-# asks for it only for those steps, and returns their output through a
-# transcript.
+# Run this command from a shell without administrator rights. A daemon
+# started by an elevated shell can be inaccessible to ordinary shells.
+# In a test, dr-up reported "Status: stopped" for such a daemon.
+# lib/forge/layer.ps1 asks for elevation when a VHD command needs it.
+# It returns the result through a transcript.
 set -euo pipefail
 
 DR_PROG=dr-layer
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates in ~/.local/bin.
+# This locates lib/common.sh next to the repository's bin directory.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
-# source-path again. The directive applies only to the NEXT command. The header
-# of bin/dr-forge tells what goes wrong without it.
+# Repeat the ShellCheck directive because it applies to one source.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/forge/common.sh
 . "$_dr_bin/../lib/forge/common.sh"
 
-# list is the default, because it is the only verb that writes nothing, and
-# "what is there?" is your first question. dr-forge and dr-mem make the same
-# choice.
+# By default, list layers without changing them.
 action=${1:-list}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
@@ -85,8 +68,7 @@ case "$action" in
         "One of: list, adopt, new, freeze, thaw, drop, set" ;;
 esac
 
-# The name of the layer is positional, because each verb except list takes one,
-# and the command is about it. The flags follow it, in any order.
+# Read one layer name. The flags can follow it in any order.
 name=
 root=
 parent=
@@ -99,8 +81,7 @@ force=
 keep_registered=
 keep_vm_folder=
 dry_run=
-# The flags of provision, separate because they are for a different verb: an
-# ISO, the size of a machine, and the phases to skip.
+# Keep the provision arguments together.
 iso=
 ram=
 cores=
@@ -125,42 +106,28 @@ while [ $# -gt 0 ]; do
         --cores)       shift; cores=${1:-};       [ -n "$cores" ]       || dr_die "--cores needs a number." ;;
         --gpu-mode)    shift; gpu_mode=${1:-};    [ -n "$gpu_mode" ]    || dr_die "--gpu-mode needs 0 or 1." ;;
         --disk-dir)    shift; disk_dir=${1:-};    [ -n "$disk_dir" ]    || dr_die "--disk-dir needs a path." ;;
-        # AN EMPTY VALUE HAS A MEANING HERE, different from all other flags: ''
-        # means "do not touch the clock of the guest". Thus the code records it
-        # as GIVEN, and does not judge its value. That is also why the loop
-        # cannot refuse an empty value.
+        # An empty --timezone leaves the guest time zone alone.
+        # Keep track of whether the flag was present.
         --timezone)    shift; timezone=${1:-}; timezone_given=1 ;;
         --admin-user)  shift; admin_user=${1:-};  [ -n "$admin_user" ]  || dr_die "--admin-user needs an account name." ;;
         --timeout-min) shift; timeout_min=${1:-}; [ -n "$timeout_min" ] || dr_die "--timeout-min needs a number of minutes." ;;
         --verify-only) verify_only=1 ;;
         --harden-sshd) harden_sshd=1 ;;
-        # Your own MSI, not the pinned TightVNC build. That is the supported way
-        # to UltraVNC. Its download is HTML behind a session, and a script
-        # cannot fetch it. The header of lib/forge/screen-access.ps1 has the
-        # comparison.
+        # Accept an operator-supplied MSI for UltraVNC. Its download needs a
+        # browser session. See lib/forge/screen-access.ps1.
         --vnc-msi)     shift; vnc_msi=${1:-};  [ -n "$vnc_msi" ] || dr_die "--vnc-msi needs the path to an MSI." ;;
-        # OFF by default, and the default is the important half. The install of
-        # the viewer of the host elevates, and a provisioning run must not stop
-        # for a UAC prompt after an hour.
+        # Install the host viewer only on request. The installer asks for elevation.
         --install-viewer) install_viewer=1 ;;
-        # THE SWITCH AND THE PRECONDITION IN ONE. .NET 3.5 is a Feature on
-        # Demand. Its payload is not on the installed system. Windows fetches it
-        # from Windows Update, but this guest has that off, and has no adapter.
-        # Thus the payload is a cab that only a person can get, from
-        # \sources\sxs on the ISO of the guest. Its name turns on the phase. No
-        # separate --netfx-on exists that can disagree with it. See
-        # docs/FORGE.md, "2c, the optional component".
+        # Use the CAB from \sources\sxs on the guest ISO to enable .NET 3.5.
+        # The guest cannot fetch this Windows Feature on Demand from Windows Update.
         --netfx)       shift; netfx=${1:-}; [ -n "$netfx" ] || dr_die \
             "--netfx needs a path: the NetFx3 cab, or the folder that holds it." \
             "  It is a path on the Windows host, not in the guest." \
             "  <iso>:\\sources\\sxs\\microsoft-windows-netfx3-ondemand-package~*~amd64~~.cab" ;;
         -y|--yes)      assume_yes=1 ;;
-        # One name for each phase, compared with the list below, not a separate
-        # flag for each. Then a typo gets a message with the correct name, and
-        # is not ignored.
+        # Match each skip flag to the list of phases below.
         --skip-*)      skips+=("${1#--skip-}") ;;
-        # The opposite, and short: --only names what to RUN. The code changes it
-        # into skips below, from the phase list, so the two cannot differ.
+        # Convert --only to skip flags after parsing.
         --only)        shift; only=${1:-}; [ -n "$only" ] || dr_die \
             "--only needs at least one phase name." \
             "  With commas, and no spaces:  --only cleanup,manifest" ;;
@@ -184,22 +151,15 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# A value that is not a number arrives at PowerShell as 0, and means "use the
-# capacity of the parent". That is a silent wrong answer, where a refusal is
-# correct.
+# Reject nonnumeric values before sending them to PowerShell.
+# PowerShell can treat an invalid size as 0 and use the parent's capacity.
 case "$disk_gb" in ''|*[!0-9]*) [ -z "$disk_gb" ] || dr_die "--disk-gb takes a number of gigabytes: $disk_gb" ;; esac
 case "$ssh_port" in ''|*[!0-9]*) [ -z "$ssh_port" ] || dr_die "--ssh-port takes a port number: $ssh_port" ;; esac
-# The same two lines for the sizing numbers, for the same reason. Without
-# them, --ram lots crosses to Windows and comes back as a message about a
-# type rather than about a flag.
+# Report the flag name if a sizing value is invalid.
 case "$ram" in ''|*[!0-9]*) [ -z "$ram" ] || dr_die "--ram takes a number of megabytes: $ram" ;; esac
 case "$cores" in ''|*[!0-9]*) [ -z "$cores" ] || dr_die "--cores takes a number of cores: $cores" ;; esac
-# THERE IS NO MODE 2, and this said there was. AppSandbox defines ASB_GPU_NONE 0
-# and ASB_GPU_DEFAULT 1, and its API answers "gpuMode must be 0 (None) or 1
-# (Default GPU)." -- on 0.1.8, which this host runs, as on 0.1.14 (both read
-# from source). So a documented value arrived as a 400 from the daemon, three
-# steps after it was typed. Refused here instead, like every other value in
-# this block.
+# Accept the two GPU modes defined by AppSandbox.
+# The API error reads "gpuMode must be 0 (None) or 1 (Default GPU)."
 case "$gpu_mode" in
     ''|0|1) ;;
     *) dr_die "--gpu-mode takes 0 (no GPU) or 1 (paravirtual, what a forge is for): $gpu_mode" \
@@ -210,10 +170,8 @@ esac
     "dr-layer $action needs the name of a layer." \
     "  dr-layer $action <name>        and dr-layer list shows the layers"
 
-# A FLAG OF ANOTHER VERB GETS A REFUSAL, and is not ignored. layer.ps1 takes all
-# of them, and uses each one where it has a meaning. Thus it accepts a wrong
-# flag silently. `drop x --force` looks like "I forced it", but forces nothing.
-# The test is here and not there, because only this code knows what you TYPED.
+# Reject flags for other actions. The PowerShell script accepts the full
+# set of flags and uses only the ones it needs.
 flag_belongs() {  # <flag> <verb>...
     local flag=$1; shift
     local v
@@ -247,54 +205,34 @@ flag_belongs() {  # <flag> <verb>...
 [ -z "$ssh_port" ]        || flag_belongs --ssh-port new thaw
 [ -z "$dry_run" ]         || flag_belongs --dry-run adopt new freeze thaw drop
 
-# `set` with no number does nothing, and a command that does nothing silently
-# looks like one that worked. The test is here, beside the --parent one, so the
-# answer comes without a crossing to Windows.
+# Require at least one size before calling PowerShell for set.
 [ "$action" != set ] || [ -n "$ram" ] || [ -n "$cores" ] || dr_die \
     "dr-layer set needs --ram, --cores, or both." \
     "  dr-layer set $name --ram 49152" \
     "It writes the VM block AND the layer.json beside the disk, because thaw" \
     "rebuilds the block from that file. The daemon must be DOWN."
 
-# `new` is about --parent, and it has no default. The test is here, so that the
-# answer comes without a crossing to Windows, and before the daemon test gives a
-# different answer.
+# Require a parent for new before testing whether the daemon is running.
 [ "$action" != new ] || [ -n "$parent" ] || dr_die \
     "dr-layer new needs --parent: the layer this one differences from." \
     "  dr-layer new $name --parent layer-0" \
     "Freeze the parent first. A write to the parent of a differencing child damages" \
     "the child, and nothing in the stack tells you."
 
-# THE CODE COMPARES EACH --skip-X WITH THE PHASES THAT EXIST. `.NET Framework
-# 3.5` is not adopted yet. Without this test, the code accepts --skip-netfx and
-# does nothing, with no message. That looks like "I turned that off" for a phase
-# that never runs.
-#
-# IN RUN ORDER, not alphabetical, because this list also answers "what does a
-# provisioning run do?": the configuration of the guest, its way out, then the
-# components, then the clean-up. See docs/FORGE.md, "Stage two: dr-layer
-# provision".
+# List the default provision phases in the order they run.
 _DR_LAYER_PHASES='guest-base online tunnel-key gateway tunnel
                   msys2 tools automation shot screen vault vscode
                   cleanup manifest'
-# netfx is not in the list above, because it does not run by default. --netfx
-# turns it on, and without --netfx it is off. Thus --skip-netfx is a second
-# switch for a decision that one flag already makes, and the two can disagree.
+# Enable netfx only with --netfx. It needs no separate skip flag.
 _DR_LAYER_PHASES_OFF='netfx'
-# ON ONE LINE, once. The list above has line breaks for the reader, and such a
-# list goes into a refusal message as three broken lines. The membership test
-# below matches in both cases (a test showed this). A word at the start of an
-# indented line still has a space before it, the last character of the indent.
-# But then the INDENT of the list becomes necessary, and nothing in this file
-# says so.
+# Put phase names on one line for diagnostics and membership tests.
 _dr_phases=$(printf '%s' "$_DR_LAYER_PHASES" | tr -s '[:space:]' ' ')
 
 # Turn --only into skip flags for every phase outside the selection.
 # When the phase list grows, an existing --only still runs the same phases.
 # provision.ps1 receives only the skip flags.
 if [ -n "$only" ]; then
-    # TWO SWITCHES FOR ONE DECISION CAN DISAGREE. A run that obeys both obeys
-    # neither. That is also the reason for the refusal of --skip-netfx.
+    # Reject --only with --skip- flags because both select phases.
     [ ${#skips[@]} -eq 0 ] || dr_die "you cannot give --only and --skip- together." \
         "--only names the phases to RUN, and --skip- names the phases to skip. A run" \
         "that obeys both obeys neither. Select one." \
@@ -323,11 +261,7 @@ if [ -n "$only" ]; then
     done
 fi
 
-# THE CODE COMPARES EACH SKIP NAME WITH THE LIST. Thus a typo gets a message
-# with the correct names, and is not ignored silently. It sees both kinds: the
-# typed --skip-<phase>, and the skips from --only. Those are always valid, so
-# this pass proves nothing for them. But a pass costs less than a second code
-# path.
+# Check both explicit skips and skips derived from --only.
 for _s in "${skips[@]+"${skips[@]}"}"; do
     case " $_dr_phases " in
         *" $_s "*) continue ;;
@@ -340,43 +274,30 @@ for _s in "${skips[@]+"${skips[@]}"}"; do
     dr_die "--skip-$_s is not a phase." "One of: $_dr_phases"
 done
 
-# THE REPO ROOT IS AN ARGUMENT. dr_load_config does not find it. The reason is
-# the same as in bin/dr-forge, from a test. It also works outside a repository.
-# DRAUGR_FORGE_LAYERS is the only key that this command reads, and the
-# configuration of the machine can set it.
+# Pass the repository root to the configuration loader. This command can
+# also run outside a repository.
 repo=$(git rev-parse --show-toplevel 2>/dev/null || true)
 dr_load_config "$repo"
 dr_forge_require_windows
 
-# --root wins over the key, and the key wins over the default of layer.ps1. If
-# one of the two is set, the code passes it. If not, it does NOT. The script
-# reports a default differently from a choice. A default that the code passes as
-# an argument looks like your choice.
+# Use --root first, then DRAUGR_FORGE_LAYERS. If neither is set, omit the
+# parameter so that layer.ps1 can report its own default.
 [ -n "$root" ] || root=${DRAUGR_FORGE_LAYERS:-}
 
-# THE GATEWAY STARTS FIRST, AND ONLY FOR provision. The guest has no network
-# adapter, so all that it installs comes through the proxy of the gateway mound,
-# over the ssh tunnel. If a run finds a problem at the egress gate, it already
-# used an hour for the Windows install.
-#
-# Through dr-dep, the answer of Draugr to "that mound must run". It has the full
-# protocol, not a copy. It has trust before a source, and the claim before a
-# start. It cleans the environment, so that the configuration of each dependency
-# decides. It has the cycle guard. Its warden keeps sbx from a stop of an idle
-# mound after 30 s.
-# dr-forge up uses the same way. Thus provision.ps1 only TESTS the mound.
+# Start the gateway before provision so that the guest can download tools.
+# Use dr-dep to apply trust checks, start requirements in order, and keep
+# their mounds running. provision.ps1 checks that the gateway is up.
 if [ "$action" = provision ] && [ -z "$verify_only" ]; then
     if dr_forge_publishes_proxy; then
-        # This repository IS the gateway, so its own mound starts. dr-dep is
-        # wrong here, because a repository does not require itself, and the
-        # cycle test of dr-dep says so.
+        # Start this mound directly if its project is the gateway.
+        # dr-dep rejects a dependency on the current project.
         dr_info "this project is the gateway. Starting its own mound."
         "$_dr_bin/dr-up" || dr_die "the gateway mound did not start." \
-            "Its dr-up told the reason, above."
+            "Read the dr-up error above."
     elif [ -n "${DRAUGR_REQUIRES:-}" ]; then
         dr_info "starting the project dependencies, including the gateway"
-        "$_dr_bin/dr-dep" up || dr_die "the requirements of this repo did not start." \
-            "dr-dep told the reason, above."
+        "$_dr_bin/dr-dep" up || dr_die "the project dependencies did not start." \
+            "Read the dr-dep error above."
     else
         dr_warn "this project does not name a Forge gateway. The guest can lose network access."
         printf '  %sThe gateway is the mound that publishes 127.0.0.1:18888. Name it in\n' "$_DR_DIM" >&2
@@ -385,11 +306,8 @@ if [ "$action" = provision ] && [ -z "$verify_only" ]; then
     fi
 fi
 
-# One flag, one parameter, and the code omits each one that you did not give.
-# Both scripts know the difference between "not passed" and "passed as the
-# default". The elevated restart of layer.ps1 passes on only what it got, and
-# provision reports a default as a default. Thus a value here that nobody asked
-# for looks like a deliberate choice.
+# Pass only the options the user set. The PowerShell scripts choose their
+# own defaults and keep the supplied options when they ask for elevation.
 if [ "$action" = provision ]; then
     ps=$(dr_forge_win_path "$_dr_bin/../lib/forge/provision.ps1")
     args=()
@@ -408,9 +326,7 @@ if [ "$action" = provision ]; then
     [ -z "$vnc_msi" ]        || args+=(-VncMsi "$(dr_forge_win_path "$vnc_msi")")
     [ -z "$install_viewer" ] || args+=(-InstallViewer)
     [ -z "$netfx" ]          || args+=(-NetFxSource "$(dr_forge_win_path "$netfx")")
-    # An EMPTY --timezone has a meaning: "do not touch the zone of the guest".
-    # Thus the code passes it each time the flag is present. The flag loop
-    # refuses an empty value only for the other flags.
+    # Pass --timezone when it was supplied, including an empty value.
     [ -z "$timezone_given" ] || args+=(-TimeZone "$timezone")
     for _s in "${skips[@]+"${skips[@]}"}"; do
         case "$_s" in
@@ -449,15 +365,11 @@ args=(-Mode "$action")
 [ -z "$dry_run" ]         || args+=(-WhatIfOnly)
 fi
 
-# NOT A PIPE AT THE END. `powershell | tr` returns the status of TR. Then each
-# exit code of the script looks like a success. That trap caused four silent
-# failures in the API tests of the forge. The code captures the output, and then
-# exits with the saved status.
+# Save PowerShell's exit status before cleaning the output. A final pipe
+# can return the status of tr instead.
 #
-# PROVISION IS THE EXCEPTION, and it must be. A Windows install takes 20 to 60
-# minutes, and asks two questions before it starts. Thus its output goes
-# DIRECTLY to the terminal, not into a variable that nobody sees until the end.
-# You cannot answer Read-Host through a capture.
+# Send provision output straight to the terminal so that the user can
+# answer Read-Host during the Windows install, which takes 20 to 60 minutes.
 if [ "$action" = provision ]; then
     rc=0
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps" "${args[@]}" || rc=$?
@@ -467,39 +379,29 @@ else
     printf '%s\n' "$out" | tr -d '\r'
 fi
 
-# The codes that layer.ps1 documents, named here, so that a refusal looks like
-# one. 3 and 20 are not failures of this command. 3 means that the daemon runs,
-# and 20 means that a guard did its job.
+# Explain the exit statuses from layer.ps1.
 case "$rc" in
     0) ;;
-    3)  dr_warn "AppSandbox runs, so nothing changed." ;;
-    20) dr_warn "a guard refused. Nothing changed." ;;
-    21) dr_warn "a name above does not exist." ;;
-    24) dr_warn "elevation was refused, so nothing happened." ;;
+    3)  dr_warn "AppSandbox is running. Nothing changed." ;;
+    20) dr_warn "The layer check stopped the command. Nothing changed." ;;
+    21) dr_warn "The name in the message above does not exist." ;;
+    24) dr_warn "The command did not get administrator rights. Nothing changed." ;;
 esac
 
-# THE VM WITHOUT A REGISTRATION CAN BE THE ONE THAT DRAUGR_FORGE NAMES. This
-# command removed the registration, so it says so here. Otherwise the first sign
-# is the next dr-forge command. It can report the name as unregistered, but it
-# cannot know the cause. A TEST SHOWED THIS at the first real adopt: forge-0
-# became a layer, and the configuration of the gateway still named it.
-#
-# This needs a configuration that the loader read. A .draugr.conf that is not
-# trusted leaves DRAUGR_FORGE empty. Then no message is the correct answer, not
-# a guess about a file that nothing sourced.
+# Warn if a successful command removes the VM that DRAUGR_FORGE names.
+# Use only the configuration that Draugr could read.
 if [ "$rc" -eq 0 ] && [ -z "$dry_run" ] && [ -n "${DRAUGR_FORGE:-}" ] && [ "${DRAUGR_FORGE}" = "$name" ]; then
     dereg=
     case "$action" in
         adopt|drop) dereg=yes ;;
-        # freeze keeps the VM block until you ask to remove it, so the flag is
-        # the condition.
+        # Freeze keeps the VM registration unless --unregister is set.
         freeze)     [ -z "$unregister" ] || dereg=yes ;;
     esac
     if [ -n "$dereg" ]; then
         printf '\n' >&2
         dr_warn "DRAUGR_FORGE still names '$name', which is no longer a registered VM."
         dr_info "  Set the key to another VM, or leave it empty until you build one."
-        dr_info "  An edit of that file removes its trust, so run dr-trust after it."
+        dr_info "  After you edit the configuration file, run dr-trust."
     fi
 fi
 exit "$rc"

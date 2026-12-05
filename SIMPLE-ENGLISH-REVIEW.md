@@ -21,7 +21,7 @@ The two security review reports in the working directory are untracked.
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
 start at the section recorded in the checkpoints. In the 0.10.0 Fixed notes,
-resume at the paragraph that introduces the ten security review fixes.
+resume at the first dr-kit apply entry about v3 kits.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -232,6 +232,15 @@ Run the full test suite and lint checks.
   previous revision. The CI ShellCheck command and all four repository
   lint checks passed for this session.
 
+- Reviewed dr-kit, dr-layer, and the Codex plugin adapter. Updated the
+  output assertions in tests/kits.bats and tests/layer.bats. Those test
+  files still need their own prose review. The kit, layer, policy, docs,
+  and repository run passed 286 tests. The plugin and incoming-file run
+  passed 121 tests. ShellCheck and all four repository lint checks passed.
+- Reviewed the ten 0.10.0 fixes from the security review of 0.9.0. Resume
+  at the first dr-kit apply entry about v3 kits. The release headings and
+  fenced examples match. All 34 documentation and repository tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -275,8 +284,8 @@ Run the full test suite and lint checks.
 - [x] `bin/dr-go`
 - [x] `bin/dr-hostport`
 - [x] `bin/dr-init`
-- [ ] `bin/dr-kit`
-- [ ] `bin/dr-layer`
+- [x] `bin/dr-kit`
+- [x] `bin/dr-layer`
 - [x] `bin/dr-log`
 - [x] `bin/dr-ls`
 - [ ] `bin/dr-mem`
@@ -305,7 +314,7 @@ Run the full test suite and lint checks.
 - [ ] `lib/agents/codex.sh`
 - [x] `lib/agents/default.sh`
 - [ ] `lib/common.sh`
-- [ ] `lib/plugins/codex.sh`
+- [x] `lib/plugins/codex.sh`
 
 ## Forge scripts
 

@@ -283,7 +283,7 @@ make_kit_v3() {
     make_kit "$DRAUGR_KIT_STORE/lua"
     DRAUGR_KIT="lua" run dr-kit save copy
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no own kit"* ]]
+    [[ "$output" == *"no local kit"* ]]
 }
 
 @test "dr-kit list: an empty library says how to fill it" {
@@ -330,7 +330,7 @@ make_kit_v3() {
     DR_MOCK_STATE=absent dr-up >/dev/null 2>&1
     run dr-kit drift
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Only its NAME is compared"* ]]
+    [[ "$output" == *"Draugr compares its name only"* ]]
 }
 
 # --- dr-kit apply ---------------------------------------------------------------
@@ -945,7 +945,7 @@ make_named_kit() {
     [[ "$output" == *'is also the name of an agent'* ]]
     # The claim that sent somebody to dr-up with a kit that was not able to be
     # created.
-    [[ "$output" != *"composable with claude"* ]]
+    [[ "$output" != *"the kits are valid and work with claude"* ]]
 }
 
 # --- which kit format dr-init writes -----------------------------------------

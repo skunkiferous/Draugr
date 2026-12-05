@@ -13,26 +13,24 @@
 # If you add kits to the end of the list, use dr-kit apply. If you edit,
 # remove, or reorder a kit, use dr-up --recreate.
 #
-#   dr-kit validate    test each kit, with the diagnostics of sbx
-#   dr-kit show        what they declare
-#   dr-kit drift       did they change since the mound was built?
-#   dr-kit apply       add new kits in place, or tell why only a recreate can
-#   dr-kit list        the named kits in your library
-#   dr-kit save NAME   copy the kit of this project into the library as NAME
+#   dr-kit validate    run the sbx checks on each kit
+#   dr-kit show        show what the kits declare
+#   dr-kit drift       report changes since Draugr built the mound
+#   dr-kit apply       add new kits or explain why you need to recreate the mound
+#   dr-kit list        list the named kits in your library
+#   dr-kit save NAME   copy the project kit to the library as NAME
 #   dr-kit adopt       write hosts opened with dr-policy --allow into the kit
 set -euo pipefail
 
 DR_PROG=dr-kit
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates in ~/.local/bin.
+# This locates lib/common.sh next to the repository's bin directory.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# The action is the first positional argument. The default is the safe one.
-# `shift || :`, because with no arguments there is nothing to shift, and set -e
-# sees that as a failure.
+# Read the action first. The default shows the kits without changing them.
 action=${1:-show}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
@@ -41,9 +39,7 @@ case "$action" in
               "One of: validate, show, drift, apply, list, save, adopt" ;;
 esac
 
-# dr_confirm reads -y, and `apply` and `save` both use it. The one positional
-# argument is for `save`. For other actions, it is a typo, and the code names
-# it.
+# Set the confirmation override for -y. Only save accepts a name.
 save_name=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -61,18 +57,13 @@ dr_context
 
 store=$(dr_kit_store)
 
-# --- the library --------------------------------------------------------------
-#
-# These two are about the store, not the kit list of this project. Thus they run
-# before the tests that require DRAUGR_KIT to resolve. In a repo with a good own
-# kit and a library entry with a spelling error, the error must not block a
-# save.
-
+# --- Shared kits ------------------------------------------------------------
+# List and save work on the library. Run them before resolving the project
+# kit list so that an invalid entry cannot block a save.
 case "$action" in
 
 list)
-    # Until you save something, the store does not exist. That is normal, so the
-    # message is an invitation, not a warning.
+    # The store can be absent until the first save.
     if [ ! -d "$store" ]; then
         dr_info "no kit library yet at $store"
         printf '  %sSave the kit of this project for use in other projects:  dr-kit save <name>%s\n' \
@@ -80,8 +71,7 @@ list)
         exit 0
     fi
 
-    # Only one level. A kit is a directory of files, so a directory inside one
-    # is part of that kit, not a kit.
+    # List one directory per kit. Directories under a kit belong to that kit.
     mapfile -t names < <(find "$store" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort)
     if [ ${#names[@]} -eq 0 ]; then
         dr_info "the kit library at $store is empty"
@@ -96,7 +86,7 @@ list)
         desc=$(sed -n 's/^displayName:[[:space:]]*//p' "$store/$n/spec.yaml" 2>/dev/null | head -1)
         printf '  %-20s %s%s%s\n' "$n" "$_DR_DIM" "${desc:-no displayName}" "$_DR_OFF" >&2
     done
-    printf '\n  %sTo use one, add its name to DRAUGR_KIT. It ADDS to the kit of the project:%s\n' \
+    printf '\n  %sAdd the library kit name to DRAUGR_KIT alongside the project kit.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %s  DRAUGR_KIT=".draugr/kit %s"%s\n' "$_DR_DIM" "${names[0]}" "$_DR_OFF" >&2
     exit 0
@@ -105,25 +95,20 @@ list)
 save)
     [ -n "$save_name" ] || dr_die "dr-kit save needs a name" "For example:  dr-kit save lua"
 
-    # The name becomes a directory, AND a plain DRAUGR_KIT entry matches it.
-    # Thus a slash or a dot at the start resolves to the wrong place.
+    # Use a directory name that DRAUGR_KIT can also resolve as a library entry.
     case "$save_name" in
         */*|.*|*[!A-Za-z0-9._-]*)
             dr_die "'$save_name' is not a usable kit name" \
                 "Letters, digits, dot, dash, and underscore. No slashes." ;;
     esac
 
-    # The OWN kit of the project, not the first entry in the list. "Save the kit
-    # of this project" does not mean "save a library kit again, with a second
-    # name".
+    # Find the kit from this repository before copying it into the library.
     src=$(dr_kit_repo_dir) || dr_die \
-        "this project has no own kit to save" \
+        "this project has no local kit to save" \
         "DRAUGR_KIT is '$DRAUGR_KIT', and no entry resolves inside $DR_REPO." \
         "Make a starter kit with:  dr-init"
 
-    # An overwrite is the destructive case. It changes each OTHER repo that uses
-    # this name. The question must say that, because those repos get the
-    # surprise, not the current repo.
+    # Warn before replacing a kit that other projects use.
     dest="$store/$save_name"
     if [ -d "$dest" ]; then
         dr_warn "'$save_name' already exists in the library"
@@ -134,9 +119,7 @@ save)
         rm -rf "$dest"
     fi
 
-    # A copy, not a symlink. Symlinks on a Windows drive need privilege. Also, a
-    # library that silently follows the edits of one repo is a shared, changing
-    # dependency that nobody asked for.
+    # Copy the files so that changes in the source kit stay in the source.
     mkdir -p "$store"
     cp -r "$src" "$dest" || dr_die "could not copy $src to $dest"
     dr_ok "saved $src as '$save_name'"
@@ -156,14 +139,11 @@ esac
     "DRAUGR_KIT is empty, so this project has no kit" \
     "Make a starter kit with:  dr-init"
 
-# The same helpers as in dr-up resolve the kits. Thus these commands test what
-# dr-up gives to sbx. A wrapper that resolves differently is worse than no
-# wrapper.
+# Use the same kit resolution as dr-up.
 mapfile -t refs < <(dr_kit_refs)
 mapfile -t missing < <(dr_kit_missing)
 
-# Named, but not fatal alone. If one entry of three does not resolve, two are
-# still useful to test, and the report helps more than a refusal.
+# Report each missing entry and still show the entries that resolve.
 for m in "${missing[@]+"${missing[@]}"}"; do
     dr_warn "no kit found for '$m'"
     printf '  %sLooked in %s and in the kit store %s%s\n' \
@@ -178,14 +158,11 @@ done
 
 hash_file=$(dr_kit_stamp)
 
-# sbx.exe needs a Windows path for a directory. A remote reference goes as it
-# is. The code calculates them once, so that each action below writes them the
-# same way.
+# Convert local directories to Windows paths and pass remote references as given.
 kit_args=()
 for r in "${refs[@]}"; do
-    # dr_path_win_kit, not dr_path_win. Thus a library kit on the ext4 of WSL,
-    # the default location of DRAUGR_KIT_STORE, gets its UNC path, and no
-    # refusal. sbx reads kits on the host, and never bind-mounts them.
+    # Use dr_path_win_kit for WSL kits. It can return a UNC path because
+    # sbx reads kits on the host.
     if [ -d "$r" ]; then
         kit_args+=("$(dr_path_win_kit "$r")") || dr_die \
             "cannot write $r as a path that sbx.exe can read" \
@@ -198,17 +175,14 @@ done
 case "$action" in
 
 validate)
-    # The words of sbx, on purpose. A wrapper with other words must stay in sync
-    # with a schema that we do not own.
+    # Show the sbx validation errors so that they describe the current schema.
     for k in "${kit_args[@]}"; do
         dr_sbx kit validate "$k" || dr_die \
             "the kit is not valid: $k" \
             "The message above is from sbx. Schema: https://docs.docker.com/ai/sandboxes/customize/kits/"
     done
 
-    # Then the one thing that sbx validate does NOT test. A kit for another
-    # agent is valid, but sbx cannot compose it with this one. At dr-up, you
-    # find that out too late.
+    # Make sure that each kit supports the selected agent.
     conflicts=0
     while IFS=' ' read -r k want; do
         [ -n "$k" ] || continue
@@ -220,9 +194,8 @@ validate)
             "$_DR_DIM" "$k" "$DRAUGR_AGENT" "$_DR_OFF" >&2
     done < <(dr_kit_agent_conflicts)
 
-    # The second compose hazard. Before, this command hid it: a kit whose name
-    # is an agent name. sbx refuses the composition, sbx kit validate accepts
-    # it, and the line below then called it composable.
+    # Reject a kit whose name matches an agent's kit. sbx kit validate can
+    # accept such a kit on its own.
     while IFS=' ' read -r k nm; do
         [ -n "$k" ] || continue
         conflicts=1
@@ -236,12 +209,10 @@ validate)
         printf '  %sdisplayName is free text. Try:  name: %s-project%s\n' \
             "$_DR_DIM" "$nm" "$_DR_OFF" >&2
     done < <(dr_kit_name_conflicts)
-    [ "$conflicts" -eq 0 ] && dr_ok "valid, and composable with $DRAUGR_AGENT"
+    [ "$conflicts" -eq 0 ] && dr_ok "the kits are valid and work with $DRAUGR_AGENT"
     ;;
 
-# inspect prints what each kit asks for. The pointer is important, because the
-# kits are only half of the answer. The defaults of the machine are the other
-# half.
+# Show each kit's rules. The sbx default rules also apply.
 show)
     for k in "${kit_args[@]}"; do
         dr_heading "$k"
@@ -253,9 +224,7 @@ show)
         "$_DR_DIM" "$_DR_OFF" >&2
     ;;
 
-# Drift is important, because you cannot see a kit change until something works
-# strangely. The sandbox keeps its creation state until a recreate. The list can
-# now hold a library kit that the repo of somebody else changed.
+# Compare the current kit list and hashes with the record from creation.
 drift)
     now=$(dr_kit_hash_all)
     if [ ! -f "$hash_file" ]; then
@@ -266,50 +235,37 @@ drift)
     # The first line is the combined hash. The next lines name each kit.
     was=$(dr_kit_stamp_hash)
     if [ "$now" = "$was" ]; then
-        dr_ok "the kit list matches what the mound was built with"
-        # Say it, do not imply it. A moved OCI tag is drift that no local hash
-        # can see. A clean report must not suggest the opposite.
+        dr_ok "the kit list matches the record from mound creation"
+        # The local hash cannot detect a change behind a remote tag.
         for r in "${refs[@]}"; do
             [ -d "$r" ] && continue
-            printf '  %s%s is a remote reference. Only its NAME is compared.%s\n' \
+            printf '  %s%s is a remote reference. Draugr compares its name only.%s\n' \
                 "$_DR_DIM" "$r" "$_DR_OFF" >&2
         done
     else
         dr_warn "the kit list changed after the mound was built"
-        printf '  %sThe running sandbox still has the OLD rules and setup.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sThe running mound still uses the rules and setup from creation.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         printf '  %sKits added at the end:  dr-kit apply.  All other changes:  dr-up --recreate%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         exit 1
     fi
     ;;
 
-# apply adds kits to a running mound, and it can do NOTHING more. Tests with sbx
-# 0.37.1 on a test mound showed this, and they are the reason for this design:
+# Append kits if the old list is an unchanged prefix of the new one.
+# If a kit changed, moved, or disappeared, recreate the mound.
 #
-#  - `sbx kit add SANDBOX REF` REFUSES a kit with a name that the sandbox has:
-#    'duplicate kit name "x" - each kit in a composition must have a unique
-#    name'. Thus this way cannot apply a changed kit.
-#  - A kit with a NEW name recreates the container from the CURRENT source of
-#    each kit. It writes their rules as a new policy rule, and does NOT delete
-#    the previous rule. Thus an edit that makes a kit narrower changes nothing.
-#    The old, wider rule stays in force next to the new one.
-#  - The clone and the home of the agent stayed after that recreate. dr-up
-#    --recreate destroys both. Thus the in-place path is useful for the one case
-#    that it handles correctly.
-#
-# That case: each kit of the mound is unchanged and still at the start of the
-# list, and new kits follow them. The code refuses all other cases: a changed,
-# removed, or moved kit, or a stamp too old to name its kits. It names the
-# command that works.
+# Tests on sbx 0.37.1 showed that kit add refuses a duplicate name.
+# Adding a new name recreated the container from the current kit sources.
+# The old policy rules stayed in force. The clone and agent home survived.
+# dr-up --recreate removes both, then builds a new mound.
 apply)
     dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
         "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up  (it applies the kits)"
 
     recreate_hint="Build it again with the current kits:  dr-up --recreate"
 
-    # The kits of the mound at creation, one by one. An old stamp, from before
-    # the records for each kit, has only the combined hash. That hash can say
-    # "unchanged", but never "only added to". Thus it gets the safe answer.
+    # Old records contain only the combined hash. That hash can identify an
+    # unchanged list. Require a per-kit record to append new kits.
     mapfile -t built < <(dr_kit_stamp_kits)
     if [ ${#built[@]} -eq 0 ]; then
         if [ "$(dr_kit_hash_all)" = "$(dr_kit_stamp_hash)" ]; then
@@ -321,15 +277,11 @@ apply)
                "$recreate_hint"
     fi
 
-    # The kits of the mound must be the start of the current list, and each one
-    # unchanged. sbx cannot add a changed kit again (it refuses the duplicate
-    # name), and it cannot take out a removed one. add is its only verb.
+    # Require the existing kits at the start of the list in the same order.
     i=0
     for line in "${built[@]}"; do
-        # dr_kit_stamp_split, not `IFS=$'\t' read`: a tab is IFS whitespace, so
-        # read joins the two tabs of an EMPTY NAME field into one separator and
-        # hands you the hash as the name. A v3 kit has no name, so that was
-        # every v3 mound, and each one was told its untouched kit had changed.
+        # Use dr_kit_stamp_split so that an empty tab-separated field survives.
+        # A v3 kit has an empty name field.
         dr_kit_stamp_split "$line" || dr_die \
             "the record of the kits of $DRAUGR_SANDBOX is damaged" \
             "This line of $(dr_kit_stamp) has fewer than three fields:" \
@@ -348,14 +300,14 @@ apply)
         if [ "$now_hash" != "$b_hash" ]; then
             dr_die "$now_ref changed after $DRAUGR_SANDBOX was built" \
                    "sbx does not add a kit again that the mound already has. Another kit" \
-                   "applies this edit only where it ADDS something. A rule that the edit" \
-                   "removed stays in force (a test showed this). Thus only a rebuild applies it." \
+                   "can add rules. In tests, the mound kept each rule that the edit" \
+                   "removed. Recreate the mound to apply the edit." \
                    "$recreate_hint"
         fi
         i=$((i + 1))
     done
 
-    # The other kits are new, in order.
+    # Take the new kits in list order.
     new_refs=("${refs[@]:$i}")
     new_args=("${kit_args[@]:$i}")
     if [ ${#new_refs[@]} -eq 0 ]; then
@@ -363,9 +315,7 @@ apply)
         exit 0
     fi
 
-    # sbx refuses a new kit with the name of a kit in the mound, in its own
-    # words, in the middle of the change. This test refuses it before a
-    # container changes, and shows the two names together.
+    # Reject a duplicate name before sbx changes the container.
     for r in "${new_refs[@]}"; do
         [ -d "$r" ] || continue
         n=$(dr_kit_spec_name "$r")
@@ -380,15 +330,11 @@ apply)
         done
     done
 
-    # The NAME of the mound decides whether sbx can do this at all, and sbx
-    # only finds that out in the middle, after it has started the mound and
-    # stopped the agent. Test it here, where nothing has moved yet. This is
-    # last of the tests on purpose: a mound with nothing to add needs no image,
-    # and must still hear "nothing to apply" rather than this.
+    # Make sure that the mound name can name an image. Test it only after
+    # we know there are kits to add.
     if ! dr_sandbox_image_safe "$DRAUGR_SANDBOX"; then
         lower=$(printf '%s' "$DRAUGR_SANDBOX" | tr '[:upper:]' '[:lower:]')
-        # Name a replacement only where lower-casing really gives a usable one.
-        # A name with a `+` in it, for one, is refused in both cases.
+        # Suggest the lowercase form only if sbx can use it.
         if [ "$lower" != "$DRAUGR_SANDBOX" ] && dr_sandbox_image_safe "$lower"; then
             fix="Put  DRAUGR_SANDBOX=$lower  in .draugr.conf, dr-trust it, then dr-up."
         else
@@ -407,30 +353,24 @@ apply)
             "which tests first for commits you never fetched, as sbx rm does not."
     fi
 
-    # Tell the cost before the question, not after. You must not learn
-    # "recreates the container" from a question that you already answered.
-    dr_warn "adding ${#new_refs[@]} kit(s) recreates the container, in place"
-    printf '  %sThe clone and the home of the agent stay (a test showed this). A running agent%s\n' \
+    # Describe the container restart before asking the user to confirm.
+    dr_warn "adding ${#new_refs[@]} kit(s) will recreate the container"
+    printf '  %sThe rebuild keeps the clone and the home directory of the agent. A running agent%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sstops. Software that you installed yourself outside those can be lost.%s\n' \
+    printf '  %swill stop. The rebuild can remove software you installed elsewhere.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    # This part costs real time, and the warning above did not say it. A test
-    # counted the runs. The recreate runs the install commands of EACH kit in
-    # the composition again, not only of the kits that you add. If the kit of a
-    # repo runs apt-get or uv pip, one new plugin kit runs all of that again.
-    printf '  %sIt runs the install commands of EACH kit of this mound again, not only%s\n' \
+    # sbx runs the install commands of every kit again.
+    printf '  %sThe rebuild runs the install commands for every kit in the mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sof the new kit. A kit that installs packages takes that time again.%s\n' \
+    printf '  %sIt can take time to install those packages again.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     for k in "${new_args[@]}"; do
         printf '    %s\n' "$k" >&2
     done
     dr_confirm "Add ${#new_refs[@]} kit(s) to $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
-    # One at a time, in order, so that a failure names the kit. The sandbox
-    # comes FIRST: `sbx kit add SANDBOX REFERENCE`. The old code gave the kit
-    # first, and a --sandbox flag that sbx does not have. No test found it,
-    # because the mock accepted any argv. See tests/kits.bats.
+    # Add each kit in order so that a failure names the kit. sbx kit add
+    # expects the sandbox first and the kit second.
     for k in "${new_args[@]}"; do
         dr_sbx kit add "$DRAUGR_SANDBOX" "$k" || dr_die \
             "could not add $k to $DRAUGR_SANDBOX" \
@@ -442,20 +382,13 @@ apply)
     dr_kit_stamp_write
     dr_ok "added ${#new_refs[@]} kit(s) to $DRAUGR_SANDBOX, and recorded them"
     ;;
-# --- adopt --------------------------------------------------------------------
-#
-# The end of the loop to build your own kit. `dr-policy --allow` opens a host on
-# the running mound, so that you can try the build again at once. But that rule
-# is MACHINE state for this sandbox, and it dies with the sandbox (a test showed
-# this). After sbx rm, a lookup of the rule by id gives "policy or rule not
-# found". Thus the recreate that applies the set that you found also destroys
-# it.
-#
-# This command writes the set down. Only rules that the kit of this repo does
-# not declare. Thus a second run does nothing, and makes no duplicate list.
+# --- Save network rules -----------------------------------------------------
+# dr-policy --allow opens a host in the running mound. A test found that
+# sbx rm also removes that rule. Write only hosts that the kit does not
+# already declare so that the rules can survive a recreation.
 adopt)
     kit=$(dr_kit_repo_dir) || dr_die \
-        "this project has no own kit" \
+        "this project has no local kit" \
         "There is no place to write down a host that the mound allows." \
         "Create one:  dr-init"
 
@@ -463,9 +396,8 @@ adopt)
         "$DRAUGR_SANDBOX does not exist" \
         "The rules are part of the mound, so there is nothing to adopt."
 
-    # Captured, and not `mapfile < <(...)`: mapfile reports its own status, so
-    # a failed query would print "nothing to adopt", and you would then run
-    # the recreate that destroys the rules, believing they are written down.
+    # Capture the query status before reading its lines. mapfile would report
+    # its own status, so a failed query could look like an empty list.
     _unadopted=$(dr_policy_unadopted) || dr_die \
         "cannot tell which hosts are open for $DRAUGR_SANDBOX" \
         "sbx did not answer, and an empty list here would be a guess." \
@@ -480,74 +412,39 @@ adopt)
         exit 0
     fi
 
-    # A host name has no quote and no backslash. If one is here, the policy list
-    # is not what this code expects. Refuse. Do not write a kit that sbx
-    # refuses, or worse, a kit that it accepts with a meaning that nobody
-    # wanted.
+    # Reject quotes and backslashes before writing a value into YAML.
     for _h in "${hosts[@]}"; do
         case $_h in
-            *'"'*|*\\*) dr_die "refusing to write a strange host into the kit: $_h" \
+            *'"'*|*\\*) dr_die "the kit cannot use this host name: $_h" \
                                "A host name has no quote and no backslash." \
                                "Look at the report of dr-policy:  dr-policy --denied" ;;
         esac
     done
 
-    # Show them before the question. They become a committed promise about what
-    # the project can connect to, and each teammate who clones it gets them.
+    # Show the hosts before asking the user to add them to the shared kit.
     dr_warn "${#hosts[@]} host(s) go into $kit/spec.yaml"
     printf '  %s\n' "${hosts[@]}" >&2
     printf '  %sThey are in force for this mound now. A recreate removes them.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sAfter a commit, they go with the project. Thus read them once more.%s\n' \
+    printf '  %sIf you commit these rules, everyone who uses the kit gets them. Read them first.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     dr_confirm "Write ${#hosts[@]} host(s) into the kit?" || dr_die "cancelled"
 
-    # The code writes a temp file and moves it into place. Thus a stopped run
-    # cannot leave a half-edited spec. sbx refuses such a spec in the middle of
-    # a session, about a file that you did not know you touched.
-    # The temp file sits IN THE KIT DIRECTORY, beside the file it replaces.
-    # The `mv` below is then a rename inside one directory, which is the
-    # atomic form, and there is no `mkdir -p` of a staging path that something
-    # else may have replaced with a link first. This used to stage through
-    # $DR_REPO/.draugr/tmp, which a mound with the repo bind-mounted writes.
-    # dr_stage carries the longer version of that story.
+    # Write the temporary file beside spec.yaml. Rename it only when the edit
+    # is complete so that an interrupted run leaves the kit readable.
     out="$kit/.spec.yaml.$$"
 
-    # A small, exact edit, not a YAML rewriter, in two ways.
-    #
-    # append: find `allow:` under `network:`, take its indent, and insert the
-    # new entries as list items two spaces deeper. `allow: []` becomes `allow:`,
-    # because the two cannot both be true.
-    # create: there is no `allow:` key, so write one directly under `network:`.
-    #
-    # THE SECOND PASS IS NOT A RARE CASE. A network block that declares only
-    # `deny:` is a usual kit. The gateway kit of draugr-gateway is like that. It
-    # makes the defaults of sbx narrower, and allows nothing. Without `create`,
-    # the adopt loop stops there, and prints a block for the user to paste.
-    # dr-kit exists so that you do not have to edit the file yourself. (A user
-    # reported it. A real `dr-up --recreate` refused to discard seven hosts that
-    # nobody was able to write down.) The test fixture always had an
-    # `allow:` key, so this bug lived for a long time.
-    #
-    # The entries go in the order of dr_policy_unadopted. `for (i in want)` does
-    # NOT keep that order, because awk does not specify it. This file is
-    # committed and diffed, so a random order gives a false diff each time.
-    #
-    # If neither pass knows the layout, the code does not touch it, and reports
-    # it below. A kit that a guess half-wrote is worse than an edit that you
-    # must do.
+    # Under network:, append entries to allow:. If allow: is absent, create it.
+    # Replace allow: [] with a block list. A deny-only kit uses the create pass.
+    # Keep the order from dr_policy_unadopted so that identical edits give
+    # identical diffs. If neither pass recognizes the layout, keep the file.
     _dr_adopt_into() {
         awk -v add="$(printf '%s\n' "${hosts[@]}")" -v mode="$1" '
             BEGIN { n = split(add, want, "\n") }
 
-            # A PLAIN YAML SCALAR THAT STARTS WITH * IS AN ALIAS REFERENCE. Thus
-            # a wildcard host needs quotes, or the kit does not parse. sbx
-            # answers "did not find expected alphabetic or numeric character",
-            # and names a line number, not the entry (a test on "**.live.com"
-            # showed this). Plain host names get no quotes, so that they look
-            # like the entries that people wrote. The deny lists in these kits
-            # already quote their wildcards the same way. Nothing in the quotes
-            # needs an escape, because the loop above refused all such values.
+            # Quote wildcard hosts because YAML reads an unquoted * as an alias.
+            # Plain hosts need no quotes. The validation above rejects values
+            # that would need quotes or backslashes escaped.
             function yq(s) {
                 if (s ~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) return s
                 return "\"" s "\""
@@ -580,10 +477,8 @@ adopt)
         ' "$kit/spec.yaml"
     }
 
-    # Append first. If there is no `allow:`, create. If there is also no
-    # `network:`, stop. Each pass writes the WHOLE file to the temp copy, so a
-    # failed append costs nothing. `>` truncates before the next pass, and the
-    # kit does not change until the mv below.
+    # Try the append pass, then try the create pass. Each writes the entire
+    # file to the same temporary path. A layout error leaves spec.yaml alone.
     created=
     if ! _dr_adopt_into append > "$out"; then
         created=1
@@ -598,12 +493,10 @@ adopt)
         fi
     fi
 
-    # The move is the commit point. All the steps above worked on a copy. Thus a
-    # stopped run leaves the kit as it was, not half-edited.
+    # Rename the complete file into place.
     mv "$out" "$kit/spec.yaml"
-    # These two cases differ. A new key changed the LAYOUT of the kit, so the
-    # result needs a longer look than an append. A comment that says "nothing is
-    # allowed here" can now be above a list of allowed hosts.
+    # Report when the edit creates the key so that the reader can review the
+    # new list and any existing comments about network access.
     if [ -n "$created" ]; then
         dr_ok "created caps.network.allow in $kit/spec.yaml with ${#hosts[@]} host(s)"
     else

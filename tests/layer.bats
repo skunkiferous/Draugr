@@ -292,13 +292,13 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 @test "dr-layer: the daemon being up is relayed as 3, and said out loud" {
     DR_MOCK_LAYER_RC=3 run dr-layer freeze layer-1
     [ "$status" -eq 3 ]
-    [[ "$output" == *"AppSandbox runs"* ]]
+    [[ "$output" == *"AppSandbox is running"* ]]
 }
 
 @test "dr-layer: a guard refusing is relayed as 20, and nothing claims success" {
     DR_MOCK_LAYER_RC=20 run dr-layer drop layer-1
     [ "$status" -eq 20 ]
-    [[ "$output" == *"a guard refused"* ]]
+    [[ "$output" == *"The layer check stopped the command"* ]]
     [[ "$output" == *"Nothing changed"* ]]
 }
 
@@ -311,7 +311,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 @test "dr-layer: a declined UAC prompt is relayed as 24" {
     DR_MOCK_LAYER_RC=24 run dr-layer new layer-2 --parent layer-1
     [ "$status" -eq 24 ]
-    [[ "$output" == *"elevation was refused"* ]]
+    [[ "$output" == *"did not get administrator rights"* ]]
 }
 
 # The output must stay, whatever the code. A refusal explains itself in the own
@@ -327,7 +327,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     run dr-layer --help
     [ "$status" -eq 0 ]
     [[ "$output" == *"dr-layer new"* ]]
-    [[ "$output" == *"DO NOT RUN THIS FROM AN ELEVATED SHELL"* ]]
+    [[ "$output" == *"Run this command from a shell without administrator rights"* ]]
 }
 
 # --- provision, with the vocabulary of a different verb -----------------------------------
