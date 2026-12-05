@@ -2096,16 +2096,16 @@ rm_facts() {
     local l="$DR_ROOT/lib/forge/layer.ps1"
     # Comments removed. The comment above the fix uses both wordings to explain
     # itself.
-    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -cF 'would remove the registration of'"
+    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -cF 'Would remove the registration of'"
     [ "$output" = 1 ]
     # BOTH HALVES ARE PINNED, not only the presence of the words. An inverted
     # condition reads correctly, and says the wrong thing on both paths. A grep
     # for only the sentences cannot tell the difference. Thus the test asserts
     # that the "would" wording is in the dry-run branch, and the past tense in
     # its else.
-    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -A1 -F 'if (\$WhatIfOnly) {' | grep -cF 'would remove the registration of'"
+    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -A1 -F 'if (\$WhatIfOnly) {' | grep -cF 'Would remove the registration of'"
     [ "$output" = 1 ]
-    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -B1 -F \"has no registration now: AppSandbox no longer knows\" | grep -cF '} else {'"
+    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -B1 -F 'Removed the registration of' | grep -cF '} else {'"
     [ "$output" = 1 ]
 }
 
@@ -2158,7 +2158,7 @@ rm_facts() {
 
 @test "live 2026-10-31: list admits it shows one root" {
     local l="$DR_ROOT/lib/forge/layer.ps1"
-    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -F 'this is one root'"
+    run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -F 'The list covers the selected layer store.'"
     [ -n "$output" ]
     run bash -c "grep -vE '^[[:space:]]*#' '$l' | grep -F 'dr-layer list --root <path>'"
     [ -n "$output" ]

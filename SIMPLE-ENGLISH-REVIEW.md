@@ -393,6 +393,12 @@ Run the full test suite and lint checks.
   fixtures, and assertions match the previous revision. All 122 tests
   passed. The checklist covers all 179 files from the starting revision.
   Six entries remain open below.
+- Finished the Forge layer script and the layer test prose. Clarified
+  status and error messages for disk selection, freeze, adoption, and
+  removal. Updated assertions in both layer and Forge tests. The Forge,
+  layer, documentation, and repository run passed 316 tests and skipped
+  81 that need Windows. The separate layer run passed all 114 tests.
+  All four lint checks passed.
 
 ## Documentation and release notes
 
@@ -499,7 +505,7 @@ Run the full test suite and lint checks.
 - [x] `lib/forge/guestexec.ps1`
 - [x] `lib/forge/hostkey.ps1`
 - [x] `lib/forge/init.ps1`
-- [ ] `lib/forge/layer.ps1`
+- [x] `lib/forge/layer.ps1`
 - [x] `lib/forge/layerpath.ps1`
 - [x] `lib/forge/parents.ps1`
 - [x] `lib/forge/probe.ps1`
@@ -567,7 +573,7 @@ Run the full test suite and lint checks.
 - [x] `tests/helper.bash`
 - [x] `tests/incoming.bats`
 - [x] `tests/kits.bats`
-- [ ] `tests/layer.bats`
+- [x] `tests/layer.bats`
 - [x] `tests/lint-comments.sh`
 - [x] `tests/lint-inverted.sh`
 - [x] `tests/lint-native-stderr.sh`
