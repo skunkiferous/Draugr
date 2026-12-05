@@ -1362,184 +1362,143 @@ indirect result to make a security decision.
 
 ### Added
 
-- `dr-plugin skills` names the skills your plugins ship, and `dr-skills list` now names them too
-  under a heading of their own. They load from the plugin and never from the shared store, so
-  nothing previously said they existed — on this machine that was fifteen skills reported as one.
-- `dr-plugin kit` writes the per-mound `claude plugin install` out as a composable kit, one per
-  plugin so adding another is an append rather than an edit — the only change sbx can apply to a
-  running mound. No version is pinned, so `dr-plugin update` needs no regeneration.
+- `dr-plugin skills` lists the skills that your plugins provide. `dr-skills list` lists them under
+  their own heading. Claude Code loads these skills from the plugin. On the test machine, the
+  previous listing showed one skill out of fifteen.
+- `dr-plugin kit` writes one kit per plugin to run `claude plugin install` in each mound. To add
+  another plugin to a running mound, append its kit. The kit leaves the version open, so
+  `dr-plugin update` needs no new kit.
 
 ### Changed
 
-- Every comment, user-facing message and document rewritten into Simple English: short sentences,
-  plain words, and no idiom or possessive apostrophes, so that the source reads for people whose
-  first language is not English. 140 files, and no behaviour change — every edit is prose inside a
-  comment or inside a string literal, and the test assertions that match a rewritten message moved
-  with it. This file is the one deliberate exception: its existing entries stay exactly as they
-  were written, so the record of what shipped when is never re-worded after the fact.
-- The comments, messages and docs that later commits added are now in Simple English too. The
-  review covered 23 files. The messages of `dr-doctor`, `dr-go`, `dr-kit`, `dr-plugin`, `dr-send`
-  and `dr-up` have new words, but the behavior is the same. The test assertions still match.
-- Specific warnings about the importance of .gitignore
-- `dr-plugin remove` says when a generated kit still installs the plugin it dropped. The kit is not
-  deleted: one in your library may have been edited since it was generated.
-- `dr-plugin` names each of its three slow steps as it reaches them — the library copy, the build
-  mound, and the staging copy — instead of printing nothing for the first several seconds.
+- The Simple English review covered comments, user messages, and documentation in 140 files.
+  It changed prose and the matching test assertions. The commands kept their behavior. That review
+  left the release notes as written.
+- The follow-up Simple English review covered 23 files. It updated messages in `dr-doctor`,
+  `dr-go`, `dr-kit`, `dr-plugin`, `dr-send`, and `dr-up`, along with the matching assertions.
+  The commands kept their behavior.
+- Added warnings about `.gitignore`.
+- `dr-plugin remove` warns when a generated kit still installs the removed plugin. It keeps the kit
+  because you can edit the copy in your library.
+- `dr-plugin` reports when it copies the library, starts the build mound, and copies the result
+  to the staging directory.
 
 ### Fixed
-- A configured `--continue` no longer stops you entering a mound that was just created. Claude Code
-  prints `No conversation found to continue` and **exits** when the project directory holds no
-  transcript, so `DRAUGR_AGENT_ARGS="--continue"` turned every create and every `dr-up --recreate`
-  into a session that ended before it began. `dr-mem` does not cover it either: the store carries
-  the memory directory, never the transcripts beside it. `dr-go` now asks the mound whether there is
-  a session to continue, drops the argument for that one run when there is none, and says what it
-  dropped and where it came from. It drops nothing when the mound cannot answer, because losing a
-  session that was there is worse than the refusal this replaces, and nothing at all for an agent
-  whose session layout Draugr has not measured.
 
-- `commands.install` on `sbx kit add` is measured now, and three places said the wrong thing about
-  it. It DOES run when a kit is applied, so `dr-plugin kit` no longer hedges: `dr-kit apply`
-  installs the plugin into the mound you are in. It also re-runs the install commands of **every**
-  kit the mound already has, which `dr-kit apply` now warns about, because on a kit that runs
-  `apt-get` or `uv pip` that is where the time goes. And `share/kit.example/spec.yaml` no longer
-  says install "runs once, when the sandbox is created": that is false for any sandbox that later
-  gets a kit added, so **install commands must be idempotent**. `sbx kit add` also refuses a kit
-  declaring `commands.startup`, which is why the generated plugin kit has to stay install-only.
-- `dr-doctor` says when a per-agent key has thrown away a project value. `DRAUGR_AGENT_ARGS_<AGENT>`
-  replaces the general `DRAUGR_AGENT_ARGS` after the *whole* cascade, once `DRAUGR_AGENT` is known,
-  so a key in `~/.config/draugr/config` beats one in the `.draugr.conf` of a project, against the
-  usual order of the layers. Setting up the plugin seed that way disabled `--continue` in every
-  repo on one machine, and nothing said so. The note names both values with both origins, and the
-  append that keeps them both. It appears only when a non-empty general value was discarded.
-- `dr-up` now says what sandboxd recorded when a START is refused, and not only when a create is.
-  The start path printed "Look at: dr-ls". After a hard reset — when the startup recovery of
-  sandboxd reopens the block images of a sandbox that still had a runtime record, and then cannot
-  open them to boot it — the log named the cause nine times and none of it reached you. It names
-  the daemon as the process that holds the disk, and `sbx daemon stop` as the cure. It never
-  advises `sbx daemon start`, which runs in the foreground; any later sbx command starts a
-  detached daemon.
-- The reader of the sandboxd log now finds the causes that the VM supervisor nests inside its own
-  entries. `sailor` writes JSON inside JSON, so its level and its error sit in an escaped string in
-  `.msg` while the outer level of that entry is `INFO`. A filter on the outer level found only
-  `endpoint not connected`, which is what happens *after* a VM fails to boot, and reporting it read
-  as an answer. An entry with a `stage` — sbx reporting a failed create on purpose — still comes
-  first, so the create path is unchanged.
-- `dr_model_probe` read the refusal of an intercepting proxy as a live endpoint. Inside a mound
-  every request carries `http_proxy`, and the gateway of sbx answers `403 Blocked by network
-  policy` for an address it denies. 403 is not `000`, so the rule "any other code means something
-  is there" turned a dead endpoint into `alive`, `dr_model_check` raised no refusal, and the agent
-  attached to nothing and failed at its first prompt. A bare `DRAUGR_MODEL_URL` port is the address
-  of this machine, and no route to your own machine goes through a proxy, so that case now bypasses
-  it. A full URL still goes through the proxy, because that is how the endpoint of a company is
-  reached — to bypass it there would report `dead` for an endpoint that works.
-- `dr-sync` said "nothing new in the mound" directly above the list of what the agent had done on a
-  branch you do not track. The count behind that line covers one branch, so it now names it:
-  "nothing new on draugr/main". The list of untracked branches still warns rather than informs,
-  which is the half of this that was already right.
-- `dr-go` claimed the mound "still runs" and told you to `dr-stop` it. sandboxd stops a mound a
-  short time after its last session disconnects, and leaving the agent *is* that disconnect, so the
-  claim expired within the minute and the advice was to do by hand what the daemon had already
-  done — you ran `dr-stop` and were told it was already stopped. It now says that the mound stops
-  itself. `DRAUGR_STOP_ON_EXIT` is documented for what it really decides, *now* or *shortly*, with
-  the grace period measured at 30 s on sbx 0.37.1 and marked as sbx's to change.
-- `dr-send --merge` blamed the wrong branch. `git merge` applies to whatever is checked out in the
-  clone, which an agent habitually moves off, and nothing here read it — so a refused fast-forward
-  said "could not fast-forward the mound to host/main" one line after `dr-sync` had said
-  `draugr/main` matched your branch. It now names the branch the mound is really on and gives both
-  ways forward. A detached HEAD still falls through to the merge: there the question cannot be
-  asked, and a refusal would be a guess.
-- `dr-send` writes `refs/draugr/sent/<branch>` itself. Before, only the extra refspec of `dr-sync`
-  wrote it, so the mark appeared only if you synced *after* you sent. In the ordinary order —
-  collect the agent's work, then hand it yours — it was never written, and `dr-status` said
-  "Use dr-send" for ever. That is the loop the mark was added to break.
-- `dr-mem export` could copy Codex's sqlite databases while Codex was writing them, which can give
-  a WAL pair that does not agree. The "is the agent running" probe asked `pgrep` and read every
-  non-zero exit as "not running" — but `pgrep` exits 2 and 3 for its own errors, not only 1 for "no
-  match", so a probe that could not answer became the safe answer. It now reports the three answers
-  its own rule always named: quiet, running and unknown, and unknown does not permit the copy.
-- `dr-plugin add` on an already-registered marketplace said "registered no new marketplace" and
-  advised naming a bare plugin — which the next branch then refused for want of the very same
-  missing name. It now names the marketplace the source is registered as, what is installed from it
-  and whether it is enabled, and points at `dr-plugin update`; a bare plugin name is completed from
-  the registry rather than refused.
-- `dr-skills` loaded no configuration at all. It skips `dr_context`, and `dr_context` is what
-  sources the config — so `DRAUGR_SBX` named in a config file did nothing there, and
-  `DRAUGR_PLUGIN_STORE` was always empty. It now loads the machine-wide layer, which is the one that
-  applies to a machine-wide store.
-- `dr-plugin add` and `update` failed on any plugin whose source is a github repository, including
-  one pulled in as another plugin's dependency: `claude plugin install` clones it over SSH and does
-  not fall back to HTTPS the way `marketplace add` does, and a mound has no SSH key. Every plugin
-  command now carries git's own `insteadOf` redirect for github.
+- When the project directory has no transcript, Claude Code prints
+  `No conversation found to continue` and exits. With `DRAUGR_AGENT_ARGS="--continue"`, that stopped
+  the first session after a create or `dr-up --recreate`. The memory store carried only the memory
+  directory at this release. `dr-go` now asks the mound whether it has a session to resume. If the
+  answer is no, it drops `--continue` for that run and reports where the argument came from. It
+  keeps the argument if the mound cannot answer or Draugr does not know the agent's session layout.
+- `sbx kit add` runs `commands.install` for the new kit and every kit already in the mound.
+  `dr-kit apply` warns about the repeat work, such as calls to `apt-get` or `uv pip`.
+  `share/kit.example/spec.yaml` tells authors to make install commands safe to run again.
+  `sbx kit add` refuses kits that declare `commands.startup`, so generated plugin kits declare only
+  install commands.
+- `DRAUGR_AGENT_ARGS_<AGENT>` replaces `DRAUGR_AGENT_ARGS` after Draugr reads all configuration layers
+  and selects `DRAUGR_AGENT`. A value in `~/.config/draugr/config` can therefore replace the general
+  value in a project's `.draugr.conf`. This disabled `--continue` in every repository on one test
+  machine. If the general value was set, `dr-doctor` now shows both values, their sources, and how
+  to append arguments to keep both.
+- `dr-up` now reports the sandboxd error when a start fails. The previous message was
+  "Look at: dr-ls". After a hard reset, sandboxd can reopen a sandbox's block images during
+  recovery and then fail to open them at boot. In the recorded case, the log listed the cause
+  nine times. The message names the daemon that holds the disk and suggests `sbx daemon stop`.
+  The next sbx command starts a daemon in the background. `sbx daemon start` runs in the foreground.
+- The sandboxd log reader now looks for VM errors inside `.msg`. The `sailor` supervisor writes
+  its JSON error record there as a string, under an outer level of `INFO`. Reading only that outer
+  level found the later error `endpoint not connected`. If an entry names a `stage`, the reader
+  still gives that create error priority.
+- `dr_model_probe` now bypasses the proxy when `DRAUGR_MODEL_URL` is a port on the host. The sbx
+  proxy could return `403 Blocked by network policy` for a denied address. The probe treated any
+  status other than `000` as `alive`, so the agent could attach and then fail at the first prompt.
+  A full URL still uses the proxy so that the probe can reach company endpoints.
+- `dr-sync` reports the branch it counted, for example "nothing new on draugr/main". It still warns
+  when it finds work on an untracked branch.
+- `dr-go` now says that the mound stops on its own after the last session disconnects.
+  `DRAUGR_STOP_ON_EXIT` controls whether it stops immediately. The measured delay with sbx 0.37.1
+  was 30 seconds. The delay is set by sbx.
+- If a fast-forward fails, `dr-send --merge` names the branch that the mound has checked out and
+  gives the two ways to proceed. Previously it could say "could not fast-forward the mound to host/main"
+  even if `draugr/main` matched the local branch. If the mound has a detached HEAD, the command
+  still lets Git attempt the merge.
+- `dr-send` now writes `refs/draugr/sent/<branch>`. Previously, only a later `dr-sync` wrote that
+  record. If you synced first and then sent your work, `dr-status` kept saying "Use dr-send".
+- `dr-mem export` now stops if it cannot tell whether Codex is running. `pgrep` returns 1 for
+  "no match", and 2 or 3 for errors. The previous probe treated every nonzero exit as "not running".
+  Copying a SQLite database while Codex writes to it can leave the database and its write-ahead
+  log (WAL) out of step.
+- If a source is already registered, `dr-plugin add` names the marketplace and the plugins
+  installed from it. It reports whether each is enabled and points to `dr-plugin update`.
+  It also completes a bare plugin name from the registry.
+- `dr-skills` now loads the machine-wide configuration. It skips `dr_context`, so it previously
+  missed configured values for `DRAUGR_SBX` and `DRAUGR_PLUGIN_STORE`.
+- Every plugin command now uses Git's `insteadOf` rule to use HTTPS for GitHub repositories.
+  `claude plugin install` uses SSH for these sources, including dependencies, and a mound has no
+  SSH key. `marketplace add` can already fall back to HTTPS.
 
 ## [0.6.0] — 2026-11-06
 
 ### Added
 
-- **The forge** — an optional Windows VM, run by AppSandbox on the host and driven from a mound, so
-  an agent whose own world is Linux can build, run and look at Windows software. Two new commands:
-  `dr-forge` (status, doctor, init, up/down, screen, exec, push/pull, base/rollback, rm, and the
-  AppSandbox daemon itself) and `dr-layer` (its disks). Three new keys — `DRAUGR_FORGE`,
-  `DRAUGR_FORGE_NOSCAN` and `DRAUGR_FORGE_LAYERS` — all empty by default. Nothing here acts while
-  `DRAUGR_FORGE` is empty, so a machine that wants no VM behaves exactly as before.
+- The Forge is an optional Windows VM that AppSandbox runs on the host. An agent in a Linux mound
+  can use it to build, run, and inspect Windows software. `dr-forge` manages the VM and the
+  AppSandbox daemon. `dr-layer` manages its disks. The three new keys, `DRAUGR_FORGE`,
+  `DRAUGR_FORGE_NOSCAN`, and `DRAUGR_FORGE_LAYERS`, default to empty. Forge starts only when
+  `DRAUGR_FORGE` is set.
 
-  The guest reaches the network only through one generated gateway mound, whose proxy that mound's
-  own sbx policy filters, and the share it serves the VM is read-only. The design, the boundary it
-  keeps and the failure catalogue behind it are [docs/FORGE.md](docs/FORGE.md). Proven end to end on
-  a real VM, including a multi-hour engine install driven through the gateway with the `unreal` kit.
+  The Windows guest reaches the network through a gateway mound. That mound's sbx policy filters the
+  proxy traffic. The gateway gives the guest a read-only share. See [docs/FORGE.md](docs/FORGE.md)
+  for the design and the failures found during testing. The real VM test included a multi-hour
+  engine installation through the gateway with the `unreal` kit.
 
-- **`dr-layer`** — the VM's disk as a chain of differencing VHDXs, each frozen read-only once built,
-  with only the top one ever registered as a VM. Rebuilding the work disk then costs minutes instead
-  of the day a fresh Windows, toolchain and engine install takes, and `dr-layer provision` builds the
-  base layer from an ISO in named, re-runnable phases.
-  [docs/FORGE-DISKS.md](docs/FORGE-DISKS.md) is the hierarchy.
+- `dr-layer` builds a chain of VHDX files, with each child disk storing changes to its parent.
+  It makes each completed layer read-only. AppSandbox registers only the top disk. Rebuilding the
+  work disk takes minutes. A fresh Windows, toolchain, and engine install took a day.
+  `dr-layer provision` builds the base layer from an ISO in named phases that you can run again.
+  See [docs/FORGE-DISKS.md](docs/FORGE-DISKS.md) for the disk layout.
 
-- **`dr-forge gateway <dir>`** — writes that gateway mound from Draugr's template, with the vault and
-  scratch paths it serves, so the one mound the VM depends on is generated rather than hand-built.
+- `dr-forge gateway <dir>` generates the gateway mound configuration from a template. It includes
+  the vault and scratch paths that the gateway serves.
 
 ### Removed
 
-- **`docs/FORGE-GATEWAY.md`** — the hand-build log `dr-forge gateway` replaces. Its one durable
-  section, the loopback adapter the host needs, moved into [docs/FORGE.md](docs/FORGE.md).
+- `dr-forge gateway` replaces the manual setup in `docs/FORGE-GATEWAY.md`. The section on the
+  host loopback adapter moved to [docs/FORGE.md](docs/FORGE.md).
 
 ### Fixed
 
-- **`dr-forge gateway` refused to generate whenever the Windows side was unreachable.** It writes a
-  directory and starts nothing, but `bin/dr-forge` probed the VM before dispatching it — so a
-  daemon that is down, a VM that does not exist yet, or a checkout outside `/mnt` (where
-  `lib/forge/probe.ps1` has no Windows spelling unless `WSL_DISTRO_NAME` is set) each turned the
-  generator into a refusal. Those are the moments you most want to generate a gateway.
+- `dr-forge gateway` now writes the configuration when Windows or the VM is unavailable. The command
+  writes a directory and starts nothing. Previously, `bin/dr-forge` probed the VM first. A stopped
+  daemon, a missing VM, or a checkout outside `/mnt` without `WSL_DISTRO_NAME` blocked generation.
 
-  It passed everywhere it was run by hand, which is why it survived: a checkout on `/mnt/c`
-  converts, and a WSL shell sets `WSL_DISTRO_NAME` anyway. CI is the one place neither holds, and
-  it failed 24 of `tests/forge-gateway.bats`'s 25 tests there while every local run stayed green.
-  The regression test asserts the gate in the source rather than by behaviour, because no run on a
-  WSL host can observe a gate that the host satisfies.
+  Local tests ran on WSL, which can get a Windows path for `lib/forge/probe.ps1`. CI could not
+  convert the path, and 24 of the 25 tests in `tests/forge-gateway.bats` failed there. The regression
+  test checks the order in the source so it can also run on WSL.
 
-- **`dr-kit apply` never worked, and now does the one thing it honestly can.** It ran
-  `sbx kit add <kit> --sandbox <name>`; `sbx` wants `sbx kit add <name> <kit>` and has no such flag.
-  The test counted `kit add` calls without looking at them, and the mock accepted any arguments, so
-  nothing noticed. The new tests assert the argument vector.
+- `dr-kit apply` now calls `sbx kit add <name> <kit>`. The old command was
+  `sbx kit add <kit> --sandbox <name>`. The mock accepted any arguments. The new tests compare the
+  arguments with the form that sbx accepts.
 
-  Fixing the order exposed the real question, now answered on a throwaway mound *(measured, sbx
-  0.37.1)*:
+  A test on sbx 0.37.1 found the following behavior.
 
-  - `sbx kit add` **refuses** a kit whose name the sandbox already has: `duplicate kit name "x" —
-    each kit in a composition must have a unique name`. An edited kit cannot be re-applied this way.
-  - Adding a kit with a **new** name recreates the container from every kit's current source and
-    writes their rules as a new rule, **without deleting the old one**. A narrowing edit applied that
-    way narrows nothing: the host you removed stays reachable.
-  - That in-place recreate kept the clone and the agent's home, where `dr-up --recreate` destroys
-    both.
+  - `sbx kit add` refuses a kit whose name the sandbox already has:
+    `duplicate kit name "x" —
+    each kit in a composition must have a unique name`. Use a rebuild to apply an edited kit.
+  - If you add a kit with a new name, sbx rebuilds the container from the current source for
+    every kit. It writes a network rule and leaves the old one in place. A host that you removed
+    from a kit therefore stays reachable.
+  - Adding a kit in place kept the clone and the agent's home. `dr-up --recreate` replaces both.
 
-  So `dr-kit apply` now adds kits **appended to the end of `DRAUGR_KIT`**, in place, and refuses
-  everything else — a kit edited, removed or reordered — naming `dr-up --recreate`, which is the only
-  thing that applies such a change. It also refuses a new kit whose name clashes with one the mound
-  has, before `sbx` gets to. Verified end to end against real `sbx`: an appended kit was added, an
-  edited one refused with the mound untouched, and the recreate it pointed to removed the stale rule.
+  `dr-kit apply` now adds kits appended to `DRAUGR_KIT`. If you edit, remove, or reorder a kit,
+  the command stops and points to `dr-up --recreate`. It also stops if a new kit uses a name that
+  the mound already has. Tests with sbx added an appended kit, left the mound alone after refusing
+  an edited kit, and removed the stale rule on rebuild.
 
-  To tell the cases apart, `.draugr/kit.applied` now records each kit's reference, name and hash
-  after the combined hash on its first line. A stamp written by an older Draugr still reads correctly
-  for drift; `apply` refuses to guess from one and asks for a rebuild.
+  `.draugr/kit.applied` now records the reference, name, and hash of each kit below the combined
+  hash on the first line. Draugr still reads the old record to detect a change. If `dr-kit apply`
+  needs the individual records and finds the old format, it asks for a rebuild.
 
 ## [0.5.0] — 2026-09-22
 

@@ -21,7 +21,7 @@ The two security review reports in the working directory are untracked.
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
 start at the section recorded in the checkpoints. In the changelog, resume
-at 0.7.0 Added.
+at 0.5.0 Added.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -273,6 +273,10 @@ Run the full test suite and lint checks.
   still needs its own prose review. The Forge, layer, and repository
   test run passed 296 tests and skipped 81 that require Windows.
   The CI ShellCheck command and all four repository lint checks passed.
+
+- Reviewed the 0.7.0 and 0.6.0 release notes. The release headings and fenced
+  examples match. All 34 documentation and repository tests passed.
+  Resume at 0.5.0 Added.
 
 ## Documentation and release notes
 
