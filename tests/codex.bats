@@ -1,13 +1,12 @@
 #!/usr/bin/env bats
-# Codex context is a recovery set, not a copy of the agent home of the user.
+# Test the files that Codex needs to restore context.
 load helper
 
 setup() {
     dr_test_setup
     dr_load_common
-    # skip, and not `return 1`. A machine with no writable /mnt/<letter>/ has
-    # nothing to say about Codex, and 28 failures say that it has. Each other
-    # suite skips here, and this one used to be the exception.
+    # Skip if no writable /mnt/<letter>/ path exists. These tests need
+    # that path for the repository fixture.
     REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
     cd "$REPO" || return 1
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex DR_MOCK_STATE=running
@@ -20,8 +19,8 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
-# Capture the transfer itself. A filter at the final destination is too late.
-@test "codex import: credentials never reach staging or the transfer" {
+# Inspect the upload so the test catches credentials that reach staging.
+@test "codex import: keeps credentials out of staging and upload" {
     src="$DR_TMP/source"
     mkdir -p "$src/memories"
     printf 'approved context\n' > "$src/memories/MEMORY.md"
@@ -34,8 +33,8 @@ teardown() { dr_test_teardown; }
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-# A symlink to an unrelated host file must fail before the first upload.
-@test "codex import: a linked memory cannot cross the boundary" {
+# Reject a symbolic link to an unrelated host file before upload.
+@test "codex import: rejects a linked memory file before upload" {
     src="$DR_TMP/source"
     mkdir -p "$src/memories"
     printf 'ordinary memory\n' > "$src/memories/safe.md"
@@ -46,8 +45,8 @@ teardown() { dr_test_teardown; }
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-# Transcript-only state matters even when memory generation was never enabled.
-@test "codex export: transcripts and the newer memory store travel" {
+# Transcripts are useful even if the agent never generated memory.
+@test "codex export: exports transcripts and the newer memory store" {
     mkdir -p "$CODEXDIR/sessions/a" "$CODEXDIR/archived_sessions" "$CODEXDIR/memories_v2"
     printf 'conversation\n' > "$CODEXDIR/sessions/a/rollout.jsonl"
     printf 'archived\n' > "$CODEXDIR/archived_sessions/old.jsonl"
@@ -60,7 +59,7 @@ teardown() { dr_test_teardown; }
     grep -q 'new memory' "$store/memory/memories_v2/MEMORY.md"
 }
 
-# A partial export must not rotate away the last complete recovery point.
+# Keep the last complete export if the new copy is incomplete.
 @test "codex export: an active writer preserves the previous store" {
     mkdir -p "$CODEXDIR/memories"
     printf 'before\n' > "$CODEXDIR/memories/MEMORY.md"
@@ -76,7 +75,7 @@ teardown() { dr_test_teardown; }
 }
 
 # Replacing a database that a live agent owns can corrupt the session.
-@test "codex import: an active writer is refused before upload" {
+@test "codex import: rejects an active writer before upload" {
     src="$DR_TMP/source"
     mkdir -p "$src"
     printf 'database\n' > "$src/state_5.sqlite"
@@ -86,7 +85,7 @@ teardown() { dr_test_teardown; }
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-# A newer configured agent must not hide the unexported memory of the old mound.
+# Use the installed agent when checking what a removal would lose.
 @test "agent switch: checks use the context of the installed agent" {
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
@@ -100,7 +99,7 @@ teardown() { dr_test_teardown; }
     grep -q 'Claude context' "$old_store/memory/MEMORY.md"
 }
 
-# The current native CLI keeps transcript content in this separate database.
+# The current Codex CLI stores the transcript in a separate database.
 @test "codex paginated history: transcript database survives a round trip" {
     printf 'native transcript\n' > "$CODEXDIR/thread_history_1.sqlite"
     run dr-mem export
@@ -113,15 +112,15 @@ teardown() { dr_test_teardown; }
     grep -q 'native transcript' "$CODEXDIR/thread_history_1.sqlite"
 }
 
-# Do not reinterpret a config value as a continuation flag or a prompt.
-@test "codex resume: a new mound drops only ordinary resume-last" {
+# Preserve configuration values when removing resume --last.
+@test "codex resume: drops plain resume --last on a new mound" {
     dr_agent_session_prepare "$REPO" resume --last -m test-model -c 'model_reasoning_effort="high"'
     [ "$DR_AGENT_SESSION_DROPPED" = 'resume --last' ]
     [ "${DR_AGENT_SESSION_ARGS[0]}" = -m ]
     [ "${DR_AGENT_SESSION_ARGS[3]}" = 'model_reasoning_effort="high"' ]
 }
 
-# Explicit selection and unknown options belong to the native CLI.
+# Let Codex handle explicit session selection and unknown options.
 @test "codex resume: explicit sessions and changed scope are preserved" {
     for selection in thread-id --all --include-non-interactive; do
         dr_agent_session_prepare "$REPO" resume --last "$selection"
@@ -130,8 +129,8 @@ teardown() { dr_test_teardown; }
     done
 }
 
-# A database without its transcript layout is unknown, not proof of absence.
-@test "codex resume: an unknown probe never creates a replacement session" {
+# If Draugr finds only the database, it cannot tell whether there is a session.
+@test "codex resume: keeps the resume request if the probe cannot find the session state" {
     printf 'metadata\n' > "$CODEXDIR/state_5.sqlite"
     dr_agent_session_prepare "$REPO" resume --last
     [ "${DR_AGENT_SESSION_ARGS[0]}" = resume ]
@@ -140,8 +139,8 @@ teardown() { dr_test_teardown; }
     [ "${DR_AGENT_SESSION_ARGS[0]}" = resume ]
 }
 
-# Use real SQLite and a committed WAL; file-existence placeholders cannot
-# detect a snapshot that lost rows or restored a stale shared-memory index.
+# Use SQLite with committed rows in the write-ahead log. A check for
+# file names alone can miss lost rows or a stale shared-memory index.
 @test "codex sqlite: committed WAL rows survive export and import" {
     python3 - "$CODEXDIR" <<'PY'
 import pathlib, shutil, sqlite3, sys
@@ -169,7 +168,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 }
 
-# Only the selected Codex library contributes package skills and overrides.
+# Use the selected Codex library for package skills and enable choices.
 @test "codex plugins: switches and removal apply without replacing native config" {
     export DRAUGR_PLUGIN_STORE="$REPO/plugins"
     seed="$DRAUGR_PLUGIN_STORE/codex/seed"
@@ -191,17 +190,15 @@ PY
     [ ! -d "$DRAUGR_PLUGIN_STORE/codex/.lock" ]
 }
 
-# --- the library is built where no sandbox can reach it ---------------------
+# --- Verify host-owned library staging ---------------------------------------
 #
-# The host used to write library.json, library.json.next and every marketplace
-# catalog inside the workspace of the build mound itself, and then publish that tree.
-# A security review redirected one of those writes with a link planted at
-# `library.json.next` and watched the jq output of the host land in a file outside
-# the build directory. Validating plugin NAMES cannot see that: the name was
-# never the problem.
+# A previous build wrote library.json, library.json.next, and marketplace
+# catalogs in the build mound's workspace. A link at library.json.next
+# could redirect the host's jq output. Test the write location and whether
+# the checks reject a link at that path.
 
-# A published Codex library with one package. enable, disable and remove run
-# the whole begin-and-commit cycle on it without needing a build mound.
+# Create a library with one package. The enable, disable, and remove
+# commands can update it without a build mound.
 codex_library() {
     export DRAUGR_PLUGIN_STORE="$REPO/plugins"
     seed="$DRAUGR_PLUGIN_STORE/codex/seed"
@@ -211,12 +208,11 @@ codex_library() {
         > "$seed/library.json"
 }
 
-@test "codex plugins: a link in the library cannot redirect a host write" {
+@test "codex plugins: rejects a link in the library before a host write" {
     codex_library
     printf 'original\n' > "$DR_TMP/victim"
-    # The exact name the host writes next, pointing at a file it never meant
-    # to touch. `cp -a` into the staging tree keeps it a link, so the check
-    # has to happen before the first write, not only before publication.
+    # Put a link at the temporary file path. cp -a keeps the link
+    # in the staging tree, so the command must stop before it writes.
     ln -s "$DR_TMP/victim" "$seed/library.json.next" 2>/dev/null \
         || skip "this drive does not take a symlink"
 
@@ -224,59 +220,55 @@ codex_library() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"link"* ]]
     [ "$(cat "$DR_TMP/victim")" = original ]
-    # And the published library is as it was.
+    # Keep the published library as it was.
     [ -f "$seed/library.json" ]
 }
 
-@test "codex plugins: nothing the host writes goes into the mound workspace" {
+@test "codex plugins: builds the library outside the mound workspace" {
     codex_library
     printf 'original\n' > "$DR_TMP/victim"
     build="$DRAUGR_PLUGIN_STORE/codex/.build"
     mkdir -p "$build/seed"
-    # A link at the old location of the temporary file of the host. --force,
-    # because a leftover build directory is itself a refusal.
+    # Put a link where the host used to write its temporary file.
+    # Pass --force because the workspace already exists.
     ln -s "$DR_TMP/victim" "$build/seed/library.json.next" 2>/dev/null \
         || skip "this drive does not take a symlink"
 
     run dr-plugin disable marker@parity --force
     [ "$status" -eq 0 ]
     [ "$(cat "$DR_TMP/victim")" = original ]
-    # The workspace is not the library, and publication does not come from it.
+    # Read the enable choice from the published library.
     [ ! -e "$build" ]
     [ -f "$seed/library.json" ]
     run jq -r '.plugins[0].enabled' "$seed/library.json"
     [ "$output" = false ]
 }
 
-# The two assertions below are about the SOURCE, and they say so. The staged
-# library is already out of the reach of a sandbox, so the last gate before
-# publication can only fire if something changes between the install and the
-# commit. Only a real build mound can produce that. Its two siblings (the
-# check in _dr_cp_begin, and the per-package check after each export) are
-# tested by running them.
-@test "codex plugins: the host writes nothing under the mound's workspace" {
+# The next two tests read the source to check the publish path.
+# The final check only rejects a package that changed after export
+# if a live build mound supplies it. Other tests run the initial
+# library check and the check immediately after each package export.
+@test "codex plugins: uses the mound workspace only for the build handoff" {
     local f="$DR_ROOT/lib/plugins/codex.sh"
-    # The workspace is created, handed to sbx, and removed. Every other
-    # mention of it counts as a host write inside a directory the sandbox owns,
-    # which is the shape the review exploited.
+    # The host can create the workspace, pass it to sbx, and remove it.
+    # Flag any other use that could write inside a mound-controlled path.
     run bash -c "grep -vE '^[[:space:]]*#' '$f' | grep '_cp_build' \
         | grep -vE 'mkdir -p|rm -rf|dr_path_win|for d in|local _cp_seed'"
     [ -z "$output" ]
 }
 
-@test "codex plugins: the writer stops before the library is judged" {
+@test "codex plugins: stops the build mound before checking the library" {
     local f="$DR_ROOT/lib/plugins/codex.sh" body stop judge
     body=$(sed -n '/^_dr_cp_commit() {/,/^}/p' "$f")
     stop=$(printf '%s\n' "$body" | grep -n '_dr_cp_stop_mound' | head -1 | cut -d: -f1)
     judge=$(printf '%s\n' "$body" | grep -n 'dr_incoming_validate_tree' | head -1 | cut -d: -f1)
     [ -n "$stop" ] && [ -n "$judge" ]
-    # A check is worth nothing if the thing it checked can still be edited
-    # afterwards.
+    # Stop the build mound before checking the tree so it cannot change the contents.
     [ "$stop" -lt "$judge" ]
 }
 
-# sbx changed the envelope. State and identity must still name the real mound.
-@test "sbx array listing: state and agent survive the native envelope" {
+# Read the mound state and agent from the current sbx JSON response.
+@test "sbx array listing: reads the mound state and agent from the sbx array" {
     export DR_MOCK_JSON='[{"name":"draugr-testrepo","agent":"codex","status":"running","workspaces":["C:\\Code\\testrepo"]}]'
     [ "$(dr_sandbox_state draugr-testrepo)" = running ]
     [ "$(dr_sandbox_agent draugr-testrepo)" = codex ]
@@ -287,8 +279,8 @@ notice after JSON"
     [ "$(printf '%s' "$output" | jq -r '.sandboxes[0].name')" = draugr-testrepo ]
 }
 
-# Whitespace in a database root must be refused before shell word splitting.
-@test "codex import: a crafted database name cannot select unrelated files" {
+# Reject spaces in the database root name before shell word splitting.
+@test "codex import: rejects a database name with spaces" {
     src="$DR_TMP/source"
     mkdir -p "$src"
     printf 'private-marker\n' > "$src/private-note"
@@ -301,8 +293,8 @@ notice after JSON"
     [ ! -e "$DR_MOCK_CP_CAPTURE" ]
 }
 
-# Execute the generated shell quoting with a recorder in place of the agent.
-# Assertions on argv strings alone miss interpolation and lost config values.
+# Run the generated shell command with a stand-in for the agent.
+# Read what it receives to catch lost values or changed quoting.
 @test "codex provider: the attach shell delivers native arguments literally" {
     dr_sbx() { printf 'sbx version 0.53.0\n'; }
     DRAUGR_MODEL='fixture;$(touch injected)'
@@ -321,18 +313,18 @@ notice after JSON"
     [ ! -e injected ]
 }
 
-# The old upstream fallback bug must be refused before generating a provider.
-@test "codex provider: versions with the cloud fallback bug are refused" {
+# Reject sbx versions that can switch to the cloud provider.
+@test "codex provider: rejects versions with the cloud fallback bug" {
     dr_sbx() { printf 'sbx version 0.37.1\n'; }
     run dr_agent_model_args http://local model
     [ "$status" -ne 0 ]
     [[ "$output" == *'require sbx 0.53'* ]]
 }
 
-# Unknown target state must never authorize an automatic restore.
-@test "codex import: a failed target probe is refused by if-empty" {
-    # A link makes only the context listing fail; home discovery still works.
-    # The old if-empty expression discarded the exit code of that failed listing.
+# Skip the automatic import if the command cannot inspect its target.
+@test "codex import: --if-empty stops if the target probe fails" {
+    # Use a link so the context listing fails while home discovery
+    # succeeds. The old --if-empty test discarded that failure status.
     mkdir -p "$CODEXDIR/memories" "$DR_TMP/source/memories"
     ln -s "$DR_TMP/private" "$CODEXDIR/memories/unsafe"
     printf 'incoming\n' > "$DR_TMP/source/memories/safe.md"
@@ -341,8 +333,8 @@ notice after JSON"
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-# Select context before the transfer; unrelated roots are never uploaded.
-@test "codex curated source: only selected context crosses the boundary" {
+# Select only project context before uploading files.
+@test "codex curated source: uploads only the selected context" {
     src="$DR_TMP/source"
     mkdir -p "$src/memories" "$src/foreign-project"
     printf 'selected\n' > "$src/memories/MEMORY.md"
@@ -355,8 +347,8 @@ notice after JSON"
     [ "$status" -eq 1 ]
 }
 
-# Configuration is native state, never an import side effect.
-@test "codex context: import preserves target feature consent and provider" {
+# Preserve the Codex provider and memory setting during import.
+@test "codex context: preserves the target memory setting and provider" {
     src="$DR_TMP/source"
     mkdir -p "$src/memories"
     printf 'selected\n' > "$src/memories/MEMORY.md"
@@ -366,16 +358,16 @@ notice after JSON"
     cmp "$DR_TMP/config-before" "$CODEXDIR/config.toml"
 }
 
-# A location mismatch cannot satisfy the destruction guard as empty context.
-@test "codex context: a separate database home is an unknown loss check" {
+# Return unknown if the database location prevents a loss check.
+@test "codex context: reports unknown if the database home differs" {
     export DRAUGR_ENV=CODEX_SQLITE_HOME=/home/agent/separate
     run dr-mem check
     [ "$status" -eq 2 ]
     [[ "$output" == *'separate CODEX_SQLITE_HOME'* ]]
 }
 
-# A quiet mound can still contain a link into another mounted directory.
-@test "codex context: target links are replaced without changing their referent" {
+# An idle mound can contain a link to another mounted directory.
+@test "codex context: replaces target links and preserves the files they point to" {
     src="$DR_TMP/source"
     mkdir -p "$src"
     printf 'restored\n' > "$src/state_5.sqlite"
@@ -387,8 +379,8 @@ notice after JSON"
     grep -qx restored "$CODEXDIR/state_5.sqlite"
 }
 
-# A quoted TOML key still relocates the database. It is never empty context.
-@test "codex layout: quoted SQLite configuration is refused" {
+# A quoted TOML key can also move the database outside the supported layout.
+@test "codex layout: rejects a quoted SQLite setting" {
     for key in sqlite_home '"sqlite_home"' "'sqlite_home'"; do
         printf '%s="/home/agent/custom"\n' "$key" > "$CODEXDIR/config.toml"
         run dr-mem check
@@ -396,36 +388,36 @@ notice after JSON"
     done
 }
 
-# Configured invocation overrides must not escape the same layout guard.
-@test "codex layout: configured SQLite arguments are refused" {
+# Apply the database layout check to the configured Codex arguments.
+@test "codex layout: rejects SQLite arguments in the configuration" {
     export DRAUGR_AGENT_ARGS_CODEX='-c sqlite_home="/home/agent/custom"'
     run dr-mem check
     [ "$status" -eq 2 ]
     [[ "$output" == *'sqlite_home in Codex arguments'* ]]
 }
 
-# A failed grep must not look like a successful search with no override.
-@test "codex layout: an unreadable configuration probe is unknown" {
+# Keep a grep failure distinct from an absent override.
+@test "codex layout: reports unknown if the configuration probe fails" {
     mkdir "$CODEXDIR/config.toml"
     run dr-mem check
     [ "$status" -eq 2 ]
     [[ "$output" == *'could not inspect Codex configuration'* ]]
 }
 
-# Global host homes can contain unrelated projects and credentials.
-@test "codex host status: global state is not scanned or imported" {
+# Keep context from unrelated projects and credentials out of the scan.
+@test "codex host status: leaves the full host home out of the scan and import" {
     mkdir -p "$HOME/.codex/memories"
     printf 'private\n' > "$HOME/.codex/auth.json"
     run dr_agent_mem_host_dir "$REPO"
     [ "$status" -eq 1 ]
     run dr-mem import --from-host --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *'curated export'* ]]
+    [[ "$output" == *'dr-mem import --source'* ]]
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-# Current built-in agents require v3 mixins. Test the public init/adopt path,
-# including the distinction between install access and runtime permissions.
+# Test init and adopt with the v3 mixins that current built-in
+# agents use. Make sure that install access and runtime access stay separate.
 @test "sbx v3 kits: init and adopt preserve runtime network permissions" {
     export DR_MOCK_VERSION=0.53.0 DR_MOCK_NAME=draugr-testrepo
     dr-init --force
@@ -441,16 +433,16 @@ notice after JSON"
     [ "$(grep -c 'opened.example.com' "$kit/spec.yaml")" = 1 ]
 }
 
-# Without a native identity, the requested agent can be the replacement.
-@test "codex loss check: unknown installed agent cannot authorize removal" {
+# The configured agent can name a replacement for the current agent.
+@test "codex loss check: blocks removal if sbx cannot identify the installed agent" {
     export DR_MOCK_AGENT=
     run dr-mem check
     [ "$status" -eq 2 ]
     [[ "$output" == *'did not identify the installed agent'* ]]
 }
 
-# Install access does not grant runtime access. Keep phase lists separate.
-@test "sbx v3 policy: adoption never writes runtime grants into install access" {
+# Keep install access and runtime grants in their own lists.
+@test "sbx v3 policy: adoption keeps runtime grants out of install access" {
     export DR_MOCK_NAME=draugr-testrepo DR_MOCK_ADHOC=opened.example.com
     mkdir -p "$REPO/.draugr/kit"
     cat > "$REPO/.draugr/kit/spec.yaml" <<'YAML'
@@ -471,16 +463,12 @@ YAML
     grep -q 'build.example.com' "$REPO/.draugr/kit/spec.yaml"
 }
 
-# THE FOUR QUESTIONS, IN THE ORDER THAT IS THE CONTRACT. A plugin build cannot
-# be run from here, because it needs a build mound and a Codex that has the native
-# plugin CLI. Thus the order is read out of the source, the same way the test
-# above reads the one that matters most.
-#
-# Why the order is a contract and not a style: the shape test is what makes
-# `-type f` a complete account of the bytes, so the size question after it is
-# answering about the whole tree, and the destination question is about the
-# place the tree will actually go.
-@test "codex plugins: the commit asks the four shared questions, in order" {
+# Read the source for the order of the four publish checks.
+# An end-to-end plugin build requires a build mound and the native
+# Codex plugin CLI. Check the tree before using -type f to count
+# its files. Then make sure the destination stays inside the store
+# before publishing.
+@test "codex plugins: runs the four shared checks in order" {
     local f="$DR_ROOT/lib/plugins/codex.sh" body
     body=$(sed -n '/^_dr_cp_commit() {/,/^}/p' "$f")
     local shape size place publish
@@ -494,13 +482,13 @@ YAML
     [ "$place" -lt "$publish" ]
 }
 
-# The swap is the one step where a mistake is not recoverable, so there is one
-# copy of it. A hand-rolled mv here can drift from the one of the memory export.
-@test "codex plugins: the library is published with the shared helper, not its own mv" {
+# Use the same publish helper as memory export. The helper moves the
+# staging tree while keeping the prior library available for recovery.
+@test "codex plugins: publishes the library with the shared helper" {
     local f="$DR_ROOT/lib/plugins/codex.sh" body
     body=$(sed -n '/^_dr_cp_commit() {/,/^}/p' "$f")
     ! printf '%s\n' "$body" | grep -qE '^[[:space:]]*mv ' || return 1
-    # The one rm that is left is the build workspace, after the swap.
+    # Remove the build workspace after publishing.
     [ "$(printf '%s\n' "$body" | grep -cE '^[[:space:]]*rm -rf ')" -eq 1 ]
     printf '%s\n' "$body" | grep -q 'dr_incoming_publish'
 }

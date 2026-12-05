@@ -20,8 +20,8 @@ The two security review reports in the working directory are untracked.
 
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
-start at the section recorded in the checkpoints. In the 0.10.0 Fixed notes,
-resume at "The last four come from the same review".
+start at the section recorded in the checkpoints. In the changelog, resume
+at 0.9.0 Added.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -250,6 +250,13 @@ Run the full test suite and lint checks.
   fixes. The release headings and fenced examples match. All 34
   documentation and repository tests passed.
 
+- Finished the Codex agent adapter and its test suite. Updated the
+  memory and mound assertions for changed diagnostics. All 351 tests in
+  the Codex, memory, mound, agent, model, and attach suites passed.
+- Finished the 0.10.0 release notes, including the remaining security fixes.
+  Resume at 0.9.0 Added. The release headings and fenced examples match.
+  All 34 documentation and repository tests passed.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -320,7 +327,7 @@ Run the full test suite and lint checks.
 ## Shared shell code and agent adapters
 
 - [ ] `lib/agents/claude.sh`
-- [ ] `lib/agents/codex.sh`
+- [x] `lib/agents/codex.sh`
 - [x] `lib/agents/default.sh`
 - [ ] `lib/common.sh`
 - [x] `lib/plugins/codex.sh`
@@ -403,7 +410,7 @@ Run the full test suite and lint checks.
 - [x] `tests/appsandbox_mock.py`
 - [ ] `tests/archive.bats`
 - [ ] `tests/attach.bats`
-- [ ] `tests/codex.bats`
+- [x] `tests/codex.bats`
 - [ ] `tests/config.bats`
 - [x] `tests/cp.bats`
 - [ ] `tests/data.bats`

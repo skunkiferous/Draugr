@@ -870,263 +870,227 @@ where the host copied, published, or deleted files.
   as empty. It also refuses to delete a directory that is the layer
   root or contains it.
 
-The last four come from the same review, and they are a third shape:
-**something other than the fact decided a security question** — the
-configuration instead of the mound, a warning instead of a refusal, a rule
-instead of the result.
+The review also found commands that used configuration or another
+indirect result to make a security decision.
 
-- **The bind-mount question was asked of the configuration, not of the mound.**
-  `DRAUGR_CLONE` says what you want for the NEXT mound, and `dr-up` reuses the
-  one you have — so a mound built with `DRAUGR_CLONE=false` keeps your working
-  tree read-write after the key is set back to `true`, and `dr-go` attached to
-  it with no prompt at all. A security review reproduced that with a recorded
-  false setting, a current true setting and a pseudo-terminal.
+- `dr-go` now asks sandboxd about the existing mound before attaching.
+  `DRAUGR_CLONE` sets the mode for the next build. If a mound was built
+  with `DRAUGR_CLONE=false`, it keeps the writable working tree after
+  you change the setting to `true`. In a test with a pseudo-terminal,
+  `dr-go` attached to that mound without asking.
 
-  The key is the wrong source for a second reason, which this also closes: it
-  lives in `.draugr.conf`, inside the repository — and in bind mode the agent
-  can write that file. Editing it breaks the trust hash, the layer is then
-  *skipped*, and the built-in default (`DRAUGR_CLONE=true`) applies, so the
-  agent could remove its own warning by touching one file.
-  `.draugr/create.applied` can be rewritten the same way, so neither of them is
-  consulted here.
+  A writable bind mount also lets the agent change `.draugr.conf`.
+  Editing it makes the trust hash differ. Draugr then skips the
+  file and can use the built-in clone setting. The agent can also
+  change `.draugr/create.applied`. Neither file can establish the mode
+  of the running mound.
 
-  `dr-go` now asks sandboxd about the mound that exists. Measured on sbx 0.53:
-  `sbx inspect <name> --json` reports `host_mounts` as
-  `{container_target, host_path, read_only}`, and a clone mound carries this
-  repository **read-only** at `/run/sandbox/source` — which is what
-  `sbx create --help` documents `--clone` to mean, "instead of bind-mounting
-  the workspace". Only a confirmed clone is quiet: this repository mounted
-  writable asks, and so does an answer in a shape Draugr does not recognise, or
-  no answer at all. Both directions of the drift are named, and `dr-status`
-  describes the mound rather than the key.
+  In sbx 0.53, `sbx inspect <name> --json` returned `host_mounts` entries
+  with `{container_target, host_path, read_only}`. A clone mound carries
+  the repository read-only at `/run/sandbox/source`. The help for
+  `sbx create` describes `--clone` as "instead of bind-mounting the workspace".
+  `dr-go` prompts if the repository is writable or the mode is unknown.
+  It reports either type of mismatch with the configuration.
+  `dr-status` reports the existing mound's mode.
 
-- **A configured kit that does not exist no longer creates the mound without
-  it.** It warned and carried on, and what it left out is what was asked for: a
-  kit is where a project's deny rules live, while the allow rules of the machine
-  policy stay in force either way. So the mound came up *more open* than the
-  configuration described, with one yellow line about it, and a script saw a
-  successful create. It is now fatal, with no opt-out key, and the refusal names
-  every missing kit at once rather than the first. The built-in default
-  *location* is still silent: nobody asked for it, so a repo with no kit there
-  is an ordinary repo. The refusal comes before the `--recreate` removal, so a
-  typo can never leave you unable to remove the mound that the typo built, and
-  `dr-rm` resolves no kits at all.
+- `dr-up` now stops if any configured kit is missing. It used to warn
+  and create the mound without the kit. A kit can hold a project's deny
+  rules, and machine-wide allow rules still apply if the kit is missing.
+  A script could receive a success status for a mound with more access
+  than the project specified.
 
-- **`create-add-all` could commit a credential when a `.gitignore` already
-  existed.** The credential rules were written only when there was no
-  `.gitignore` at all, so one ordinary pre-existing ignore file — a single
-  `*.log` is enough — skipped every rule, and the `git add -A` then committed
-  the `private.key` beside it. In history it is also invisible to `dr-scan` for
-  ever, because that scan reports untracked files only.
+  The refusal lists all missing configured kits before any
+  `--recreate` removal. The default kit location remains optional.
+  `dr-rm` can still remove a mound without loading its kits.
 
-  The rules are now **appended** in a marked block at the end of the file, so
-  your own lines are neither rewritten nor reordered, and the credential
-  patterns win over an earlier negation without touching it. And because a rule
-  is only a claim about what git will do, the **index** is checked before the
-  commit with the same predicate `dr-scan` uses: a match is unstaged, named,
-  added to the block, and the commit goes ahead without it. The file stays on
-  disk, untracked, where `dr-scan` reports it. That predicate is now one
-  function, so the two answers cannot drift apart.
+- `create-add-all` now excludes credentials even when a `.gitignore`
+  already exists. In a test, a `.gitignore` with only `*.log` kept the
+  command from writing its credential rules. The following `git add -A`
+  included `private.key`. Once tracked, the file no longer appears in
+  the results from `dr-scan`, which reports untracked files.
 
-- **`dr-layer adopt` removed the old VM folder whole.** "The disk is gone" is
-  not "nothing here matters": a note or a build output beside the VM went with
-  the folder, unnamed. The folder is now removed only when everything in it is
-  on the allowlist of what AppSandbox leaves — `snapshots`, `vm.vmgs`,
-  `vm.vmrs`, `vm_state.json` — and anything else is named instead. The leftover
-  check also covers `.avhdx`: a checkpoint disk is a disk, and `-Filter *.vhdx`
-  does not match one.
+  Draugr appends a marked block to `.gitignore` and keeps the existing
+  lines in order. Patterns in the block can override an earlier
+  negation. Before committing, Draugr checks the staged paths with
+  the same function that `dr-scan` uses. It reports and unstages each
+  match, then adds a rule for it to the block. The commit proceeds
+  without the file. The file stays untracked on disk.
 
-The last one is a fourth shape: **two processes read the same state before
-either of them had written it.**
+- `dr-layer adopt` now removes the old VM directory only if its contents
+  are limited to AppSandbox files in the allowlist. That list includes
+  `snapshots`, `vm.vmgs`, `vm.vmrs`, and `vm_state.json`.
+  The old command could also remove a note or build output beside the
+  disk. The new command reports other entries and keeps the directory.
+  The disk check includes `.avhdx` checkpoints because `-Filter *.vhdx`
+  misses them.
 
-- **Two `dr-up`s started together could both take an exclusive dependency.** A claim was a read
-  followed by a write with nothing in between, so two claimants that started at the same moment
-  both listed the claim directory before either had written into it, both saw no owner, and both
-  went on — which is the one outcome `DRAUGR_EXCLUSIVE=true` exists to prevent. The cleanup, the
-  test for another holder and the write now happen under one lock on that resource: a directory
-  that `mkdir` creates, because `mkdir` either creates it or fails and two processes cannot both
-  create the same one. The loser reads the directory after the winner wrote into it, so it gets
-  the refusal that names the winner. A **shared** claim takes the same lock, because its write is
-  what an exclusive claimant tests against. Nothing held under the lock asks `sbx`: that answer is
-  taken once, before the lock, and then serves both the cleanup and the test — which also ends the
-  second listing a claim used to cost, and the moment of difference between the two. A lock left
-  behind by a process that died is broken once it is older than the limit, and a lock whose age
-  cannot be read is left alone, because breaking that one would put two claimants inside at once.
+- `dr-up` now holds a lock when it claims an exclusive dependency.
+  Two processes could previously read an empty claim directory before
+  either wrote a claim. Both could proceed with `DRAUGR_EXCLUSIVE=true`.
 
-And a fifth: **a decision taken about one observation, applied to another.**
+  Cleanup, the owner check, and the claim write now run under one
+  resource lock. `mkdir` lets only one process create the lock
+  directory. The next claimant sees the first claim and gets a refusal.
+  A shared claim uses the same lock because it also affects exclusive
+  claims. Both checks use one list from sbx, obtained before the lock.
+  A later claimant can clear a lock left by a dead process after the
+  age limit. If it cannot read the age, it leaves the lock in place.
 
-- **The review of a `dr-data pull` judged a forecast, and the pull then landed whatever the mound
-  had by the time it ran.** A pull was two separate conversations with the sender: an
-  `rsync --dry-run` produced the list that decided what to refuse and what to ask about, and a
-  second rsync did the transfer. The mound keeps working in between, so a sender could show a tidy
-  tree to the dry run and write something else afterwards. That is not a theoretical gap: the host
-  name check is the only thing that refuses a name like `.git.`, because the exclusion rules are
-  exact patterns that do not match it and a Windows drive resolves it to `.git`, whose `config`
-  decides what git runs.
+- `dr-data pull` now reviews the files in the staged copy. The old
+  `rsync --dry-run` and transfer were separate requests. A mound could
+  change the files after the preview. For example, a Windows drive
+  can resolve `.git.` to `.git`, which is outside the protection of an
+  exact exclude pattern.
 
-  A pull now transfers **once**, into the staging directory outside the checkout, and the review
-  reads that tree — names from `find -print0`, and the type of each entry from a test on the entry
-  rather than from a sentence rsync prints on stdout with a zero exit status. One refused name stops
-  the whole pull and nothing is published; the files are removed with the staging directory. What is
-  judged is what is published.
+  The transfer now runs once into a temporary directory outside the
+  checkout. Draugr reads the staged names with `find -print0` and
+  inspects the entry types on disk. If any entry fails the rules, the
+  pull stops and removes the temporary directory without publishing it.
 
-  Reading the names from a disk instead of from rsync's report also ends a second, quieter problem:
-  `%n` is presentation output, and a name is not always what it prints as. Measured with rsync
-  3.2.7, a newline in a name arrives as the four characters `\#012` and a backslash is itself
-  escaped where the result would be ambiguous, while a tab is passed through as itself — so a review
-  of that text reviews an encoding, and feeding it back to `--files-from` finds no such file. It was
-  refused either way, because the escape introduces a backslash that the name rule already refuses,
-  and that is now a test rather than a lucky accident.
+  In tests with rsync 3.2.7, `%n` printed a newline as `\#012`. It
+  escaped backslashes when necessary and printed tabs as tabs.
+  A name from that report can differ from the name that
+  `--files-from` needs. The staged review reads the names on disk.
+  The tests cover these name cases.
 
-  **It is not slower.** Both legs hard-link instead of copying: an unchanged file is linked from the
-  repository into the staging tree on the way in, and a published file is a link to the staged one
-  on the way out. Measured on one host with an ext4 sender and a `/mnt/c` repository, 128 MB of
-  changed data takes 1130 ms this way against 1104 ms straight into the repository, and 128 MB of
-  unchanged data costs 65 ms a leg. The links need the staging root and the repository on one
-  volume, and they need `--no-perms`, because `/mnt/c` reports every file as 0777 whatever `--chmod`
-  asked for and `--link-dest` links only a file that matches in full. `--chmod` therefore now goes
-  to the mound only, where a mode is a mode; on a pull it changed nothing on disk and cost the link.
+  Draugr uses hard links, which let two names refer to the same file.
+  It can link unchanged files from the repository into staging and link
+  staged files into the published tree. On one host with an ext4 source
+  and a repository on `/mnt/c`, 128 MB of changed data took 1130 ms
+  through staging and 1104 ms directly into the repository.
+  For 128 MB of unchanged data, each step took 65 ms.
+  Hard links need the staging root and repository on the same volume.
+  The pull passes `--no-perms` because `/mnt/c` reports modes of 0777.
+  `--link-dest` only links matching files. `--chmod` now applies only
+  on a push into the mound.
 
-  `--delete` on a pull moved to the publication step, where the data filters come with it, so it
-  removes data files the mound no longer has and cannot touch anything else. It is also now
-  consistent with the review: it deletes against the tree you were shown. `dr-data status` still
-  prints a dry run, and now says that it is a forecast.
+  A pull applies `--delete` during publication. It uses the data filters
+  and the reviewed tree to decide which data files to remove.
+  `dr-data status` still uses a dry run and identifies it as a preview.
 
-- **`dr-mem export` now judges the tree that arrived, on the host.** Three things looked at an
-  agent's memory before it reached your store, and all three ran *inside the mound*: the agent
-  module refuses a link before it packs, it refuses an entry named `transcripts`, and the hash list
-  the export is compared against is the one that module produced. They run with the mound's own
-  `sh`, `find` and `cp`, on a filesystem the agent can write, so an agent that wants past them
-  replaces a binary rather than defeating a check. And the comparison could not see the problem
-  either way: it lists `-type f`, so a link, a fifo or a socket is absent from *both* sides of it
-  and would travel into the store without being counted. The received tree is now validated here,
-  by the same rule the import path applies in the other direction, before anything is published.
+- `dr-mem export` now inspects the transferred tree on the host before
+  publishing it. The adapter inside the mound already checks for links
+  and the reserved name `transcripts`, and produces a list of hashes.
+  The agent can write to the filesystem that holds its `sh`, `find`,
+  and `cp`. The hash comparison uses `-type f`, which leaves links,
+  named pipes, and sockets out of the list. The host now applies the
+  same tree rules that memory import uses.
 
-  Measured on sbx 0.53.0 in a disposable sandbox, nothing of that kind gets as far as the new check
-  today: a link in a tree copied out of a mound makes extraction fail with "a required privilege is
-  not held by the client" and status 1. That is `sbx`'s guarantee, not Draugr's, and `sbx` changed
-  its mind about links once already between 0.37.1 and 0.53.0.
+  In a test with sbx 0.53.0, a link in an outgoing copy stopped
+  extraction with status 1 and "a required privilege is not held by
+  the client". sbx 0.37.1 and sbx 0.53.0 handled links differently.
+  The host check now gives Draugr its own rule for the received copy.
 
-- **`dr-cp --verify` lists both sides after a copy and compares them.** In the other direction the
-  same measurement is worse: a copy *into* a mound leaves a link out, keeps every other file, and
-  exits **0**. The only trace is a line on stderr that nothing read. `--verify` takes a listing of
-  the source before the copy and of the destination after it, and refuses if the sets of names and
-  types differ, naming what is missing or extra. By name and type and never by size — `dr-cp
-  out.log .` on a log the agent is still writing is a documented use of this command, and its size
-  differs between the two listings by design. It is a flag rather than the default because two
-  listings are two more conversations with the mound.
+- `dr-cp --verify` now compares the source list before the copy with
+  the destination list after it. If names or types differ, it reports
+  the missing or extra entries. The check allows sizes to differ.
+  For example, with `dr-cp out.log .`, the agent can still be writing
+  the file. Use the flag when you need the extra checks, which take two
+  more requests to the mound.
 
-- **What `dr-cp` says about a link was wrong, and is now measured in both directions.** The comment
-  and the warning both said that a copy "stops at the first link in the walk, drops everything after
-  it, and exits 0". Measured on sbx 0.53.0 in a disposable sandbox, with the link first in the walk,
-  last in the walk, and inside a subdirectory: **into** the mound the link is skipped, every other
-  file arrives, and the status is 0; **out of** the mound extraction fails with status 1 after
-  writing a part of the tree that is not predictable — one fixture arrived with all four of its
-  regular files, one with a single file out of four, one with nothing. A fifo and a name holding a
-  control character fail the same way with their own messages. `-L` changes nothing in the first
-  direction, and in the second, on a tree that holds a link, it answers `500 Internal Server Error`
-  and copies nothing at all — so the old advice to "copy the target of the link: `dr-cp -L …`" was
-  pointing at a command that cannot do it. A copy *out* of the mound now gets its own warning, which
-  it never had, and the one that fails says that part of the tree is already on your disk.
+- `dr-cp` now reports how links affect each transfer direction.
+  In sbx 0.53.0 tests, copying into the mound skipped the link, copied
+  the other files, and returned 0. Copying out failed with status 1.
+  Depending on the fixture, the host received all four regular files,
+  one file, or none. Tests placed the link first, last, and inside a
+  subdirectory. A named pipe or a name with a control character also
+  caused a partial copy and reported its own error.
 
-And a sixth, which is not an error turned into an answer but **a refusal turned into somebody
-else's answer.**
+  `-L` left the result unchanged for a copy in. For a tree with a
+  link, a copy out with `-L` returned `500 Internal Server Error`
+  and copied nothing. Draugr now warns before a copy out and reports
+  after a failure that part of the tree can already be on the host.
 
-- **A configuration Draugr could not read no longer runs quietly on other people's values.**
-  Draugr executes a project configuration rather than parsing it, so it refuses to source one whose
-  hash it does not know, and every command has always said so. What it did not say is what that
-  means for the settings in the file. The run does not continue with *nothing*: it continues with
-  the values of the layers below, which are not the safe values — they are somebody else's.
+- Commands that would act on sensitive project settings now stop if
+  Draugr cannot load the configuration. Draugr sources trusted project
+  configuration, which means that it runs the file as shell code.
+  If a file's content hash does not match the trust record, Draugr
+  skips it. Before this change, the command could continue with values
+  from earlier layers. In a test, the mount and kit came from
+  `~/.config/draugr/config` and `DRAUGR_EXCLUSIVE` kept its default
+  of `false`. Those values differed from the project file.
 
-  Measured with a throwaway repo whose `.draugr.conf` asked for one mount, its own kit and
-  `DRAUGR_EXCLUSIVE=true`, none of it trusted: what was in force was a **different** mount and a
-  **different** kit from `~/.config/draugr/config`, and `false` from the built-in default. A
-  different kit is a different set of network rules, and `dr-up` would have built that mound.
-
-  So each command now names the settings in question, with the value in force and the layer it came
-  from, and a command that would **act** on them stops and names `dr-trust`. The keys are the ones
-  that decide what the mound may reach, what leaves your host and what Draugr refuses: the kit and
-  the kit store, the clone mode, the mounts, the ports and host ports, `DRAUGR_ENV`, the model URL,
-  `DRAUGR_EXCLUSIVE` and `DRAUGR_REQUIRES`, the three `DRAUGR_SCAN*` keys, `DRAUGR_DATA`,
-  `DRAUGR_DATA_PUSH`, `DRAUGR_DATA_DELETE`, `DRAUGR_AGENT_ARGS` and `DRAUGR_FORGE_NOSCAN`. The file
-  is read as text and never sourced: an assignment at the start of a line, with or without
-  `export`. The `=` is part of that pattern, so `DRAUGR_DATA_CHMOD=` is not reported as
+  Draugr reports any affected sensitive key, its effective value, and
+  where the value came from. Affected keys include the kit and kit store,
+  clone mode, mounts, ports and host ports, and the model URL. They also
+  include `DRAUGR_ENV`, `DRAUGR_EXCLUSIVE`, `DRAUGR_REQUIRES`, the
+  three `DRAUGR_SCAN*` keys, `DRAUGR_DATA`, `DRAUGR_DATA_PUSH`,
+  `DRAUGR_DATA_DELETE`, `DRAUGR_AGENT_ARGS`, and `DRAUGR_FORGE_NOSCAN`.
+  Draugr reads the untrusted file as text. It looks for assignments at
+  the start of a line, with or without `export`. It includes the
+  equals sign in the match to tell `DRAUGR_DATA_CHMOD=` from
   `DRAUGR_DATA`.
 
-  **Two kinds of command carry on instead,** and they carry on for different reasons. Those that
-  only report — `dr-status`, `dr-log`, `dr-diff`, `dr-ls`, `dr-doctor`, and the query verbs of
-  `dr-dep`, `dr-mem`, `dr-ports` and `dr-policy` — because a command you run to see the state has
-  to work in the state you are looking at, or the way out is hidden behind the problem. And those
-  that only take away: `dr-rm` and `dr-stop`, on the same reasoning as "fail on create, let destroy
-  proceed" — refusing to remove a mound over an untrusted file would leave no way out but trusting
-  it. `dr-up --recreate` is not one of those, because it builds a mound afterwards. `dr-config` and
-  `dr-trust` are never stopped: one explains this situation and the other ends it.
+  Reports still run so you can inspect the effective state. They include
+  `dr-status`, `dr-log`, `dr-diff`, `dr-ls`, `dr-doctor`, and the
+  report actions of `dr-dep`, `dr-mem`, `dr-ports`, and `dr-policy`.
+  You can still stop or remove the mound with `dr-stop` or `dr-rm`.
+  `dr-config` reports the values and `dr-trust` updates the trust record.
 
-  **This is new friction on a path you use,** and deliberately so: `dr-up`, `dr-go` and `dr-init`
-  now stop after an edit to `.draugr.conf` instead of running with the previous layers' values.
-  `dr-init` stops *before* it creates anything, so there is nothing half-made to clean up. One
-  `dr-trust` ends it, and the edit you just made is the reason you wanted it to take effect.
+  If you edit a sensitive value in `.draugr.conf`, review the file and
+  run `dr-trust` before using `dr-up`, `dr-go`, or `dr-init`.
+  `dr-init` checks the file before it creates anything.
+  `dr-up --recreate` also stops because it would create a mound.
 
-- **`dr-layer thaw` and `dr-layer drop` could say "children none" about a layer that had one.** Both
-  verbs refuse for a layer another layer differences from, because a write to the parent of a
-  differencing child damages the child with no message anywhere in the stack — it shows up later as
-  a guest that boots wrong. Both found children by **scanning**: the layer root of this run, every
-  fixed drive's `ForgeLayers`, and each `VhdxPath` in `vms.cfg`. A scan is bounded by where it looks,
-  and `dr-layer new --root <somewhere else> --keep-registered` leaves a child in none of those three.
-  The verb then reported no children and proceeded.
+- `dr-layer thaw` and `dr-layer drop` now check recorded child disks
+  before changing a parent. A child disk stores changes relative to
+  the parent. Writing to the parent can damage the child and cause
+  a later boot failure. The old scan read the current layer root,
+  `ForgeLayers` on each fixed drive, and each `VhdxPath` in `vms.cfg`.
+  A child from `dr-layer new --root <somewhere else> --keep-registered`
+  could be outside all those locations.
 
-  A parent cannot be asked for its children — `Get-VHD` exposes no such property, on either side of
-  a chain *(measured)* — so `new` now records each edge as it makes it, in
-  `%ProgramData%\Draugr\forge-parents.json`, and both verbs re-check every record that names the
-  disk they were given. **A record is the pair `(parent path, chain id)`, because neither key is
-  enough alone:** `ParentPath` is exact about which disk an edge points at and is a path, while
-  `DiskIdentifier` identifies the *chain* — a parent, its child and its grandchild all report one
-  value — and `Set-VHD -ParentPath -IgnoreIdMismatch` moves a child to another chain without
-  updating it *(both measured)*. A child that still names the disk refuses the verb whatever its
-  chain says; a disagreement about a chain elsewhere is reported loudly and refuses nothing; a child
-  that cannot be read refuses, because "cannot be asked" is not "not a child". A store that could
-  not be listed now refuses too, instead of contributing no candidates.
+  `Get-VHD` provides no child list. `new` now records the parent
+  path and chain ID in `%ProgramData%\Draugr\forge-parents.json`.
+  `ParentPath` identifies the disk. `DiskIdentifier` identifies the
+  chain, which can include a parent, child, and grandchild. Tests
+  also showed that `Set-VHD -ParentPath -IgnoreIdMismatch` can move a
+  child to a different chain without updating its chain ID.
 
-  **The file can only ever add a refusal.** Nothing in it authorises a delete, a write or a
-  publication: `drop` still resolves what it removes from `-Name` and `-Root` through the same two
-  checks. So a corrupt one stops both verbs — with a message that names it and says deleting it is
-  safe, after which the scan runs as before — and `dr-layer list` prints it and its records without
-  elevation. It is under `%ProgramData%` and not `%LOCALAPPDATA%` because `dr-layer` re-launches
-  itself elevated, and over-the-shoulder elevation would otherwise split the record and the reader
-  between two accounts' files.
+  A child that still names the disk blocks the operation, regardless
+  of chain ID. A chain mismatch elsewhere gives a warning. A child
+  that Draugr cannot inspect, or a store that it cannot list, blocks
+  the operation. The index can block a write or removal. `drop` still
+  resolves the target from `-Name` and `-Root` and applies its path
+  checks.
 
-- **`chmod 600` on the trust file was a claim nobody checked, and in one place it achieves nothing.**
-  A line in `~/.config/draugr/trusted` tells Draugr to source a `.draugr.conf` without asking, and
-  to source a file is to run it — so whatever can write that file decides what Draugr runs. The mode
-  that is supposed to prevent that is **inert on a Windows drive** *(measured)*: under WSL 2 such a
-  path is a 9p mount with no `metadata` option, where a file reports 777 before and after
-  `chmod 600`, a directory stays 777 after `chmod 700`, and a file chmodded 644 is still executable
-  to the kernel. It keeps what NTFS hands down from its parent instead — and a new file under
-  `C:\Temp` inherits `Authenticated Users:(M)`, which is every authenticated account on the machine,
-  with write *(measured)*.
+  If the index is corrupt, both commands stop and report its path.
+  They explain that you can delete the index to use the scan again.
+  `dr-layer list` shows the records without elevation. The index uses
+  `%ProgramData%` so that relaunching with another Windows account
+  for elevation uses the same file.
 
-  Draugr now **verifies instead of claiming**, and says so when the claim does not hold: `dr-trust`,
-  and `dr-setup` for `~/.ssh/config` and the forge key. The test is on the **path** as well as the
-  mode, because with `options = "metadata"` the mode reports 600 and still keeps nobody out — a
-  Linux mode binds Linux processes while every Windows process reads the NTFS permissions. A
-  symlinked `HOME` is resolved first, so a link onto a Windows drive is caught too. `dr-doctor`
-  gains a standing **Trusted state** row, because that file is written rarely and the exposure
-  lasts; it reports without touching the mode, since a command you run to look at the state may not
-  change it.
+- Draugr now checks the location and mode of the trust file.
+  `~/.config/draugr/trusted` records which project configuration
+  files Draugr can run without asking. A user who can change the
+  trust record can change what Draugr runs.
 
-  **Nothing moves, and the default was already right:** the WSL home is a Linux file system, where
-  the mode is enforced and Windows cannot even read an ACL on the path. `DRAUGR_CONFIG_HOME` is the
-  only thing that moves this state, and `docs/SECURITY.md` now names the locations that work.
-  Your repository is unaffected: it must be on a Windows drive, and the configuration in it is
-  trusted by the hash of its content, which no file system can weaken.
+  Tests on a Windows drive mounted with 9p and without WSL metadata
+  showed that `chmod 600` and `chmod 700` leave the reported mode at
+  777. The kernel still treated a file set to 644 as executable.
+  Windows applies NTFS permissions from the parent directory.
+  In the test, a new file under `C:\Temp` inherited
+  `Authenticated Users:(M)`, which allows authenticated accounts
+  to write.
 
-  **What it does not do is tighten the ACL for you.** That is the other reading of the review's
-  "validate Windows ACLs", and it was declined deliberately: on Windows a permission that gets in
-  the way is something the machine's owner resets in order to carry on, which makes it a poor place
-  to rest a guarantee — and the file is on a Windows drive in the first place only because you
-  pointed `DRAUGR_CONFIG_HOME` at one. So the cure Draugr names is a location, and the shell side
-  calls no `icacls`, which `tests/repo.bats` now checks. The forge still sets the ACL that `ssh`
-  refuses to work without; that is sshd's requirement and not a guarantee of Draugr's.
+  `dr-trust` checks the resolved path as well as the mode.
+  `dr-setup` uses the same check for `~/.ssh/config` and the Forge key.
+  Even with `options = "metadata"`, where Linux can report mode 600,
+  Windows processes use NTFS permissions. Resolving the path also
+  catches a home directory that links to a Windows drive.
+  The Trusted state row in `dr-doctor` reports the result without
+  changing permissions.
+
+  The default WSL home is on a Linux filesystem, which enforces the
+  mode. `DRAUGR_CONFIG_HOME` can move the trust state. See
+  `docs/SECURITY.md` for locations that work. The repository stays on
+  a Windows drive, and Draugr still trusts project files by their
+  content hashes.
+
+  Draugr reports a safer location for the trust file. The shell
+  commands leave Windows access control lists alone, and
+  `tests/repo.bats` checks this. Forge still sets the permissions
+  that sshd requires.
 
 ## [0.9.0] — 2026-11-15
 

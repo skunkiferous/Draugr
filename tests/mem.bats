@@ -672,7 +672,7 @@ seed_codex() {
     # Exit code 3 tells dr-go to retry the export after stopping the agent.
     [ "$status" -eq 3 ]
     # The diagnosis of the module itself survives.
-    [[ "$output" == *"codex runs in"* ]]
+    [[ "$output" == *"Codex is running in"* ]]
     # A running Codex process proves that the mound answered. The message
     # must keep the reason from the adapter.
     [[ "$output" != *"Is the mound running?"* ]] || return 1
@@ -737,7 +737,7 @@ seed_codex() {
     run dr-mem export
     # Return 1 so dr-go skips the retry when the cause is unknown.
     [ "$status" -eq 1 ]
-    [[ "$output" == *"could not find out"* ]]
+    [[ "$output" == *"could not tell whether Codex is running"* ]]
     # Here the hint is right: nothing answered, so the mound is what to look at.
     [[ "$output" == *"Is the mound running?"* ]]
     [ ! -e "$(dr_mem_store_dir "$REPO")/memory" ]

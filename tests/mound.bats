@@ -1220,7 +1220,7 @@ go_output() {
     export DR_MOCK_AGENT_RUNNING=codex DR_MOCK_AGENT_UNTIL_STOP=1
 
     run go_output
-    [[ "$output" == *"codex runs in"* ]]
+    [[ "$output" == *"Codex is running in"* ]]
     [[ "$output" == *"Retrying the memory export after stopping the agent"* ]]
     # This file does not source lib/common.sh, so the store is found, not named.
     [ -n "$(find "${XDG_DATA_HOME:-$HOME/.local/share}/draugr/memory" \
