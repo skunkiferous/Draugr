@@ -875,7 +875,7 @@ setup_pull() {
     export DRAUGR_INCOMING_MAX_SIZE=1K
     run dr-data pull -y
     [ "$status" -ne 0 ]
-    [[ "$output" == *"DRAUGR_INCOMING_MAX_SIZE is 1K (1024)"* ]]
+    [[ "$output" == *"DRAUGR_INCOMING_MAX_SIZE is 1K (1024 bytes)"* ]]
     [ ! -e "$REPO/big.bin" ]
 }
 

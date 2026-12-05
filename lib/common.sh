@@ -3691,23 +3691,17 @@ $(dr_kit_allow_list "$kit")"
 # ---------------------------------------------------------------------------
 # Values that are fixed at creation
 #
-# Most values that sbx needs are frozen into the sandbox when sbx builds it:
-# the image, the agent, the memory limit, the published ports, and each extra
-# mount. If you change one of them and run dr-up again, nothing occurs. For a
-# mound that exists, dr-up STARTS it. It does not build it again.
-#
-# Nothing occurs, and there is no message. That is the worst case. You add a
-# mount and run dr-go, and the directory is not there. Nothing on the screen
-# tells why. Thus dr-up records the values of the build and compares them, as
-# it already does for kits.
+# sbx sets the image, agent, memory limit, ports, and mounts
+# when it creates a sandbox. If dr-up reuses the mound, it
+# does not apply changed values. Record the values at creation
+# and report later differences so the user can see why a new
+# mount or other setting did not take effect.
 # ---------------------------------------------------------------------------
 
-# dr_create_facts: the values that are fixed at creation, one KEY=value on each
-# line.
+# dr_create_facts: print settings fixed at creation, one KEY=value per line.
 #
-# DRAUGR_SANDBOX is not in the list. A change to it does not change a mound. It
-# names a different mound. DRAUGR_KIT is also not in the list. It has its own
-# stamp and its own fix.
+# DRAUGR_SANDBOX selects a different mound. DRAUGR_KIT has
+# its own record for kit changes.
 dr_create_facts() {
     local k
     for k in DRAUGR_AGENT DRAUGR_CLONE DRAUGR_TEMPLATE DRAUGR_MEMORY DRAUGR_CPUS \
@@ -3717,25 +3711,18 @@ dr_create_facts() {
     done
 }
 
-# The file is next to the kit stamp. dr-init adds it to .gitignore for the
-# same reason: it describes the mound of this checkout, not the project.
+# Keep this file beside the kit stamp. Both describe the local
+# checkout, so dr-init adds them to .gitignore.
 dr_create_stamp() {
     printf '%s/.draugr/create.applied' "$DR_REPO"
 }
 
-# dr_checkout_ignores: the files that belong to THIS CHECKOUT and not to the
-# project, one per line, for .gitignore.
+# dr_checkout_ignores: print the .gitignore rules for this checkout.
 #
-# ONE list, because there were two and they drifted. bin/dr-init had four
-# entries and the create-add-all path in this file had three, missing
-# .draugr/create.applied, so a repository that Draugr created with that mode
-# got a stamp it then reported as an untracked file. A fifth entry added to one
-# of two lists is how that happens, so there is now one list.
-#
-# The entries are matched one at a time by the callers, with grep -qxF, so a
-# repository from an older Draugr gains the entries that did not exist then at
-# its next dr-init. That also means the strings are compared literally: changing
-# the spelling of an entry adds a second line rather than replacing the first.
+# Use one list for dr-init and create-add-all so both ignore
+# the stamps. Callers match each rule literally with grep -qxF.
+# A later dr-init adds rules that older versions missed.
+# Changing the spelling of a rule adds a line.
 dr_checkout_ignores() {
     printf '%s\n' \
         '.draugr.local.conf' \
@@ -3745,23 +3732,13 @@ dr_checkout_ignores() {
         'appsandbox.log'
 }
 
-# dr_stamps_warn_untracked: say so when git ignores neither stamp.
+# dr_stamps_warn_untracked: report stamps that Git lists as untracked.
 #
-# dr-up writes .draugr/create.applied, and .draugr/kit.applied for a mound with
-# kits, into YOUR repository at each create. Both describe this checkout and not
-# the project, so dr-init puts them in .gitignore, but dr-init runs ONCE, at the
-# start. A project set up before one of those entries joined that list never got
-# it, and the file then shows as an untracked file for ever. That is not merely
-# untidy: with DRAUGR_REQUIRE_CLEAN=true it blocks dr-go, and the refusal there
-# talks about an uncommitted file rather than about a missing ignore rule. A real
-# project hit exactly that, two months after its kit was written.
-#
-# `??` FROM git status IS THE WHOLE TEST, because it is the symptom itself. An
-# ignored stamp prints nothing. A stamp that somebody chose to commit prints
-# nothing or " M", which is a different matter and must not be nagged about.
-#
-# It warns and changes nothing. Writing to .gitignore belongs to dr-init, not to
-# the command whose job is to start a mound.
+# Older projects can lack ignore rules for .draugr/create.applied
+# or .draugr/kit.applied. The untracked file can then block
+# dr-go under DRAUGR_REQUIRE_CLEAN. Check for "??" in Git status.
+# A tracked stamp is a different case. Leave changes to
+# .gitignore to dr-init.
 dr_stamps_warn_untracked() {
     local f missing=()
     for f in "$(dr_create_stamp)" "$(dr_kit_stamp)"; do
@@ -3771,16 +3748,14 @@ dr_stamps_warn_untracked() {
         esac
     done
     [ ${#missing[@]} -gt 0 ] || return 0
-    dr_warn "git does not ignore: ${missing[*]}"
-    dr_warn "  of this checkout, not of the project. Untracked, it blocks dr-go. Add the rules:  dr-init"
+    dr_warn "Git lists these local stamps as untracked: ${missing[*]}"
+    dr_warn "  Untracked stamps can block dr-go. Run dr-init to add their ignore rules."
 }
 
-# dr_create_drift: names the keys that differ from the values of the build.
+# dr_create_drift: list settings that differ from the build values.
 #
-# If there is no stamp, it says nothing. A mound that is older than this code
-# has no drift. Its state is unknown. A guess gives a false warning at
-# each dr-up. For the same reason, the code skips a key that is not in the
-# stamp. An older Draugr wrote that file and did not record the key.
+# If the stamp or a key is missing, the previous value is
+# unknown. Report only changes that the stamp can establish.
 dr_create_drift() {
     local stamp k
     stamp=$(dr_create_stamp)
@@ -3795,41 +3770,31 @@ dr_create_drift() {
 # ---------------------------------------------------------------------------
 # The shared skills store
 #
-# Tests in Phase 2 showed this, and Phase 6 tested it again. sbx mounts this one
-# directory READ-WRITE into each mound, at /home/agent/.claude/skills. It stays
-# after sbx rm. It is the only path through which a sandbox can leave files for
-# a later sandbox. Thus it is the exception to "the sandbox cannot write to the
-# host", and it holds instructions for agents.
+# Tests on older sbx versions found a writable shared skills
+# mount at /home/agent/.claude/skills. Files there survived
+# sbx rm and could give instructions to a later agent.
 # ---------------------------------------------------------------------------
 
-# dr_skills_dir: the location of that store. It comes from the location of sbx,
-# and is not fixed in the code. sbx.exe is at <root>/bin/sbx.exe, and the store
-# is under <root>/sandboxes/state/. The function prints the path, also if it
-# does not exist yet. It returns 1 only when it cannot find sbx.
+# dr_skills_dir: locate the store relative to the sbx installation.
+# sbx.exe is at <root>/bin/sbx.exe and the store is under
+# <root>/sandboxes/state/. Print the path even before it
+# exists. Return 1 if sbx cannot be found.
 dr_skills_dir() {
     local sbx_exe
     sbx_exe=$(dr_find_sbx) || return 1
     printf '%s/sandboxes/state/agent-skills' "$(dirname "$(dirname "$sbx_exe")")"
 }
 
-# dr_plugin_skills <plugin store>: one line "<skill> <plugin>@<marketplace>
-# <version>" for each skill of an INSTALLED plugin in that library.
+# dr_plugin_skills <plugin store>: list skills from installed plugins.
 #
-# It is here and not in dr-plugin, because dr-skills reports it too. One shared
-# function is a better link than a call from one command to the other.
+# Print one "<skill> <plugin>@<marketplace> <version>" line
+# per skill. dr-plugin and dr-skills use the same list.
 #
-# A plugin DECLARES nothing about its skills. plugin.json holds hooks, MCP
-# servers, and more, but skills follow the convention skills/<name>/SKILL.md.
-# Thus this code walks the directories. It skips a directory without SKILL.md,
-# because that is not a skill. The agent skips it too.
-#
-# The `name:` of the front matter wins over the directory name, because the
-# agent matches on it, and the two can differ. sed reads one scalar, with no
-# YAML parser. One plugin already has a block scalar for `description:`, so a
-# simple read of THAT is wrong. The dependencies of Draugr are git, jq, and
-# rsync. dr-kit reads displayName in the same simple way.
-#
-# The output is sorted, so the order does not depend on the key order in the JSON.
+# Skills live under skills/<name>/SKILL.md. The plugin
+# manifest does not list them. Use the front matter name:
+# field first because it can differ from the directory name.
+# Read only that scalar. A multiline description needs a
+# different parser. Sort the results for stable output.
 dr_plugin_skills() {
     if [ "${DRAUGR_AGENT:-claude}" = codex ]; then dr_codex_plugin_skills "$1"; return; fi
     local seed=$1/seed
@@ -3837,9 +3802,9 @@ dr_plugin_skills() {
     {
         local id ver plug mkt dir name
         while read -r id ver; do
-            # Test both, as two tests. A && B || C is not if-then-else. The
-            # version is half of the cache path, so Draugr cannot find an entry
-            # without one.
+            # Require the version before constructing the cache path.
+            # Keep the tests separate so an error in the first branch
+            # cannot choose the fallback.
             [ -n "$id" ] || continue
             [ -n "$ver" ] || continue
             plug=${id%@*}; mkt=${id#*@}
@@ -3858,31 +3823,26 @@ dr_plugin_skills() {
 # ---------------------------------------------------------------------------
 # Path keys, and the memory store
 #
-# An agent that keeps a state for each project names the directory after the
-# ABSOLUTE PATH of the project. Thus one repository has a different key on
-# each side of the boundary:
+# Claude Code uses the absolute project path as a directory
+# key. The same repository has a different key on each side.
 #
 #   Windows   C:\Code\Draugr       c--Code-Draugr
 #   WSL       /mnt/c/Code/Draugr   -mnt-c-Code-Draugr
 #   Mound     /c/Code/Draugr       -c-Code-Draugr
 #
-# The encoding is the one of Claude Code. lib/agents/claude.sh tells what
-# occurs to the memory of an agent when a copy crosses the boundary with no
-# rename. The encoder is HERE, not there. The store of Draugr uses the Windows
-# form to name the part of each repo, for each agent.
+# Draugr uses the Windows key in its store. The Claude Code
+# adapter changes the name when a transfer crosses sides.
 # ---------------------------------------------------------------------------
 
-# Published Codex packages have their own receipt. Reading it cannot execute
-# plugin code and cannot mistake a Claude registry for a Codex installation.
+# Read the receipt for published Codex packages as data.
+# Use its entries to locate Codex skills.
 dr_codex_plugin_skills() {
     local seed=$1/codex/seed row id name m ver dir skill
     [ -f "$seed/library.json" ] || return 0
     while IFS= read -r row; do
         read -r id name m ver <<< "$row"
-        # Each component is checked separately. Concatenating them hides
-        # an empty component or a traversal name inside otherwise safe text.
-        # Here a bad row is skipped rather than fatal: this function only
-        # LISTS, and one unreadable entry must not hide the rest.
+        # Check each path component before joining them. One invalid
+        # registry entry must not hide the rest of the list.
         dr_simple_name "$name" || continue
         dr_simple_name "$m" || continue
         dr_simple_name "$ver" || continue
@@ -3895,17 +3855,13 @@ dr_codex_plugin_skills() {
     done < <(jq -r '.plugins[] | [.id,.name,.marketplace,.version] | @tsv' "$seed/library.json")
 }
 
-# dr_mem_key <absolute-path>: encode a path as Claude Code names its directory.
+# dr_mem_key <absolute-path>: make the key for a Claude Code project.
 #
-# Change a Windows drive letter to lowercase. Then change each "/", "\", and ":"
-# into "-". Thus a leading separator gives a leading "-". That is why the WSL
-# and mound forms start with "-", and why the Windows form has "--" in place
-# of "C:\".
-#
-# Only those three characters are known to change. The rest of the path keeps
-# its case, as "c--Code-Draugr" shows. Nobody knows what occurs to a space or
-# other punctuation in a repo name. Thus dr-mem compares the answer with the
-# mound, and does not trust it. Keep this encoding stable for existing stores.
+# Lowercase a Windows drive letter. Replace each "/", "\", and
+# ":" with "-". Keep the other letters as given. The behavior
+# for spaces and other punctuation is unverified. dr-mem
+# checks the result against the mound. Keep the existing
+# encoding so the command can find old stores.
 dr_mem_key() {
     local p=$1
     # Change only the drive letter to lowercase. "Code" and "Draugr" keep their
@@ -3913,10 +3869,8 @@ dr_mem_key() {
     case "$p" in
         [A-Za-z]:*) p="$(printf '%s' "${p:0:1}" | tr '[:upper:]' '[:lower:]')${p:1}" ;;
     esac
-    # In single quotes, '\\' is two characters. tr reads them as one escaped
-    # backslash. Thus SET1 is the three characters / \ : and SET2 is three
-    # hyphens. This is not an escape for bash. Thus the linter needs the
-    # directive below.
+    # tr reads two backslashes in a single-quoted set as one
+    # literal backslash.
     # shellcheck disable=SC1003
     printf '%s' "$p" | tr '/\\:' '---'
 }
@@ -3933,132 +3887,88 @@ dr_mem_key_mound() { dr_mem_key "$(dr_path_mound "$1")"; }
 # not follow them from here. Each dr_agent_mem_dir uses it.
 DR_MOUND_HOME=/home/agent
 
-# Where dr-mem collects a transfer in the mound. The transfer can be several
-# files in several places. Thus the code packs them into this one directory
-# and moves it with one `sbx cp`. That is simpler. After the copy, the code can
-# make sure that the directory exists, and does not have to trust it.
-#
-# It is under .cache/, next to the attach rcfile. The agent owns this temporary
-# path. Nothing else reads it, and a mound that was wiped creates it again.
+# Collect each set of memory files under one temporary path
+# in the agent's .cache directory. This lets one sbx cp call
+# copy the whole transfer. Check the directory after copying.
 # shellcheck disable=SC2034  # dr-mem and the agent modules read it
 DR_MOUND_STAGE="$DR_MOUND_HOME/.cache/draugr/mem"
 
-# dr_mem_store_dir <repo>: the part of $DRAUGR_MEM_STORE for this repo.
+# dr_mem_store_dir <repo>: print the part of DRAUGR_MEM_STORE for this project.
 #
-# Its name uses the WINDOWS key, for two reasons. It has no leading "-", so a
-# command cannot read it as an option. Also, a Claude install on the host uses
-# the same name for the same repo. Thus you can find your way in the store by
-# hand.
-#
-# Then a directory for each agent. The memories of two agents about the same
-# project are two different things. They must not overwrite each other. They
-# also do not have the same FORMAT. The memory of Claude Code is a directory
-# of markdown. The memory of Codex is markdown and SQLite. The repo comes
-# first, not the agent. Thus all data about one project stays in one place.
+# Use its Windows key because the host's Claude Code uses the
+# same name and the key has no leading hyphen. Keep a separate
+# directory for each agent. Claude Code uses Markdown, and
+# Codex uses Markdown and SQLite.
 dr_mem_store_dir() {
     printf '%s/%s/%s' "${DRAUGR_MEM_STORE%/}" "$(dr_mem_key_win "$1")" \
         "${DRAUGR_AGENT:-claude}"
 }
 
-# dr_mem_store_migrate <repo>: move a store from before 0.2.0 under its agent.
+# dr_mem_store_migrate <repo>: move a pre-0.2.0 memory store.
 #
-# Before the store had a directory for each agent, the memory of this repo was
-# directly in its part. Only Claude Code was able to write it. Thus it goes under
-# claude/. It does NOT go under the agent of the current configuration. If it
-# does, the first test of Codex puts the memories of Claude under Codex.
-#
-# The code tells the user, and does not move the data silently. The data of the
-# user moves on the disk. One line of text costs less than the confusion when
-# the user finds the data in a different place.
+# Only Claude Code wrote the old layout. Move it under
+# claude/ even if the user now runs another agent. Report the
+# move so the user can find the data.
 dr_mem_store_migrate() {
     local old new entry
     old="${DRAUGR_MEM_STORE%/}/$(dr_mem_key_win "$1")"
     new="$old/claude"
 
-    # The old format is memory/ directly in the part of the repo. If claude/
-    # already exists, there is nothing to do. A part that holds neither is a
-    # store that this version wrote.
+    # Migrate a top-level memory/ directory if claude/ is absent.
     [ -d "$old/memory" ] || return 0
     [ -d "$new" ] && return 0
 
-    # The export marker and the backup copy (one mv to restore) move with it.
-    # If not, the store in its new place forgets that it was exported. The
-    # marker is what makes `dr-mem import` trust it with no question.
+    # Move the backup and export marker with the memory.
+    # dr-mem import uses that marker to recognize its own export.
     mkdir -p "$new"
     for entry in memory memory.previous .draugr-export; do
         if [ -e "$old/$entry" ]; then mv "$old/$entry" "$new/$entry"; fi
     done
-    dr_info "moved $old into claude/; the memory store now has one directory for each agent"
+    dr_info "Moved the older memory files in $old into its claude/ directory."
     return 0
 }
 
 # ---------------------------------------------------------------------------
 # Commands in the mound
 #
-# `sh -c 'script' sh ARG` makes ARG the $1 of the script. The paths go in as
-# arguments, not into the script text. Thus no part of a path can become shell
-# syntax, and the scripts stay in single quotes and easy to read.
-#
-# The agent modules use these functions. Thus they are here, and not in dr-mem,
-# where they were first. A module must be able to look into the mound, to
-# answer questions about what the agent wrote.
+# sh -c 'script' sh ARG passes ARG as $1. Give paths to the
+# script as arguments so the shell cannot read parts of a
+# path as code. Agent modules use these helpers to inspect
+# the mound and handle memory files.
 # ---------------------------------------------------------------------------
 
-# Quiet: for probes and lists. There, a failure is an answer and not a fault,
-# and the message of sbx is only noise.
+# Suppress sbx messages for probes and lists whose caller handles failure.
 dr_mound_sh() {
     local script=$1; shift
     dr_sbx exec "$DRAUGR_SANDBOX" -- sh -c "$script" sh "$@" 2>/dev/null
 }
 
-# With messages: for the calls that change something. There, the reason of a
-# failure is important.
+# Keep sbx messages for operations that can change files.
 dr_mound_run() {
     local script=$1; shift
     dr_sbx exec "$DRAUGR_SANDBOX" -- sh -c "$script" sh "$@"
 }
 
-# dr_stage: a temporary directory that sbx.exe can see.
+# dr_stage: create a temporary directory that sbx.exe can access.
 #
-# `sbx cp` is a Windows binary, and its HOST argument must be a WINDOWS path.
-# A test on sbx 0.37.1 showed that both of these fail:
+# sbx cp needs a Windows host path. In sbx 0.37.1, WSL paths
+# under /home or /mnt/c failed because sbx looked for them
+# on the current Windows drive. The memory store can live
+# on WSL storage, so transfers first use a Windows drive.
 #
-#   sbx cp <name>:/tmp/x /home/you/dest      ERROR: … GetFileAttributesEx \home\you
-#   sbx cp <name>:/tmp/x /mnt/c/Code/dest    ERROR: … GetFileAttributesEx \mnt\c\Code
+# Set DR_STAGE to the WSL path and DR_STAGE_WIN to its
+# Windows form. The caller must remove DR_STAGE with a trap.
+# A later command removes old staging directories after a
+# crash.
 #
-# The reason is that sbx changes the leading "/" into "\", and looks for it on
-# the current drive. Only C:\… works. $DRAUGR_MEM_STORE can be anywhere, also on
-# the ext4 of WSL, where sbx cannot go. Thus each transfer goes through a
-# directory on a Windows drive, and dr_require_win_path below says so for the
-# one this function picks.
+# Stage outside the repository. A writable mound can edit
+# the checkout. An older staging path there used a
+# predictable PID and could follow a link. Use a private
+# host directory and let mktemp choose and create the path.
 #
-# It sets DR_STAGE (the WSL path) and DR_STAGE_WIN (the same directory, in the
-# format for sbx). The caller must remove DR_STAGE with a trap. It holds memory
-# files, and those must not stay on the disk after a crash.
-#
-# AND IT IS NOT IN THE REPOSITORY ANY MORE. It used to be
-# `$DR_REPO/.draugr/tmp/$$`, which has three separate problems, all of them
-# about a directory that something else can write:
-#
-#   1. A mound with the repository bind-mounted (DRAUGR_CLONE=false) writes
-#      that path. So does a `dr-data pull` that carried a `.DRAUGR` of its own
-#      before the check above learned to refuse one.
-#   2. `.draugr/tmp` was not validated. If it is a link, every step below
-#      acts somewhere else: the `rm -rf` deletes there and the staged files
-#      land there. A link is the whole of the attack, and nothing else is needed.
-#   3. The name was the pid, which is predictable and reused. The `rm -rf`
-#      in front of it was there to clear a stale one, and a deletion of a
-#      predictable path is the primitive an attacker wants.
-#
-# So: a root that only the host user writes, a random name, exclusive
-# creation, and nothing deleted on the way in.
-#
-# dr_stage_root: the host-owned directory that holds the staging directories.
-#
-# %LOCALAPPDATA%\Draugr, where the forge already keeps its tunnel log. It is
-# per-user, it is outside every checkout, and it is on a Windows drive, which
-# `sbx cp` requires (see the paragraph above). C:\Temp and the like are not
-# usable for this: another local account can pre-create a name there.
+# dr_stage_root: print the parent of the staging directories.
+# Use %LOCALAPPDATA%\Draugr on the host. A shared path such
+# as C:\Temp lets another local account create a name there.
 dr_stage_root() {
     if [ -n "${DRAUGR_STAGE_ROOT:-}" ]; then
         printf '%s' "${DRAUGR_STAGE_ROOT%/}"
@@ -4066,8 +3976,7 @@ dr_stage_root() {
     fi
 
     local lad=''
-    # Git Bash has it in the environment. WSL does not, so ask Windows, the
-    # same way dr_find_sbx does, and never guess the user name.
+    # Use LOCALAPPDATA from Git Bash. In WSL, ask Windows directly.
     if [ -n "${LOCALAPPDATA:-}" ]; then
         lad=$(dr_path_from_win "$LOCALAPPDATA") || lad=''
     elif command -v cmd.exe >/dev/null 2>&1; then
@@ -4081,46 +3990,36 @@ dr_stage_root() {
     printf '%s/Draugr/stage' "$lad"
 }
 
-# Staging holds memory files and the files that a pull lands. The old path
-# deleted the directory of the previous run on the way IN, which is how the
-# bytes of a crashed run left the disk. A random name cannot do that, so the sweep is
-# explicit, and it names only what this function creates.
+# Remove old staging directories after a crash. Limit cleanup
+# to the directory names this helper creates.
 _dr_stage_prune() {
-    # -type d is false for a link, so a planted link is not followed and not
-    # deleted. -mmin +1440 is "older than a day": long enough that a running
-    # transfer of any size is never in range.
+    # Find directories older than one day. -type d skips links.
     find "$1" -maxdepth 1 -type d -name 'stage.*' -mmin +1440 \
         -exec rm -rf {} + 2>/dev/null || true
 }
 
 dr_stage() {
-    # No root is a refusal, never a quiet return to the old repo-local path.
+    # Require a host-owned staging root.
     local root
     root=$(dr_stage_root) || dr_die \
-        "Draugr has nowhere to stage this transfer" \
-        "It stages outside the repository now, in %LOCALAPPDATA%\\Draugr\\stage." \
-        "Windows did not answer with LOCALAPPDATA here. Name a directory on a" \
-        "Windows drive instead:  DRAUGR_STAGE_ROOT=/mnt/c/Temp/draugr-stage"
+        "Draugr could not find a staging directory for this transfer." \
+        "Windows did not report LOCALAPPDATA for the default %LOCALAPPDATA%\\Draugr\\stage." \
+        "Set DRAUGR_STAGE_ROOT to a private directory on a Windows drive, outside the repository."
     dr_require_win_path "$root"
 
     mkdir -p "$root" 2>/dev/null || dr_die "could not create the staging root $root"
 
-    # The two components Draugr creates get the link test. Either one, if it is
-    # a link, moves everything below it, which is the hole this root closes.
-    # Above them is the LOCALAPPDATA of the user, and what they do there is
-    # their business.
+    # Check the two components that Draugr creates. If either is
+    # a link, the staging path can point outside the intended root.
     local parent=${root%/*}
     if [ -L "$parent" ] || [ -L "$root" ]; then
-        dr_die "the staging root goes through a link: $root" \
-            "Draugr stages untrusted files there and will not follow a link into" \
-            "a directory it does not own. Remove the link, or name another root:" \
-            "DRAUGR_STAGE_ROOT=/mnt/c/Temp/draugr-stage"
+        dr_die "The staging path goes through a link: $root" \
+            "Draugr needs a directory it can use for untrusted files." \
+            "Remove the link, or set DRAUGR_STAGE_ROOT to another private directory on a Windows drive."
     fi
     [ -d "$root" ] || dr_die "the staging root is not a directory: $root"
 
-    # mktemp -d: a random name, created with O_EXCL. Two runs cannot pick the
-    # same directory, nothing has to be deleted to make room, and there is no
-    # name for anyone else to plant in advance.
+    # Create a fresh, random directory in one step with mktemp -d.
     DR_STAGE=$(mktemp -d "$root/stage.XXXXXXXX") || dr_die \
         "could not create a staging directory in $root"
     # shellcheck disable=SC2034  # the dr-* command that called this reads it
@@ -4133,58 +4032,37 @@ dr_stage() {
 # the shared receive path
 # ---------------------------------------------------------------------------
 #
-# THREE CHANNELS CARRY UNTRUSTED BYTES ONTO THIS HOST, and each one used to do
-# the same steps in its own order, with its own gaps: the data pull (rsync out
-# of the mound), the memory export (sbx cp out of the mound) and the Codex
-# plugin build (sbx cp out of a build mound). The security review calls the fix
-# hardening 1 and proposes one quarantine that owns the whole transaction.
+# Data pulls, memory exports, and Codex plugin builds use
+# different copy tools. They share these checks before the
+# files reach the repository, memory store, or plugin library.
 #
-# THIS IS THE OTHER SHAPE, AND IT IS DELIBERATE. The three transfers genuinely
-# differ (rsync over ssh, sbx cp, a local copy), so one function that owns the
-# transaction needs a callback for the only part that is not shared, and
-# three readable flows become one indirect one. What IS the same in all
-# three is every question that decides whether the bytes may land, and that is
-# what lives here:
+#   dr_stage                    create a temporary host directory
+#   dr_incoming_validate_tree   reject links, special files, and unsafe names
+#   dr_incoming_within_limits   check the file count and total size
+#   dr_incoming_dest_ok         check where the files can go
+#   dr_incoming_publish         replace the destination by rename
 #
-#   dr_stage                    a host-owned directory outside the repository
-#   dr_incoming_validate_tree   what shape the tree may have
-#   dr_incoming_within_limits   how much of it there may be
-#   dr_incoming_dest_ok         where it may be published
-#   dr_incoming_publish         the swap itself, by rename and never in place
-#
-# A caller that skips a step now skips it visibly, in its own code, where a
-# reader and a test can see it. docs/SECURITY.md states the sequence for a
-# user; docs/HACKING.md states it for whoever adds a fourth channel.
-#
-# THE ORDER IS PART OF THE CONTRACT. The shape test comes first, because every
-# later step assumes it: `-type f` is a complete account of the bytes only once
-# links and special files are refused, and a destination test on a tree that
-# still holds a link answers about the wrong place.
+# Check the tree before measuring files or publishing them.
+# A link or special file can make later checks describe the
+# wrong content. See docs/SECURITY.md and docs/HACKING.md.
 
-# dr_incoming_validate_tree <tree>: may a tree of this SHAPE be published?
+# dr_incoming_validate_tree <tree>: check the files in the staged tree.
 #
-# This was dr_mem_validate_tree. The name was already wrong, because the Codex plugin
-# library and, with this change, the data pull ask the same question. A
-# name that says `mem` invites a fourth channel to write its own copy.
-#
-# Staging can be inside a read-only source mount. A link must be refused before
-# a copy can expose its target, including a link inside an approved directory.
+# Check links before copying from a source mount, even if the
+# mount is read-only and the directory itself is approved.
 dr_incoming_validate_tree() {
     local path=$1 bad
     [ -d "$path" ] && [ ! -L "$path" ] || return 1
     bad=$(find "$path" \( -type l -o ! -type f -a ! -type d \) -print -quit) || return 1
-    [ -z "$bad" ] || { dr_error "the incoming tree holds a link or a special file: $bad"; return 1; }
+    [ -z "$bad" ] || { dr_error "The incoming files include a link or a special file: $bad"; return 1; }
     # The escaped-name output of sha256sum cannot be compared by the line protocol.
     bad=$(find "$path" -name '*[[:cntrl:]\\]*' -print -quit) || return 1
-    [ -z "$bad" ] || { dr_error "the incoming tree holds an unsafe file name"; return 1; }
+    [ -z "$bad" ] || { dr_error "The incoming files include an unsafe file name."; return 1; }
 }
 
-# dr_size_bytes <value>: a size written as 4096, 64K, 512M, 8G or 2T, in bytes.
-#
-# A bare number is bytes, which is what DRAUGR_DATA_DIFF_MAX has always been.
-# The suffixes exist because a limit nobody can read is a limit nobody sets,
-# and 8589934592 is not a number a person checks. Anything else is a refusal
-# rather than a guess: a typo in a limit must not read as "no limit".
+# dr_size_bytes <value>: convert 4096, 64K, 512M, 8G, or 2T to bytes.
+# A bare number is bytes. Refuse an invalid value so a typo
+# cannot turn off a limit.
 dr_size_bytes() {
     local v=$1 n unit mult=1
     [ -n "$v" ] || return 1
@@ -4202,25 +4080,14 @@ dr_size_bytes() {
     printf '%s' "$((n * mult))"
 }
 
-# dr_incoming_within_limits <tree>: is there a sane amount of it?
+# dr_incoming_within_limits <tree>: check publish limits after staging.
 #
-# WHAT THIS DOES NOT DO, said here because the word of the review is "quota" and a
-# quota is not what any of the three channels can have. In all three the bytes
-# are already on this disk when this runs: the whole point of the staged pull
-# is that the transfer and the review are one observation, and sbx cp has no
-# cap of its own either. So this bounds what gets PUBLISHED: into your
-# repository, your memory store, your plugin library. The staging copy
-# goes when the trap of the caller removes it. A mound that sends an absurd tree
-# fills the staging root for the length of one command, and changes nothing
-# that outlives it.
-#
-# Bounded at all is the point. The defaults are far above every real memory
-# store, plugin library and data set measured in this project, so a refusal
-# here means something surprising arrived, and it names the key, because a
-# limit somebody cannot raise is a limit they work around.
-#
-# It runs AFTER dr_incoming_validate_tree. `-type f` is the whole of the bytes
-# only once a link cannot point out of the tree.
+# Run this after dr_incoming_validate_tree so plain files
+# give the complete count and size. The transfer can already
+# use space in the staging directory. These limits prevent a
+# large tree from reaching its final destination. The caller's
+# trap removes the temporary copy. If the check refuses the
+# tree, report the setting that controls the limit.
 dr_incoming_within_limits() {
     local tree=$1 maxf maxb files bytes
     maxf=${DRAUGR_INCOMING_MAX_FILES:-}
@@ -4231,14 +4098,8 @@ dr_incoming_within_limits() {
             return 1
         }
     fi
-    # Both off is "no limit", which is a decision the user is allowed to make.
-    # A tree nobody set a limit for is not walked at all.
-    #
-    # THE COUNT IS CHECKED THE SAME WAY THE SIZE IS, and for the same reason: a
-    # value that is not a number must not reach `[ "$files" -gt "$maxf" ]`,
-    # where the test answers 2 ("integer expression expected"), the `if` does
-    # not fire, and the function returns 0. That is a typo reading as "no
-    # limit", which is the whole defect this review is about.
+    # If both limits are off, skip the file walk. Require a
+    # numeric count so an invalid comparison cannot skip a limit.
     case "$maxf" in
         ''|0)      maxf='' ;;
         *[!0-9]*)  dr_error "DRAUGR_INCOMING_MAX_FILES is not a number: $maxf"; return 1 ;;
@@ -4246,60 +4107,46 @@ dr_incoming_within_limits() {
     case "$maxb" in ''|0) maxb='' ;; esac
     [ -n "$maxf" ] || [ -n "$maxb" ] || return 0
 
-    # One walk for both answers. A size printed per file and summed costs what
-    # du costs, and needs no second traversal for the count.
+    # Count the files and sum their sizes in one walk.
     read -r files bytes < <(find "$tree" -type f -printf '%s\n' 2>/dev/null |
         awk '{ n++; b += $1 } END { printf "%d %d\n", n, b }')
 
-    # Each refusal names the key, and the byte one names the value as written
-    # as well as in bytes: "8G" is what the user typed and the number is what
-    # the comparison used, and a surprise is usually in the difference.
+    # Show the setting and the number of bytes used in the test.
     if [ -n "$maxf" ] && [ "$files" -gt "$maxf" ]; then
-        dr_error "the incoming tree holds $files files, and DRAUGR_INCOMING_MAX_FILES is $maxf"
+        dr_error "The transfer contains $files files. DRAUGR_INCOMING_MAX_FILES is $maxf."
         return 1
     fi
     if [ -n "$maxb" ] && [ "$bytes" -gt "$maxb" ]; then
-        dr_error "the incoming tree holds $bytes bytes, and DRAUGR_INCOMING_MAX_SIZE is $DRAUGR_INCOMING_MAX_SIZE ($maxb)"
+        dr_error "The transfer contains $bytes bytes. DRAUGR_INCOMING_MAX_SIZE is $DRAUGR_INCOMING_MAX_SIZE ($maxb bytes)."
         return 1
     fi
     return 0
 }
 
-# dr_incoming_dest_ok <root> <dest>: may the published tree land at <dest>?
+# dr_incoming_dest_ok <root> <dest>: check where a staged tree will go.
 #
-# THE NAME OF A PLACE IS NOT THE PLACE. dr_path_contained resolves both sides
-# first, so a link anywhere above <dest> that leaves <root> is already caught
-# by the containment test, because the resolved path is simply somewhere else. What it
-# cannot answer is the two questions that only matter when something is about
-# to be REPLACED there, and those are here:
+# dr_path_contained resolves paths and rejects destinations
+# outside the allowed root. Require a real parent directory.
+# If the destination exists, require a real directory there
+# too, so a rename acts on the tree that the caller inspected.
 #
-#   the parent must exist and be a real directory, because a rename into a
-#   link publishes into whatever the link names, with the right path printed
-#   in the receipt
-#
-#   <dest> itself, if it exists, must be a real directory, because the publish
-#   below moves the old one aside, and moving a link aside leaves the tree it
-#   pointed at exactly where it was
-#
-# <root> is the directory Draugr owns for this channel: the repository, the
-# memory store of this repo, the plugin library. It is NOT the %LOCALAPPDATA%
-# or home of the user. What they do above the root is their business, and
-# dr_stage says the same thing about the staging root.
+# Pass the repository, project memory directory, or plugin
+# library as the root for this transfer.
 dr_incoming_dest_ok() {
     local root=$1 dest=$2 parent
     [ -n "$root" ] && [ -n "$dest" ] || return 1
     if [ ! -d "$root" ] || [ -L "$root" ]; then
-        dr_error "the destination root is not a directory of its own: $root"
+        dr_error "The destination root must be a directory without a link: $root"
         return 1
     fi
     parent=${dest%/*}
     [ "$parent" != "$dest" ] || parent=.
     if [ ! -d "$parent" ] || [ -L "$parent" ]; then
-        dr_error "the directory that is to hold the published tree is a link, or is absent: $parent"
+        dr_error "The parent directory is missing or is a link: $parent"
         return 1
     fi
     if [ -e "$dest" ] && { [ -L "$dest" ] || [ ! -d "$dest" ]; }; then
-        dr_error "what is at the destination is a link or not a directory: $dest"
+        dr_error "The destination exists. It must be a directory without a link: $dest"
         return 1
     fi
     if ! dr_path_contained "$root" "$dest"; then
@@ -4326,7 +4173,7 @@ dr_incoming_dest_ok() {
 dr_incoming_dir_under() {
     local root=$1 rel=${2:-} dir=$1 comp
     if [ ! -d "$root" ] || [ -L "$root" ]; then
-        dr_error "the destination root is not a directory of its own: $root"
+        dr_error "The destination root must be a directory without a link: $root"
         return 1
     fi
     local -a comps=()
@@ -4362,15 +4209,15 @@ dr_incoming_file_dest_ok() {
     parent=${dest%/*}
     [ "$parent" != "$dest" ] || parent=.
     if [ ! -d "$parent" ] || [ -L "$parent" ]; then
-        dr_error "the directory that is to hold the file is a link, or is absent: $parent"
+        dr_error "The parent directory is missing or is a link: $parent"
         return 1
     fi
     if [ -L "$dest" ]; then
-        dr_error "what is at the destination is a link: $dest"
+        dr_error "The destination is a link: $dest"
         return 1
     fi
     if [ -e "$dest" ] && [ ! -f "$dest" ]; then
-        dr_error "what is at the destination is not a plain file: $dest"
+        dr_error "The destination exists and is not a plain file: $dest"
         return 1
     fi
     if ! dr_path_contained "$root" "$dest"; then
@@ -4380,26 +4227,19 @@ dr_incoming_file_dest_ok() {
     return 0
 }
 
-# dr_incoming_publish <staged> <dest> [<keep>]: the swap, by rename.
+# dr_incoming_publish <staged> <dest> [<keep>]: replace a tree by rename.
 #
-# Never a write in place: a stopped publication must leave the destination as
-# it was, not as a mixture of this tree and the last one. A rename within one
-# file system is the only step here that cannot be half done.
+# Check the destination before calling this function. The
+# caller decides which directory can receive the files.
 #
-# <keep> is where the copy being replaced goes, and the CALLER names it. The
-# two callers already have names their users know (memory.previous, which one
-# mv brings back, and seed.old), and renaming those to one shared spelling
-# is churn with no security in it. With no <keep>, the old copy is
-# removed instead. Nothing uses that today, and the day something does, a
-# reviewer sees that it chose to.
-#
-# It does NOT call dr_incoming_dest_ok itself. The callers have more to say
-# about their own destination than this function has, and a check that is
-# also made somewhere else is a check that one of the two copies will outlive.
+# If <keep> is set, move the previous tree there. The memory
+# store uses memory.previous, and the plugin library uses
+# seed.old. If <keep> is empty, the caller chooses to remove the
+# previous tree. Within one filesystem, each rename is atomic.
 dr_incoming_publish() {
     local staged=$1 dest=$2 keep=${3:-}
     if [ ! -d "$staged" ] || [ -L "$staged" ]; then
-        dr_error "there is no staged tree to publish at $staged"
+        dr_error "There is no staged tree to publish at $staged."
         return 1
     fi
     if [ -e "$dest" ] || [ -L "$dest" ]; then
@@ -4464,10 +4304,10 @@ dr_archive_members_ok() {
         ''|*[!0-9]*) dr_error "could not measure the members of $file"; return 2 ;;
     esac
     if [ -n "$bad" ]; then
-        dr_error "the archive holds a member that is not a plain file or a directory (type '$bad')"
+        dr_error "The archive includes an unsupported member type '$bad'. Use only plain files and directories."
         return 1
     fi
-    [ "$DR_ARCHIVE_MEMBERS" -gt 0 ] || { dr_error "the archive holds nothing"; return 1; }
+    [ "$DR_ARCHIVE_MEMBERS" -gt 0 ] || { dr_error "The archive is empty."; return 1; }
 
     # Pass two reads names from the short listing. Reject an absolute
     # name or a full .. component. A name such as ..config is valid.
@@ -4478,7 +4318,7 @@ dr_archive_members_ok() {
         exit "${PIPESTATUS[0]}"
     ) || { dr_error "could not list the members of $file"; return 2; }
     if [ -n "$bad" ]; then
-        dr_error "the archive holds a member that would be written outside the staging directory: $bad"
+        dr_error "Extracting this archive member would write outside the staging directory: $bad"
         return 1
     fi
     return 0
@@ -4506,11 +4346,11 @@ dr_archive_within_budget() {
     case "$maxb" in ''|0) maxb='' ;; esac
 
     if [ -n "$maxf" ] && [ "$DR_ARCHIVE_MEMBERS" -gt "$maxf" ]; then
-        dr_error "$file lists $DR_ARCHIVE_MEMBERS members, and DRAUGR_INCOMING_MAX_FILES is $maxf"
+        dr_error "$file lists $DR_ARCHIVE_MEMBERS members. DRAUGR_INCOMING_MAX_FILES is $maxf."
         return 1
     fi
     if [ -n "$maxb" ] && [ "$DR_ARCHIVE_BYTES" -gt "$maxb" ]; then
-        dr_error "$file would write $DR_ARCHIVE_BYTES bytes, and DRAUGR_INCOMING_MAX_SIZE is $DRAUGR_INCOMING_MAX_SIZE ($maxb)"
+        dr_error "Extracting $file would write $DR_ARCHIVE_BYTES bytes. DRAUGR_INCOMING_MAX_SIZE is $DRAUGR_INCOMING_MAX_SIZE ($maxb bytes)."
         return 1
     fi
     return 0
@@ -4525,7 +4365,7 @@ dr_archive_within_budget() {
 dr_archive_sums_ok() {
     local tree=$1 sums=$2 line hash gap name n=0 dup extra missing listed present
     if [ ! -f "$tree/$sums" ]; then
-        dr_error "the archive has no $sums, so nothing in it can be checked"
+        dr_error "The archive has no $sums file. Draugr cannot verify its contents."
         return 1
     fi
     local -a names=()
@@ -4548,7 +4388,7 @@ dr_archive_sums_ok() {
         esac
         names+=("$name")
     done < "$tree/$sums"
-    [ "$n" -gt 0 ] || { dr_error "$sums is empty, so nothing in the archive can be checked"; return 1; }
+    [ "$n" -gt 0 ] || { dr_error "$sums is empty. Draugr cannot verify the archive contents."; return 1; }
 
     listed=$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)
     dup=$(printf '%s\n' "$listed" | uniq -d | head -1)
@@ -4556,21 +4396,20 @@ dr_archive_sums_ok() {
         dr_error "$sums names one file twice: $dup"
         return 1
     fi
-    # `|| :` inside the braces: grep answers 1 when it selects no line, which
-    # is an archive holding nothing but its own hash list. After the pipe that
-    # 1 would become the status of the whole pipeline under pipefail, and the
-    # assignment would end the command instead of reporting an empty archive.
+    # Keep || : inside the braces because grep returns 1 for an
+    # empty list. Under pipefail, the caller must still check
+    # whether the archive contains any payload files.
     present=$(cd "$tree" && find . -type f -printf '%P\n' |
         { grep -vxF "$sums" || :; } | LC_ALL=C sort)
     missing=$(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$present"))
     if [ -n "$missing" ]; then
-        dr_error "$sums names file(s) that the archive does not carry:"
+        dr_error "$sums lists files missing from the archive:"
         printf '%s\n' "$missing" | sed 's/^/    /' >&2
         return 1
     fi
     extra=$(comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$present"))
     if [ -n "$extra" ]; then
-        dr_error "the archive holds file(s) that its $sums does not name:"
+        dr_error "The archive contains files missing from $sums:"
         printf '%s\n' "$extra" | sed 's/^/    /' >&2
         return 1
     fi
@@ -4594,8 +4433,7 @@ dr_archive_member() {
 dr_archive_manifest() {
     local file=$1 key=$2 out line
     out=$(dr_archive_member "$file" MANIFEST) || { dr_error "no MANIFEST in $file"; return 2; }
-    # grep -m1 and a literal prefix: the first binding wins, and a key is a
-    # simple name so there is nothing in it for a regex to read.
+    # Match the first line with this key's literal prefix.
     line=$(printf '%s\n' "$out" | grep -m1 "^$key=") || return 1
     printf '%s\n' "${line#*=}"
     return 0

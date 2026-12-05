@@ -359,7 +359,7 @@ stale_tracking_ref() {
 @test "dr-up: reports how to ignore an untracked stamp" {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" == *"does not ignore"* ]]
+    [[ "$output" == *"local stamps as untracked"* ]]
     [[ "$output" == *".draugr/create.applied"* ]]
     [[ "$output" == *"dr-init"* ]]
     # dr-init owns .gitignore. dr-up only reports the missing rule.
@@ -372,7 +372,7 @@ stale_tracking_ref() {
     git -C "$REPO" commit -qm "ignore the stamps of this checkout"
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" != *"does not ignore"* ]]
+    [[ "$output" != *"local stamps as untracked"* ]]
 }
 
 @test "dr-up: omits the warning for a tracked stamp" {
@@ -384,7 +384,7 @@ stale_tracking_ref() {
     git -C "$REPO" commit -qm "a stamp in git, on purpose"
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" != *"does not ignore"* ]]
+    [[ "$output" != *"local stamps as untracked"* ]]
 }
 
 # --- dr-up: build the command from configuration -----------------------------

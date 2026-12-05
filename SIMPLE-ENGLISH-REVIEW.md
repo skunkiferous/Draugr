@@ -445,6 +445,11 @@ Run the full test suite and lint checks.
   lib/common.sh. All 309 targeted tests passed. Bash syntax, ShellCheck,
   and the comments and exit-status lint checks passed.
   Resume at "Values that are fixed at creation".
+- Reviewed creation stamps, skills, memory paths, staging, incoming files,
+  and archive checks in lib/common.sh. Updated the matching assertions.
+  The 494-test run found one outdated stamp warning assertion. All three
+  focused stamp tests passed after the update. Bash syntax and ShellCheck
+  passed. Resume at "git to and from the mound".
 
 ## Documentation and release notes
 

@@ -109,7 +109,7 @@ mktree() {
     DRAUGR_INCOMING_MAX_FILES=100 DRAUGR_INCOMING_MAX_SIZE=2K \
         run dr_incoming_within_limits "$DR_TMP/big"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"DRAUGR_INCOMING_MAX_SIZE is 2K (2048)"* ]]
+    [[ "$output" == *"DRAUGR_INCOMING_MAX_SIZE is 2K (2048 bytes)"* ]]
     [[ "$output" == *"4096 bytes"* ]]
 }
 
@@ -145,7 +145,7 @@ mktree() {
     ln -s "$DR_TMP/elsewhere" "$DR_TMP/rootlink"
     run dr_incoming_dest_ok "$DR_TMP/rootlink" "$DR_TMP/rootlink/corner/memory"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"not a directory of its own"* ]]
+    [[ "$output" == *"root must be a directory without a link"* ]]
 }
 
 # Reject a link in the destination path. A rename can follow it and write
@@ -155,7 +155,7 @@ mktree() {
     ln -s "$DR_TMP/outside" "$DR_TMP/root/corner"
     run dr_incoming_dest_ok "$DR_TMP/root" "$DR_TMP/root/corner/memory"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"is a link, or is absent"* ]]
+    [[ "$output" == *"parent directory is missing or is a link"* ]]
 }
 
 # Reject a symlink at the final path. Renaming that link would leave its
@@ -165,7 +165,7 @@ mktree() {
     ln -s "$DR_TMP/outside" "$DR_TMP/root/corner/memory"
     run dr_incoming_dest_ok "$DR_TMP/root" "$DR_TMP/root/corner/memory"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"link or not a directory"* ]]
+    [[ "$output" == *"must be a directory without a link"* ]]
 }
 
 @test "dr_incoming_dest_ok: a destination outside the root is refused" {
@@ -286,7 +286,7 @@ mktree() {
     ln -s "$DR_TMP/real" "$DR_TMP/rootlink"
     run dr_incoming_dir_under "$DR_TMP/rootlink" a
     [ "$status" -eq 1 ]
-    [[ "$output" == *"not a directory of its own"* ]]
+    [[ "$output" == *"root must be a directory without a link"* ]]
 }
 
 @test "dr_incoming_file_dest_ok: a plain destination inside the root passes" {
@@ -309,7 +309,7 @@ mktree() {
     ln -s "$DR_TMP/outside" "$DR_TMP/root/sub"
     run dr_incoming_file_dest_ok "$DR_TMP/root" "$DR_TMP/root/sub/f"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"is a link, or is absent"* ]]
+    [[ "$output" == *"parent directory is missing or is a link"* ]]
 }
 
 @test "dr_incoming_file_dest_ok: a destination that resolves out of the root is refused" {

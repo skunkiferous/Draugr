@@ -327,7 +327,7 @@ arc_export() {
     ( cd "$DR_TMP/add" && tar -czf "$DR_TMP/added.tar.gz" . )
     run dr-archive verify "$DR_TMP/added.tar.gz"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not name"* ]]
+    [[ "$output" == *"files missing from SHA256SUMS"* ]]
     [[ "$output" == *"extra.bin"* ]]
 }
 
@@ -360,7 +360,7 @@ arc_export() {
     tar -czf "$DR_TMP/link.tar.gz" -C "$DR_TMP/src" .
     run dr_archive_members_ok "$DR_TMP/link.tar.gz"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"not a plain file or a directory"* ]]
+    [[ "$output" == *"unsupported member type"* ]]
 }
 
 @test "dr-archive verify: detects a newline in a name after extraction" {
@@ -802,7 +802,7 @@ arc_relist() {
     ( cd "$DR_TMP/miss" && tar -czf "$DR_TMP/out.tar.gz" . )
     run dr-archive verify "$DR_TMP/out.tar.gz"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not carry"* ]]
+    [[ "$output" == *"lists files missing from the archive"* ]]
 }
 
 @test "dr-archive import: reads the MANIFEST from the verified copy" {
