@@ -8,13 +8,13 @@
 #   dr-up              create or start it
 #   dr-up --recreate   remove it first, so that the creation flags apply again
 #   dr-up --print      show the sbx command line, and run nothing
-#   dr-up --force      with --recreate, also skip the unfetched/unexported tests
-#   dr-up --skip-deps  start only this mound, without what DRAUGR_REQUIRES names
+#   dr-up --force      with --recreate, also skip checks for work that exists only in the mound
+#   dr-up --skip-deps  start only this mound, without starting its dependencies
 set -euo pipefail
 
 DR_PROG=dr-up
-# readlink -f comes first. install.sh links this file into ~/.local/bin, and
-# through a link BASH_SOURCE is the LINK. Without it, ../lib is ~/.local/lib.
+# Resolve the link that install.sh creates before locating ../lib.
+# BASH_SOURCE can name the link in ~/.local/bin.
 _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=../lib/common.sh
@@ -40,50 +40,42 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# A new mound needs the repository that it is *of*. Thus this is the other
-# command that can make a repository, and the one that lets `dr-go` work in a
-# new directory. It is the same as dr_context, unless DRAUGR_ON_MISSING_REPO
-# says otherwise. The default of that key is to refuse.
+# Allow dr-up to create a repository according to DRAUGR_ON_MISSING_REPO.
+# The default is to stop. dr-go relies on dr-up for a new directory.
 dr_context_create
 
-# --- assemble the creation command ------------------------------------------
+# --- Build the sbx command --------------------------------------------------
 #
-# An array, never a string, so that a workspace path with a space stays one
-# argument. The order matters only for the agent and the paths. They are
-# positional, and must come last: `sbx create [flags] AGENT PATH [PATH...]`.
+# Use an array so a path with spaces stays one argument. Put the agent
+# and paths last, as in sbx create [flags] AGENT PATH [PATH...].
 create_args=(create --name "$DRAUGR_SANDBOX")
 
-# The basis of the tool. false gives the agent your real working tree,
-# read-write. dr-go asks about that, because scripts also call dr-up, and there
-# a question hangs.
+# If DRAUGR_CLONE is false, sbx mounts the working tree read-write.
+# dr-go asks before attaching to a writable tree. Scripts can run dr-up
+# without waiting for a terminal prompt.
 if dr_is_true "$DRAUGR_CLONE"; then
     create_args+=(--clone)
 fi
 
-# Empty means "let sbx decide". That is better than a default that we invent.
-# Thus the code passes only the values that the user set.
+# Pass only configured limits and templates so sbx can use its defaults.
 [ -n "$DRAUGR_MEMORY" ]   && create_args+=(-m "$DRAUGR_MEMORY")
 [ -n "$DRAUGR_CPUS" ]     && create_args+=(--cpus "$DRAUGR_CPUS")
 [ -n "$DRAUGR_TEMPLATE" ] && create_args+=(-t "$DRAUGR_TEMPLATE")
 
-# DRAUGR_KIT is a list, and each entry becomes its own --kit. sbx takes the flag
-# many times, and merges what it finds. Thus a shared library kit ADDS to the
-# kit of the project, and does not replace it. A test with sbx 0.37.1 showed
-# this: two mixins on one sandbox gave both their install commands and both
-# their network rules.
+# Give sbx one --kit flag per entry in DRAUGR_KIT. sbx combines
+# the kits. With sbx 0.37.1, two mixins applied both sets of install
+# commands and network rules.
 #
-# For sbx.exe, a resolved entry that is a directory on this disk needs a Windows
-# path. Other entries are a reference format that we do not own, and go without
-# change. "Is it a directory?" is the correct test to tell them apart.
+# Convert local directory paths for sbx.exe. Pass other kit
+# references through unchanged.
 if [ -n "$DRAUGR_KIT" ]; then
     while IFS= read -r _ref; do
         if [ -d "$_ref" ]; then
-            # dr_path_win_kit, not dr_path_win. The default kit library is
-            # ~/.config/draugr/kits. That is on the ext4 of WSL, and has no path
-            # with a drive letter. sbx reads a kit on the host, and does not
-            # bind-mount it, so the UNC form works there. See the helper.
+            # The default kit store can be on the WSL filesystem.
+            # sbx reads the kit on the host without mounting it, so
+            # dr_path_win_kit can supply a UNC path without a drive letter.
             create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
-                "cannot write $_ref as a path that sbx.exe can read" \
+                "cannot convert $_ref to a path that sbx.exe can read" \
                 "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
                 "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
         else
@@ -91,61 +83,45 @@ if [ -n "$DRAUGR_KIT" ]; then
         fi
     done < <(dr_kit_refs)
 
-    # A KIT YOU ASKED FOR BY NAME AND THAT IS NOT THERE IS FATAL. This used to
-    # warn and build the mound anyway, and what it left out is what you asked
-    # for: a kit is where the DENY rules of a project live, while the ~190 allow
-    # rules of the machine policy stay in force either way. So the mound came
-    # up MORE OPEN than the configuration described, with one yellow line
-    # about it, and a script saw a successful create.
+    # Stop if a configured kit is missing. Without it, the mound could
+    # keep machine-wide allow rules and lose the project's deny rules.
+    # The default kit location is optional.
     #
-    # The built-in default LOCATION is the exception. Nobody asked for it, so
-    # a repo with no kit there is an ordinary repo and not an error.
-    #
-    # Fatal on CREATE, and this runs before the --recreate removal further
-    # down. That is the point: a typo in DRAUGR_KIT must never leave you
-    # unable to remove the mound that the typo built. dr-rm resolves no kits
-    # at all, so the destroy path cannot be trapped this way.
-    #
-    # The list is collected first, so the refusal names every missing kit.
-    # Dying on the first one hides the second, and you fix one typo per run.
+    # Do this before removing a mound during --recreate. A bad kit
+    # reference must not take away the existing mound. dr-rm does not
+    # resolve kits.
     _missing_kits=()
     while IFS= read -r _miss; do
         [ -n "$_miss" ] || continue
         if [ "${DR_ORIGIN[DRAUGR_KIT]}" = "built-in default" ]; then
-            # The default location, and nobody asked for it. This is an ordinary
-            # repo with no kits, not an error, so it gets no warning.
+            # Skip the warning for the built-in default location.
             dr_debug "no kit at $_miss (default location, none configured)"
         else
             _missing_kits+=("$_miss")
         fi
     done < <(dr_kit_missing)
 
-    # Every missing kit in one refusal, with the spelling that was written.
+    # Report all missing references together, as written in the configuration.
     if [ ${#_missing_kits[@]} -gt 0 ]; then
-        dr_die "${#_missing_kits[@]} configured kit(s) do not exist" \
+        dr_die "missing configured kits (${#_missing_kits[@]})" \
             "$(printf '%s ' "${_missing_kits[@]}")" \
-            "A configured kit can carry the deny rules of this project, and the mound" \
-            "comes up without them, more open than your configuration says." \
-            "Draugr does not guess that a kit you named was optional." \
-            "Looked in $DR_REPO and in the kit store $(dr_kit_store)." \
-            "DRAUGR_KIT came from ${DR_ORIGIN[DRAUGR_KIT]}. Saved kits:  dr-kit list"
+            "Draugr stopped because a missing kit can leave out the project's deny rules." \
+            "Draugr searched $DR_REPO and the kit store at $(dr_kit_store)." \
+            "DRAUGR_KIT came from ${DR_ORIGIN[DRAUGR_KIT]}. Run dr-kit list to see saved kits."
     fi
 fi
 
-# read -ra splits on whitespace into an array. With quotes, "$DRAUGR_WIN_PUBLISH" is
-# one argument. Without quotes at the call, it works, but only because word
-# splitting is correct by chance. This form says it explicitly.
+# Split the configured ports on whitespace and pass one -p for each port.
 if [ -n "$DRAUGR_WIN_PUBLISH" ]; then
     read -ra _ports <<< "$DRAUGR_WIN_PUBLISH"
     for _p in "${_ports[@]}"; do create_args+=(-p "$_p"); done
 fi
 
-# The positional end: the agent, this repo, then the extra workspaces.
+# Append the agent, repository, and extra workspaces in that order.
 create_args+=("$DRAUGR_AGENT" "$DR_REPO_WIN")
 
-# Extra mounts have an optional ":ro" suffix, and it must stay after the
-# translation. Thus the code removes the suffix, converts the path, and adds the
-# suffix again.
+# Set aside the access suffix before converting the mount path.
+# Add it back to the Windows path that sbx receives.
 if [ -n "$DRAUGR_MOUNTS" ]; then
     read -ra _mounts <<< "$DRAUGR_MOUNTS"
     for _m in "${_mounts[@]}"; do
@@ -161,10 +137,8 @@ if [ -n "$DRAUGR_MOUNTS" ]; then
     done
 fi
 
-# Print the resolved sbx.exe, not the word "sbx". It is not on the PATH of WSL,
-# so a pasted line that starts with "sbx create" does not run. %q quotes each
-# argument for bash. Only that makes the result ready to paste. A Windows path
-# has many backslashes, and at least one of these has a space.
+# Print the full sbx.exe path because it can be absent from the WSL PATH.
+# Use %q so Bash can read paths with spaces and backslashes when pasted.
 if [ -n "$print" ]; then
     printf '%q %s\n' "$(dr_find_sbx)" "$(printf '%q ' "${create_args[@]}")"
     exit 0
@@ -174,66 +148,43 @@ fi
 
 state=$(dr_sandbox_state "$DRAUGR_SANDBOX")
 
-# A mound built by Draugr 0.9 or older carries a name that kept the case of the
-# repo folder. This Draugr derives a lower-case one, because sbx cannot add a
-# kit to a mound whose name has a capital and it has no rename. Without this
-# test, dr-up quietly builds a SECOND mound beside the one you have, and
-# the first keeps its disk and the work inside it.
+# Draugr 0.9 and older kept the case of the repository folder in the
+# mound name. Current names are lowercase so sbx can add kits in place.
+# sbx cannot rename a mound.
 #
-# Only when the derived name is the one in use, and only when the new mound is
-# absent. If you named the mound yourself, you have already decided. With both
-# mounds present, a warning on every dr-up is noise.
+# If the derived name is in use but absent, look for the older mound
+# before creating another one. Skip this check when the user chose a name
+# or the current name already exists.
 if [ "$state" = absent ] && [ "${DR_ORIGIN[DRAUGR_SANDBOX]:-}" = "derived from repo name" ]; then
     _legacy=$(dr_sandbox_name_legacy "$DR_REPO")
     if [ "$_legacy" != "$DRAUGR_SANDBOX" ] && dr_sandbox_exists "$_legacy"; then
-        dr_die "this repo already has a mound, under its older name $_legacy" \
-            "Draugr used to keep the case of the repo folder in the name of the mound." \
-            "It no longer does: sbx cannot add a kit to a mound whose name has a capital" \
-            "letter, and sbx has no rename, so the name must be right before the build." \
-            "This dr-up builds a SECOND mound, $DRAUGR_SANDBOX, beside that one." \
-            "To keep the mound you have, and with it the old name and no in-place path:" \
-            "  put  DRAUGR_SANDBOX=$_legacy  in .draugr.conf, then dr-trust it" \
-            "To move to the new name, which loses the clone and the home of the agent:" \
-            "  dr-rm $_legacy" \
-            "       it tests first for commits you never fetched, and for memory" \
-            "       that is not exported. sbx rm does neither." \
-            "  dr-up                builds $DRAUGR_SANDBOX, with every kit of the list"
+        dr_die "this repository already has a mound with the older name $_legacy" \
+            "Draugr now uses lowercase names so sbx can add kits to an existing mound." \
+            "sbx cannot rename the old mound. Draugr stopped before creating $DRAUGR_SANDBOX." \
+            "To keep using the old mound, set DRAUGR_SANDBOX=$_legacy in .draugr.conf." \
+            "Then run dr-trust. Adding kits in place still requires a compatible name." \
+            "To switch names, run dr-rm $_legacy. This removes its clone and agent home." \
+            "dr-rm checks for unfetched commits and unexported memory before it removes the mound." \
+            "Then run dr-up to build $DRAUGR_SANDBOX with the configured kits."
     fi
 fi
 
-# sbx cannot compose a kit for another agent with this one. It says so only at
-# creation, in its own words, about a YAML field that you did not know it read.
-# `sbx kit validate` accepts such a kit. Thus this test must be ours.
-#
-# It runs BEFORE the --recreate removal below, not at creation. A refusal after
-# the removal leaves you with no mound. It destroys a working mound because of a
-# problem that was visible before. A test showed this: somebody did exactly
-# that.
+# sbx kit validate can accept a kit for a different agent. Check the
+# kit's agent before create or --recreate so a mismatch cannot remove
+# a working mound and then block its replacement.
 if [ "$state" = absent ] || [ -n "$recreate" ]; then
     while IFS=' ' read -r _kit _want; do
         [ -n "$_kit" ] || continue
         dr_die "kit $_kit requires agent \"$_want\", but DRAUGR_AGENT is \"$DRAUGR_AGENT\"" \
-               "sbx refuses to compose them, and says so in its own words." \
+               "sbx cannot build this agent with that kit." \
                "Remove the 'requires: agent:' line from $_kit/spec.yaml," \
                "or keep a separate kit for this agent:  $_kit.$DRAUGR_AGENT/"
     done < <(dr_kit_agent_conflicts)
 fi
 
-# --recreate destroys the mound, and a mound holds three things that exist only
-# there. The code tests all three BEFORE it removes something, for the same
-# reason as the kit-agent test above. A refusal after the removal leaves you
-# with no mound, because of a problem that was visible before.
-#
-# The first two: commits of the agent that you never fetched, and the memory
-# that it wrote. dr-rm refuses for both. Before, this path called `sbx rm
-# --force` directly, and asked about neither. Thus --recreate was silently MORE
-# destructive than the command whose job is to destroy. You run --recreate
-# after you edit the configuration, and then nobody thinks about the memory of
-# the agent.
-#
-# A copy of dr-rm, not shared, as the policy guard below, because the fix
-# differs. There it ends with "then dr-rm again". Here it names the command
-# that you ran.
+# Before --recreate removes a mound, look for unfetched commits,
+# unexported agent context, and temporary network rules. dr-rm makes
+# the same checks, but its guidance names the removal command.
 if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
     if [ -x "$_dr_bin/dr-sync" ]; then
         _check=0
@@ -242,24 +193,22 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
             0) ;;
             1) dr_die \
                    "$DRAUGR_SANDBOX has commits that you did not fetch" \
-                   "A recreate destroys them. Fetch them first with:  dr-sync" \
-                   "Then run dr-up --recreate again. To discard them:  dr-up --recreate --force" ;;
-            # Unknown is not nothing. A recreate is destructive, so it needs
-            # the same answer as dr-rm: refuse, and name the way to say "do it
-            # without that fact".
+                   "Recreating the mound deletes those commits. First run dr-sync to fetch them." \
+                   "Then run dr-up --recreate again. To discard the commits, run dr-up --recreate --force." ;;
+            # If the commit comparison fails, stop and tell the user
+            # how to make the decision without that result.
             2) dr_die \
                    "could not connect to $DRAUGR_SANDBOX to look for unfetched commits" \
-                   "A recreate destroys whatever is in there, and nothing here can see it." \
-                   "Try again when the mound answers, or accept the loss:  dr-up --recreate --force" ;;
+                   "Recreating the mound can delete work that Draugr could not inspect." \
+                   "If the mound answers again, retry. To proceed without the check, run dr-up --recreate --force." ;;
             *) dr_die \
-                   "dr-sync --check-only ended with status $_check, which dr-up does not know" \
-                   "So nothing here can tell whether the recreate destroys unfetched commits." \
-                   "Accept that loss:  dr-up --recreate --force" ;;
+                   "dr-sync --check-only returned an unexpected status: $_check" \
+                   "Draugr could not tell whether rebuilding would delete unfetched commits." \
+                   "To proceed without the check, run dr-up --recreate --force." ;;
         esac
     fi
 
-    # DRAUGR_MEM_SYNC=off means "I do not keep agent memory". A refusal for it
-    # is an obstacle, not a guard. dr-rm makes the same exception.
+    # As in dr-rm, skip the memory check if DRAUGR_MEM_SYNC=off.
     if [ "${DRAUGR_MEM_SYNC:-}" != off ] && [ -x "$_dr_bin/dr-mem" ]; then
         _mcheck=0
         "$_dr_bin/dr-mem" check || _mcheck=$?
@@ -267,34 +216,30 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
             0) ;;
             1) dr_die \
                    "$DRAUGR_SANDBOX has memory or a conversation that you did not export" \
-                   "A recreate destroys it. Export it first with:  dr-mem export" \
-                   "Then run dr-up --recreate again. To discard it:  dr-up --recreate --force" ;;
+                   "Recreating the mound deletes that context. First run dr-mem export." \
+                   "Then run dr-up --recreate again. To discard the context, run dr-up --recreate --force." ;;
             2) dr_die \
                    "could not connect to $DRAUGR_SANDBOX to look for memory that is not exported" \
-                   "A recreate destroys whatever is in there, and nothing here can see it." \
-                   "Try again when the mound answers, or accept the loss:  dr-up --recreate --force" ;;
+                   "Recreating the mound can delete work that Draugr could not inspect." \
+                   "If the mound answers again, retry. To proceed without the check, run dr-up --recreate --force." ;;
             *) dr_die \
-                   "dr-mem check ended with status $_mcheck, which dr-up does not know" \
-                   "So nothing here can tell whether the recreate destroys memory." \
-                   "Accept that loss:  dr-up --recreate --force" ;;
+                   "dr-mem check returned an unexpected status: $_mcheck" \
+                   "Draugr could not tell whether rebuilding would delete unexported context." \
+                   "To proceed without the check, run dr-up --recreate --force." ;;
         esac
     fi
 fi
 
-# The third: each host that dr-policy --allow opened. Those rules are for the
-# sandbox, and die with it. This is the worst time to lose them. You recreate
-# after the build finally works. Thus the list that made it work goes away at
-# the moment that you want to make it permanent. The fix is the same as the
-# guard in dr-rm.
+# Keep temporary rules from dr-policy --allow before removal.
+# dr-kit adopt copies them into the kit so the next mound can use them.
 #
-# Captured, and not `mapfile < <(...)`: mapfile reports its own status, so a
-# failed query is an empty array, and an empty array is "there is
-# nothing here to lose". See the same guard in dr-rm.
+# Keep the status of the policy query. mapfile with a process
+# substitution could turn a failed query into an empty array.
 if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
     _unadopted=$(dr_policy_unadopted) || dr_die \
         "cannot tell which hosts are open for $DRAUGR_SANDBOX" \
-        "A recreate destroys those rules, and this is the last moment to write them down." \
-        "Try again when sbx answers, or accept the loss:  dr-up --recreate --force"
+        "Recreating the mound removes any temporary network rules." \
+        "If sbx answers again, retry. To rebuild without the check, run dr-up --recreate --force."
     _opened=()
     while IFS= read -r _host; do
         [ -n "$_host" ] || continue
@@ -303,123 +248,98 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
     if [ ${#_opened[@]} -gt 0 ]; then
         dr_die "${#_opened[@]} host(s) are open for $DRAUGR_SANDBOX, and not in the kit" \
                "$(printf '%s ' "${_opened[@]}")" \
-               "A recreate destroys them. Write them down first:  dr-kit adopt" \
-               "Or accept the loss:  dr-up --recreate --force"
+               "Recreating the mound removes these rules. To save them, run dr-kit adopt first." \
+               "To discard the rules, run dr-up --recreate --force."
     fi
 fi
 
 
-# What this mound needs to RUN, before the code destroys or builds something.
-#
-# Before, for the same reason as the tests above. An exclusive dependency that
-# another project holds refuses. A refusal after the removal leaves you with no
-# mound, because of a problem that was visible before. It is also the correct
-# order for its own reason. The gateway must answer before the mound that uses
-# it exists.
-#
-# --print already exited above, so a dry run never starts anything.
+# Start required services before removing or building the mound.
+# An exclusive service can already belong to another project. A
+# gateway must be ready before a mound that uses it starts.
+# --print exits before reaching this step.
 if [ -z "$skip_deps" ] && [ -n "${DRAUGR_REQUIRES:-}" ]; then
     "$_dr_bin/dr-dep" up || exit 1
 fi
 
-# --recreate exists because the creation flags are frozen in the sandbox spec.
-# To change a port mapping or the memory limit, you must build a new mound.
+# sbx sets creation options, such as port mappings and memory,
+# in the sandbox specification. Recreate to apply new values.
 if [ -n "$recreate" ] && [ "$state" != absent ]; then
-    dr_confirm "Remove and recreate $DRAUGR_SANDBOX? All uncommitted work inside it is lost." \
+    dr_confirm "Remove and recreate $DRAUGR_SANDBOX? This deletes all uncommitted work inside it." \
         || dr_die "cancelled"
     dr_sbx rm --force "$DRAUGR_SANDBOX" >/dev/null
     dr_ok "removed the old $DRAUGR_SANDBOX"
     state=absent
 fi
 
-# An existing sandbox has the kit from the time of its build. An edit of the kit
-# changes nothing until you apply it, and the apply recreates the container.
-# Thus say so, so that you see the difference.
+# Report files and creation settings that changed since the mound
+# was built. The existing mound still uses the recorded values.
 report_drift() {
     local stamp changed
     if dr_kit_refs >/dev/null; then
         stamp=$(dr_kit_stamp)
-        # Only the first line. The stamp also records each kit, for dr-kit
-        # apply.
+        # Compare the combined hash. dr-kit apply reads the per-kit records.
         if [ -f "$stamp" ] && [ "$(dr_kit_hash_all)" != "$(dr_kit_stamp_hash)" ]; then
             dr_warn "the kit changed after $DRAUGR_SANDBOX was built"
-            printf '  %sThe mound still has the old rules and setup. Apply them with:%s\n' \
+            printf '  %sThe mound still uses the previous rules and setup. To apply the changes, run%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            # Name the in-place path only where it can work. sbx commits an
-            # image named after the sandbox to add a kit without destroying the
-            # mound, and an image name takes no capital letter. On such a mound,
-            # dr-kit apply can only say so, so point at the command that works.
+            # sbx builds an image from the mound name to add a kit in place.
+            # If the name cannot be an image name, give the rebuild command.
             if dr_sandbox_image_safe "$DRAUGR_SANDBOX"; then
-                printf '  %s  dr-kit apply  (tells if it can, or if it needs a recreate)%s\n' \
+                printf '  %s  dr-kit apply  (reports if it needs a rebuild)%s\n' \
                     "$_DR_DIM" "$_DR_OFF" >&2
             else
-                printf '  %s  dr-up --recreate  (the name of this mound has no in-place path)%s\n' \
+                printf '  %s  dr-up --recreate  (sbx cannot apply kits in place with this mound name)%s\n' \
                     "$_DR_DIM" "$_DR_OFF" >&2
             fi
         fi
     fi
 
-    # The same silent no-op, for the keys that sbx freezes in the sandbox spec.
-    # Otherwise, after a new mount and dr-go, you look at a directory that is
-    # not there, and nothing on the screen tells why.
+    # Report changes to settings that sbx applies at creation, such
+    # as an extra mount.
     changed=$(dr_create_drift)
     [ -n "$changed" ] || return 0
-    # tr, not an unquoted expansion. The list has a newline between items. A
-    # bare $changed depends on the decisions of IFS and globbing.
+    # Join lines explicitly so IFS and globs do not change the names.
     dr_warn "changed after $DRAUGR_SANDBOX was built: $(printf '%s' "$changed" | tr '\n' ' ')"
-    printf '  %sThese are fixed at the creation of the mound, so the running one still%s\n' \
+    printf '  %ssbx applies these settings when it creates a mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %shas the old values. Build it again with:%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sThe current mound still uses the old values. To rebuild, run%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %s  dr-up --recreate%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     case "$changed" in
-        # Only ports have an answer during a session. Thus name it, and do not
-        # send somebody to rebuild a mound for a port that they can publish.
-        *DRAUGR_WIN_PUBLISH*) printf '  %s  dr-ports          (ports only, no rebuild)%s\n' \
+        # A port can also be published while the mound runs.
+        *DRAUGR_WIN_PUBLISH*) printf '  %s  dr-ports          (publish ports on the existing mound)%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2 ;;
     esac
 }
 
-# Set here, so that create_failed works alone. It gets a real value directly
-# before the create attempt.
+# Set a default log position before create_failed or start_failed uses it.
 _log_mark=0
 
-# The message for a refused create. Its own message is already on the
-# screen, and is often only a 500. Thus the useful part is what its daemon
-# recorded. See dr_sbx_log_error. Printed above the advice, and not dim, because
-# it is evidence, not a suggestion.
+# Show the daemon log above the advice. A failed create can report
+# only status 500 at the terminal. See dr_sbx_log_error.
 create_failed() {
     local detail line
     detail=$(dr_sbx_log_error "$_log_mark") || detail=
     if [ -n "$detail" ]; then
         dr_heading "sandboxd recorded:"
-        # One line at a time, each through the printable filter. This text is
-        # from the log of another process, so it passes the same test as the
-        # answer of dr_sbx_last_start_failed. Per line, because here the line
-        # structure is what is being printed.
+        # Filter each line from the external log and keep its line breaks.
         while IFS= read -r line; do
             printf '  %s\n' "$(dr_text_printable "$line")" >&2
         done <<<"$detail"
         printf '\n' >&2
     fi
 
-    # A failed install command is the one case to explain directly, because the
-    # command usually looks correct. commands.install runs BEFORE the repo is in
-    # the workspace. Thus a command that reads a project file cannot work. Tests
-    # with sbx 0.37.1 in clone mode and in mount mode showed this. The working
-    # directory is empty, and in clone mode the repo is read-only at
-    # /run/sandbox/source.
+    # Kit install commands run before sbx puts the repository in the
+    # workspace. Tests with sbx 0.37.1 found an empty working directory.
+    # In clone mode, the repository was read-only at /run/sandbox/source.
     if [ "${detail#*commands.install}" != "$detail" ]; then
         dr_die "could not create $DRAUGR_SANDBOX" \
-            "A kit install command failed. Those run BEFORE your repository is in" \
-            "the workspace, so one that reads a project file always fails. At that" \
-            "time, the working directory is empty, and the repo is read-only at" \
-            "/run/sandbox/source. Install tools there, not the project."
+            "A kit install command failed. Kit install commands run before sbx puts the repository in the workspace." \
+            "The working directory is empty at that point. In clone mode the repository is read-only at /run/sandbox/source." \
+            "Use kit install commands to install tools needed for the project."
     fi
 
-    # A kit is the most likely other cause. sbx says so in its own words, two
-    # steps from the cause. "invalid name" is about a field in a YAML file that
-    # you did not know it read. Thus, with kits, name the command that tests
-    # them before the debug flag.
+    # If sbx reports a kit problem, give the kit validation command.
     if dr_kit_refs >/dev/null; then
         dr_die "could not create $DRAUGR_SANDBOX" \
             "The message above is from sbx. If it names the kit, test it with:" \
@@ -430,59 +350,47 @@ create_failed() {
         "To see the exact sbx command line, run again with DRAUGR_DEBUG=1."
 }
 
-# The same evidence for a START that sandboxd refuses. From the start, the
-# create path printed what sandboxd recorded. The start path printed only
-# "Look at: dr-ls", which tells you nothing. After a hard reset, a start went
-# down this path. Nine log lines named the cause, and the user saw none of
-# them.
+# Show the daemon log for a failed start. After a hard reset, the
+# old advice pointed to dr-ls while the log held the specific cause.
 start_failed() {
     local detail line
     detail=$(dr_sbx_log_error "$_log_mark") || detail=
     if [ -n "$detail" ]; then
         dr_heading "sandboxd recorded:"
-        # One line at a time, each through the printable filter. This text is
-        # from the log of another process, so it passes the same test as the
-        # answer of dr_sbx_last_start_failed. Per line, because here the line
-        # structure is what is being printed.
+        # Filter each line from the external log and keep its line breaks.
         while IFS= read -r line; do
             printf '  %s\n' "$(dr_text_printable "$line")" >&2
         done <<<"$detail"
         printf '\n' >&2
     fi
 
-    # This is the one signature that gets its own message. After a hard reset,
-    # the startup recovery of sandboxd opens the block images of a sandbox that
-    # still has a runtime record. Then it cannot open them again to boot the VM.
-    # A test found the holder: it tried to open the .img file exclusively.
-    # Before `sbx daemon stop`, the file was held. After it, the file was free.
-    # The process that holds the file IS the daemon.
+    # After a hard reset, sandboxd can leave a disk image open for
+    # a sandbox with a runtime record. It then cannot open the disk
+    # again to boot. A test opened the .img file exclusively after
+    # sbx daemon stop, which showed that the daemon held it.
     #
-    # The advice never says `sbx daemon start`. That command runs in the
-    # FOREGROUND, so a reader who pastes it gets a daemon in the terminal. Each
-    # ordinary sbx command starts a detached daemon.
-    # The pattern lives in dr_sbx_disk_held, because dr-doctor tests the same
-    # text and the two must not drift apart.
+    # The next normal sbx command starts a detached daemon.
+    # sbx daemon start runs in the foreground. dr_sbx_disk_held
+    # keeps the detection in one place for dr-up and dr-doctor.
     if dr_sbx_disk_held "$detail"; then
         dr_die "could not start $DRAUGR_SANDBOX, because its disk is held open" \
-            "After a hard reset, sandboxd opens the images of a sandbox that still" \
-            "has a runtime record. Then it cannot open them again to boot it. The" \
-            "daemon itself holds the file." \
-            "Stop the daemon. The next sbx command starts a new, detached daemon:" \
+            "After a hard reset, sandboxd can keep the mound's disk open and fail to boot it." \
+            "Stop the daemon. The next sbx command starts it in the background." \
             "  sbx daemon stop" \
             "  dr-up"
     fi
 
-    # Each other refused start. One remedy fits all of them: a daemon that came
-    # back from a crash can hold state that only a restart clears.
+    # A daemon that restarted after a crash can hold old state.
+    # Give the user the command to restart it if the failure repeats.
     dr_die "could not start $DRAUGR_SANDBOX" \
-        "If it fails again, the daemon can hold state from a crash. Stop it." \
-        "The next sbx command starts a new, detached daemon:" \
+        "If the start fails again, stop the daemon to clear any state from a crash." \
+        "The next sbx command starts the daemon in the background." \
         "  sbx daemon stop" \
-        "Then:  dr-up        See also:  dr-ls   sbx diagnose"
+        "Then run dr-up. For more details, run dr-ls or sbx diagnose."
 }
 
-# pre-up runs at each dr-up. post-create runs only after a mound is built. Both
-# run on the HOST, in WSL. The commands of a kit cannot do that.
+# Run pre-up on every start and post-create only after a new mound.
+# These hooks run in WSL on the host. Kit commands run in the mound.
 dr_hook pre-up "$DR_REPO"
 
 case "$state" in
@@ -491,120 +399,84 @@ running)
     report_drift
     ;;
 
-# Stopped sandboxes keep their state and their clone. `exec true` starts one
-# without an attach. sbx starts a stopped sandbox before it runs the command,
-# and `true` is the cheapest command. (`sbx run` also starts it, but it attaches
-# too. That is the job of dr-go, not of dr-up.)
+# sbx exec starts a stopped mound and keeps its disk. The true
+# command exits without attaching. dr-go handles interactive sessions.
 stopped)
     dr_info "starting $DRAUGR_SANDBOX"
-    # The create path takes the same mark, for the same reason: a failure
-    # report must use only the log lines that THIS attempt added.
+    # Mark the log so we can report only entries from this start attempt.
     _log_mark=$(dr_sbx_log_mark)
     dr_sbx exec "$DRAUGR_SANDBOX" true >/dev/null || start_failed
     dr_ok "started $DRAUGR_SANDBOX"
     report_drift
     ;;
 
-# The hooks are before and after creation, because only then can a repo set up
-# something on the HOST side. A kit runs inside the mound, and cannot reach it.
+# Create the mound before writing the build records and running post-create.
 absent)
     dr_info "creating $DRAUGR_SANDBOX for $DR_REPO_WIN"
     dr_debug "sbx $(printf '%q ' "${create_args[@]}")"
-    # The position of the log of sandboxd before the attempt. Thus a failure
-    # report uses only what THIS create added, and nothing older.
+    # Mark the log so we can report only entries from this create attempt.
     _log_mark=$(dr_sbx_log_mark)
     dr_sbx "${create_args[@]}" || create_failed
     dr_ok "created $DRAUGR_SANDBOX"
 
-    # Record the source of the build, so that a later edit shows as drift, and
-    # does not do nothing silently. The kit stamp exists only for a mound with
-    # kits. The configuration stamp always exists, because each mound has a
-    # configuration.
+    # Record the creation settings and any kits. Later runs use
+    # these records to report changes since creation.
     mkdir -p "$DR_REPO/.draugr"
     if dr_kit_refs >/dev/null; then
         dr_kit_stamp_write
     fi
     dr_create_facts > "$(dr_create_stamp)"
 
-    # Both stamps were just written into the repo of the user. dr-init adds the
-    # ignore rules, but only at init, so a project older than one of those rules
-    # never got it and keeps an untracked file that eventually refuses dr-go.
+    # dr-init adds ignore rules for the records. Older checkouts can
+    # lack a rule and leave an untracked file that blocks dr-go.
     dr_stamps_warn_untracked
 
-    # The new mound starts at HEAD, and <remote>/<branch> in THIS repository
-    # still names the commit of the mound that went. Without this line,
-    # dr-status subtracts the two and calls your own commits unsent, under advice
-    # to dr-send them into a mound that already has them. It runs before the
-    # hook, so that a post-create hook reads a true ref.
+    # A new mound starts at HEAD. Set the tracking ref before the
+    # hook runs so dr-status does not report those commits as unsent.
     dr_tracking_ref_follow_head
 
     dr_hook post-create "$DR_REPO"
     ;;
 
-# A value here that is none of the three above means that sbx has a state that
-# we did not see. Do not guess. (dr_sandbox_state does not reach this point with
-# an unreachable daemon: it dies there, with the elevation diagnostic. An older
-# comment here promised the string "unknown", which it has never printed.)
+# Report any state outside running, stopped, or absent.
+# dr_sandbox_state reports an unreachable daemon before this branch.
 *)
     dr_die "$DRAUGR_SANDBOX is in an unexpected state: $state" \
-           "Look at it with:  dr-ls"
+           "Run dr-ls to see the sandbox state."
     ;;
 esac
 
-# rsync inside the mound, before anything tries to use it.
+# The base image has no rsync. Install it in every mound created
+# during this run. The state variable stays absent after a create,
+# including one that follows --recreate.
 #
-# A mound that was just created always gets it, whatever this project does with
-# the data channel. Carrying data in and out of a mound is half of what Draugr
-# is for, and the base image of sbx ships no rsync, so a new mound arrives
-# with that half missing. $state is still the state from BEFORE the case above,
-# and --recreate sets it to absent after the removal. Thus "absent" means
-# "created in this run", for a first create and a recreate alike.
-#
-# An older mound is probed only where DRAUGR_DATA says that this project really
-# uses the channel. That self-heals the mounds that exist today, at the moment
-# it matters, and costs one exec. A project that moves no data pays nothing.
+# For an existing mound, look for rsync only if DRAUGR_DATA is set.
 if [ "$state" = absent ] || [ -n "$DRAUGR_DATA" ]; then
     dr_mound_ensure_rsync "$DRAUGR_SANDBOX" || true
 fi
 
-# Data goes in after the mound starts, but before the agent starts. Thus the
-# files are already there at its first look. In a push, the host wins. That is
-# the safe default direction, because you can get the host copy back from git or
-# a backup.
+# Push the host copy after the mound starts and before the agent
+# reads the files. A push uses the host files when copies differ.
 if [ "$DRAUGR_DATA_PUSH" = auto ] && [ -n "$DRAUGR_DATA" ] && [ -x "$_dr_bin/dr-data" ]; then
-    "$_dr_bin/dr-data" push --yes || dr_warn "auto data push failed. Try again with:  dr-data push"
+    "$_dr_bin/dr-data" push --yes || dr_warn "automatic data push failed. To retry, run dr-data push."
 fi
 
-# Memory, at the same time and for the same reason. The agent reads it at its
-# start, so it must be there before dr-go attaches. --if-empty makes this safe
-# at each dr-up, not only at the one that created the mound. The store is always
-# the older copy. Thus it can fill an empty mound, but must never overwrite a
-# mound that has something.
+# Restore memory before dr-go attaches. --if-empty keeps the store
+# from overwriting context that the agent already wrote.
 if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ]; then
     "$_dr_bin/dr-mem" import --if-empty --yes \
-        || dr_warn "auto memory import failed. Try again with:  dr-mem import"
+        || dr_warn "automatic memory import failed. To retry, run dr-mem import."
 fi
 
-# The reach rules last, because the WSL address is true only for this boot. The
-# code resolves it again at each up, and does not store it. Only that makes
-# DRAUGR_WSL_REACH work after a reboot. See dr_host_ip. A failure warns, and
-# does not stop. The mound already runs, and a session without the hole is still
-# a session.
-# Pass the full list to --only so that it can close previously recorded
-# ports. An empty list closes all recorded ports for this project.
+# Resolve the WSL IP address at every start because it can change
+# after a reboot. If that fails, warn and keep the mound running.
+# Pass the full list to --only so it closes ports that dropped
+# from the configuration. An empty list closes all recorded ports.
 #
-# Skip a side with no configured and no recorded port. This avoids querying sbx,
-# and rewriting ~/.draugr/host.env, on every start of a project that reaches
-# nothing. An empty record counts as absent.
-#
-# dr_reach_has_record, not a `-s` test on the path: it also sees the record that
-# dr-hostport wrote before the rename, which is the only thing that owns the
-# rules an older Draugr applied. A skip here on a project that has such a record
-# would leave those rules in place with nothing claiming them.
-#
-# ONE LOOP OVER THE TWO SIDES, not two blocks. The sides have their own rule
-# shape and their own record, and a second block is how one of them gets
-# forgotten when something changes.
+# Skip each side if it has no configured or recorded ports.
+# This avoids extra sbx queries and writes to ~/.draugr/host.env.
+# dr_reach_has_record also finds records from the old dr-hostport
+# command so those rules can still be removed.
 for _side in win wsl; do
     case "$_side" in
         win) _want=$DRAUGR_WIN_REACH ;;
@@ -614,7 +486,7 @@ for _side in win wsl; do
     [ -n "$_want" ] || dr_reach_has_record "$_side" "$DRAUGR_SANDBOX" || continue
     read -ra _reach <<< "$_want"
     "$_dr_bin/dr-reach" "$_side" --only "${_reach[@]+"${_reach[@]}"}" \
-        || dr_warn "could not set the $_side ports. Try again with:  dr-reach $_side --only $_want"
+        || dr_warn "could not set the $_side ports. To retry, run dr-reach $_side --only $_want"
 done
 
 # The hook sets up Samba and can replace smb.conf. Save the list of managed
@@ -637,7 +509,7 @@ if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
             if [ -n "${_ro_mounts[${_path%/}]:-}" ] && _mound_path=$(dr_path_mound "$_path"); then
                 _exports+=("$_mound_path")
             else
-                dr_warn "cannot export '$_path'. Add it as a Windows-drive :ro entry in DRAUGR_MOUNTS and run dr-up --recreate."
+                dr_warn "cannot export '$_path'. Add its Windows drive path to DRAUGR_MOUNTS with the :ro suffix. Then run dr-up --recreate."
             fi
         done < <(dr_forge_gateway_exports "$DR_REPO")
         dr_forge_gateway_smb "${_exports[@]}" || dr_die 'could not update the Forge gateway SMB shares.'

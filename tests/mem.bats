@@ -841,7 +841,7 @@ seed_codex() {
     setup_mound || skip "no writable Windows drive path"
     DRAUGR_MEM_SYNC=auto run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" != *"auto memory import failed"* ]]
+    [[ "$output" != *"automatic memory import failed"* ]]
 }
 
 # --- Conversation transcripts ----------------------------------------------

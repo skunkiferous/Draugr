@@ -216,7 +216,7 @@ make_kit_v3() {
     [ "$status" -ne 0 ]
     # Named by the spelling that was written, not by a resolved path.
     [[ "$output" == *"lua"* ]]
-    [[ "$output" == *"do not exist"* ]]
+    [[ "$output" == *"missing configured kits (1)"* ]]
     # And nothing was created. The kit that DID resolve does not make a
     # half-configured mound acceptable.
     [ -z "$(calls create)" ]

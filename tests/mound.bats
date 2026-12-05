@@ -487,7 +487,7 @@ stale_tracking_ref() {
     # an ordinary repo and not an error.
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" != *"do not exist"* ]]
+    [[ "$output" != *"missing configured kits"* ]]
 
     # A kit asked for BY NAME and not there is fatal: it can carry the deny
     # rules of the project, and the mound comes up without them.
@@ -503,7 +503,7 @@ stale_tracking_ref() {
     DRAUGR_KIT=.draugr/nope DR_MOCK_STATE=absent run dr-up
     [ "$status" -ne 0 ]
     [[ "$output" == *".draugr/nope"* ]]
-    [[ "$output" == *"do not exist"* ]]
+    [[ "$output" == *"missing configured kits"* ]]
     # It refuses BEFORE it builds anything.
     [ -z "$(calls create)" ]
 }

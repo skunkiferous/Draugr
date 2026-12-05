@@ -1,15 +1,15 @@
 #!/usr/bin/env bats
-# How Draugr gets a terminal inside the mound, and why it is ssh.
+# Test how Draugr opens a terminal in the mound.
 #
-# In short: `sbx run` and `sbx exec` reach the sandbox through sbx.exe, a
-# Windows binary under WSL interop. Ctrl-Z suspends that relay, not something in
-# the sandbox. The session then stops responding, and dies with "inspect exec:
-# context deadline exceeded". Over ssh, the far end is a real pty with its own
-# job control. Thus Ctrl-Z stops the agent, and gives you the shell of the
-# mound. Tests on sbx 0.37.1 showed both.
+# sbx run and sbx exec go through sbx.exe, a Windows program that WSL
+# runs. Ctrl-Z suspends that relay. The session stops responding and
+# ends with "inspect exec: context deadline exceeded".
+# SSH gives the mound its own terminal and job control. Ctrl-Z then
+# suspends the agent and shows the mound shell. Tests with sbx 0.37.1
+# showed both results.
 #
-# tests/mocks/ssh records the remote command, and does not connect. Thus these
-# tests assert the string that reaches the shell of the mound.
+# tests/mocks/ssh records the command it receives without connecting.
+# Read that command to make sure that the mound gets the expected text.
 
 load helper
 
@@ -20,9 +20,8 @@ setup() {
     SANDBOX="draugr-$(basename "$REPO")"
     export DR_MOCK_NAME="$SANDBOX"
 
-    # These tests are about the attach, so nothing else can use the transport.
-    # git also fetches over ssh://. With the mock first on PATH, an auto-sync
-    # puts its own lines in the same log.
+    # Disable automatic sync for attach tests. Git can also fetch over
+    # ssh:// and would send extra commands to the mock's log.
     export DRAUGR_AUTO_SYNC=false DRAUGR_MEM_SYNC=off
 }
 
@@ -30,50 +29,47 @@ teardown() { dr_test_teardown; }
 
 calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
 
-# The rcfile as the bash of the mound sees it: decoded from the remote command,
-# not trusted from the side that wrote it. head -1, because the attach is always
-# the first connection of a session.
+# Decode the Bash startup file from the command that SSH received.
+# Read the first connection because attach runs before later commands.
 decode_rc() {
     calls ssh | head -1 | sed 's/.*printf %s //; s/ | base64.*//' | base64 -d
 }
 
-# dr-go does not attach without a terminal, so these go through a pty.
+# Run dr-go with a pseudo-terminal because it needs a terminal to attach.
 go_pty() {
     DR_MOCK_STATE=running dr_pty "dr-go $*" >/dev/null 2>&1 || true
 }
 
 # --- the pieces --------------------------------------------------------------
 
-@test "dr_ssh_host: the Host pattern dr-setup already writes" {
+@test "dr_ssh_host: matches the host pattern from dr-setup" {
     dr_load_common
     DRAUGR_SANDBOX=draugr-thing
     [ "$(dr_ssh_host)" = "draugr-thing.sbx" ]
 }
 
-@test "dr_shquote: an argument with spaces survives the crossing" {
+@test "dr_shquote: keeps spaces inside one argument" {
     dr_load_common
-    # Bash quotes it here, and bash unquotes it there. Each other pair is a
-    # guess.
+    # Bash quotes the argument on the host and reads it in the mound.
     out=$(dr_shquote claude --model "two words")
     [ "$(bash -c "printf '[%s]' $out")" = "[claude][--model][two words]" ]
 }
 
-@test "dr_attach_rc: the agent starts from PROMPT_COMMAND, not from the rcfile" {
+@test "dr_attach_rc: starts the agent at the first prompt" {
     dr_load_common
     out=$(dr_attach_rc claude)
-    # Directly from the rcfile, it hangs. While bash still runs its startup
-    # files, job control is not on yet. Thus the first Ctrl-Z suspends something
-    # that nothing can resume. A painful test showed this.
+    # Bash finishes its startup files before it enables job control.
+    # Start the agent at the prompt so Ctrl-Z can suspend it and give
+    # control back to Bash.
     [[ "$out" == *"PROMPT_COMMAND="* ]]
     [[ "$out" != *$'\nclaude'* ]]
 }
 
-@test "dr_attach_rc: 148 is what keeps suspending apart from exiting" {
+@test "dr_attach_rc: keeps the shell open after status 148" {
     dr_load_common
     out=$(dr_attach_rc claude)
-    # 128 + SIGTSTP. Without the guard, a suspended job continues the rest of
-    # its command list. Thus the exit at the end also runs on Ctrl-Z, and the
-    # session ends at the moment that you ask for a shell.
+    # 148 is 128 plus SIGTSTP. When Ctrl-Z suspends the agent,
+    # the startup command list must skip exit so the shell stays open.
     [[ "$out" == *"-eq 148"* ]]
     [[ "$out" == *"|| exit"* ]]
 }
@@ -83,34 +79,34 @@ go_pty() {
     [[ "$(dr_attach_rc claude)" == *". ~/.bashrc"* ]]
 }
 
-@test "dr_attach_rc: a PROMPT_COMMAND of yours is put back, not eaten" {
+@test "dr_attach_rc: restores the user’s PROMPT_COMMAND" {
     dr_load_common
-    # It fires once. After that, you have the same shell as without it.
+    # Run the custom prompt command once when Bash shows the prompt.
     [[ "$(dr_attach_rc claude)" == *'PROMPT_COMMAND=$_dr_pc'* ]]
 }
 
-@test "dr_attach_remote: with no command it is a plain interactive shell" {
+@test "dr_attach_remote: opens an interactive shell if there is no command" {
     dr_load_common
     out=$(dr_attach_remote /c/Code/thing)
     [ "$out" = "cd /c/Code/thing && exec bash -i" ]
 }
 
-@test "dr_attach_remote: with a command it carries an rcfile, base64 encoded" {
+@test "dr_attach_remote: encodes the Bash startup file for a remote command" {
     dr_load_common
     out=$(dr_attach_remote /c/Code/thing claude)
-    # base64, because the string goes through ssh into a remote shell. Without
-    # it, each layer needs its own round of quotes.
+    # Encode the startup file as base64 so it can pass through SSH
+    # and the remote shell without another layer of quotes.
     [[ "$out" == *"base64 -d"* ]]
     [[ "$out" == *"--rcfile"* ]]
     [[ "$out" == *"cd /c/Code/thing"* ]]
 }
 
-@test "dr_attach_remote: a directory with a space in it is quoted" {
+@test "dr_attach_remote: quotes a directory path that contains a space" {
     dr_load_common
     [[ "$(dr_attach_remote "/c/My Code/thing")" == *"/c/My\\ Code/thing"* ]]
 }
 
-@test "dr_attach_check: a typo is refused, and told where it came from" {
+@test "dr_attach_check: reports an invalid transport and its configuration source" {
     dr_load_common
     dr_load_config
     DRAUGR_ATTACH=shh
@@ -138,76 +134,75 @@ go_pty() {
     [ -z "$(calls run)" ]
 }
 
-@test "dr-go: asks ssh for a terminal" {
-    # Without -t, there is no remote pty, because a remote command was given. An
-    # agent with no terminal has nothing to draw on.
+@test "dr-go: allocates an SSH terminal for the agent" {
+    # A remote command needs -t to request a terminal. The agent
+    # uses that terminal for its interface.
     go_pty
     [[ "$(calls ssh)" == "ssh -t "* ]]
 }
 
-@test "dr-go: lands in the clone, not in the mound's home directory" {
+@test "dr-go: opens the shell in the clone" {
     go_pty
-    # ssh logs you into ~/workspace, which is empty. The work is at the mirrored
-    # path, and the URL of dr-sync points to the same place.
+    # The initial SSH directory is ~/workspace. Change to the clone
+    # at the mirrored project path that dr-sync also uses.
     [[ "$(decode_rc)" != "" ]]
     [[ "$(calls ssh)" == *"cd /c/"* ]]
 }
 
-@test "dr-go: says how to get the shell" {
+@test "dr-go: shows how to return to the shell" {
     DR_MOCK_STATE=running run dr_pty "dr-go"
     [[ "$output" == *"Ctrl-Z"* ]]
 }
 
 @test "dr-go: DRAUGR_AGENT=shell attaches with no rcfile at all" {
-    # There is no agent to start, so PROMPT_COMMAND has nothing to do.
+    # Skip the agent startup file for a shell session.
     export DRAUGR_AGENT=shell
     go_pty
     [[ "$(calls ssh)" == *"exec bash -i"* ]]
     [[ "$(calls ssh)" != *"base64"* ]]
 }
 
-@test "dr-go: an agent argument is quoted, not pasted into a shell line" {
-    # The rcfile is shell. Thus, without a guard, an argument with a
-    # metacharacter stops being an argument. dr_shquote is the guard, and this
-    # case proves that it is there.
+@test "dr-go: quotes the agent argument before Bash reads it" {
+    # Bash reads the startup file as code. Make sure that dr_shquote
+    # keeps characters such as a semicolon inside the argument.
     export DRAUGR_AGENT_ARGS='--flag;whoami'
     go_pty
     [[ "$(decode_rc)" == *'--flag\;whoami'* ]]
     [[ "$(decode_rc)" != *'; whoami'* ]]
 }
 
-@test "dr-go: the far side's exit status is dr-go's" {
-    # The rcfile ends with `exit $_dr_s`, so ssh returns the status of the
-    # agent. dr-go always passed it on, and still does.
+@test "dr-go: returns the remote exit status" {
+    # The startup file ends with exit $_dr_s. SSH returns the
+    # agent's status, and dr-go returns that same status.
     export DR_MOCK_SSH_RC=7
     rc=0
     DR_MOCK_STATE=running dr_pty "dr-go" >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq 7 ]
 }
 
-@test "dr-go: a failed connection is not silently a successful session" {
+@test "dr-go: returns a failure if SSH cannot connect" {
     export DR_MOCK_FAIL=ssh
     rc=0
     DR_MOCK_STATE=running dr_pty "dr-go" >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ]
 }
 
-@test "dr-go: DRAUGR_ATTACH=sbx goes back to sbx run" {
+@test "dr-go: DRAUGR_ATTACH=sbx uses sbx run" {
     export DRAUGR_ATTACH=sbx
     go_pty
     [[ "$(calls run)" == *"--name $SANDBOX"* ]]
     [ -z "$(calls ssh)" ]
 }
 
-@test "dr-go: a codex session carries the variables of its module" {
+@test "dr-go: passes the Codex environment through SSH" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     go_pty
     [[ "$(decode_rc)" == *"export WAYLAND_DISPLAY=none"* ]]
 }
 
-@test "dr-go: DRAUGR_ATTACH=sbx keeps the variables of the codex module" {
-    # Plain sbx run has no rcfile. It would start codex without the variable,
-    # and the copy would fail again, with no word on the screen.
+@test "dr-go: passes the Codex environment through sbx" {
+    # sbx run does not read the startup file. Pass the Codex
+    # environment separately so clipboard copying still works.
     export DRAUGR_ATTACH=sbx DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     go_pty
     [ -z "$(calls run)" ]
@@ -216,7 +211,7 @@ go_pty() {
     [[ "$rc" == *"export WAYLAND_DISPLAY=none"* ]]
 }
 
-@test "dr-go: an unknown transport refuses before creating anything" {
+@test "dr-go: rejects an unknown transport before creation" {
     export DRAUGR_ATTACH=telnet
     DR_MOCK_STATE=absent run dr-go
     [ "$status" -ne 0 ]
@@ -224,63 +219,59 @@ go_pty() {
     [ -z "$(calls create)" ]
 }
 
-# --- the agent that is really in the mound -----------------------------------
+# --- Verify the installed agent -----------------------------------------------
 #
-# sbx installs the agent when it CREATES a sandbox. Thus a changed DRAUGR_AGENT
-# cannot reach a mound that already exists, and the attach used to end in
-# `bash: codex: command not found`, the message of the shell of the mound. It
-# named neither the cause nor the cure. The answer comes from sbx, which
-# reports the agent of each sandbox, and not from a probe of the PATH.
+# sbx installs the agent when it creates a mound. A change to
+# DRAUGR_AGENT does not add that agent to an existing mound.
+# An older attach could end with `bash: codex: command not found`.
+# Read the installed agent from sbx before attempting to attach.
 
-@test "dr-go: a mound built for another agent is refused, with the recreate" {
+@test "dr-go: suggests recreating a mound built for another agent" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=claude
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
-    # Both names, because "wrong agent" without them is a riddle.
+    # Report the configured and the installed agent names.
     [[ "$output" == *"has claude in it"* ]]
     [[ "$output" == *"you asked for codex"* ]]
     [[ "$output" == *"dr-up --recreate"* ]]
-    # And it must refuse BEFORE the attach. A message in front of a session
-    # that still breaks is worth nothing.
+    # Make sure that the check stops the attach.
     [ -z "$(calls ssh)" ] || return 1
 }
 
-@test "dr-go: it names the way to use the agent that is in there" {
+@test "dr-go: shows how to use the installed agent" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=claude
     DR_MOCK_STATE=running run dr-go
     [[ "$output" == *"DRAUGR_AGENT=claude dr-go"* ]]
 }
 
-@test "dr-go: the agent that is really in the mound still attaches" {
+@test "dr-go: attaches to the configured agent if it is installed" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     go_pty
     [ -n "$(calls ssh)" ]
     [[ "$(decode_rc)" == *"codex"* ]]
 }
 
-@test "dr-go: an sbx that does not report the agent is not a refusal" {
-    # Unknown must not stop a session that was about to work. DR_MOCK_AGENT set
-    # and empty leaves the field out of the JSON, as an older sbx did.
+@test "dr-go: attaches if sbx omits the installed agent name" {
+    # Older sbx versions can omit the installed agent from JSON.
+    # Set DR_MOCK_AGENT to an empty value to reproduce that response.
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=
     go_pty
     [ -n "$(calls ssh)" ]
 }
 
 @test "dr-go: DRAUGR_AGENT=shell needs no agent in the mound" {
-    # shell means "no agent, only put me in there", so there is no binary to
-    # miss and nothing to refuse.
+    # A shell session starts without an agent binary.
     export DRAUGR_AGENT=shell DR_MOCK_AGENT=claude
     go_pty
     [ -n "$(calls ssh)" ]
 }
 
-# --- the session that --continue needs ---------------------------------------
+# --- Check for a session before resuming ------------------------------------
 #
-# With --continue in DRAUGR_AGENT_ARGS, a new mound has no transcript to
-# continue. Claude Code then prints one line and stops, and the attach does not
-# happen. The fix for that must not lose a session that WAS there. Thus the
-# probe answers in words: a failed call into the mound never means "there is no
-# session".
+# A Claude Code mound without a transcript cannot open --continue.
+# The agent prints a message and exits. Remove the flag only if the
+# probe confirms that there is no session. A failed call leaves the
+# session state unknown.
 
 @test "claude session flags: only the arguments that carry no value" {
     dr_load_common
@@ -289,24 +280,23 @@ go_pty() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"--continue"* ]]
     [[ "$output" == *"-c"* ]]
-    # --resume takes an optional session id. If dr-go drops only the flag, the
-    # id stays behind as a positional argument, and the agent reads it as a
-    # prompt. Thus --resume must NOT be in this list.
+    # --resume can take a session ID. Removing only the flag could
+    # send the ID as a prompt. Keep --resume out of this list.
     [[ "$output" != *"--resume"* ]] || return 1
 }
 
-@test "claude session probe: a project directory with no transcript is none" {
+@test "claude session probe: returns none when the project has no transcript" {
     dr_load_common
     DRAUGR_AGENT=claude dr_agent_load
     dr_mound_memory_dir "$REPO"
     DRAUGR_SANDBOX=$SANDBOX
-    # The project directory exists, and holds memory but no session.
+    # Give the project memory files without a transcript.
     mkdir -p "$DR_MEMDIR"
     run dr_agent_session_present "$REPO"
     [ "$output" = none ]
 }
 
-@test "claude session probe: one transcript beside the memory is a session" {
+@test "claude session probe: finds a transcript beside the memory directory" {
     dr_load_common
     DRAUGR_AGENT=claude dr_agent_load
     dr_mound_memory_dir "$REPO"
@@ -317,29 +307,28 @@ go_pty() {
     [ "$output" = present ]
 }
 
-@test "claude session probe: a call that fails cannot say there is no session" {
+@test "claude session probe: keeps the session state unknown if the probe fails" {
     dr_load_common
     DRAUGR_AGENT=claude dr_agent_load
     dr_mound_memory_dir "$REPO"
     DRAUGR_SANDBOX=$SANDBOX
-    # The tree is empty. Thus code that reads a failed call as an answer says
-    # "none" here, and dr-go throws the argument away.
+    # Use an empty tree so the test catches a failed request that
+    # incorrectly returns "none".
     DR_MOCK_FAIL=exec run dr_agent_session_present "$REPO"
     [ "$output" != none ] || return 1
 }
 
-@test "dr-go: a --continue that cannot work is dropped, not sent" {
+@test "dr-go: drops --continue if the mound has no session" {
     export DRAUGR_AGENT_ARGS="--settings /x/s.json --continue"
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
     go_pty
-    # The other arguments still arrive. Only the argument that cannot work is
-    # gone.
+    # Keep the rest of the arguments after removing --continue.
     [[ "$(decode_rc)" == *"claude --settings /x/s.json;"* ]]
     [[ "$(decode_rc)" != *"--continue"* ]] || return 1
 }
 
-@test "dr-go: --continue survives when the mound has a session" {
+@test "dr-go: keeps --continue when the mound has a session" {
     export DRAUGR_AGENT_ARGS="--continue"
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
@@ -348,10 +337,9 @@ go_pty() {
     [[ "$(decode_rc)" == *"--continue"* ]]
 }
 
-@test "default module: an unmeasured agent declares nothing and answers unknown" {
-    # These two answers keep dr-go away from an agent that nobody measured.
-    # Each one alone is enough. "unknown" is the important one. If this answer
-    # is "none", dr-go throws a correct argument away for each such agent.
+@test "default module: has no session flags and reports unknown" {
+    # Keep an unknown agent's arguments. If the default adapter says
+    # "none", dr-go can remove a valid continuation argument.
     dr_load_common
     DRAUGR_AGENT=gemini dr_agent_load
     run dr_agent_session_flags
@@ -360,10 +348,9 @@ go_pty() {
     [ "$output" = unknown ]
 }
 
-@test "dr-go: a probe that cannot answer leaves --continue alone" {
-    # The tree holds no transcript. Thus only the rule "unknown is not none"
-    # keeps the argument. dr-up does not exec when the mound already runs.
-    # Thus the failure below hits only the probe.
+@test "dr-go: keeps --continue if the probe fails" {
+    # The running mound makes dr-up skip exec, so this failure affects
+    # only the session probe. Keep the flag if the probe fails.
     export DRAUGR_AGENT_ARGS="--continue" DR_MOCK_FAIL=exec
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
@@ -373,11 +360,10 @@ go_pty() {
 
 # --- DRAUGR_AGENT_CONTINUE ---------------------------------------------------
 #
-# One key, and the words of the configured agent. These tests assert the string
-# that reaches the shell of the mound, because that is the only place where a
-# wrong translation is visible.
+# Translate the setting to the agent's own arguments.
+# Read the command that the remote shell receives.
 
-@test "dr-go: DRAUGR_AGENT_CONTINUE writes the flag of Claude Code" {
+@test "dr-go: DRAUGR_AGENT_CONTINUE adds the Claude Code flag" {
     export DRAUGR_AGENT_CONTINUE=true
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
@@ -386,9 +372,9 @@ go_pty() {
     [[ "$(decode_rc)" == *"claude --continue"* ]]
 }
 
-@test "dr-go: DRAUGR_AGENT_CONTINUE writes the subcommand of Codex, in front" {
-    # `codex --model x resume --last` is not accepted. Thus the words go before
-    # the other arguments, and this test fails if they go after them.
+@test "dr-go: DRAUGR_AGENT_CONTINUE puts the Codex subcommand first" {
+    # Codex rejects `codex --model x resume --last`. Make sure that
+    # the resume subcommand comes before other arguments.
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"
     dr_mound_codex_dir
@@ -398,9 +384,9 @@ go_pty() {
     [[ "$(decode_rc)" == *"codex resume --last --model gpt-5.6-terra"* ]]
 }
 
-@test "dr-go: a configured resume --last is not written a second time" {
-    # `codex resume --last resume --last` is a refusal, and the key and the
-    # argument both say the same thing. One of the two has to win.
+@test "dr-go: passes resume --last only once" {
+    # Codex rejects `codex resume --last resume --last`. Pass the
+    # configured subcommand only once when both settings request it.
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="resume --last"
     dr_mound_codex_dir
@@ -411,8 +397,8 @@ go_pty() {
 }
 
 @test "dr-go: the command line wins over DRAUGR_AGENT_CONTINUE" {
-    # The same rule as for DRAUGR_AGENT_ARGS. It is also how you say "not
-    # today", so there is no second escape hatch to learn.
+    # A command-line choice takes precedence, as with DRAUGR_AGENT_ARGS.
+    # This lets the user skip resuming for one session.
     export DRAUGR_AGENT_CONTINUE=true
     dr_mound_memory_dir "$REPO"
     mkdir -p "$DR_MEMDIR"
@@ -431,9 +417,8 @@ go_pty() {
     [[ "$(decode_rc)" != *"--continue"* ]] || return 1
 }
 
-@test "dr-go: DRAUGR_AGENT_CONTINUE adds nothing for an unmeasured agent" {
-    # Nothing, and not a guess. The attach happens, with the arguments that the
-    # configuration asked for and no others.
+@test "dr-go: DRAUGR_AGENT_CONTINUE leaves unsupported agents alone" {
+    # Start the agent with the configured arguments only.
     export DRAUGR_AGENT=gemini DR_MOCK_AGENT=gemini
     export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="--flag-of-its-own"
     go_pty
@@ -441,9 +426,9 @@ go_pty() {
     [[ "$(decode_rc)" != *"--continue"* ]] || return 1
 }
 
-@test "dr-go: a DRAUGR_AGENT_CONTINUE that is not a boolean is refused" {
-    # Before anything is created, as with DRAUGR_ATTACH. And the message names
-    # the mistake, because "--continue" is the value people reach for.
+@test "dr-go: rejects a non-boolean DRAUGR_AGENT_CONTINUE" {
+    # Stop before creating a mound and report the invalid value.
+    # Users can enter --continue by mistake.
     export DRAUGR_AGENT_CONTINUE=--continue
     DR_MOCK_STATE=absent run dr-go
     [ "$status" -ne 0 ]
@@ -454,47 +439,47 @@ go_pty() {
 
 # --- dr-shell ----------------------------------------------------------------
 
-@test "dr-shell: interactive goes over ssh, with a terminal, in the clone" {
+@test "dr-shell: opens an SSH terminal in the clone" {
     DR_MOCK_STATE=running dr_pty "dr-shell" >/dev/null 2>&1 || true
     [[ "$(calls ssh)" == "ssh -t "* ]]
     [[ "$(calls ssh)" == *"cd /c/"* ]]
     [[ "$(calls ssh)" == *"exec bash -i"* ]]
 }
 
-@test "dr-shell: one command asks for no terminal, so it stays pipeable" {
+@test "dr-shell: runs a single command without a terminal so pipes work" {
     DR_MOCK_STATE=running run dr-shell -- ls -la
     [[ "$(calls ssh)" != "ssh -t "* ]]
     [[ "$(calls ssh)" == *"ls -la"* ]]
 }
 
-@test "dr-shell: a command argument with a space is quoted for the far side" {
+@test "dr-shell: quotes a remote argument that contains a space" {
     DR_MOCK_STATE=running run dr-shell -- grep "two words" file
     [[ "$(calls ssh)" == *'grep two\ words file'* ]]
 }
 
-@test "dr-shell --root: sudo, because ssh authenticates as the agent" {
-    # sbx has -u root. ssh does not, and the agent is in the sudo group with no
-    # password. Tested on sbx 0.37.1.
+@test "dr-shell --root: uses sudo after signing in as the agent" {
+    # sbx has -u root. SSH signs in as the agent, which can run
+    # sudo without a password in sbx 0.37.1.
     DR_MOCK_STATE=running run dr-shell --root -- id
     [[ "$(calls ssh)" == *"sudo id"* ]]
 }
 
 @test "dr-shell --root: interactive keeps the working directory" {
-    # sudo -s, not -i. A login shell moves you to /root, and you are root here
-    # to fix something in the clone.
+    # Use sudo -s to stay in the clone. A login shell would start
+    # in /root.
     DR_MOCK_STATE=running dr_pty "dr-shell --root" >/dev/null 2>&1 || true
     [[ "$(calls ssh)" == *"exec sudo -s"* ]]
     [[ "$(calls ssh)" != *"sudo -i"* ]]
 }
 
-@test "dr-shell: DRAUGR_ATTACH=sbx goes back to sbx exec" {
+@test "dr-shell: DRAUGR_ATTACH=sbx uses sbx exec" {
     export DRAUGR_ATTACH=sbx
     DR_MOCK_STATE=running run dr-shell -- ls
     [[ "$(calls exec)" == *"$SANDBOX ls"* ]]
     [ -z "$(calls ssh)" ]
 }
 
-@test "dr-shell: a mound that does not exist is still caught first" {
+@test "dr-shell: stops before attaching to a missing mound" {
     DR_MOCK_STATE=absent run dr-shell -- ls
     [ "$status" -ne 0 ]
     [[ "$output" == *"does not exist"* ]]

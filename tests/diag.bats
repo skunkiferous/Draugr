@@ -140,7 +140,7 @@ entry() {
     export DR_MOCK_DAEMON_ERR="commands.install[2] (npm ci): exited 1"
     run dr-up
     [ "$status" -eq 1 ]
-    [[ "$output" == *"BEFORE your repository is in"* ]]
+    [[ "$output" == *"Kit install commands run before sbx puts the repository in the workspace."* ]]
     [[ "$output" == *"/run/sandbox/source"* ]]
 }
 
@@ -154,7 +154,7 @@ entry() {
     run dr-up
     [ "$status" -eq 1 ]
     [[ "$output" == *"dr-kit validate"* ]]
-    [[ "$output" != *"BEFORE your repository"* ]]
+    [[ "$output" != *"Kit install commands run before sbx puts the repository in the workspace."* ]]
 }
 
 # With no log to read, each message must be exactly as before this feature. That

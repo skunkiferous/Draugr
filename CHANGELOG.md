@@ -1096,253 +1096,267 @@ indirect result to make a security decision.
 
 ### Added
 
-- `dr-status` names the last commit: `last commit  a561d60 (re) created mounds, start at git HEAD`.
-  Coming back to a project after a month, "where was I" is the first question, and a branch name
-  does not answer it. It is the **host** revision, and that is a constraint rather than a
-  preference: this command may not ask the mound, because a question starts a stopped one and a
-  report must not act, so a mound's own tip is unknowable here. What the repository knows about the
-  mound is `<remote>/<branch>`, true only as of the last `dr-sync`, and the `unmerged` and `unsent`
-  rows already report that difference. The subject is the first line only and is cut to 80 columns,
-  ending in one ellipsis so the row stays one terminal line and says that it was cut; a repository
-  with no commit prints no row rather than an empty one.
+- `dr-status` shows the latest commit in the host repository, for
+  example `last commit  a561d60 (re) created mounds, start at git HEAD`.
+  Asking sbx for the commit in the mound could start a stopped mound.
+  The report therefore uses `<remote>/<branch>` from the last `dr-sync`
+  to show the `unmerged` and `unsent` differences. The last commit row
+  prints only the first line of the message, up to 80 columns, and adds
+  an ellipsis if it cuts the line. An empty repository has no row.
 
 ### Changed
 
-- The v3 kit template records what the two halves of a `network-policy@1` really do, because
-  "the two phases are SEPARATE" read as symmetry and is not. Measured on sbx 0.53 with four
-  one-command kits, each fetching one host during its install phase and recording the HTTP code:
-  with no rule the install is refused (403); with a **runtime** allow alone both the install and
-  the session reach it (200/200); with an **install** allow alone the install reaches it and the
-  session is refused (200/403); and an install allow under a runtime deny is refused (403). So a
-  runtime allow also covers the creation commands, an install allow never reaches the agent, and a
-  deny closes both halves whatever the other says. Most kits therefore want `runtime:` and nothing
-  else, and the `install:` example now says it is for a host the create needs and the agent must
-  not have. The same measurement supports what `dr_kit_allow_list` already does, counting only
-  runtime rules as the permissions a mound adopted. This came out of migrating a project kit, where
-  the old wording produced one host listed in both halves and a comment asserting a mechanism that
-  no one had tested.
+- The v3 kit template now explains when `network-policy@1` rules apply.
+  Tests with sbx 0.53 used four one-command kits. Each tried to fetch
+  a host during installation and recorded its HTTP status.
+  With no rule, the installation got 403. With a runtime allow, both
+  installation and the session got 200. With an install allow, the
+  installation got 200 and the session got 403. An install allow under
+  a runtime deny still got 403 during installation.
+
+  Use `runtime:` for access that the agent needs. Use `install:` for
+  a host needed only during creation. A deny applies to both phases.
+  `dr_kit_allow_list` continues to count only runtime permissions as
+  adopted rules. The tests followed a kit migration that put the same
+  host in both phases because the earlier template was unclear.
 
 ### Fixed
 
-- `dr-plugin kit` gives a v3 kit the same identity as a v2 one. The v3 branch wrote
-  `schemaVersion`, `kind` and `capabilities` and nothing else, so the file carried no
-  `displayName` and no `description`: `dr-kit` showed a bare directory name, and the file itself
-  did not say that `dr-plugin` generated it or that editing it is pointless, which it is — the next
-  `dr-plugin kit` overwrites it. `name` stays gone, since v3 has no slug field. The cause was a
-  gap in the tests rather than in the thinking: `tests/mocks/sbx` reports no version unless
-  `DR_MOCK_VERSION` asks it to, and `dr_sbx_v3` needs 0.51 or later, so every existing test of
-  that verb exercised the v2 branch while the codex generator had a v3 test of its own all along.
-  Three tests now cover the v3 branch, one of them asserting that both formats carry the same
-  identity, and the mutation that forces `dr_sbx_v3` false — writing v2 where v3 belongs — fails
-  all three. The first version of the identity test did not: the v2 file carries those same two
-  fields, so it passed with the v3 branch disabled until it was pinned to `schemaVersion: "3"`.
-- `dr-up` says so when git ignores neither stamp it writes. It puts `.draugr/create.applied`, and
-  `.draugr/kit.applied` for a mound with kits, into your repository at every create. Both describe
-  that checkout rather than the project, so `dr-init` gitignores them — but `dr-init` runs once, at
-  the start, and a project set up before one of those entries joined its list never received it.
-  The stamp then shows as an untracked file indefinitely, and with `DRAUGR_REQUIRE_CLEAN=true` it
-  eventually refuses `dr-go` with a message about an uncommitted file rather than about a missing
-  rule. A real project hit exactly that, two months after its kit was written, and the fix was one
-  `dr-init` away in a command nobody had reason to re-run. The test is `??` from `git status` and
-  nothing else, because that is the symptom itself: an ignored stamp is silent, and a stamp somebody
-  chose to commit is a different matter that this must not nag about. It warns and changes nothing,
-  since writing to your `.gitignore` is `dr-init`'s job and not that of the command which starts a
-  mound.
-- A created mound no longer looks behind the host repository. `draugr/<branch>` lives in your
-  repository rather than in the mound, so removing a mound leaves it behind, and the new mound starts
-  at your current commit while that ref still names the commit of the one that went. `dr-status`
-  subtracted the two and reported your own commits as unsent, under advice to `dr-send` them into a
-  mound that already had every one. A user asked why a mound recreated a minute earlier was five
-  commits behind; `git ls-remote` showed the mound's `refs/heads/main` identical to the host's, and
-  the ref underneath it dated from the day the first mound of that project was made, two and a half
-  months earlier. `dr-up` now points that ref at HEAD after a create, which is where the new mound
-  starts. It refuses to move a ref that holds commits HEAD does not have: those are the fetched and
-  unmerged work of an agent, and that ref is the only thing in the repository that reaches them, so
-  moving it would leave them to the next `gc`. It also creates no ref where none existed, since only
-  `dr-sync` earns one and "never synced" is the honest screen, and it leaves a configured
-  `DRAUGR_BRANCH` alone when that is not the checked-out branch, because then nothing here knows
-  what the mound holds for it. The move carries a reflog message, so that the one line explaining a
-  jump of months does not read as a blank between two `fetch --prune draugr` entries. Eight tests
-  cover it, and six mutations of the fix were each caught by a named one.
-- The `post-up` hook of the generated gateway no longer hangs `dr-up` for ever. It started tinyproxy
-  with `pgrep -x tinyproxy >/dev/null || setsid tinyproxy … &`, which backgrounds a **list**: bash
-  forks a subshell for it, that subshell waits for tinyproxy, and the `sbx exec` carrying the script
-  waits for the subshell. Measured on sbx 0.53, three runs timed out at 45 s and 66 s, with the
-  proxy already running and the work already done, while an `if` around a simple `setsid … &`
-  answers in 1 s and stays idempotent. `tests/repo.bats` now refuses a backgrounded compound list
-  in `bin/`, `lib/`, a shipped hook or a git hook. The first version of that guard missed the very
-  line it was written for, because its character class could not cross the `&` in `2>&1`.
-- A generated gateway can be created again on sbx 0.53. Its kit let apt use the `http://` sources of
-  the image, while the machine-wide policy of a mound allows `**.debian.org:443` and no port 80, so
-  the proxy answered every fetch with `403 Forbidden` and the create died — after the old mound had
-  already been removed. The kit now rewrites both apt sources to `https://`, the port that policy
-  already allows. A claude mound hides this, because the kit of that agent adds `debian.org:80` for
-  itself; the shell image behind a gateway has no such kit. Three hosts also had to leave the deny
-  list of that kit: `**.debian.org`, `debian.org` and `dhi.io`. A deny beats an allow and carries no
-  port, so a denied `**.debian.org` closes 443 as well, and on sbx 0.37.1 the same deny left the
-  install phase alone while 0.53 applies it there too. `dhi.io` is the apt repository of the Docker
-  Hardened Images, and the base image is one of them: deleting its source file to keep the deny made
-  apt resolve against plain Debian, remove the hardened base of the image (`Removing python-3.14 …`)
-  and fail both installs anyway. So the kit keeps that source, over https, and creates an `adm`
-  group before it installs, because the postinst of tinyproxy chowns its log directory to
-  `tinyproxy:adm` and this image ships no such group. The deny list says at both places why each
-  host is missing and when to put it back.
-- `share/gateway.example/kits/base/spec.yaml` is v3. Its two neighbours were migrated and it was
-  not, so `dr-forge gateway` wrote a v2 kit into every new gateway, and sbx 0.53 refuses such a kit
-  at create. `tests/repo.bats` now asserts that every gateway kit Draugr ships is v3, and that the
-  `kit.example` and `kit-v3.example` pair keeps its deliberate v2 and v3 split, so a migration
-  cannot skip one again. Each of the three gateway kit templates also says where the file comes
-  from, and that the copy inside a gateway needs no saving.
-- The release check in `tests/docs.bats` compares `DRAUGR_VERSION` with the newest released heading
-  in this file. It used to ask whether that version appears anywhere in the file, which every past
-  release answers, so the check could not fail in the one case it existed for: 0.8.0 was released
-  and tagged with the constant still reading 0.7.0, and the test passed on the heading of 0.7.0. A
-  run against that exact mistake confirms both halves. The old form answers `ok`, and the new one
-  fails and prints `CHANGELOG says 0.8.0, lib/common.sh says 0.7.0`. It catches a bump with no
-  heading as well, and `[Unreleased]` is skipped because work in progress is not a release.
+- `dr-plugin kit` now writes the same `displayName` and `description`
+  for v3 kits as for v2 kits. This helps identify the kit in `dr-kit`
+  and tells readers that the next `dr-plugin kit` overwrites the file.
+  A v3 kit has no `name` field. Earlier tests used the v2 branch because
+  `tests/mocks/sbx` reports a version only when `DR_MOCK_VERSION` is set
+  and `dr_sbx_v3` requires sbx 0.51 or later. Three tests now cover the
+  v3 branch. They all fail if the generator writes v2 instead.
+  One compares the two formats' labels and requires `schemaVersion: "3"`.
+
+- `dr-up` now warns when Git reports a creation record as untracked.
+  The command writes `.draugr/create.applied` and, when there are kits,
+  `.draugr/kit.applied`. Older projects can lack the ignore rules that
+  `dr-init` adds. With `DRAUGR_REQUIRE_CLEAN=true`, those files could
+  stop `dr-go`. The warning uses `??` from `git status` so it applies
+  only to untracked files. Run `dr-init` to add missing ignore rules.
+
+- `dr-up` now updates an existing `draugr/<branch>` reference after it
+  creates a mound from HEAD. The reference stays on the host after
+  removal, so it could still name the old mound's commit. In one case,
+  `dr-status` showed five unsent commits even though `git ls-remote`
+  showed the same `refs/heads/main` in the mound and on the host.
+  The reference still pointed to the first mound from two and a half
+  months before.
+
+  Draugr keeps any fetched commits that are absent from HEAD.
+  It also keeps the reference if `DRAUGR_BRANCH` names a branch that
+  is not checked out. If the reference is absent, only `dr-sync`
+  creates it. An update records its cause in the reflog, Git's log
+  of reference changes. Eight tests cover these cases. They caught six
+  deliberate changes that broke the fix.
+
+- The generated gateway's `post-up` hook can now start tinyproxy and
+  return. The old command,
+  `pgrep -x tinyproxy >/dev/null || setsid tinyproxy … &`, put the
+  whole list in the background. Bash started a subshell that waited
+  for tinyproxy, and `sbx exec` waited for that shell. Three sbx 0.53
+  runs timed out at 45 or 66 seconds even though the proxy was running.
+  The new `if` backgrounds only `setsid … &`. It returned in one
+  second and could run again safely. `tests/repo.bats` checks for
+  backgrounded compound lists in `bin/`, `lib/`, and shipped or Git
+  hooks. The check handles the ampersand in `2>&1`.
+
+- The generated gateway kit now uses HTTPS for both apt sources.
+  sbx 0.53 let the machine-wide rule for `**.debian.org:443` reach
+  Debian, but the image used `http://` on port 80. The proxy returned
+  `403 Forbidden` after the old mound was already gone. A Claude Code
+  mound has its own `debian.org:80` rule. A gateway uses the
+  shell image without that rule.
+
+  The kit also leaves `**.debian.org`, `debian.org`, and `dhi.io` out
+  of its deny list. Deny rules take precedence over allows and cover
+  all ports. In sbx 0.37.1, the deny left installation access alone.
+  In sbx 0.53, it blocks installation too. The base image uses
+  `dhi.io` for Docker Hardened Images. Removing that source made apt
+  remove hardened packages, with `Removing python-3.14 …` in the log.
+  Then both installs failed. The kit keeps that source on HTTPS and
+  creates the `adm` group that tinyproxy needs for `tinyproxy:adm`.
+  Comments in the kit explain when to put those hosts back in the
+  deny list.
+
+- `share/gateway.example/kits/base/spec.yaml` now uses v3, as the
+  other gateway templates do. The old file made `dr-forge gateway`
+  create a v2 kit that sbx 0.53 refused. `tests/repo.bats` now checks
+  that all three gateway kits use v3. It also checks that
+  `kit.example` and `kit-v3.example` remain examples of v2 and v3.
+  Each gateway template names its source and says that the generated
+  copy does not need a separate backup.
+
+- `tests/docs.bats` now compares `DRAUGR_VERSION` with the latest release
+  heading in this file. It skips `[Unreleased]`. The older check
+  accepted any heading that matched the constant. When 0.8.0 shipped
+  with the value still at 0.7.0, it matched the 0.7.0 heading.
+  The new check reports `CHANGELOG says 0.8.0, lib/common.sh says 0.7.0`.
+  It also catches a version bump without a release heading.
 
 ## [0.8.0] — 2026-11-14
 
 ### Added
 
-- Native Codex plugin management through the existing `dr-plugin` verbs. Agent-specific builds
-  publish local marketplaces, generate install kits, retain rollback copies, and apply plugin
-  switches at attach without copying host authentication or native configuration.
-- Codex local/custom providers through `DRAUGR_MODEL`, using Responses and invocation-only
-  configuration in both attach transports. sbx 0.53 or later is required to avoid its older cloud
-  fallback bug. A separate fast model remains unsupported and produces a warning.
-- Codex resume-last fallback on known absence, preserving native model/config arguments, explicit
-  sessions, changed scope, and unknown probes. Public agent support and recovery documentation.
-- `dr-mem` carries the conversation of Claude Code, and not only its memory.
-  `DRAUGR_MEM_TRANSCRIPTS` selects how much: `off`, `newest` (the default) or `all`. `newest` is the transcript that
-  `--continue` reads, so a recreate no longer loses the conversation. The two differ in size by
-  three orders of magnitude: in this project the memory is 184 KB and one transcript is 180 MB,
-  which is why the amount is a choice and not a fixed answer.
-- Each export says how much it moved, names where the conversation now is on the host, and prints
-  the command that deletes it again. Every agent can answer that through a new module function,
-  `dr_agent_mem_transcript_paths`.
-- `dr-doctor` reports the shared skills store: how many entries it holds, whether a change to it
-  was never reviewed, and how many of the skills that Draugr ships are installed. The first is a
-  warning, because every mound on the machine reads that store. The second is a new third level of
-  report, a note, which counts toward no verdict and is hidden by `--quiet`: Draugr never installs
-  those skills on its own, so a machine without them has made a choice and not a mistake.
-- Three more skills in `share/skills/`, so that an agent inside a mound knows the shape of its own
-  situation instead of guessing it: `draugr` (where it is, what only the operator can change, and
-  how to ask), `draugr-handoff` (work, files and ports across the boundary, and why a push cannot
-  work) and `draugr-recreate` (what a rebuild destroys, and the order that saves it first). Each one
-  states what was measured rather than what seems likely. `dr-skills install` picks up every
-  directory under `share/skills/`, so it needs no change, and its question now lists the whole set.
-- `dr-up` installs `rsync` in every mound it creates. The base image of sbx carries none, measured
-  in a claude mound on 0.53, and `dr-data` runs one rsync across the ssh, so the far end needs the
-  same tool. A new mound therefore arrived with half of the data channel missing, and nothing said
-  so until the first transfer failed. A mound that already has rsync is left alone, so the usual
-  case costs one probe and no network. A mound built before this is given one at its next `dr-up`,
-  but only where `DRAUGR_DATA` says the project uses the channel, so that nobody else pays for a
-  probe. An install that cannot work is a warning, not a failure: a mound with no rsync still
-  serves the agent, git and `dr-cp`, and `dr-data` refuses with the command to run by hand.
-  Measured against a real mound on sbx 0.53: the `dr-up` that installed it took 9 seconds in all,
-  rsync 3.5.0 arrived, and the next `dr-up` printed nothing, because the probe found it. A create
-  needed two more things, and a live create found both. The kit of the agent fetches the apt package
-  list **in the background** as the mound starts, so the first attempt had no list to read and no
-  entry in `/var/log/apt/history.log`, because it never began a transaction: Draugr fetches the list
-  itself now. The second attempt then met `Could not get lock /var/lib/apt/lists/lock`, held by that
-  same background job, which `DPkg::Lock::Timeout` does not cover, so the command retries for that
-  message and for nothing else: a mound with no network still fails at once, with its own words. A
-  failure prints the last lines of what apt said, which is how both causes were found at all.
+- The existing `dr-plugin` commands now manage native Codex plugins.
+  Builds publish local marketplaces, generate install kits, and keep a
+  previous copy for rollback. Attach applies plugin enable choices.
+  It keeps native configuration and host credentials out of the copy.
+- `DRAUGR_MODEL` now supports local and custom Codex providers through
+  the Responses API. Both attach methods apply the provider to one
+  session. Use sbx 0.53 or later to avoid the older cloud fallback.
+  Draugr warns if you request a separate fast model for Codex.
+- Codex drops `resume --last` when Draugr can establish that there is
+  no session. It preserves model and configuration arguments, explicit
+  session choices, scope changes, and requests when the probe fails.
+  The agent support guide now describes support and recovery.
+- `dr-mem` now exports Claude Code conversations with memory files.
+  Set `DRAUGR_MEM_TRANSCRIPTS` to `off`, `newest`, or `all`.
+  The default, `newest`, saves the transcript that `--continue` reads.
+  You can restore it after recreating a mound. The size can differ
+  widely. In this project memory used 184 KB and one transcript used
+  180 MB.
+- A memory export reports its size, the paths of conversation files
+  on the host, and the command to delete them. The agent module
+  supplies those paths through `dr_agent_mem_transcript_paths`.
+- `dr-doctor` now reports the number of entries in the shared skills
+  store and warns about changes that the user did not review. Every
+  mound on the machine reads that store. It also reports how many
+  Draugr skills are installed. That count is a note, which does not
+  affect the result. `--quiet` hides it. Installing the skills is optional.
+- `share/skills/` adds three skills for agents in a mound.
+  `draugr` explains what the operator controls and how to ask for a
+  change. `draugr-handoff` explains how commits, files, and ports cross
+  the boundary. `draugr-recreate` explains what a rebuild removes and
+  how to save it first. `dr-skills install` reads each directory under
+  `share/skills/` and now lists the full set before installing.
+- `dr-up` now makes sure that every new mound has rsync.
+  The base image in sbx 0.53 lacked it in a Claude Code test.
+  Both ends need rsync because `dr-data` runs it over SSH.
+  `dr-up` probes an existing mound only when `DRAUGR_DATA` is set.
+  If rsync is already installed, the probe makes no network request.
+  If installation fails, `dr-up` warns and leaves the mound running.
+  The agent, Git, and `dr-cp` still work. `dr-data` reports how to
+  install rsync by hand.
+
+  A live test with sbx 0.53 installed rsync 3.5.0 in a nine-second
+  `dr-up` run. The next run found it and printed no install message.
+  The agent kit fetches the apt package list in the background. The
+  first attempt found no list and never started a transaction in
+  `/var/log/apt/history.log`. Draugr now fetches that list itself.
+  The second attempt got `Could not get lock /var/lib/apt/lists/lock`
+  because the background job held it. `DPkg::Lock::Timeout` does not
+  cover that lock. Draugr retries only for that message. Other
+  failures show the last lines of apt output.
 
 ### Changed
 
-- Codex context snapshots include transcript directories, indexes, newer memories, and selected
-  metadata/transcript databases with their WAL files. A quiet agent and stable copy are required;
-  partial exports no longer replace a complete store. Imports preserve memory feature choices.
-- Codex whole-home host imports are refused. Curated explicit sources are filtered before staging
-  or upload, with links and unsafe files refused. Legacy exports get a completeness warning.
-- New starter kits and Claude plugin kits select v3 on current sbx. Codex plugin kits use v3.
-  Existing user kits are left for a reviewed migration.
-- `dr-rm` and `dr-up --recreate` also refuse while a conversation was never exported. `--force` is
-  unchanged.
-- `dr-mem export` for Claude Code requires a quiet agent, with the three-answer contract that the
-  Codex module already used: quiet, writing, or unknown, where unknown is never read as quiet. It
-  matches no process name, and that is measured: in a mound the agent is the binary
-  `~/.local/share/claude/versions/<version>`, so the name of the process is the version itself and
-  `pgrep -x claude` finds nothing. Two signals replace it. The path of the executable says whether
-  the AGENT runs, which is the same question `pgrep -x codex` answers for Codex; measured in a
-  mound, a stand-in binary under that directory was found and a copy of it elsewhere was not. An
-  open handle on the conversation says whether anything is writing, whoever it is, and that one
-  does not depend on where the agent is installed. Hashes are compared around the copy for a
-  writer that pauses between two probes.
-- The `draugr-kit` skill no longer contradicts itself. It told the agent to run `sbx --version`,
-  which is not installed in a mound, while its own body said so; and its rules still required the
-  v2 spelling under a v3 heading. It now reads the format from the kit that the project already has,
-  names both spellings side by side, and says that changing the schema version alone produces a kit
-  that fails at create.
-- The shared skills store is read-only in a mound that sbx 0.53 builds, measured for a claude mound
-  and for a codex mound. The mode is fixed when the mound is created, so an upgrade alone changes
-  nothing and an older mound keeps the writable store.
-- The measurements that Draugr carried from sbx 0.37.1 were taken again on 0.53. Eight held. Two
-  changed: `sbx cp` now stops at the first link in the tree, drops everything after it and still
-  exits 0, where `-L` used to follow every link; and `kit add` accepts a kit with startup commands,
-  which it used to refuse. One open question was answered: a kit still cannot fix the host port,
-  because `create` refuses the `host-port@1` capability that `kit validate` accepts. See the table
-  in [agent support](docs/AGENT-SUPPORT.md).
-- `dr-mem export` compares the list it made inside the mound with what arrived in the store, and
-  refuses before it rotates anything. `dr-cp` warns before it copies a host tree that holds a link.
-  Both exist because of the `sbx cp` change above: the old failure was loud, and this one is a
-  partial copy with a success message.
-- The comments, messages and docs that arrived after the 0.7.0 review are now in Simple English too.
-  The review covered 25 files. `docs/AGENT-SUPPORT.md` was a page of telegraphic notes, and is full
-  sentences now. The messages of `dr-doctor`, `dr-go`, `dr-mem` and `dr-plugin` have new words, and
-  so do the comments of both agent modules, the Codex plugin module and `lib/common.sh`. The
-  behavior is the same, and every test assertion still matches. The British spellings that came in
-  with the new code are American now, to match everything around them.
+- Codex exports now include transcript directories, indexes, newer
+  memory files, and selected databases with their write-ahead logs
+  (WAL files). Draugr requires an idle agent and a stable copy.
+  A partial export leaves the complete store in place. Import
+  preserves the agent's memory setting.
+- Draugr refuses to import a full Codex home from the host.
+  Use an explicit source that contains the project's context.
+  Draugr checks for links and unsafe entries before staging or
+  uploading. An older export can give a warning about missing history.
+- New starter kits and Claude Code plugin kits use v3 on current sbx.
+  Codex plugin kits use v3. Existing kits stay in place until the
+  user reviews and migrates them.
+- `dr-rm` and `dr-up --recreate` now stop if a conversation needs an
+  export. You can still use `--force` to proceed without the export.
+- `dr-mem export` for Claude Code now requires an idle agent. The
+  adapter reports whether the agent is idle, active, or unknown.
+  If the result is unknown, the export stops.
+
+  In a mound, the executable is
+  `~/.local/share/claude/versions/<version>`. The process name is the
+  version, so `pgrep -x claude` found nothing. Draugr checks the
+  executable path instead. A test found a stand-in under that path
+  and ignored a copy in another directory. Draugr also looks for an
+  open transcript file, which can record activity from other
+  processes. A comparison of hashes around the copy can catch
+  writes between probes.
+- The `draugr-kit` skill reads the version from the existing kit.
+  A mound cannot run `sbx --version` because it has no sbx CLI.
+  The skill gives the correct field names for v2 and v3.
+  Changing only the schema version can make sbx reject the kit.
+- sbx 0.53 makes the shared skills store read-only when it creates a
+  Claude Code or Codex mound. Tests covered both agents. The access
+  mode is set at creation, so upgrading sbx leaves older writable
+  mounts in place.
+- Tests repeated the sbx 0.37.1 measurements with sbx 0.53. Eight
+  results stayed the same. `kit add` now accepts startup commands.
+  `sbx create` still rejects the `host-port@1` capability even
+  though `kit validate` accepts it. The tests for this release also
+  reported that `sbx cp` could stop at a link and return 0, where
+  `-L` used to follow links. The 0.10.0 notes record the later
+  measurements by copy direction. See [agent support](docs/AGENT-SUPPORT.md).
+- `dr-mem export` now compares the list in the mound with the files
+  that arrive. A mismatch stops the export before it replaces the
+  store. `dr-cp` warns before copying a host tree that contains a
+  link because sbx can return success for a partial copy.
+- The Simple English review covered 25 files changed since the 0.7.0
+  review. It covered the agent support guide, messages from `dr-doctor`,
+  `dr-go`, `dr-mem`, and `dr-plugin`, and comments in the agent
+  adapters, Codex plugin module, and shared library. The test
+  assertions match the new wording. The spelling follows the
+  repository's American English.
 
 ### Fixed
-- The test suite runs inside a mound. Each mound command refuses a repo that is not under
-  `/mnt/<letter>/`, and a mound has no `/mnt` at all, because its Windows drives are at `/c`. Thus
-  about a hundred tests skipped in there, and `tests/codex.bats` reported 28 failures where every
-  other suite skips. The harness makes the root for itself, with the two `sudo` commands that the CI
-  workflow uses, and only when `IS_SANDBOX=1` says the machine is a disposable microVM. A new suite,
-  `tests/harness.bats`, covers the parts that no host run can reach. Two more absences came out of
-  the same run, both of them a tool that the base image of sbx leaves out, and neither of them
-  anything that the suite is there to test:
-  - **no `script`**, which gives `dr-go` and `dr-shell` the terminal they refuse to start without.
-    That was 32 failures. `tests/pty_run.py` makes a pty with `python3`, which every place that
-    runs the suite has, and `dr_pty` is now the single way the suite asks for one. Measured against
-    the old way on the host: the same output, the same recorded argv, and both suites still green.
-  - **no `rsync`**, which `DRAUGR_DATA` needs at both ends. That was 7 failures, and one test that
-    passed on an empty list while asserting that `.git` must never travel. The eight tests that
-    move a real tree now skip where there is no rsync, and say so. The CI workflow installs rsync
-    by name as well, beside `bats`, `jq` and `python3`: the runner image has one, and a test that
-    needs a tool should name it.
 
-  A full run in a mound, from a cold mound with no `/mnt` at all, is now 1117 of 1117, with 18
-  skips: the 10 for PowerShell that CI already allows, and the 8 for rsync.
-- The README and the troubleshooting page said that `rsync` is in the claude image, that `dr-up`
-  installs it at creation where it is missing, and that `tar` over ssh is the fallback. None of the
-  three is true. A claude mound on sbx 0.53 has no `rsync`, no code in `bin/` or `lib/` installs
-  one, and `dr-data` has no tar path at all. Both pages now say what is really there, and give the
-  kit command, plus the `dr-shell` line that fixes a mound which is already running.
-- Test fixtures beneath a checkout now stop Git discovery at their configured root. A plain
-  directory fixture can no longer discover and write the enclosing real repository.
-- Context checks and exports use the agent installed in the old mound during agent switching.
-- Accept both sbx JSON listing envelopes and remove the obsolete plugin-builder `create -q` flag.
-- Failed context probes cannot authorize an empty-target import or a successful empty export.
-- `dr-go` refuses a mound that was built for another agent, instead of attaching into `bash: codex:
-  command not found`. sbx installs the agent when it CREATES a sandbox, so a changed `DRAUGR_AGENT`
-  never reaches a mound that already exists. The shell of the mound reported that, with a message
-  which named neither the cause nor the cure, and only after the session looked as if it had
-  started. `dr-go` now asks sbx which agent the sandbox holds, names both of them, and gives
-  `dr-up --recreate` together with the way to use the agent that IS in there for one session. The
-  answer comes from sbx and not from a probe of the PATH: a non-interactive shell reads a different
-  PATH than the attach, so a probe can call a working agent missing. An sbx that does not report
-  the field refuses nothing, because unknown must not stop a session that was about to work.
-- `dr-send` names a ref the clone cannot read, instead of asking whether the mound is running. A
-  `git fetch` reads every ref before it transfers anything, so one unreadable ref inside the clone
-  stops the send although the commits, the mound and the mount are all fine. It arrived that way: a
-  tag ref file left empty by a write that never finished, which git reports as a broken ref. The old
-  message asked whether the mound ran and whether the clone belonged to the agent — both were true,
-  and neither was the cure. It now lists every broken ref and gives the `rm` for the file, because
-  `git update-ref -d` reads a ref before it deletes it and refuses one that is broken.
+- The tests now run inside a mound. Mound commands need a repository
+  under `/mnt/<letter>/`, but a mound mounts drives under `/c`.
+  This made about a hundred tests skip and made `tests/codex.bats`
+  fail 28 times. The harness creates the fixture root with the same
+  two `sudo` commands as CI when `IS_SANDBOX=1` identifies a
+  disposable microVM. `tests/harness.bats` exercises this path.
+
+  The sbx image also lacked two test tools. Without `script`, 32
+  tests could not give `dr-go` and `dr-shell` a terminal. They now use
+  `dr_pty` and `tests/pty_run.py` to create one with Python.
+  The host comparison showed the same output and arguments, and
+  both suites passed.
+
+  Without rsync, seven data tests failed and one passed with an
+  empty file list. The eight tests that transfer actual files now
+  skip with a reason if rsync is missing. CI lists rsync beside
+  `bats`, `jq`, and `python3` in its dependencies. The 1,117-test
+  run in a cold mound had no failures. Ten tests needed Windows
+  PowerShell and eight needed rsync.
+
+- The README and troubleshooting guide now describe the rsync
+  requirement. A Claude Code mound in sbx 0.53 lacked rsync in its
+  base image. The earlier documentation also claimed automatic
+  installation before that feature existed, and named a tar
+  fallback that `dr-data` does not have. The guide gives a kit
+  command and a `dr-shell` command for an already running mound.
+- Test fixtures now limit Git discovery to the fixture root. A
+  directory without its own repository cannot write to the real
+  checkout around it.
+- When switching agents, Draugr checks and exports context for
+  the agent installed in the existing mound.
+- Draugr now accepts both sbx JSON listing formats. Plugin builds
+  no longer pass the obsolete `create -q` flag.
+- If a context probe fails, Draugr stops the automatic import or
+  export. An empty store or mound must come from a successful probe.
+- `dr-go` now stops if the existing mound has a different agent.
+  sbx installs the agent at creation. Earlier attaches could end with
+  `bash: codex: command not found` after a change to `DRAUGR_AGENT`.
+  Draugr now names both agents and shows how to use
+  `dr-up --recreate` or select the installed agent for one session.
+  It asks sbx for the installed agent because a noninteractive shell
+  can use a different PATH from the attach. If sbx omits the
+  installed agent name, the attach can still proceed.
+- `dr-send` now identifies broken Git references in the clone.
+  `git fetch` reads every reference before it transfers commits.
+  In one case a failed write left an empty tag file, so Git could not
+  read the reference. Draugr reports the affected files and gives the
+  `rm` command for each one. `git update-ref -d` must read a reference
+  before deleting it and refuses a broken one.
 
 ## [0.7.0] — 2026-11-09
 

@@ -21,7 +21,7 @@ The two security review reports in the working directory are untracked.
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
 start at the section recorded in the checkpoints. In the changelog, resume
-at 0.9.0 Added.
+at 0.7.0 Added.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -257,6 +257,17 @@ Run the full test suite and lint checks.
   Resume at 0.9.0 Added. The release headings and fenced examples match.
   All 34 documentation and repository tests passed.
 
+- Finished dr-up and the attach and missing-repository test suites.
+  Updated assertions for missing kits, kit install errors, and automatic
+  memory import. All 50 attach tests and 25 missing-repository tests passed.
+- Reviewed the 0.9.0 and 0.8.0 release notes. The release headings and fenced
+  examples match. All 34 documentation and repository tests passed.
+  Resume at 0.7.0 Added.
+- The full Bats run after the dr-up changes passed 1,707 tests and skipped
+  96 Windows PowerShell tests. The only failure matched the baseline
+  path-case test in tests/paths.bats. This mound's Linux fixture treats
+  MixedCase and mixedcase as different paths.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
@@ -322,7 +333,7 @@ Run the full test suite and lint checks.
 - [x] `bin/dr-stop`
 - [x] `bin/dr-sync`
 - [x] `bin/dr-trust`
-- [ ] `bin/dr-up`
+- [x] `bin/dr-up`
 
 ## Shared shell code and agent adapters
 
@@ -409,7 +420,7 @@ Run the full test suite and lint checks.
 - [x] `tests/agents.bats`
 - [x] `tests/appsandbox_mock.py`
 - [ ] `tests/archive.bats`
-- [ ] `tests/attach.bats`
+- [x] `tests/attach.bats`
 - [x] `tests/codex.bats`
 - [ ] `tests/config.bats`
 - [x] `tests/cp.bats`
@@ -437,7 +448,7 @@ Run the full test suite and lint checks.
 - [x] `tests/lint-pkill-scope.sh`
 - [x] `tests/mem.bats`
 - [x] `tests/migrate.bats`
-- [ ] `tests/missingrepo.bats`
+- [x] `tests/missingrepo.bats`
 - [x] `tests/mocks/ip`
 - [x] `tests/mocks/netsh.exe`
 - [x] `tests/mocks/pgrep`
