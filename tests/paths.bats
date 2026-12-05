@@ -319,6 +319,27 @@ teardown() { dr_test_teardown; }
     [ "$output" = 1 ]
 }
 
+@test "dr_trust_is_trusted takes the hash from the spelling on disk" {
+    # The end-to-end test above can only fail where the filesystem keeps two
+    # spellings of one name apart. On a drive that ignores case both spellings
+    # open the same bytes, so a lookup that hashes the path as given still
+    # matches, and the bug hides until CI runs on ext4. Watch which path the
+    # hash is taken from instead of what the lookup answers, so this fails on
+    # either kind of filesystem.
+    root=$(dr_win_root) || skip "no writable Windows drive path"
+    dir="$root/draugr-test.${DR_TMP##*/}/MixedCase"
+    mkdir -p "$dir" || skip "cannot write to $root"
+    printf 'DRAUGR_AGENT=shell\n' > "$dir/.draugr.conf"
+
+    # Record the path each hash is taken from. The return value does not
+    # matter here, only the path that was opened.
+    _dr_hash() { printf '%s\n' "$1" >> "$DR_TMP/hashed"; printf 'deadbeef'; }
+    : > "$DR_TMP/hashed"
+    dr_trust_is_trusted "${dir/MixedCase/mixedcase}/.draugr.conf" || true
+
+    [ "$(cat "$DR_TMP/hashed")" = "$dir/.draugr.conf" ]
+}
+
 # --- a name is not a path ----------------------------------------------------
 #
 # Draugr builds paths from identifiers supplied by plugin registries and

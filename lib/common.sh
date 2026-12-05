@@ -1498,6 +1498,12 @@ _dr_hash() {
 # changes, the user must approve the new contents.
 dr_trust_is_trusted() {
     local file=$1
+    # Read the spelling on disk, not the one the caller passed. dr_trust_add
+    # records the hash of the canonical path, so hashing the path as given
+    # opens a different file wherever the filesystem keeps two spellings
+    # apart, and the hash can never match. DRAUGR_REQUIRES carries a path
+    # somebody typed, so the two spellings do differ in practice.
+    file=$(dr_path_canon_case "$file")
     dr_trust_holds "$file" "$(_dr_hash "$file")"
 }
 

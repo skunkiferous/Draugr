@@ -17,6 +17,12 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- `dr-trust` and every trust lookup now read the file under the spelling on
+  disk. A lookup hashed the path as the caller typed it, so on a filesystem
+  that keeps two spellings of one name apart it opened a different file and
+  reported a trusted configuration as untrusted. A path from
+  `DRAUGR_REQUIRES` is the case that reaches this.
+
 ## [0.14.1] — 2026-12-03
 
 ### Fixed
