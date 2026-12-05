@@ -7,27 +7,17 @@
 # collisions with values in project configuration.
 # See docs/HACKING.md for the Bash patterns used here.
 
-# Include guard. A script can source this file twice, for example directly and
-# again through a helper. The second time, do nothing. Use `return`, not
-# `exit`, because this file is sourced. `exit` stops the caller.
+# If this file is already loaded, return to the caller. An exit would
+# stop the caller's script.
 [ -n "${_DR_COMMON_LOADED:-}" ] && return 0
 _DR_COMMON_LOADED=1
 
 DRAUGR_VERSION="0.14.1"
 
-# --- find the directory where Draugr is installed ---------------------------
+# --- Find the Draugr installation -------------------------------------------
 #
-# A user can start a dr-* command through a symlink in ~/.local/bin. Then
-# $BASH_SOURCE[0] is that symlink and not the real file. The code needs the
-# real file to find ../share/. This loop follows the chain of links to its end:
-#
-#   -L         "is a symlink"
-#   readlink   prints the next step of the link (that step can be a link too)
-#   /*)        an absolute target replaces the full path
-#   *)         a relative target starts from the directory of the link
-#
-# The loop stops, because each step moves toward a real file. A symlink loop
-# is a broken installation in all cases.
+# A command can start through a symlink in ~/.local/bin. Then
+# $BASH_SOURCE[0] holds the link path. Follow links to find ../share/.
 _dr_self="${BASH_SOURCE[0]}"
 while [ -L "$_dr_self" ]; do
     _dr_link=$(readlink "$_dr_self")
@@ -43,32 +33,31 @@ done
 DRAUGR_ROOT=$(cd "$(dirname "$_dr_self")/.." && pwd)
 DRAUGR_SHARE="$DRAUGR_ROOT/share"
 unset _dr_self _dr_link
-# Hooks run as separate processes on the host. These variables are exported, so
-# that a hook can find the share/ directory and report which Draugr started it.
+# Export these values so host hooks can find share/ and identify
+# the Draugr installation that ran them.
 export DRAUGR_ROOT DRAUGR_SHARE DRAUGR_VERSION
 
 # ---------------------------------------------------------------------------
 # Output
 #
-# Diagnostic messages go to stderr. The real output of a command then stays
-# usable in a pipe. If stderr is not a terminal, or if NO_COLOR is set
-# (https://no-color.org), the messages have no color.
+# Send diagnostics to stderr so callers can pipe stdout. If stderr
+# goes to a file or pipe, or if NO_COLOR is set, omit color codes.
+# See https://no-color.org.
 # ---------------------------------------------------------------------------
 
-# -t 2 asks "is stderr a terminal?". $'...' is the ANSI-C quoting of bash. It
-# changes \033 into a real escape character. Plain '\033' stays four characters.
+# -t 2 checks whether stderr is a terminal. Bash reads \033 in $'...'
+# as an escape character. It keeps all four characters in '\033'.
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
     _DR_RED=$'\033[31m'; _DR_YELLOW=$'\033[33m'; _DR_GREEN=$'\033[32m'
     _DR_BLUE=$'\033[34m'; _DR_DIM=$'\033[2m';    _DR_BOLD=$'\033[1m'
     _DR_OFF=$'\033[0m'
 else
-    # The output goes to a pipe or a file. Each color is an empty string. The
-    # same printf calls work, and a log file gets no escape codes.
+    # Empty color strings keep the same printf calls usable without escapes.
     _DR_RED=; _DR_YELLOW=; _DR_GREEN=; _DR_BLUE=; _DR_DIM=; _DR_BOLD=; _DR_OFF=
 fi
 
-# The name that messages show. If the script set DR_PROG, the name is DR_PROG.
-# If not, it is the file name of the script (${0##*/} is basename $0).
+# Use DR_PROG as the message prefix if the caller set it. Otherwise
+# remove the directory path from the script name and use that.
 _dr_prog() { printf '%s' "${DR_PROG:-${0##*/}}"; }
 
 # Four levels of message, one format: "<prog>: <message>", in color, on stderr.
@@ -89,8 +78,7 @@ dr_debug() {
 dr_die() {
     dr_error "$1"
     shift
-    # The other arguments tell how to fix the problem. Print them indented and
-    # dim under the error. The reader then sees the problem first, then the fix.
+    # Print the remaining arguments below the error as steps to fix it.
     local line
     for line in "$@"; do
         printf '  %s%s%s\n' "$_DR_DIM" "$line" "$_DR_OFF" >&2
@@ -125,14 +113,12 @@ dr_help() {
 # ---------------------------------------------------------------------------
 # Locating sbx.exe
 #
-# sbx is a Windows binary. By default, it is NOT on the PATH of WSL. Thus each
-# call goes through this code. The result is cached in DRAUGR_SBX for the
-# process.
+# WSL does not include sbx.exe on PATH by default. Find the Windows
+# executable and set DRAUGR_SBX in the current process.
 # ---------------------------------------------------------------------------
 
-# Four methods. The fastest and most explicit method comes first. If a method
-# finds sbx, it prints the path and returns 0. If no method finds sbx, the
-# function returns 1, which means "not installed".
+# Try the four locations in order. On success, print the path and
+# return 0. If none contains sbx, return 1.
 dr_find_sbx() {
     # 1. This process found sbx before, or the user set DRAUGR_SBX.
     if [ -n "${DRAUGR_SBX:-}" ] && [ -x "$DRAUGR_SBX" ]; then
@@ -140,12 +126,11 @@ dr_find_sbx() {
         return 0
     fi
 
-    # 2. On the PATH. This is rare in WSL, but the test costs nothing. On Git
-    #    Bash, it is true.
+    # 2. Try PATH. Git Bash can already have an entry for sbx.exe.
     local candidate
     for candidate in sbx.exe sbx; do
         if command -v "$candidate" >/dev/null 2>&1; then
-            # command -v prints the full path. The code caches that path.
+            # Save the path that command -v returns.
             DRAUGR_SBX=$(command -v "$candidate")
             dr_debug "found sbx on PATH: $DRAUGR_SBX"
             printf '%s' "$DRAUGR_SBX"
@@ -153,9 +138,8 @@ dr_find_sbx() {
         fi
     done
 
-    # 3. Ask Windows for LOCALAPPDATA. Do not guess the user name. cmd.exe
-    #    writes CRLF line ends, and tr removes them. If the variable does not
-    #    exist, cmd prints the text "%LOCALAPPDATA%" unchanged.
+    # 3. Ask Windows for LOCALAPPDATA and remove its CRLF line ending.
+    # An unset variable comes back as the literal text %LOCALAPPDATA%.
     local localappdata
     if command -v cmd.exe >/dev/null 2>&1; then
         localappdata=$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r\n')
@@ -171,10 +155,9 @@ dr_find_sbx() {
         fi
     fi
 
-    # 4. The last method: the two usual install locations of sbx, on all
-    #    drives and for all users. In the inner loop, $glob has no quotes on
-    #    purpose, so that the shell expands the wildcards. A glob that matches
-    #    nothing gives the pattern itself. The -x test then fails, with no harm.
+    # 4. Search the standard install paths for each drive and user.
+    # Leave $glob unquoted so Bash expands it. If it finds no match,
+    # -x rejects the literal pattern.
     local glob
     for glob in \
         /mnt/*/Users/*/AppData/Local/DockerSandboxes/bin/sbx.exe \
@@ -183,7 +166,7 @@ dr_find_sbx() {
         for candidate in $glob; do
             if [ -x "$candidate" ]; then
                 DRAUGR_SBX=$candidate
-                dr_debug "found sbx by glob: $DRAUGR_SBX"
+                dr_debug "Found sbx in a standard install directory: $DRAUGR_SBX"
                 printf '%s' "$DRAUGR_SBX"
                 return 0
             fi
@@ -198,34 +181,31 @@ dr_sbx() {
     local sbx
     sbx=$(dr_find_sbx) || dr_die \
         "cannot find sbx.exe" \
-        "sbx is a Windows binary. By default, it is not on the PATH of WSL." \
-        "Install it with:  winget install Docker.sbx" \
-        "Or point Draugr at it:  export DRAUGR_SBX=/mnt/c/path/to/sbx.exe"
+        "WSL does not include sbx.exe on PATH by default." \
+        "If sbx is missing, run winget install Docker.sbx in Windows." \
+        "If sbx is already installed, set its path with export DRAUGR_SBX=/mnt/c/path/to/sbx.exe"
     dr_debug "sbx $*"
     "$sbx" "$@"
 }
 
 # ---------------------------------------------------------------------------
-# The log of sandboxd, and why Draugr reads it
+# Use the sandboxd log to explain creation errors
 #
-# If a create fails, sbx reports one line and stops: `500 Internal Server
-# Error: failed to run sandbox container`. The daemon of sbx knows much more.
-# A test on 0.37.1 showed this. A kit install command did not find a file.
-# The user saw only that 500 line. The log held the failed command, its exit
-# code, and its output:
+# If creation fails, sbx can report only the line below.
+# "500 Internal Server Error: failed to run sandbox container"
+# A test on sbx 0.37.1 found the missing file in the daemon log.
+# The log included the command, exit code, and output.
 #
 #   commands.install[2] (uv pip install -r requirements.txt): exited 2 after 13ms
 #     -- captured output --
 #     error: File not found: `requirements.txt`
 #
-# With the log, the user can find the cause. Without it, the user cannot. Thus
-# Draugr reads the log. The file and its format have no documentation. If they
-# change, that is a risk that Draugr accepted. Each step below can fail with no
-# message. Each caller still prints the advice that it printed before this code.
+# The log format is undocumented and can change. If Draugr cannot
+# find a cause there, the caller still shows its general advice.
 # ---------------------------------------------------------------------------
 
-# dr_sbx_daemon_log: the location of that log. It comes from the location of
-# sbx, as in dr_skills_dir. If sbx or the log is missing, it returns 1.
+# Find daemon.log from the sbx path, as in dr_skills_dir. Return 1
+# if either the executable or the log is missing.
 dr_sbx_daemon_log() {
     local sbx_exe log
     sbx_exe=$(dr_find_sbx) || return 1
@@ -234,10 +214,8 @@ dr_sbx_daemon_log() {
     printf '%s\n' "$log"
 }
 
-# dr_sbx_log_mark: the size of the log now. A later read can then look only at
-# the lines that an operation added. The mark is a byte offset, not a time. It
-# needs no clock and no date parsing. It cannot show a failure from last week as
-# the current failure. It always prints a number, so the caller does not test it.
+# Return the current size of daemon.log in bytes. Use this offset
+# to read only data that the next operation adds. Always print a number.
 dr_sbx_log_mark() {
     local log size
     log=$(dr_sbx_daemon_log) || { printf '0\n'; return 0; }
@@ -245,39 +223,27 @@ dr_sbx_log_mark() {
     printf '%s\n' "${size//[^0-9]/}"
 }
 
-# dr_sbx_log_error <mark>: the last error that sandboxd wrote after <mark>. If
-# there is no such error, it returns 1.
+# dr_sbx_log_error <mark>: read an error after the byte offset.
+# Return 1 if there is no error to report.
 dr_sbx_log_error() {
     local mark=${1:-0} log out
     command -v jq >/dev/null 2>&1 || return 1
     log=$(dr_sbx_daemon_log) || return 1
-    # Use fromjson?, not plain parsing. The daemon writes the file while the
-    # code reads it. Thus the last line can be incomplete. One bad line must
-    # not discard the good lines. A failed create logs a `stage`. The code
-    # selects that entry before other errors in the same range. Those errors
-    # can be normal noise, for example a lookup that found nothing. The error
-    # field contains newlines, and -r expands them. The result is the block of
-    # lines that sbx captured.
-    # The second pass exists because the VM supervisor of sbx (`sailor`) logs
-    # JSON INSIDE JSON. Its own level and error are in an escaped string in
-    # `.msg`, but the OUTER level of that entry is INFO:
+    # fromjson? skips incomplete lines while sandboxd writes the log.
+    # The -r option prints line breaks from the error field as real newlines.
+    #
+    # The sailor VM supervisor puts escaped JSON inside the .msg of
+    # an outer INFO entry. Read that field to find errors such as this one.
     #
     #   "level":"INFO","msg":"{\"level\":\"error\",\"component\":\"sailor\",
     #     \"msg\":\"failed to create vm\",\"error\":\"...Failed to open block
     #     device ...: ... (os error 32)\"}"
     #
-    # A filter that reads only the outer level cannot see those entries. A test
-    # on the real log window of a failed start showed the cost. Nine nested
-    # lines named the cause. The one outer ERROR in the window said
-    # `endpoint not connected`, which is a RESULT of the VM that did not start.
-    # To print that is worse than to print nothing, because it looks like an
-    # answer.
-    #
-    # The order of preference, and the reason for it. First, an outer entry
-    # with a `stage`. That is a failed create, which sbx reports on purpose, and
-    # which always came first here. Then a nested cause. Then any outer error.
-    # Thus the create path keeps exactly its old behavior, and the start path
-    # gets a real cause.
+    # Prefer the last outer error with a stage. sbx uses it to report
+    # creation failures. Then try the last nested error, then the
+    # last outer error. In one failed VM start, nine nested lines named
+    # the cause. The only outer error was "endpoint not connected",
+    # which was a result of the failure.
     out=$(tail -c "+$((mark + 1))" "$log" 2>/dev/null \
               | jq -srR 'split("\n") | map(fromjson?)
                         | (map(select(.level == "ERROR" and (.error // "") != "")))
@@ -295,48 +261,48 @@ dr_sbx_log_error() {
     printf '%s\n' "$out"
 }
 
-# dr_sbx_state_alias <running|stopped>: is the short path of sbx intact?
+# dr_sbx_state_alias <running|stopped>: check the sandboxd state link.
 #
-# sbx keeps its state in <root>/sandboxes/state/sandboxd, and reaches it
-# through a short path: a directory junction named sboxd-<hash>. Each path
-# that containerd uses goes through it. Two failures were seen on sbx 0.53.0.
-# After `sbx daemon stop`, a plain directory stood in its place, and the daemon
-# refused to start: "socket state alias ... is not a directory junction". And
-# while the daemon ran, the junction went away. Running mounds did not notice,
-# and the next start failed with a 500: "failed to find valid erofs layer blob:
-# GetFileAttributesEx ...\sboxd-...". That failed start then made the plain
-# directory of the first failure. In both, the disks of the mounds were intact.
+# sbx uses a Windows directory junction named sboxd-<hash> as a
+# short path to <root>/sandboxes/state/sandboxd. Containerd uses
+# that path for the state directory.
 #
-# WHERE IT IS comes from sbx, and not from a guess. sbx does not document it.
-# On the one machine measured, TEMP, TMP and C:\Temp were the same directory,
-# so one rule was no better than another. But the daemon names the alias in
-# ordinary log lines at each start (the fsverity check, the FIFO cleanup, the
-# shims it loads). Thus the last mention in daemon.log is the alias of the
-# daemon that runs now, or that ran last.
+# Two sbx 0.53.0 failures left the mound disks intact. After
+# sbx daemon stop, a plain directory replaced the link. At the
+# next start, the daemon printed "socket state alias ... is not a directory junction".
+# In the second failure, the link disappeared while the daemon
+# was running. Mounds that were already running kept going.
+# The next start failed with this error and left a plain directory.
+# "failed to find valid erofs layer blob: GetFileAttributesEx ...\sboxd-..."
 #
-# WSL shows a junction as a symlink to its target. Measured: -L is true, and
-# readlink gives /mnt/c/.../sandboxes/state/sandboxd. A plain directory is a
-# directory. Thus this needs no call to Windows.
+# Read the last path named in daemon.log. sandboxd logs that path
+# during startup, for example when it checks fsverity or loads
+# the shims. That gives the path used for the current or last run.
+# On the tested machine, TEMP, TMP, and C:\Temp led to the same
+# place, so the test could not distinguish their roles.
 #
-# THREE ANSWERS (docs/HACKING.md), and "<what> <windows path>" on stdout:
-#   0  junction   a junction to this state directory
-#      absent     nothing there, and the daemon is stopped. It makes one at start
-#   1  plain      something that is not a link stands in its place
-#      elsewhere  a link to another directory. sbx refuses that too
-#      absent     nothing there, while the daemon runs. Each start fails
-#   2  nothing on stdout: no daemon log, or a log that names no alias
+# WSL presents a junction as a symlink. Bash -L recognizes it,
+# and readlink shows the target without a call to Windows.
+#
+# Print "<what> <windows path>" on stdout and return one of these codes.
+#   0  junction   the link points to the state directory
+#      absent     the daemon is stopped and will create it at startup
+#   1  plain      the path is occupied by a directory or file
+#      elsewhere  the link points to a different directory
+#      absent     the daemon is running and mound starts will fail
+#   2  no output  no log or no link path in the log
 dr_sbx_state_alias() {
     local daemon=${1:-stopped} log state win p target
     log=$(dr_sbx_daemon_log) || return 2
     state=$(dirname "$log")
-    # JSON doubles each backslash. A component can hold a space, but never a
-    # quote or a backslash, so a match cannot run into the next field.
+    # JSON doubles each backslash. A Windows path component can contain
+    # a space, but a quote or backslash ends the match for that component.
     win=$(grep -oE '[A-Za-z]:(\\\\[^"\\]+)*\\\\sboxd-[0-9a-f]+' "$log" 2>/dev/null | tail -n 1) || :
     [ -n "$win" ] || return 2
     win=${win//\\\\/\\}
     p=$(dr_path_from_win "$win") || return 2
 
-    # -L first: a junction whose target is gone is a link, and -e says no.
+    # Use -L first so a link with a missing target is still recognized.
     if [ -L "$p" ]; then
         target=$(readlink -f "$p" 2>/dev/null) || target=
         if [ -n "$target" ] && [ "$target" = "$(readlink -f "$state")" ]; then
@@ -354,72 +320,49 @@ dr_sbx_state_alias() {
     [ "$daemon" != running ]
 }
 
-# dr_sbx_last_start_failed <sandbox>: did the last start of this sandbox fail,
-# and is that failure still the last word?
+# dr_sbx_last_start_failed <sandbox>: report a failed start that still applies.
 #
-# WHAT IT IS FOR. After a hard reset, the startup recovery of sandboxd opens the
-# block images of a sandbox that still has a runtime record, and then cannot
-# open them again to boot the VM. Every start returns 500. A test found the
-# holder: before `sbx daemon stop` the .img file could not be opened
-# exclusively, and after it the file was free. The daemon itself holds it.
+# After a hard reset, sandboxd can open the block images of a
+# mound with a runtime record and keep those files open. A start
+# then returns HTTP 500 even if sbx ls correctly reports the
+# mound stopped. The log records the error.
 #
-# NO STATE ON THIS MACHINE SHOWS IT. The daemon answers, `sbx ls` is correct,
-# and the sandbox really is stopped. Only a start fails. Thus the only evidence
-# a report can read is what the daemon wrote down.
-#
-# WHAT IT READS, measured on a real daemon.log of sbx 0.53.0. The host-side API
-# writes one entry for each request it answers:
+# sbx 0.53.0 logs the host API's response in one entry.
 #
 #   "msg":"http request","uri":"/sandbox/draugr-researcher/start",
 #   "route":"/sandbox/:name/start","status":500,
 #   "error":"code=500, message=failed to start runtime, internal=..."
 #
-# The name is in `uri`, the outcome in `status`, and the cause in `error` of
-# that same entry. dr_sbx_log_error needs a second pass into nested JSON; this
-# does not, because this entry carries its own cause.
+# In this entry, uri names the mound, status gives the HTTP code,
+# and error gives the cause.
 #
-# TWO THINGS SUPERSEDE A FAILURE, and both must, or this cries wolf:
-#   - a LATER start of the same sandbox that did not fail. The log on the
-#     machine where this was written holds two 500s for one mound and a later
-#     200 for it, so the case is real and not hypothetical.
-#   - a LATER start of the daemon, "api server started successfully", which is
-#     exactly what the cure produces.
+# A later successful start of the same mound clears the error.
+# A later daemon start also clears it. Look for
+# "api server started successfully". Use the order of the entries.
+# Offset changes at daylight saving time make sorting by timestamp text
+# unreliable.
 #
-# BY POSITION IN THE FILE, never by time. The entries carry an RFC3339 time with
-# an offset, the offset changes with daylight saving, and then string order is
-# not time order. An index needs no clock, which is why dr_sbx_log_mark counts
-# bytes as well.
+# Keep the last 4 MB to limit the cost on every dr-doctor run.
+# In a test, a full 24 MB read took 1.9 s. The last 4 MB took
+# 0.23 s. If the window contains a failed start, it also contains
+# all later entries that can clear it.
 #
-# BOUNDED TO THE LAST 4 MB, and the bound is safe in one direction only. The
-# whole file cost 1.9 s on a 24 MB log, and the last 4 MB cost 0.23 s; dr-doctor
-# runs this on every call. Both superseding events happen AFTER the failure, so
-# both are nearer the end of the file than it is. A window that holds the
-# failure therefore holds its cure as well. Cutting the window can only hide the
-# failure and make this quieter. It cannot produce a false alarm.
-#
-# THREE ANSWERS (docs/HACKING.md):
-#   0  the last start of this sandbox did not fail, or something superseded it
-#   1  it failed, and nothing since says otherwise. stdout is what sbx recorded
-#   2  could not find out: no jq, no log, or no start of this sandbox in it
+# Return codes
+#   0  no failed start that still applies
+#   1  failed start, with the cause on stdout
+#   2  no jq, no log, or no start for this mound in the search window
 dr_sbx_last_start_failed() {
     local name=${1:-} log out
     [ -n "$name" ] || return 2
     command -v jq >/dev/null 2>&1 || return 2
     log=$(dr_sbx_daemon_log) || return 2
-    # fromjson? for the reason dr_sbx_log_error gives: the daemon writes this
-    # file while this code reads it, so the last line can be half written. The
-    # byte bound can also cut the FIRST line, and the same ? drops it.
+    # fromjson? skips a line cut off by the byte limit or an ongoing write.
+    # Use "unknown" for a missing start entry. Empty output means an entry
+    # exists and leaves no failure to report.
     #
-    # "unknown" rather than an empty answer for "no start of this sandbox in
-    # the window". Empty already means "nothing to report", and a 2 must never
-    # read as a 0.
-    #
-    # A LENGTH TEST for the cause, and not `// "status ..."`. jq's // falls
-    # through on null and on false, and NOT on an empty string. The real log
-    # holds entries at status 500 whose `error` is "", so with // an empty
-    # cause printed nothing, [ -n "$out" ] below then answered 0, and a wedge
-    # would have been reported as a clean start. Measured with
-    # tmp/probe-wedge-jq.sh before this went in.
+    # jq's // handles null and false. It keeps an empty error string.
+    # Check its length to make sure that a 500 with no cause still reports
+    # the status code.
     out=$(tail -c 4000000 "$log" 2>/dev/null \
               | jq -srR --arg uri "/sandbox/$name/start" \
                   'split("\n") | map(fromjson?) | to_entries
@@ -437,30 +380,19 @@ dr_sbx_last_start_failed() {
                      end' 2>/dev/null) || return 2
     [ "$out" = unknown ] && return 2
     [ -n "$out" ] || return 0
-    # Through the printable filter, because this text comes from the log of
-    # another process and it goes to a terminal. A control character there can
-    # move the cursor or add a line to the report that reads as Draugr's own.
-    # An embedded newline becomes "?" as well, and that is right: this answer
-    # is ONE line, and a second line inside it is the thing to prevent. The
-    # signature that dr_sbx_disk_held looks for is ASCII, so the filter cannot
-    # hide it.
+    # Remove control characters so the log cannot move the cursor or add
+    # a line to the report. The disk-held error marker uses ASCII, so this
+    # keeps that marker readable.
     printf '%s\n' "$(dr_text_printable "$out")"
     return 1
 }
 
-# dr_sbx_disk_held <text>: 0 when this error text is the one start failure that
-# has a remedy of its own, the daemon holding the disk images of a mound open.
+# dr_sbx_disk_held <text>: return 0 when a start failed because sandboxd
+# still holds the disk images open. dr-up and dr-doctor use the same test.
 #
-# ONE place, because two commands read it. dr-up names the remedy at the moment
-# of the failure, and dr-doctor warns beforehand about a failure that already
-# happened. A copy of the pattern in each is two patterns that drift apart, and
-# then the two commands disagree about the same error.
-#
-# A test found the holder. Before `sbx daemon stop` the .img file was held open,
-# and after it the file was free, so the process that holds it is the daemon.
-# This text is the only evidence that the disk is the cause. Every other refused
-# start gets the general advice, because stopping the daemon stops every running
-# mound with it, and that is too much to advise on a guess.
+# In a test, the image was still open until sbx daemon stop released it.
+# Recommend stopping the daemon only for this signature. The command
+# also stops every running mound.
 dr_sbx_disk_held() {
     case "${1:-}" in
         *"os error 32"* | *"used by another process"*) return 0 ;;

@@ -342,6 +342,15 @@ Run the full test suite and lint checks.
   and only the top one is AppSandbox's".
 - Reviewed the archive test comments and names. The commands and
   assertions match the previous revision. All 78 archive tests passed.
+- Reviewed data transfer and sync test comments and names. The commands
+  and assertions match the previous revision. All 153 tests passed.
+- Reviewed lib/common.sh from the opening through dr_sbx_disk_held.
+  The missing-sbx message gives a Windows installation command and the
+  variable to set for an existing installation. No assertions matched
+  the changed wording. All 113 diagnostic, doctor, documentation, and
+  repository tests passed. ShellCheck and all four lint checks passed.
+  Resume at "Path translation". The private-file section had an earlier
+  pass, as recorded above.
 
 ## Documentation and release notes
 
@@ -499,7 +508,7 @@ Run the full test suite and lint checks.
 - [x] `tests/codex.bats`
 - [x] `tests/config.bats`
 - [x] `tests/cp.bats`
-- [ ] `tests/data.bats`
+- [x] `tests/data.bats`
 - [x] `tests/dep.bats`
 - [x] `tests/diag.bats`
 - [x] `tests/docs.bats`
@@ -541,4 +550,4 @@ Run the full test suite and lint checks.
 - [x] `tests/reach.bats`
 - [x] `tests/repo.bats`
 - [x] `tests/skills.bats`
-- [ ] `tests/sync.bats`
+- [x] `tests/sync.bats`

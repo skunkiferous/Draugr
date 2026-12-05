@@ -1,10 +1,9 @@
 #!/usr/bin/env bats
-# The daily loop: dr-sync, dr-log, dr-diff, dr-merge, and the safety test of
-# dr-rm.
+# Tests for dr-sync, dr-log, dr-diff, dr-merge, and the dr-rm checks.
 #
-# There is no sandbox here. `dr_fake_mound` uses url.<base>.insteadOf of git to
-# point ssh://<name>.sbx/<path> at a local clone. Thus the fetch, the ref names
-# and the commit count are all real. Only the transport is different.
+# dr_fake_mound uses Git's url.<base>.insteadOf to send
+# ssh://<name>.sbx/<path> to a local clone. Git still fetches the refs and
+# counts the commits as it does with a running mound.
 
 load helper
 
@@ -24,30 +23,28 @@ teardown() { dr_test_teardown; }
 @test "dr-sync: creates the draugr remote pointing at ssh://" {
     run dr-sync
     [ "$status" -eq 0 ]
-    # `git remote get-url` applies the insteadOf rewrite, and shows the local
-    # stand-in. The raw configuration value is what Draugr wrote.
+    # git remote get-url rewrites the URL to the local clone. Read
+    # the configuration to see the URL Draugr stored.
     run git config remote.draugr.url
     [[ "$output" == "ssh://$SANDBOX.sbx/"* ]]
 }
 
-@test "dr-sync: nothing new is said plainly" {
+@test "dr-sync: reports when there are no new commits" {
     run dr-sync
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing new in the mound"* ]]
 }
 
-@test "dr-sync: with an untracked branch, nothing-new names the branch, not the mound" {
-    # "nothing new in the mound" is a statement about the MOUND, but `ahead`
-    # counts one branch. If the agent worked on a branch of its own, that line
-    # came directly above the list of its work. The two looked like a
-    # contradiction, and a user asked which one was true.
+@test "dr-sync: names the tracked branch when the agent has work on another branch" {
+    # The count applies to the tracked branch. A different branch can
+    # hold new commits even when that count is zero.
     git -C "$MOUND" checkout -q -b feature
     dr_mound_commit "$MOUND" "agent work on its own branch"
     run dr-sync
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing new on draugr/main"* ]]
     [[ "$output" != *"nothing new in the mound"* ]]
-    # It still says what IS there. That half must not break again.
+    # Make sure that the report also lists the other branch.
     [[ "$output" == *"outside the tracked branch"* ]]
 }
 
@@ -60,7 +57,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"second agent commit"* ]]
 }
 
-@test "dr-sync: leaves your branch exactly where it was" {
+@test "dr-sync: leaves the host branch in place" {
     before=$(git rev-parse HEAD)
     dr_mound_commit "$MOUND"
     run dr-sync
@@ -81,11 +78,11 @@ teardown() { dr_test_teardown; }
     dr_mound_commit "$MOUND" "later, unfetched"
     run dr-sync --no-fetch
     [ "$status" -eq 0 ]
-    # Still reports the first commit, but cannot know the second.
+    # The local refs record the first commit. A second commit needs a fetch.
     [[ "$output" != *"later, unfetched"* ]]
 }
 
-@test "dr-sync: an absent mound says so instead of failing at git" {
+@test "dr-sync: reports a missing mound before calling Git" {
     DR_MOCK_STATE=absent run dr-sync
     [ "$status" -ne 0 ]
     [[ "$output" == *"does not exist"* ]]
@@ -111,8 +108,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr-sync: --check-only is 2 when the mound cannot be reached" {
-    # Break the URL rewrite, so that the fetch has no target. Unreachable must
-    # not be reported as "nothing to lose".
+    # Point the URL rewrite at a missing repository to make the fetch fail.
     git config --unset-all "url.$MOUND.insteadOf"
     git config "url.$DR_TMP/does-not-exist.insteadOf" "ssh://$SANDBOX.sbx${REPO#/mnt}"
     run dr-sync --check-only
@@ -139,14 +135,13 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"+agent edit"* ]]
 }
 
-@test "dr-diff: three-dot means your own commits are not shown as reverts" {
+@test "dr-diff: leaves host-only changes out of the three-dot diff" {
     dr_mound_commit "$MOUND" "agent edit"
     printf 'mine\n' > host-only.txt
     git add -A && git commit -qm "host commit"
     dr-sync >/dev/null 2>&1
     run dr-diff
-    # The file of the agent shows. The file only on the host must NOT show as a
-    # deletion.
+    # The diff shows the agent's file and leaves out the host-only file.
     [[ "$output" == *"agent.txt"* ]]
     [[ "$output" != *"host-only.txt"* ]]
 }
@@ -169,7 +164,7 @@ teardown() { dr_test_teardown; }
     [ -f "$REPO/agent.txt" ]
 }
 
-@test "dr-merge: refuses on a dirty tree, and says why" {
+@test "dr-merge: reports why a dirty tree blocks the merge" {
     dr_mound_commit "$MOUND"
     dr-sync >/dev/null 2>&1
     printf 'wip\n' > wip.txt
@@ -178,7 +173,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"uncommitted changes"* ]]
 }
 
-@test "dr-merge: nothing to merge is success, not an error" {
+@test "dr-merge: succeeds when there is nothing to merge" {
     dr-sync >/dev/null 2>&1
     run dr-merge
     [ "$status" -eq 0 ]
@@ -186,8 +181,7 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr-merge: --pick takes one commit" {
-    # Different words, not "wanted"/"unwanted". --grep is a substring match, and
-    # the second matches both.
+    # --grep matches substrings. Use words that do not match both subjects.
     dr_mound_commit "$MOUND" "keepthis"
     dr_mound_commit "$MOUND" "discardthis"
     dr-sync >/dev/null 2>&1
@@ -200,17 +194,13 @@ teardown() { dr_test_teardown; }
     [[ "$output" != *"discardthis"* ]]
 }
 
-# GIT_MERGE_AUTOEDIT=1 is not a trick to make the test convenient. Without a
-# tty, git's default_edit_option() answers "no editor", so the whole editor path
-# is dead under bats and a test of it would pass with or without --no-edit.
-# Measured with git 2.43.0: bare merge rc=0, GIT_MERGE_AUTOEDIT=1 rc=1 with
-# GIT_EDITOR=false. The variable puts back the one condition a terminal
-# supplies, which is the condition the user had when nano appeared.
+# GIT_MERGE_AUTOEDIT=1 asks Git to open an editor even in Bats, which
+# runs without a terminal. In Git 2.43.0, a plain merge returned 0 and
+# a merge with that setting and GIT_EDITOR=false returned 1.
 #
-# A real merge, not a fast-forward: both sides hold a commit the other does not.
-# Only such a merge writes a commit, and only then has git a message to ask
-# about.
-@test "dr-merge: a real merge writes its commit without opening an editor" {
+# Add a separate commit to each branch. The resulting merge writes a
+# commit with a message, so Git can ask an editor to change it.
+@test "dr-merge: writes a merge commit without opening an editor" {
     dr_mound_commit "$MOUND" "agent work"
     dr-sync >/dev/null 2>&1
     printf 'mine\n' > mine.txt
@@ -219,17 +209,14 @@ teardown() { dr_test_teardown; }
     run dr-merge
     [ "$status" -eq 0 ]
     [[ "$output" == *"merged"* ]]
-    # HEAD^2 resolves only on a commit with two parents. Thus this states that
-    # the merge really wrote a merge commit, and did not fast-forward.
+    # HEAD^2 resolves only when the merge commit has a second parent.
     run git rev-parse --verify HEAD^2
     [ "$status" -eq 0 ]
 }
 
-@test "dr-merge: --edit still gets the editor" {
-    # The escape hatch, and the guard against adding --no-edit on top of it.
-    # With the editor failing on purpose, the merge must fail. If --no-edit were
-    # added anyway it would come after --edit, git would take the last one, and
-    # the merge would succeed.
+@test "dr-merge: opens an editor with --edit" {
+    # Use an editor that fails. The merge must fail if Git calls it.
+    # A later --no-edit would override --edit and let the merge succeed.
     dr_mound_commit "$MOUND" "agent work"
     dr-sync >/dev/null 2>&1
     printf 'mine\n' > mine.txt
@@ -250,10 +237,9 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"dr-sync"* ]]
 }
 
-# Draugr derived draugr-MyApp before it began lower-casing, and derives
-# draugr-myapp now. A name on the command line is then the way to reach the
-# mound you have, and it must not quietly skip the test for unfetched work.
-@test "dr-rm: a name that is this repo's older mound still tests for unfetched work" {
+# Older versions derived draugr-MyApp. New versions use draugr-myapp.
+# If the user names the older mound, still look for unfetched work.
+@test "dr-rm: checks for unfetched work in an older mound for this repository" {
     local repo mound
     repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
     cd "$repo" || return 1
@@ -265,19 +251,16 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"has unfetched commits"* ]]
 }
 
-# A name that is no mound of this repo keeps the old behavior. There is
-# nothing to compare it with, so the test cannot run at all.
-@test "dr-rm: an unrelated name is still removed without that test" {
+# An unrelated mound has no branch that this checkout can compare.
+@test "dr-rm: removes an unrelated mound without checking its commits" {
     export DR_MOCK_NAME=someone-else DR_MOCK_STATE=running
     run dr-rm someone-else --yes
     [ "$status" -eq 0 ]
-    # Not even the "could not connect" half of it: with no repo to compare
-    # with, the question is never asked. This is what holds the exception above
-    # to the one case it is for.
+    # Without a repository to compare, omit the connection check too.
     [[ "$output" != *"Could not connect"* ]]
 }
 
-@test "dr-rm: --force destroys them anyway" {
+@test "dr-rm: removes the mound despite unfetched commits with --force" {
     dr_mound_commit "$MOUND"
     run dr-rm --force
     [ "$status" -eq 0 ]
@@ -290,42 +273,37 @@ teardown() { dr_test_teardown; }
     [ "$status" -eq 0 ]
 }
 
-# --- unknown is not nothing ---------------------------------------------------
+# --- Removal when the mound cannot answer ------------------------------------
 #
-# AN UNREACHABLE MOUND IS NOT AN EMPTY MOUND. Status 2 from --check-only used to
-# print a warning and then ask the question anyway. The answer to that question
-# was worth nothing: you were agreeing to a destruction without the one fact
-# that the question exists to give you, and in the one case where nobody can
-# get that fact back afterwards. Thus both commands refuse, and --force is how
-# you say "destroy it without that fact".
+# Status 2 from --check-only means the command could not count the work.
+# dr-rm and dr-up --recreate stop because that work could be lost.
+# --force lets the user proceed without the count.
 #
-# Same break as "--check-only is 2 when the mound cannot be reached": the URL
-# rewrite points at a path with no repository in it, so the fetch has no target.
-# No test-only variable, and the code under test is unchanged.
+# Point the Git URL rewrite at a path with no repository to cause a
+# connection failure through the normal fetch path.
 break_mound_url() {
     git config --unset-all "url.$MOUND.insteadOf"
     git config "url.$DR_TMP/does-not-exist.insteadOf" "ssh://$SANDBOX.sbx${REPO#/mnt}"
 }
 
-@test "dr-rm: a mound that cannot answer is not destroyed" {
+@test "dr-rm: stops removal when the mound cannot answer" {
     break_mound_url
     run dr-rm --yes
     [ "$status" -ne 0 ]
     [[ "$output" == *"Could not connect"* ]]
-    # The refusal must name the way past it. A refusal with no way out is a
-    # dead end on the command whose job is to destroy.
+    # The error must explain how to remove the mound if the user accepts the risk.
     [[ "$output" == *"--force"* ]]
     [ -z "$(grep '^rm ' "$DR_MOCK_LOG" || true)" ]
 }
 
-@test "dr-rm --force: destroys it although nobody could say what was in it" {
+@test "dr-rm --force: removes a mound that cannot answer" {
     break_mound_url
     run dr-rm --force
     [ "$status" -eq 0 ]
     grep -q '^rm ' "$DR_MOCK_LOG"
 }
 
-@test "dr-up --recreate: a mound that cannot answer is not destroyed either" {
+@test "dr-up --recreate: stops recreation when the mound cannot answer" {
     break_mound_url
     run dr-up --recreate --yes
     [ "$status" -ne 0 ]
@@ -337,9 +315,8 @@ break_mound_url() {
 # --- the whole loop ----------------------------------------------------------
 
 @test "the README's daily loop, end to end" {
-    # dr-go is the only step that needs a terminal. Thus the test makes the
-    # commit of the agent directly in the stand-in mound. All later steps are
-    # real.
+    # dr-go needs a terminal. Make the agent's commit in the stand-in
+    # mound, then run each remaining command normally.
     dr_mound_commit "$MOUND" "the agent's contribution"
 
     dr-sync  >/dev/null 2>&1
@@ -348,32 +325,25 @@ break_mound_url() {
     run dr-merge
     [ "$status" -eq 0 ]
 
-    # The commit of the agent is now on the host branch, by hash, with its
-    # author.
+    # Check that the host branch has the original commit hash and author.
     run git log -1 --format='%an %s'
     [[ "$output" == "Agent the agent's contribution" ]]
 }
 
-# --- branches the agent invented ----------------------------------------------
+# --- Branches outside the tracked branch -------------------------------------
 #
-# The remote refspec is +refs/heads/*, so dr-sync always fetched ALL branches.
-# Only the report was narrow. It looked at draugr/$DRAUGR_BRANCH and nothing
-# else. Agents often work on a branch of their own. Then the work of a full
-# session seemed to disappear. The commits were on the disk of the host, but
-# dr-sync, dr-log and dr-status all said that nothing was there.
-#
-# Worse, --check-only also asked only about that branch, and dr-rm believes it
-# before it destroys a mound.
+# The +refs/heads/* refspec always fetched all branches. Reports originally
+# counted only draugr/$DRAUGR_BRANCH, so they missed work on other branches.
+# --check-only also missed those commits before dr-rm removed the mound.
 
-# The agent makes up a branch name, as agents usually do.
+# Give the agent a separate branch to work on.
 mound_branch_commit() {
     git -C "$MOUND" checkout -q -b "$1" 2>/dev/null || git -C "$MOUND" checkout -q "$1"
     dr_mound_commit "$MOUND" "${2:-work on $1}"
 }
 
-@test "dr-sync: does not double-report the branch it already tracks" {
-    # The tracked branch is reported as "ahead". A second listing under "not
-    # tracking" makes the normal case look like the alarming one.
+@test "dr-sync: reports the tracked branch once" {
+    # Report the tracked branch once in the ahead count.
     dr_mound_commit "$MOUND" "on the tracked branch"
     run dr-sync
     [[ "$output" == *"1 new commit(s)"* ]]
@@ -381,9 +351,8 @@ mound_branch_commit() {
     [[ "$output" != *"NOT tracking"* ]]
 }
 
-@test "dr-sync: silent about other branches when the agent stayed on one" {
-    # People stop reading a report that shows on each session. This report must
-    # be believed on the day that it is important.
+@test "dr-sync: omits the other-branches note when only the tracked branch has work" {
+    # Show the other-branches note only if it has a branch to list.
     dr_mound_commit "$MOUND" "ordinary work"
     run dr-sync
     [[ "$output" != *"tracking"* ]]
@@ -397,42 +366,38 @@ mound_branch_commit() {
     [[ "$output" == *"outside the tracked branch"* ]]
 }
 
-@test "dr-sync: tells you how to review it, and the hint works" {
+@test "dr-sync: suggests a working command to review the branch" {
     mound_branch_commit feature-x
     run dr-sync
     [[ "$output" == *"DRAUGR_BRANCH=feature-x dr-diff"* ]]
 
-    # You must be able to paste the suggestion. DRAUGR_BRANCH is a normal
-    # configuration key, so the environment overrides it for one command, with
-    # no new flag. If this breaks, the report points at nothing.
+    # Run the suggested command. The DRAUGR_BRANCH assignment overrides
+    # the value for that command, so the hint needs no new flag.
     DRAUGR_BRANCH=feature-x run dr-log
     [ "$status" -eq 0 ]
     [[ "$output" == *"work on feature-x"* ]]
 }
 
 @test "dr-sync: says the commits are already on your disk" {
-    # This sentence can save a day: they are fetched, not lost.
+    # Tell the user where the fetched commits are.
     mound_branch_commit feature-x
     run dr-sync
     [[ "$output" == *"already fetched"* ]]
 }
 
-# --- the remote's own HEAD -----------------------------------------------------
+# --- The remote's HEAD ref ---------------------------------------------------
 #
-# Since git 2.49, `git fetch` creates refs/remotes/<remote>/HEAD by default
-# (remote.<name>.followRemoteHEAD=create). That ref shortens to "draugr", not
-# "draugr/HEAD". The guard that skips it missed it. Thus each sync on a new git
-# reported your current branch as a branch that you do not track. The test makes
-# the ref by hand, not by a fetch. Thus the tests give the same result on git
-# 2.43 and on 2.49. If not, the test fails only on the machines with the bug.
+# Since Git 2.49, git fetch creates refs/remotes/<remote>/HEAD by default
+# (remote.<name>.followRemoteHEAD=create). Git can shorten that ref to
+# "draugr", so a filter for "draugr/HEAD" missed it. Create the ref directly
+# so the test covers the same case on Git 2.43 and 2.49.
 
-# git points the ref at the checkout of the mound. That is the branch where the
-# agent worked last. Thus the argument is important.
+# The remote's HEAD points to the branch that the mound last checked out.
 mound_head_ref() {
     git symbolic-ref refs/remotes/draugr/HEAD "refs/remotes/draugr/${1:-main}"
 }
 
-@test "dr-sync: the remote's own HEAD is not a branch the agent worked on" {
+@test "dr-sync: skips the remote HEAD in the branch list" {
     dr_mound_commit "$MOUND" "on the tracked branch"
     dr-sync >/dev/null 2>&1
     mound_head_ref
@@ -441,9 +406,9 @@ mound_head_ref() {
     [[ "$output" != *"tracking"* ]]
 }
 
-@test "dr-sync: the remote's HEAD does not take the review hint" {
-    # The refs sort by full name. Thus refs/remotes/draugr/HEAD came FIRST, and
-    # the hint named it, not the branch with work to review.
+@test "dr-sync: names the work branch in the hint even if remote HEAD sorts first" {
+    # refs/remotes/draugr/HEAD sorts first. The hint must still name the
+    # branch with work to review.
     mound_branch_commit feature-x
     dr-sync >/dev/null 2>&1
     mound_head_ref feature-x
@@ -451,9 +416,8 @@ mound_head_ref() {
     [[ "$output" == *"DRAUGR_BRANCH=feature-x dr-diff"* ]]
 }
 
-@test "dr-status: the remote's own HEAD is not listed there either" {
-    # The same helper, the second caller. dr-status reported the false branch in
-    # its own table, with a DRAUGR_BRANCH=draugr hint that goes nowhere.
+@test "dr-status: skips the remote HEAD in status" {
+    # dr-status uses the same helper and must also skip the symbolic ref.
     dr_mound_commit "$MOUND" "on the tracked branch"
     dr-sync >/dev/null 2>&1
     mound_head_ref
@@ -461,15 +425,11 @@ mound_head_ref() {
     [[ "$output" != *"untracked"* ]]
 }
 
-@test "dr-sync: an invented branch is a warning when the tracked one is empty" {
-    # A quiet note after a calm first line looks like "all good". If the
-    # tracked branch has nothing, the invented branch IS the news. Thus the
-    # list warns. "do NOT track" is the loud text, and "do not track" is the
-    # quiet text. The second assertion tells them apart.
-    #
-    # Before, the first line said "nothing new in the mound" here too. That
-    # was a statement about the mound, directly above the list of its contents.
-    # Now the line names the branch that it counted.
+@test "dr-sync: warns about another branch when the tracked branch has no new commits" {
+    # When the tracked branch has no new commits, show work on other
+    # branches as a warning. The warning uses "do NOT track" and the
+    # regular note uses "do not track". The first line must name only
+    # the branch that it counts.
     mound_branch_commit feature-x
     run dr-sync
     [[ "$output" == *"nothing new on draugr/main"* ]]
@@ -477,12 +437,10 @@ mound_head_ref() {
     [[ "$output" == *"outside the tracked branch"* ]]
 }
 
-# --- the hole dr-rm trusted ---------------------------------------------------
+# --- Removal checks for work on every branch --------------------------------
 
 @test "dr-sync --check-only: 1 when work exists only on another branch" {
-    # The guard had a hole exactly where agents really work. It asked the mound
-    # only about refs/heads/$DRAUGR_BRANCH. Thus it answered "nothing to lose",
-    # while two commits were on a branch of the agent.
+    # Keep both new commits on a different branch to exercise the old gap.
     mound_branch_commit feature-x
     run dr-sync --check-only
     [ "$status" -eq 1 ]
@@ -495,7 +453,7 @@ mound_head_ref() {
     [ "$status" -eq 0 ]
 }
 
-@test "dr-rm: refuses while an invented branch holds unfetched commits" {
+@test "dr-rm: stops removal if another branch has unfetched commits" {
     mound_branch_commit feature-x
     run dr-rm
     [ "$status" -ne 0 ]
@@ -511,8 +469,7 @@ mound_head_ref() {
 # --- reporting without a mound ------------------------------------------------
 
 @test "dr-sync --no-fetch: works after the mound is gone" {
-    # You most need this report after dr-rm, when you ask "what did I keep?".
-    # At that time, it refused to answer.
+    # The user can still check fetched work after dr-rm removes the mound.
     mound_branch_commit feature-x
     dr-sync >/dev/null 2>&1
     DR_MOCK_STATE=absent run dr-sync --no-fetch
@@ -520,8 +477,8 @@ mound_head_ref() {
     [[ "$output" == *"feature-x"* ]]
 }
 
-@test "dr-sync: still refuses to FETCH from a mound that is gone" {
-    # Only the report needs no mound now. A fetch really needs a sandbox.
+@test "dr-sync: stops a fetch when the mound is gone" {
+    # A fetch needs a running mound, even when the report can run without it.
     DR_MOCK_STATE=absent run dr-sync
     [ "$status" -ne 0 ]
     [[ "$output" == *"--no-fetch"* ]]
@@ -535,29 +492,24 @@ mound_head_ref() {
     [[ "$output" == *"feature-x"* ]]
 }
 
-@test "dr-status: the command it suggests has no stray count in it" {
-    # "DRAUGR_BRANCH=feature-x 2 dr-diff" is not a command. The line is
-    # "<ref> <count>", so the code must split the two halves before use.
+@test "dr-status: uses just the branch name in the suggested command" {
+    # Split the <ref> <count> line so the suggested DRAUGR_BRANCH
+    # command contains the branch name alone.
     mound_branch_commit feature-x
     dr-sync >/dev/null 2>&1
     run dr-status
     [[ "$output" == *"DRAUGR_BRANCH=feature-x dr-diff"* ]]
 }
 
-# --- delivered, but not merged -----------------------------------------------
+# --- Sent commits that still need a merge ------------------------------------
 #
-# dr-send puts your commits at refs/remotes/host/<branch> INSIDE the mound. On
-# purpose, it does not move the branch of the agent. Thus draugr/<branch> stays
-# behind. Before, dr-sync then always said "send them with dr-send". You sent,
-# it still said send, and a second send did nothing. The messages gave no way
-# out of the loop.
-#
-# The host/* refs of the mound are copied into refs/draugr/sent/*, so that the
-# host can tell the two states apart. These tests assert on what the commands
-# SAY, because that was wrong. The tests reach the internals through them.
+# dr-send puts host commits at refs/remotes/host/<branch> in the mound.
+# The mound's checked-out branch stays where it is. dr-sync copies the
+# host/* ref into refs/draugr/sent/* so it can report that the commits
+# arrived even if the mound still needs to merge them.
 
-# What dr-send does, without the sbx: put the host branch on refs/remotes/host/
-# of the mound. On purpose, the own main of the mound does not move.
+# Reproduce dr-send by updating refs/remotes/host/ in the local clone.
+# Leave the mound's own main branch in place.
 deliver() { git -C "$MOUND" fetch -q "$REPO" "main:refs/remotes/host/main"; }
 
 host_commit() {
@@ -572,7 +524,7 @@ host_commit() {
     [[ "$output" != *"not merged"* ]]
 }
 
-@test "dr-sync: says merge, not send, once they are delivered" {
+@test "dr-sync: suggests a merge after delivery" {
     host_commit
     deliver
     run dr-sync
@@ -588,9 +540,8 @@ host_commit() {
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" = "$(git -C "$REPO" rev-parse HEAD)" ]
 }
 
-@test "dr-sync: a commit made AFTER the send is unsent again" {
-    # Ancestry, not equality. After one delivery, later commits must not also
-    # look delivered.
+@test "dr-sync: reports a new commit as unsent after a delivery" {
+    # A later commit falls outside the delivery that the marker records.
     host_commit first
     deliver
     host_commit second
@@ -599,14 +550,12 @@ host_commit() {
     [[ "$output" != *"not merged"* ]]
 }
 
-# --- dr-send: the mark it writes, and the branch the clone is really on -------
+# --- Delivery records and the checked-out branch ----------------------------
 #
-# A stand-in file system for the mound, so that the git commands that dr-send
-# sends through `sbx exec` really run. The mock changes each ABSOLUTE argument
-# to a path in this tree. Thus the clone of the agent and /run/sandbox/source
-# are both in it. The code makes the clone BEFORE the host commits, so that
-# there is something to send. It makes the source copy after, because that copy
-# stands for a live, read-only view of the host repo.
+# The sbx exec mock maps absolute paths into a test directory and runs
+# the Git commands there. Create the agent clone before the host commit
+# so there is work to send. Copy the source afterward to represent the
+# host view at /run/sandbox/source.
 fake_mound_clone() {
     local on=$1 clone
     export DR_MOCK_MOUND="$DR_TMP/mound-fs"
@@ -626,11 +575,9 @@ fake_mound_source() {
     git clone -q "$REPO" "$DR_MOCK_MOUND/run/sandbox/source"
 }
 
-@test "dr-send: writes the sent mark itself, with no dr-sync after it" {
-    # Before, only the extra refspec of dr-sync wrote the mark. Thus the mark
-    # came only if you synced AFTER you sent. In the usual order, you sync
-    # first and send second. Then nothing wrote the mark, and dr-status said
-    # "Use dr-send" for ever.
+@test "dr-send: records delivery without a later dr-sync" {
+    # A sync before a send cannot record that delivery. dr-send must
+    # write its own record so dr-status can report it immediately.
     host_commit
     dr-sync >/dev/null 2>&1
     run dr-send
@@ -638,7 +585,7 @@ fake_mound_source() {
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" = "$(git -C "$REPO" rev-parse HEAD)" ]
 }
 
-@test "dr-send: dr-status then says delivered, not send it again" {
+@test "dr-send: lets dr-status report the delivery" {
     host_commit
     dr-sync >/dev/null 2>&1
     dr-send >/dev/null 2>&1
@@ -647,15 +594,14 @@ fake_mound_source() {
     [[ "$output" != *"Use dr-send."* ]]
 }
 
-@test "dr-send --merge: says which branch the mound is on, and does not merge" {
+@test "dr-send --merge: reports a different checked-out branch and stops before merging" {
     fake_mound_clone simple-english >/dev/null
     host_commit
     fake_mound_source
     run dr-send --merge
     [ "$status" -ne 0 ]
     [[ "$output" == *"The mound has simple-english checked out. Draugr skipped the fast-forward of main."* ]]
-    # Both halves. The message can be correct while the merge still runs. A
-    # test on the message alone does not see that.
+    # Also make sure that the mound's checked-out commit stays in place.
     [[ "$(cat "$DR_MOCK_LOG")" != *"merge --ff-only"* ]]
 }
 
@@ -671,16 +617,11 @@ fake_mound_source() {
 
 
 
-# --- delivered AND merged -----------------------------------------------------
+# --- Merge receipts ----------------------------------------------------------
 #
-# The second half of the same loop. dr-send --merge merges host/<branch> inside
-# the mound and wrote nothing in the host, so dr-status went on saying "Use
-# dr-send --merge" after a merge that had worked. The user ran the advice, saw
-# the same screen, and reported it. refs/draugr/merged/<branch> is what the host
-# now has to read instead of guessing.
-#
-# <remote>/<branch> deliberately does not move. Thus the counts in these tests
-# stay as they were, and the command named is dr-sync.
+# After dr-send --merge, refs/draugr/merged/<branch> on the host records
+# the merge. The <remote>/<branch> ref still points to the old commit.
+# dr-sync updates that ref and refreshes the counts.
 
 @test "dr-send --merge: records the merge in the host repository" {
     fake_mound_clone main >/dev/null
@@ -692,7 +633,7 @@ fake_mound_source() {
       = "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" ]
 }
 
-@test "dr-send --merge: names dr-sync as the thing that refreshes the view" {
+@test "dr-send --merge: names dr-sync as the next command" {
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
@@ -701,9 +642,9 @@ fake_mound_source() {
     [[ "$output" == *"dr-sync"* ]]
 }
 
-@test "dr-send --merge: a merge that did not happen records nothing" {
-    # The mound is on another branch, so dr-send refuses before the merge. A ref
-    # written here would make dr-status report a merge that never ran.
+@test "dr-send --merge: omits the receipt when the merge stops" {
+    # The checked-out branch differs from the sent branch. dr-send
+    # stops before merging, so there is no merge to record.
     fake_mound_clone simple-english >/dev/null
     host_commit
     fake_mound_source
@@ -713,9 +654,9 @@ fake_mound_source() {
     [ "$status" -ne 0 ]
 }
 
-@test "dr-status: after --merge it names dr-sync, not dr-send --merge" {
-    # The bug as reported. Every line of this test was true of the old output
-    # except the one that matters.
+@test "dr-status: suggests dr-sync after --merge" {
+    # The branch count still reflects the last fetch. The receipt changes
+    # the next command in the report.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
@@ -728,8 +669,7 @@ fake_mound_source() {
 }
 
 @test "dr-status: a commit made after the merge asks for dr-send again" {
-    # not-sent is read BEFORE merged. A new local commit is something the mound
-    # has not got, whatever it merged before.
+    # Report a new unsent commit before the earlier merge.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
@@ -741,19 +681,16 @@ fake_mound_source() {
     [[ "$output" != *"delivered and merged"* ]] || return 1
 }
 
-@test "dr-status: a later delivery is not merged because an earlier one was" {
-    # Equality, and not ancestry. The merged ref names WHICH delivery the mound
-    # merged. Under an ancestor test the first merge would make every later
-    # delivery read as merged too, and the advice would go missing exactly when
-    # it is needed.
+@test "dr-status: asks for a merge when a later delivery has no receipt" {
+    # Compare the sent and merged refs for equality. An earlier merge
+    # remains an ancestor of later deliveries, which still need a merge.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
     fake_mound_source
     dr-send --merge >/dev/null 2>&1
     host_commit second
-    # /run/sandbox/source is a snapshot taken above, so it does not hold the
-    # commit just made. dr-send fetches the host branch through it.
+    # The source snapshot predates that commit. Refresh it before sending.
     rm -rf "$DR_MOCK_MOUND/run/sandbox/source"
     fake_mound_source
     dr-send >/dev/null 2>&1
@@ -762,15 +699,10 @@ fake_mound_source() {
     [[ "$output" != *"delivered and merged"* ]] || return 1
 }
 
-@test "dr-send: the receipt names the commit the mound got, not the host tip" {
-    # The race the security review found. The sent mark is written from $branch
-    # on the HOST, after the mound has already fetched. So if the host branch
-    # moves in between, that mark names a commit the mound never received, and a
-    # receipt copied from it reports work as merged that is not in there.
-    #
-    # /run/sandbox/source is a SNAPSHOT here, which is what makes the window
-    # reachable in a test: the mound fetches the snapshot, and the host commit
-    # made after it is not in there.
+@test "dr-send: records the delivered commit even if the host branch advances" {
+    # A host branch can advance after the mound fetches it. The receipt
+    # must describe the commit that the mound merged. Use a fixed source
+    # snapshot so the host has a newer commit than the mound can see.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit first
@@ -779,26 +711,18 @@ fake_mound_source() {
     host_commit second
     dr-send --merge >/dev/null 2>&1
 
-    # The receipt is the delivered commit. Read from the sent mark instead, it
-    # would be the host tip.
+    # Check for the delivered commit even though the host tip is newer.
     [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" = "$delivered" ]
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" != "$delivered" ]
 }
 
-@test "dr-send: a second send inside the mound cannot inflate the receipt" {
-    # THE SAME OVER-CLAIM ONE STEP FURTHER IN, which the second security review
-    # found. The test above closed the window on the HOST ref. host/<branch>
-    # lives inside the MOUND, and another dr-send moves it by fetching. A
-    # receipt read from that ref after the merge then names a commit that was
-    # fetched and never merged, which is the thing the first fix was about.
+@test "dr-send: records the merged commit even if a second fetch advances the ref" {
+    # A second fetch can advance host/<branch> inside the mound after the
+    # first merge. The receipt must still name the commit in that merge.
     #
-    # A post-merge hook stands in for that second send, and makes it
-    # deterministic: git runs the hook after the merge and before dr-send asks
-    # its question, which is exactly the window. Nothing here sleeps or races.
-    # NOT clone=$(fake_mound_clone main): the helper exports DR_MOCK_MOUND, and
-    # a command substitution runs in a subshell, so the export would be lost and
-    # the next helper would write to the real /run. Hence the same two lines the
-    # other tests here use.
+    # Use a post-merge hook to advance the ref after Git merges, but before
+    # dr-send reads the result. Call fake_mound_clone in the current shell
+    # to retain its DR_MOCK_MOUND export.
     local clone delivered
     fake_mound_clone main >/dev/null
     clone="$DR_MOCK_MOUND${REPO#/mnt}"
@@ -810,8 +734,7 @@ fake_mound_source() {
     mkdir -p "$clone/.git/hooks"
     cat > "$clone/.git/hooks/post-merge" <<'HOOK'
 #!/usr/bin/env bash
-# Move host/main on to a commit this clone has "fetched" and has NOT merged.
-# commit-tree makes one without touching the index or the working tree.
+# Advance host/main without changing the index or the working tree.
 sneaky=$(git commit-tree 'HEAD^{tree}' -p HEAD -m sneaky)
 git update-ref refs/remotes/host/main "$sneaky"
 HOOK
@@ -819,20 +742,17 @@ HOOK
 
     dr-send --merge >/dev/null 2>&1
 
-    # The hook really ran, or this proves nothing: host/main has moved past
-    # what was merged.
+    # Check that the hook advanced host/main past the merge.
     [ "$(git -C "$clone" rev-parse refs/remotes/host/main)" != "$delivered" ]
-    # The clone itself is still at the delivered commit.
+    # The working tree still points to the delivered commit.
     [ "$(git -C "$clone" rev-parse HEAD)" = "$delivered" ]
-    # And the receipt names that, not the ref the hook moved.
+    # The receipt must record that commit.
     [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" = "$delivered" ]
 }
 
 @test "dr-send: a mound that cannot answer records no receipt" {
-    # The three-answer rule, applied to a receipt. A record Draugr could not
-    # verify is worse than no record: dr-status would stop asking for the merge
-    # on the strength of it. The merge itself worked, so this is a warning and
-    # not a failure.
+    # The merge succeeded, but Draugr could not read back the result.
+    # Warn the user and leave out the unverified receipt.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
@@ -845,10 +765,9 @@ HOOK
     [ "$status" -ne 0 ]
 }
 
-@test "dr-status: an older delivery merged does not make the newer one merged" {
-    # The other half of the same fix, and the reason it is safe. dr_send_state
-    # compares the two refs for EQUALITY, so a mound that merged an older
-    # commit answers `unmerged`, and the advice comes back. That answer is true.
+@test "dr-status: reports a newer delivery as unmerged after an older merge" {
+    # dr_send_state compares both refs for equality. An older merge
+    # leaves the current delivery unmerged.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit first
@@ -860,56 +779,47 @@ HOOK
     [[ "$output" != *"delivered and merged"* ]] || return 1
 }
 
-@test "dr-sync: after --merge it does not repeat dr-send --merge either" {
-    # dr-sync carries the same advice, from the same function, so it carried the
-    # same wrong instruction.
+@test "dr-sync: suggests a sync after the mound merges a delivery" {
+    # dr-sync uses the same next-step function as dr-status.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
     fake_mound_source
     dr-send --merge >/dev/null 2>&1
-    # The tree dr-send merges in and the tree dr-sync fetches from are two
-    # different trees here, and dr-sync's extra refspec is a forced wildcard
-    # one. With no refs/remotes/host/main in the fetched tree, that refspec
-    # PRUNES refs/draugr/sent/main - the fetch prints
-    # "[deleted] (none) -> refs/draugr/sent/main" - the state falls back to
-    # not-sent, and the run asks for a dr-send. That pruning is the documented
-    # correction for a mark the mound no longer backs, so this line makes the
-    # two trees agree instead of working around it.
+    # dr-send merges in a different fixture tree from the one dr-sync
+    # fetches. Copy the delivered ref into the fetch fixture too. Without
+    # that ref, the wildcard fetch prunes refs/draugr/sent/main and
+    # dr-sync asks for a new delivery.
     deliver
     run dr-sync
     [[ "$output" == *"merged your 1 commit(s)"* ]]
     [[ "$output" != *"dr-send --merge"* ]] || return 1
     [[ "$output" != *"Run dr-send to send them"* ]] || return 1
 }
-# --- dr-send: a ref the clone cannot read ------------------------------------
+# --- A ref that the clone cannot read ----------------------------------------
 #
-# From the field: `git fetch` reads every ref before it transfers anything, so
-# one unreadable ref in the clone stops dr-send although the commits, the mound
-# and the mount are all fine. A ref file left EMPTY is exactly that. The old
-# message asked whether the mound was running, which was true and useless.
+# git fetch reads each ref before copying commits. An empty ref file in
+# the clone can stop a send when the mound and source mount are reachable.
 
-@test "dr-send: a ref the clone cannot read is named, with the file to remove" {
-    # Not clone=$(fake_mound_clone main). The helper EXPORTS DR_MOCK_MOUND, and a
-    # command substitution is a subshell, so that export is lost here.
+@test "dr-send: names the file for an unreadable ref" {
+    # Call fake_mound_clone in the current shell to keep DR_MOCK_MOUND.
     fake_mound_clone main >/dev/null
     clone="$DR_MOCK_MOUND${REPO#/mnt}"
     host_commit
     fake_mound_source
-    # The fault as it arrived: a write that began and never finished.
+    # Use an empty ref to represent an interrupted write.
     mkdir -p "$clone/.git/refs/tags"
     : > "$clone/.git/refs/tags/v0.7.0"
     run dr-send
     [ "$status" -ne 0 ]
     [[ "$output" == *"refs/tags/v0.7.0"* ]]
-    # The path of the MOUND, which is what you type, and not the path of
-    # the stand-in tree that only the test knows about.
+    # Name the path the operator can use inside the mound.
     [[ "$output" == *"rm ${REPO#/mnt}/.git/refs/tags/v0.7.0"* ]]
-    # And the old advice is gone, because here it sends the reader nowhere.
+    # The report can leave out the general connection advice in this case.
     [[ "$output" != *"make sure the clone is at"* ]] || return 1
 }
 
-@test "dr-send: every unreadable ref is listed, not only the first" {
+@test "dr-send: lists every unreadable ref" {
     fake_mound_clone main >/dev/null
     clone="$DR_MOCK_MOUND${REPO#/mnt}"
     host_commit
@@ -923,10 +833,9 @@ HOOK
     [[ "$output" == *"v0.8.0"* ]]
 }
 
-@test "dr-send: a fetch that fails for another reason keeps the plain advice" {
-    # Every ref of the clone is readable, and there is no /run/sandbox/source
-    # in the tree, so the fetch fails for a reason this branch knows nothing
-    # about. The broken-ref answer must not fire, because that is a guess.
+@test "dr-send: gives general advice when the fetch fails with readable refs" {
+    # All refs are readable. Leave out /run/sandbox/source so the fetch
+    # fails for a different reason and needs the general advice.
     fake_mound_clone main >/dev/null
     host_commit
     run dr-send
@@ -935,7 +844,7 @@ HOOK
     [[ "$output" != *"cannot read"* ]] || return 1
 }
 
-@test "dr-status: names --merge rather than repeating dr-send" {
+@test "dr-status: suggests --merge after delivery" {
     host_commit
     deliver
     dr-sync >/dev/null 2>&1
@@ -944,7 +853,7 @@ HOOK
     [[ "$output" == *"dr-send --merge"* ]]
 }
 
-@test "dr-status: still says dr-send when nothing has been delivered" {
+@test "dr-status: suggests dr-send before delivery" {
     host_commit
     dr-sync >/dev/null 2>&1
     run dr-status
@@ -953,9 +862,8 @@ HOOK
 }
 
 @test "the mirrored ref is not mistaken for a branch to review" {
-    # refs/draugr/sent/* is outside refs/remotes/, on purpose. All refs there
-    # mean "a branch in the mound", and this is the copy of OUR branch in the
-    # mound. Under refs/remotes, it shows as agent work with no review.
+    # refs/remotes/ lists branches the agent can work on. The sent ref
+    # records the host branch inside the mound, so keep it out of that list.
     host_commit
     deliver
     dr-sync >/dev/null 2>&1
@@ -973,12 +881,10 @@ HOOK
     [ "$(git -C "$REPO" config --get-all remote.draugr.fetch | grep -c 'draugr/sent')" -eq 1 ]
 }
 
-# You can remove the mound while commits are ahead of the tracking ref. The ref
-# stays, on purpose, because it is the only copy of the commits of the agent.
-# But it then describes a mound that is gone. Its advice was `dr-send`, which
-# refuses without a mound. The screen was the same before and after. Thus you
-# learned that it was useless only after two tries.
-@test "dr-status: with no mound, does not tell you to dr-send" {
+# After removal, the tracking ref can hold the only local copy of the
+# agent's commits. It still belongs in the report. With the mound gone,
+# the next command needs to work without it.
+@test "dr-status: omits the dr-send hint after mound removal" {
     host_commit
     dr-sync >/dev/null 2>&1
     host_commit second
@@ -994,9 +900,8 @@ HOOK
     [[ "$output" == *"dr-up clones them into the new mound"* ]]
 }
 
-# The absent case must not hide the normal one. With a mound, the advice is
-# still dr-send.
-@test "dr-status: with a mound, dr-send is still the answer" {
+# With the mound present, keep the dr-send hint.
+@test "dr-status: suggests dr-send when the mound is present" {
     host_commit
     dr-sync >/dev/null 2>&1
     host_commit second
@@ -1004,11 +909,10 @@ HOOK
     [[ "$output" == *"not in draugr/main. Use dr-send."* ]]
 }
 
-# In the output of git, a staged mode change reads as "M  file", exactly as a
-# rewrite does. On a /mnt/c checkout with core.fileMode=false, `git add` cannot
-# make it. Thus the usual reading, "I edited that", is wrong. When you open the
-# named file, it looks unchanged.
-@test "dr-merge: a mode-only change is named as one, not as an edit" {
+# Git shows "M  file" for a staged mode change, the same as for changed
+# contents. With core.fileMode=false on /mnt/c, git add cannot stage the
+# mode change itself.
+@test "dr-merge: identifies a change to the file mode alone" {
     dr_mound_commit "$MOUND"
     dr-sync >/dev/null 2>&1
     git -C "$REPO" config core.fileMode false
@@ -1018,7 +922,7 @@ HOOK
     [[ "$output" == *"mode 100644 => 100755, no content change"* ]]
 }
 
-@test "dr-merge: and says how to get past it" {
+@test "dr-merge: explains how to handle a mode-only change" {
     dr_mound_commit "$MOUND"
     dr-sync >/dev/null 2>&1
     git -C "$REPO" config core.fileMode false
@@ -1027,8 +931,8 @@ HOOK
     [[ "$output" == *"git restore --staged"* ]]
 }
 
-# The note must not show on a normal edit. If it does, it is worse than no note.
-@test "dr-merge: a real edit gets no mode note" {
+# Show the mode note only when the contents stayed the same.
+@test "dr-merge: omits the mode note when file contents change" {
     dr_mound_commit "$MOUND"
     dr-sync >/dev/null 2>&1
     printf 'wip\n' > wip.txt
@@ -1038,7 +942,7 @@ HOOK
     [[ "$output" != *"git restore --staged"* ]]
 }
 
-@test "dr_mode_note: a changed blob at a changed mode is not mode-only" {
+@test "dr_mode_note: omits the mode note when both contents and mode change" {
     dr_load_common
     printf 'different\n' >> "$REPO/README.md"
     git -C "$REPO" config core.fileMode false

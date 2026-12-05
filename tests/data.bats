@@ -1,9 +1,7 @@
 #!/usr/bin/env bats
-# DRAUGR_DATA: the filter rules, the matcher, and the clean-tree exemption.
+# Tests for DRAUGR_DATA filters, path matching, and the clean-tree check.
 #
-# These tests run the rules with REAL rsync, between two local directories. No
-# sandbox is necessary. The filter language belongs to rsync, so only rsync can
-# decide it with certainty.
+# Run rsync between two local directories to test its actual filter rules.
 
 load helper
 
@@ -14,9 +12,7 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
-# A tree with one of each difficult shape: a data dir, a nested data file, a
-# matching extension at the root AND deep in the source tree, and source files
-# that must never go with the data.
+# Include data paths at different depths and source files that must stay put.
 make_tree() {
     mkdir -p "$DR_TMP/src/tmp/deep" "$DR_TMP/src/scratch/raw" \
              "$DR_TMP/src/scratch/cooked" "$DR_TMP/src/lib" "$DR_TMP/dst"
@@ -30,16 +26,13 @@ make_tree() {
           "$DR_TMP/src/scratch/cooked/c1"
 }
 
-# DRAUGR_DATA needs rsync at BOTH ends of the transfer, and a mound has none.
-# Without a guard, `transferred` prints nothing, every assertion about what must
-# NOT travel passes on an empty list, and the few that name a file that must
-# travel fail. In a mound that was seven failures and one pass for the wrong
-# reason. A skip says what happened.
+# Skip these tests when rsync is missing. Without it, an empty file list
+# can make an exclusion test pass without testing the filter.
 need_rsync() {
     command -v rsync >/dev/null 2>&1 || skip "no rsync - DRAUGR_DATA needs it at both ends"
 }
 
-# What rsync really transfers, with the rules that DRAUGR_DATA makes.
+# List the files rsync selects with the DRAUGR_DATA filters.
 transferred() {
     local filters
     mapfile -t filters < <(dr_data_filters)
@@ -47,47 +40,43 @@ transferred() {
         "$DR_TMP/src/" "$DR_TMP/dst/" | grep -v '/$' | sort
 }
 
-# --- internal files that must never travel, whatever DRAUGR_DATA says --------
+# --- Files that data transfers exclude ---------------------------------------
 
 @test "data filters: .git never travels, even for DRAUGR_DATA=*" {
     need_rsync
     make_tree
-    # A real .git, because the bug is that rsync walks into it as into each
-    # directory.
+    # Give rsync a .git directory to walk.
     mkdir -p "$DR_TMP/src/.git/hooks" "$DR_TMP/src/.draugr/tmp"
     touch "$DR_TMP/src/.git/config" "$DR_TMP/src/.git/hooks/pre-commit.sample" \
           "$DR_TMP/src/.draugr/tmp/leaked-memory.md"
 
     DRAUGR_DATA="*"
     run transferred
-    # A push of the .git of the host over the one of the mound clone replaces
-    # the git metadata of the agent, also its remote.
+    # A push must leave the mound's Git metadata and remotes intact.
     [[ "$output" != *".git/"* ]]
     [[ "$output" != *".draugr/"* ]]
-    # The real data still moves. The guard is narrow, not a full refusal.
+    # Make sure that the ordinary data files still move.
     [[ "$output" == *"a.parquet"* ]]
     [[ "$output" == *"tmp/x.bin"* ]]
 }
 
-@test "data filters: an innocent extension pattern cannot reach into .git" {
+@test "data filters: omits .git when an extension pattern matches" {
     need_rsync
     make_tree
     mkdir -p "$DR_TMP/src/.git/hooks"
     touch "$DR_TMP/src/.git/hooks/pre-commit.sample" "$DR_TMP/src/keep.sample"
 
-    # Entries with no slash have no anchor, and match at all depths. Thus this
-    # once took the own hook templates of git.
+    # A pattern without a slash can match at any depth, including .git/hooks.
     DRAUGR_DATA="*.sample"
     run transferred
     [[ "$output" != *".git"* ]]
     [[ "$output" == *"keep.sample"* ]]
 }
 
-@test "dr_data_matches: agrees with the filters about the plumbing" {
+@test "dr_data_matches: agrees with the filters for internal files" {
     DRAUGR_DATA="*"
-    # A match here with no transfer removes a path from the clean-tree test, and
-    # then never sends it. The two functions exist to prevent that difference.
-    # Tested for both, because "*" matches all else.
+    # The clean-tree check and the transfer must agree. An incorrect match
+    # would let a dirty file pass the check without transferring it.
     run dr_data_matches ".git/config"
     [ "$status" -ne 0 ]
     run dr_data_matches ".draugr/kit.applied"
@@ -96,13 +85,12 @@ transferred() {
     [ "$status" -eq 0 ]
 }
 
-@test "data filters: .gitignore is not caught by the .git exclusion" {
+@test "data filters: includes .gitignore even with the .git rule" {
     need_rsync
     make_tree
     touch "$DR_TMP/src/.gitignore"
 
-    # rsync patterns match whole names, not prefixes. Pin that, because you can
-    # legitimately want .gitignore on both sides.
+    # rsync matches whole names. The .git rule must allow .gitignore.
     DRAUGR_DATA="*"
     run transferred
     [[ "$output" == *".gitignore"* ]]
@@ -110,7 +98,7 @@ transferred() {
 
 # --- the filter rules, against real rsync ------------------------------------
 
-@test "data filters: a directory entry takes its contents and nothing beside it" {
+@test "data filters: includes only the contents of a matched directory" {
     need_rsync
     make_tree
     DRAUGR_DATA="scratch/raw/"
@@ -118,7 +106,7 @@ transferred() {
     [ "$output" = "scratch/raw/r1" ]
 }
 
-@test "data filters: a ** pattern takes the whole subtree" {
+@test "data filters: includes the whole subtree for a ** pattern" {
     need_rsync
     make_tree
     DRAUGR_DATA="tmp/**"
@@ -138,7 +126,7 @@ transferred() {
     [[ "$output" != *"code.py"* ]]
 }
 
-@test "data filters: source files are never swept up" {
+@test "data filters: omits source files that do not match" {
     need_rsync
     make_tree
     DRAUGR_DATA="tmp/** *.parquet scratch/raw/"
@@ -148,7 +136,7 @@ transferred() {
     [[ "$output" != *"cooked"* ]]
 }
 
-@test "data filters: all three shapes together" {
+@test "data filters: combines all three kinds of patterns" {
     need_rsync
     make_tree
     DRAUGR_DATA="tmp/** *.parquet scratch/raw/"
@@ -162,7 +150,7 @@ tmp/x.bin" ]
 
 # --- the matcher, which must give the same result as the rules above ---------
 
-@test "dr_data_matches: agrees with the filters, shape by shape" {
+@test "dr_data_matches: agrees with the filters for each kind of pattern" {
     DRAUGR_DATA="tmp/** *.parquet scratch/raw/"
     dr_data_matches "tmp/x.bin"
     dr_data_matches "tmp/deep/y.bin"
@@ -178,7 +166,7 @@ tmp/x.bin" ]
     ! dr_data_matches "scratch/cooked/c1"
 }
 
-@test "dr_data_matches: a directory entry does not match a lookalike prefix" {
+@test "dr_data_matches: matches a full directory name" {
     DRAUGR_DATA="scratch/raw/"
     dr_data_matches "scratch/raw/r1"
     ! dr_data_matches "scratch/rawdata/r1"
@@ -216,14 +204,12 @@ tmp/x.bin" ]
     ! dr_data_dirty_only "$repo"
 }
 
-# --- the name of what really blocks -----------------------------------------
+# --- Files that block a transfer --------------------------------------------
 #
-# The exemption is all or nothing. One dirty source file stops the session, also
-# when all else is data. That is on purpose. But the report was the full output
-# of `git status --short`. Thus the one important file came at the bottom of a
-# list of exempt ones, and DRAUGR_DATA looked broken.
+# A single dirty source file stops the session. Report only the paths that
+# block it so the user can find them among the dirty data files.
 
-@test "dr_data_dirty_blockers: exempt files are left out" {
+@test "dr_data_dirty_blockers: omits exempt files" {
     repo=$(dr_make_repo)
     printf 'a\n' > "$repo/data.tsv"
     printf 'b\n' > "$repo/script.sh"
@@ -232,7 +218,7 @@ tmp/x.bin" ]
     [[ "$output" != *"data.tsv"* ]]
 }
 
-@test "dr_data_dirty_blockers: everything, when nothing is exempt" {
+@test "dr_data_dirty_blockers: reports every file when there is no exemption" {
     repo=$(dr_make_repo)
     printf 'a\n' > "$repo/data.tsv"
     printf 'b\n' > "$repo/script.sh"
@@ -241,16 +227,15 @@ tmp/x.bin" ]
     [[ "$output" == *"script.sh"* ]]
 }
 
-@test "dr_data_dirty_blockers: nothing, when the tree is only data" {
+@test "dr_data_dirty_blockers: reports no files when only data is dirty" {
     repo=$(dr_make_repo)
     printf 'a\n' > "$repo/data.tsv"
     DRAUGR_DATA="*.tsv" run dr_data_dirty_blockers "$repo"
     [ -z "$output" ]
 }
 
-@test "dr_data_dirty_blockers: a rename is judged by its destination" {
-    # The same rule as dr_data_dirty_only. A rename of a source file TO a data
-    # name makes it data. The reverse makes it a blocker.
+@test "dr_data_dirty_blockers: classifies a rename by its destination" {
+    # The new name decides whether the path is data or source.
     repo=$(dr_make_repo)
     printf 'a\n' > "$repo/data.tsv"
     git -C "$repo" add -A
@@ -260,13 +245,12 @@ tmp/x.bin" ]
     [[ "$output" == *"notes.md"* ]]
 }
 
-# --- a review of what a pull brings -----------------------------------------
+# --- Review incoming files ---------------------------------------------------
 #
-# dr-data pull writes bytes from the agent onto the host, with no commit to read
-# first. These three helpers are the step between "rsync said 12 files" and a
-# reviewer who really saw what arrives.
+# dr-data pull writes files onto the host without a Git commit to review.
+# Test the helpers that recognize unsafe names, runnable files, and text.
 
-@test "dr_data_path_safe: an ordinary repo-relative path is fine" {
+@test "dr_data_path_safe: accepts an ordinary path relative to the repository" {
     dr_data_path_safe "tmp/out/report.csv"
 }
 
@@ -278,9 +262,8 @@ tmp/x.bin" ]
     ! dr_data_path_safe "../escape"
 }
 
-@test "dr_data_path_safe: a .. buried mid-path is refused too" {
-    # The important one. rsync sanitizes this, but Draugr does the write, and
-    # must not depend on the version of rsync.
+@test "dr_data_path_safe: rejects .. within a path" {
+    # Apply the check in Draugr so it works across rsync versions.
     ! dr_data_path_safe "out/../../escape"
 }
 
@@ -293,8 +276,7 @@ tmp/x.bin" ]
 }
 
 @test "dr_data_path_safe: a newline in a name is refused" {
-    # Not only a traversal question. Each caller parses the incoming list with
-    # one name on each line. Thus a newline silently cuts the review itself.
+    # The caller expects one name per line. A newline would split a name.
     ! dr_data_path_safe "$(printf "bad\nname")"
 }
 
@@ -316,15 +298,14 @@ tmp/x.bin" ]
     dr_data_exec_shaped "lib/helper.so.6"
 }
 
-@test "dr_data_exec_shaped: flags things a toolchain runs for you" {
+@test "dr_data_exec_shaped: flags files that a toolchain can run" {
     dr_data_exec_shaped "Makefile"
     dr_data_exec_shaped "Dockerfile"
     dr_data_exec_shaped "Dockerfile.prod"
 }
 
 @test "dr_data_exec_shaped: stays quiet on ordinary data" {
-    # The important half. People learn to ignore a warning that fires on each
-    # parquet file, and then it protects nothing.
+    # An ordinary parquet file must pass without a warning.
     ! dr_data_exec_shaped "model.parquet" || return 1
     ! dr_data_exec_shaped "report.csv" || return 1
     ! dr_data_exec_shaped "notes.txt" || return 1
@@ -332,12 +313,12 @@ tmp/x.bin" ]
     ! dr_data_exec_shaped "capture.ts"
 }
 
-@test "dr_data_exec_shaped: judges the basename, not the directory" {
+@test "dr_data_exec_shaped: uses the file name without its directory" {
     dr_data_exec_shaped "a/b/c/run.sh"
     ! dr_data_exec_shaped "scripts.sh/data.csv"
 }
 
-@test "dr_data_is_text: plain text is text" {
+@test "dr_data_is_text: accepts plain text" {
     printf "hello\nworld\n" > "$DR_TMP/t.txt"
     dr_data_is_text "$DR_TMP/t.txt"
 }
@@ -353,32 +334,25 @@ tmp/x.bin" ]
 }
 
 @test "dr_data_is_text: an empty file counts as text" {
-    # So that "the agent emptied this file" shows as a diff, and is not hidden
-    # as unreadable.
+    # A diff can show that the agent emptied a file.
     : > "$DR_TMP/t.empty"
     dr_data_is_text "$DR_TMP/t.empty"
 }
 
-@test "dr_data_is_text: only the first 8 KB is judged" {
-    # A huge CSV with one stray NUL at the end must still get a diff. A read of
-    # a full 4 GB file to decide removes the benefit.
+@test "dr_data_is_text: reads only the first 8 KB" {
+    # Limit the read so a large CSV can still get a fast preview.
     head -c 20000 /dev/zero | tr "\000" "a" > "$DR_TMP/t.big"
     printf "\000" >> "$DR_TMP/t.big"
     dr_data_is_text "$DR_TMP/t.big"
 }
 
-# --- one name on the sender, another file on the host -----------------------
+# --- Names on Linux and Windows ----------------------------------------------
 #
-# The sender is Linux, where .GIT and .git are two directories. The destination
-# is a Windows drive, where they are one. Measured with real rsync 3.2.7 and
-# `--exclude=.git` in force: a `.GIT/hooks-marker` from the sender arrived as
-# `.git/hooks-marker`, and a `GIT~1/config` from the sender OVERWROTE `.git/config`
-# through the 8.3 short name that this volume still generates.
-#
-# .git/config decides what git RUNS for you, so this is the file the review was
-# built to protect, reached by a spelling the review did not know.
+# A Windows drive can resolve names differently from the Linux sender.
+# With rsync 3.2.7 and --exclude=.git, the test found that .GIT landed
+# under .git. This drive also used an 8.3 short name for .git.
 
-@test "data filters: another case of .git never travels" {
+@test "data filters: omits .git in other letter cases" {
     need_rsync
     make_tree
     mkdir -p "$DR_TMP/src/.GIT/hooks" "$DR_TMP/src/.Draugr"
@@ -388,8 +362,7 @@ tmp/x.bin" ]
     run transferred
     [[ "$output" != *".GIT"* ]]
     [[ "$output" != *".Draugr"* ]]
-    # The real data still moves. A refusal of everything passes this test
-    # and break the command.
+    # Also require the ordinary data file to reach the destination.
     [[ "$output" == *"a.parquet"* ]]
 }
 
@@ -406,7 +379,7 @@ tmp/x.bin" ]
     [[ "$output" == *"a.parquet"* ]]
 }
 
-@test "dr_data_matches: another case of the plumbing is still not data" {
+@test "dr_data_matches: excludes internal files in other letter cases" {
     DRAUGR_DATA="*"
     run dr_data_matches ".GIT/config"
     [ "$status" -ne 0 ]
@@ -414,36 +387,35 @@ tmp/x.bin" ]
     [ "$status" -ne 0 ]
     run dr_data_matches "out/.Draugr/tmp/x"
     [ "$status" -ne 0 ]
-    # The trailing-dot form, which only this side can be asked about:
-    # dr_data_path_safe refuses every trailing dot outright, so the stripping
-    # inside dr_name_reserved_meta is load-bearing HERE and nowhere else.
+    # dr_data_path_safe rejects a trailing dot before it calls the reserved
+    # name check. Test that dr_data_matches also recognizes the name.
     run dr_data_matches ".git./config"
     [ "$status" -ne 0 ]
     run dr_data_matches ".GIT /hooks/x"
     [ "$status" -ne 0 ]
-    # And the exemption still works for real data, at any depth.
+    # Ordinary data still qualifies at any depth.
     run dr_data_matches "out/report.csv"
     [ "$status" -eq 0 ]
 }
 
-@test "dr_data_path_safe: another case of host metadata is refused" {
+@test "dr_data_path_safe: rejects host metadata in other letter cases" {
     ! dr_data_path_safe ".GIT/config" || return 1
     ! dr_data_path_safe ".Git/config" || return 1
     ! dr_data_path_safe ".DRAUGR/tmp" || return 1
-    # Not only at the front: a repo can hold a nested checkout.
+    # A nested checkout also has Git metadata.
     ! dr_data_path_safe "out/.GIT/config"
 }
 
 @test "dr_data_path_safe: the 8.3 alias of host metadata is refused" {
-    # Measured: a write through GIT~1 is a write to .git on this drive.
+    # This drive resolves GIT~1 to .git.
     ! dr_data_path_safe "GIT~1/config" || return 1
     ! dr_data_path_safe "git~1/config" || return 1
     ! dr_data_path_safe "DRAUGR~2/tmp"
 }
 
 @test "dr_data_path_safe: a trailing dot or space is refused" {
-    # Win32 strips both before it looks the name up, so each of these is a
-    # name for a different file than the one the review printed.
+    # Win32 strips both before looking up the file. The path in the report
+    # could then point to a different file on Windows.
     ! dr_data_path_safe ".git./config" || return 1
     ! dr_data_path_safe ".git /config" || return 1
     ! dr_data_path_safe "out/report." || return 1
@@ -451,22 +423,20 @@ tmp/x.bin" ]
 }
 
 @test "dr_data_path_safe: a backslash or a colon is refused" {
-    # A backslash is a SEPARATOR on the destination, so this is three
-    # components there and one here. A colon is a drive prefix or an alternate
-    # data stream.
+    # Windows treats a backslash as a path separator. A colon can indicate
+    # a drive prefix or an alternate data stream.
     ! dr_data_path_safe 'out\.git\config' || return 1
     ! dr_data_path_safe "C:/data/x" || return 1
     ! dr_data_path_safe "out/report.csv:hidden"
 }
 
-@test "dr_data_path_safe: a name of nothing but dots is refused" {
+@test "dr_data_path_safe: rejects a name made only of dots" {
     ! dr_data_path_safe ".../x" || return 1
     ! dr_data_path_safe "out/...."
 }
 
-@test "dr_data_path_safe: the names people really transfer still pass" {
-    # The other half of every refusal above. A guard that refuses .gitignore
-    # or a directory called my.git is a guard people turn off.
+@test "dr_data_path_safe: accepts ordinary file and directory names" {
+    # Check that the guard still allows .gitignore and my.git.
     dr_data_path_safe ".gitignore"
     dr_data_path_safe ".gitattributes"
     dr_data_path_safe "out/my.git/notes.md"
@@ -475,10 +445,8 @@ tmp/x.bin" ]
     dr_data_path_safe "data/~tilde~/x"
 }
 
-@test "dr_data_exec_shaped: an uppercase extension is still runnable" {
-    # `case` is case sensitive, and Windows resolves an extension without
-    # regard to case. So payload.PS1 answered "not runnable" on a destination
-    # that runs it.
+@test "dr_data_exec_shaped: recognizes a runnable file with an uppercase extension" {
+    # Windows recognizes a script extension in uppercase too.
     dr_data_exec_shaped "payload.PS1"
     dr_data_exec_shaped "SETUP.CMD"
     dr_data_exec_shaped "out/Tool.Exe"
@@ -487,29 +455,28 @@ tmp/x.bin" ]
     dr_data_exec_shaped "installer.AppImage"
 }
 
-# --- staging goes outside the repository ------------------------------------
+# --- Staging outside the repository ----------------------------------------
 #
-# dr_stage used to build $DR_REPO/.draugr/tmp/$$, delete it, and recreate it.
-# A mound with the repository bind-mounted writes that path, and a link there
-# redirects both the deletion and everything staged afterwards.
+# A mound with a writable bind can change paths in the repository. Stage
+# elsewhere so a repository link cannot redirect the operation.
 
 need_win_stage() {
-    # sbx cp can only reach a Windows path, so the root must be a real one.
+    # Use a Windows drive path so sbx cp can reach it.
     REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
     DR_REPO=$REPO
 }
 
-@test "dr_stage: the staging directory is not in the repository" {
+@test "dr_stage: stages files outside the repository" {
     need_win_stage
     dr_stage
     [ -d "$DR_STAGE" ]
     [[ "$DR_STAGE" != "$DR_REPO"/* ]]
-    # sbx needs the Windows spelling of the same directory.
+    # sbx uses the Windows spelling of the same directory.
     [[ "$DR_STAGE_WIN" == [A-Z]:'\'* ]]
     rm -rf "$DR_STAGE"
 }
 
-@test "dr_stage: two runs get two directories, and neither is deleted" {
+@test "dr_stage: creates a separate directory for each run" {
     need_win_stage
     dr_stage
     local first=$DR_STAGE
@@ -517,8 +484,7 @@ need_win_stage() {
     dr_stage
     local second=$DR_STAGE
     [ "$first" != "$second" ]
-    # The old code deleted a predictable path on the way in. This file is the
-    # proof that nothing is deleted to make room any more.
+    # Keep a marker in the first directory so the test detects its removal.
     [ -f "$first/keep" ]
     [ -d "$second" ]
     rm -rf "$first" "$second"
@@ -526,9 +492,8 @@ need_win_stage() {
 
 @test "dr_stage: a staging root behind a link is refused" {
     need_win_stage
-    # NOT $DR_WIN_TMP: dr_make_win_repo runs in a command substitution, so its
-    # export dies with that subshell (helper.bash says so at length). The
-    # parent of the repo is the same directory, and it is still here.
+    # dr_make_win_repo runs in a subshell and loses its DR_WIN_TMP export.
+    # Get the same directory from the parent of the repository.
     local wintmp
     wintmp=$(dirname "$REPO")
     mkdir -p "$wintmp/elsewhere"
@@ -538,52 +503,38 @@ need_win_stage() {
     run dr_stage
     [ "$status" -ne 0 ]
     [[ "$output" == *"goes through a link"* ]]
-    # And nothing was staged through it.
+    # The target of the link must stay empty.
     [ -z "$(ls -A "$wintmp/elsewhere")" ]
 }
 
-# --- an empty preview is not "nothing to pull" ------------------------------
+# --- Preview and transfer from a mound --------------------------------------
 #
-# The review of an incoming pull was `rsync … 2>/dev/null | grep -v '/$' ||
-# true`, which is the status of GREP with even that discarded. An unreachable mound
-# thus produced an empty list, every caller read it as "this pull lands
-# nothing", and the real transfer ran unreviewed. That is finding F07.
+# F07: If rsync could not reach the mound, the old pipeline discarded its
+# failure status. An empty preview then let the transfer run without review.
 #
-# A stand-in rsync, because the mound is the one half of a transfer that no
-# test can reach. It cannot live in tests/mocks: the filter tests above need
-# the real one, and tests/mocks comes first on PATH for every test.
-#
-# IT STANDS IN FOR ONE LEG ONLY. A staged pull has two: mound -> staging,
-# which is the unreachable one, and staging -> repository, which is an
-# ordinary local copy. Faking the second means faking the filters,
-# --delete and --link-dest, and those are the part of publication worth
-# testing. So a path with a colon in it is the mound, and every other call is
-# handed to the real rsync.
+# Replace rsync only for the remote copy. A path with a colon represents
+# the mound in this fixture. Use real rsync for the local copy so the test
+# exercises filters, --delete, and --link-dest. Keep the stub out of
+# tests/mocks, where it would affect the filter tests.
 fake_rsync() {
     mkdir -p "$DR_TMP/fakebin"
     export DR_FAKE_RSYNC_LOG="$DR_TMP/rsync-real.log"
     export DR_FAKE_RSYNC_MODE=$1
     export DR_FAKE_MOUND="$DR_TMP/fakemound"
-    # Resolved BEFORE the stand-in goes on PATH, or it finds itself.
+    # Find real rsync before the stub enters PATH.
     DR_REAL_RSYNC=$(command -v rsync) || return 1
     export DR_REAL_RSYNC
     mkdir -p "$DR_FAKE_MOUND"
     : > "$DR_FAKE_RSYNC_LOG"
     cat > "$DR_TMP/fakebin/rsync" <<'SH'
 #!/usr/bin/env bash
-# The dry run answers the way a measured rsync answers. A real call from the
-# mound hands over whatever $DR_FAKE_MOUND holds, which is how a test decides
-# what "arrived", names, types and all.
+# Match the preview output of rsync. For a transfer, copy the files and
+# types from $DR_FAKE_MOUND.
 #
-# Every call it serves is written down, so a test can prove that a refusal
-# happened BEFORE anything was published:
-#   REAL   a transfer from the mound
-#   LOCAL  a leg handed to the real rsync (publication)
-# A dry run is not logged, so an empty log still means "nothing moved".
+# Record remote transfers as REAL and local transfers as LOCAL. Skip the
+# log for previews. An empty log means that no files moved.
 #
-# It renders --out-format itself, exactly as rsync does. So a name arrives
-# with whatever marker the caller asked for, and a caller that asks for none
-# gets none. Without that, a test could not tell the two apart.
+# Apply --out-format so the test can tell if the caller asked for a marker.
 set -u
 fmt='%n'
 pos=()
@@ -594,7 +545,7 @@ for a in "$@"; do
         *)  pos+=("$a") ;;
     esac
 done
-# The last two words that are not options are the source and the destination.
+# The last two positional arguments are the source and destination.
 src=''; dst=''
 if [ "${#pos[@]}" -ge 2 ]; then
     src=${pos[${#pos[@]}-2]}
@@ -614,8 +565,7 @@ case " $* " in
                 printf 'rsync: connection unexpectedly closed\n' >&2
                 exit 12 ;;
             chatter)
-                # Measured on rsync 3.2.7, and it goes to STDOUT, where the
-                # names are.
+                # rsync 3.2.7 printed this message on stdout with the paths.
                 printf 'skipping non-regular file "payload"\n'
                 exit 0 ;;
             *)
@@ -632,8 +582,7 @@ case "$DR_FAKE_RSYNC_MODE" in
         printf 'rsync: connection unexpectedly closed\n' >&2
         exit 12 ;;
 esac
-# -a, so a symlink in the fixture arrives as a symlink. That is the point of
-# one of the tests below.
+# Keep the fixture's file types so a test can stage a symlink.
 if [ -n "$(ls -A "$DR_FAKE_MOUND" 2>/dev/null)" ]; then
     cp -a "$DR_FAKE_MOUND/." "$dst" || exit 11
 fi
@@ -648,9 +597,8 @@ setup_pull() {
     cd "$REPO" || return 1
     export DR_MOCK_STATE=running
     export DRAUGR_DATA="*"
-    # Not the real %LOCALAPPDATA%: a refused pull leaves its staged files for
-    # the trap to remove, and some of the names below are ones nobody wants
-    # left in their profile if a test dies between the two.
+    # Use a temporary staging root. A refused pull keeps the staged files
+    # until cleanup, and a test can stop before it reaches cleanup.
     export DRAUGR_STAGE_ROOT="$(dirname "$REPO")/pull-stage"
     return 0
 }
@@ -661,11 +609,11 @@ setup_pull() {
     run dr-data diff
     [ "$status" -ne 0 ]
     [[ "$output" == *"could not preview"* ]]
-    # The whole finding in one assertion: no bytes moved on an empty review.
+    # A failed preview must leave the transfer log empty.
     [ ! -s "$DR_FAKE_RSYNC_LOG" ]
 }
 
-@test "dr-data diff: a line that is not a file name stops the review" {
+@test "dr-data diff: stops the review for unexpected preview text" {
     setup_pull || skip "no writable Windows drive path"
     fake_rsync chatter
     run dr-data diff
@@ -675,8 +623,7 @@ setup_pull() {
 }
 
 @test "dr-data pull: a failed transfer publishes nothing" {
-    # F07's shape, in the place a staged pull keeps it: the transfer IS the
-    # review here, so a failed one cannot become an empty review that passes.
+    # The staged transfer supplies the review. A failed transfer must stop it.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync fail
     run dr-data pull -y
@@ -686,9 +633,8 @@ setup_pull() {
     ! grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
-@test "dr-data pull: the files that arrived are published" {
-    # The other half. A review that refuses everything protects nothing,
-    # because nobody keeps using it.
+@test "dr-data pull: publishes the files it staged" {
+    # Test the normal transfer as well as the refusal cases.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     mkdir -p "$DR_FAKE_MOUND/sub"
@@ -697,23 +643,16 @@ setup_pull() {
     run dr-data pull -y
     [ "$status" -eq 0 ]
     [[ "$output" == *"pull complete"* ]]
-    # The bytes, not just the names: publication is a second leg now, and a
-    # leg that creates empty files passes a name check.
+    # Read the file to check that the local copy preserves its contents.
     [ "$(cat "$REPO/report.csv")" = "$(cat "$DR_FAKE_MOUND/report.csv")" ]
     [ -f "$REPO/sub/notes.txt" ]
-    # And the staging directory is gone, whatever happened.
+    # A successful pull removes the staging directory.
     [ -z "$(find "$DRAUGR_STAGE_ROOT" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ]
 }
 
-@test "dr-data pull: the review judges what arrived, not what was forecast" {
-    # THIS IS U01. The forecast is clean and the tree that arrives is not, and
-    # a pull that reviews the forecast publishes the difference.
-    #
-    # `.git.` is the name that makes it matter. The four metadata excludes are
-    # exact patterns and do not match it, so it crosses. A Windows drive
-    # resolves it to `.git`, and `.git/config` decides what git runs. The only
-    # thing in Draugr that refuses that name is dr_data_path_safe, which used
-    # to be applied to the output of a dry run and is now applied to the files.
+@test "dr-data pull: reviews the staged files" {
+    # U01: The preview is clean, but the staged files include a name that
+    # Windows can resolve to Git metadata. Check the names on disk.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'a,b\n' > "$DR_FAKE_MOUND/report.csv"
@@ -723,16 +662,14 @@ setup_pull() {
     [[ "$output" == *"refusing to pull"* ]]
     [[ "$output" == *"NOTHING WAS PUBLISHED"* ]]
     [[ "$output" == *".git."* ]]
-    # One refused name stops the whole pull, so the file beside it is not
-    # published either.
+    # One refused name stops publication of the other files too.
     [ ! -e "$REPO/report.csv" ]
     [ ! -e "$REPO/.git." ]
     ! grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
-@test "dr-data pull: a runnable file that arrived is named, although the forecast was clean" {
-    # The softer half of the same finding: this one asks rather than refuses,
-    # and the question has to be about the file that came.
+@test "dr-data pull: reports a runnable file found only after staging" {
+    # The prompt must name the runnable file in the staged tree.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'a,b\n' > "$DR_FAKE_MOUND/report.csv"
@@ -741,15 +678,13 @@ setup_pull() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"have names that indicate executable files"* ]]
     [[ "$output" == *"payload.PS1"* ]]
-    # --yes answers the question, so it is published, with the warning on the
-    # record, which is the point of printing it even then.
+    # --yes approves the transfer. Keep the warning in the output.
     [ -f "$REPO/payload.PS1" ]
 }
 
-@test "dr-data pull: a non-regular file that arrived is refused by type" {
-    # --no-links should mean there is never one of these to find. This test
-    # asks the entry on disk instead of trusting that, and instead of reading
-    # the sentence rsync prints on stdout with a zero exit status.
+@test "dr-data pull: rejects a staged entry that is not a regular file" {
+    # Inspect the staged entry itself. The test does not depend on rsync's
+    # --no-links behavior or a message on stdout.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'a,b\n' > "$DR_FAKE_MOUND/report.csv"
@@ -762,10 +697,9 @@ setup_pull() {
     ! grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
-@test "dr-data pull: deletions are taken from the staged tree, and only for data" {
-    # --delete moved to the publication leg, where the filters come with it.
-    # Without them it means "remove everything that is not data", and
-    # everything that is not data is the source tree.
+@test "dr-data pull: uses the staged tree to delete only data files" {
+    # Apply --delete with the data filters. Without them, the command can
+    # delete source files.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     export DRAUGR_DATA="*.csv"
@@ -781,9 +715,8 @@ setup_pull() {
 }
 
 @test "dr-data pull: an empty staged tree still propagates confirmed deletions" {
-    # "Nothing arrived" is not always "nothing to do". A mound that deleted
-    # its data sends an empty tree, and a run that was told to propagate
-    # deletions has been given an instruction by that emptiness.
+    # If the mound deleted all its data, an approved --delete removes the
+    # corresponding local files even when the staged tree is empty.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     export DRAUGR_DATA="*.csv"
@@ -795,7 +728,7 @@ setup_pull() {
     grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG"
 }
 
-@test "dr-data pull: an empty staged tree with no --delete does nothing at all" {
+@test "dr-data pull: an empty staged tree leaves the destination alone without --delete" {
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     run dr-data pull -y
@@ -804,12 +737,11 @@ setup_pull() {
     ! grep -q '^LOCAL' "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
-@test "dr-data pull: both legs link instead of copying" {
-    # What makes a staged pull cost the same as a direct one. Measured on this
-    # host, ext4 sender to a /mnt/c repository: 128 MB unchanged takes 65 ms
-    # with these flags and 5.9 s without them, because --link-dest links only
-    # a file that matches in full, permissions included, and /mnt/c reports
-    # every file as 0777 whatever --chmod asked for.
+@test "dr-data pull: both transfers reuse unchanged files" {
+    # --link-dest links files only if their contents and permissions match.
+    # In a test from ext4 to /mnt/c, a 128 MB unchanged file took 65 ms
+    # with these flags and 5.9 s without them. /mnt/c reports mode 0777
+    # even with --chmod.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'a,b\n' > "$DR_FAKE_MOUND/report.csv"
@@ -819,16 +751,14 @@ setup_pull() {
     grep -q "^REAL .*--link-dest=$REPO/" "$DR_FAKE_RSYNC_LOG"
     grep -q "^LOCAL .*--no-perms" "$DR_FAKE_RSYNC_LOG"
     grep -q "^LOCAL .*--link-dest=" "$DR_FAKE_RSYNC_LOG"
-    # And --chmod is NOT on either of them: it is what defeats the link, and
-    # on a Windows drive it changes nothing anyway.
+    # Omit --chmod on pulls so the files can match for --link-dest.
     ! grep -q "^REAL .*--chmod" "$DR_FAKE_RSYNC_LOG" || return 1
     ! grep -q "^LOCAL .*--chmod" "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
 @test "dr-data push: --chmod still goes to the mound" {
-    # The other side of the same split. The mound is ext4, where a mode is a
-    # mode, and without --chmod the 0777 that all of /mnt/c reports goes in
-    # with the file.
+    # The ext4 mound honors --chmod. Without it, the file can keep the
+    # mode 0777 reported by /mnt/c.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'a,b\n' > "$REPO/report.csv"
@@ -838,9 +768,8 @@ setup_pull() {
     ! grep -q "^REAL .*--no-perms" "$DR_FAKE_RSYNC_LOG" || return 1
 }
 
-@test "dr-data status: the list it prints is labelled a forecast" {
-    # It comes from a dry run, and the mound keeps working afterwards. Saying
-    # so is the difference between a forecast and a promise.
+@test "dr-data status: labels the preview as a forecast" {
+    # Label the list as a forecast because the mound can change after the dry run.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     run dr-data status
@@ -850,9 +779,8 @@ setup_pull() {
 }
 
 @test "rsync reports a control character as an escape, and Draugr refuses that text" {
-    # Why `pull` reads the staged tree and not the report of rsync on it. Measured
-    # with rsync 3.2.7 here, so a later rsync that changes its mind fails this
-    # test instead of quietly changing what a review means.
+    # Compare rsync's text with the names a pull reads from the staged
+    # filesystem. This test records the result from rsync 3.2.7.
     dr_load_common
     local d="$DR_TMP/esc" out
     mkdir -p "$d/src" "$d/dst"
@@ -860,30 +788,26 @@ setup_pull() {
     printf 'y\n' > "$d/src/$(printf 'tab\tgap.txt')" || skip "no tab names here"
     printf 'z\n' > "$d/src/plain.txt"
 
-    # The real rsync: this test never calls fake_rsync, and tests/mocks has no
-    # rsync in it, because the filter tests above need the real one too.
+    # Use the installed rsync for this comparison.
     out=$(rsync -a --dry-run --out-format='>>%n' "$d/src/" "$d/dst/")
 
-    # Three names, three lines, although one of the names contains the very
-    # byte that separates them.
+    # rsync prints one line per name even when one name contains a newline.
     [ "$(printf '%s\n' "$out" | grep -c '^>>')" -eq 3 ]
-    # The newline became four printable characters.
+    # rsync escapes the newline as four printable characters.
     [[ "$out" == *'nl\#012line.txt'* ]]
-    # The tab did NOT: it is passed through as itself.
+    # rsync prints the tab as it appears in the name.
     [[ "$out" == *"$(printf 'tab\tgap.txt')"* ]]
 
-    # So the text that a review of that output has to judge is refused by the
-    # backslash rule, because there is no control character left in it to
-    # catch. Both rules are load-bearing, and for different names.
+    # The backslash rule handles an escaped newline. The control-character
+    # rule handles a tab that rsync leaves in place.
     ! dr_data_path_safe 'nl\#012line.txt' || return 1
     ! dr_data_path_safe "$(printf 'tab\tgap.txt')" || return 1
     dr_data_path_safe 'nl line.txt'
 }
 
 @test "dr-data: a symlink cannot cross in either direction" {
-    # The flags, on the real transfer, in both directions. -a is -rlptgoD, so
-    # without these three a symlink, a device and a socket are recreated on
-    # the other side, and a symlink is a name that points anywhere.
+    # -a includes -rlptgoD. These flags turn off the copying of links,
+    # devices, and special files.
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     run dr-data pull -y
@@ -898,10 +822,9 @@ setup_pull() {
     grep -q '^REAL .*--no-links' "$DR_FAKE_RSYNC_LOG"
 }
 
-@test "dr_stage: a staging root with a space in it still works" {
-    # The default root is %LOCALAPPDATA%\Draugr\stage, and a Windows account
-    # folder normally has a space in it. The fixtures here do not, so this is
-    # the only place that exercises the spelling that ships.
+@test "dr_stage: accepts a staging root with a space" {
+    # %LOCALAPPDATA%\Draugr\stage can contain spaces. Use a fixture path
+    # with a space so the test exercises that case.
     need_win_stage
     local wintmp
     wintmp=$(dirname "$REPO")
@@ -909,33 +832,27 @@ setup_pull() {
     dr_stage
     [ -d "$DR_STAGE" ]
     [[ "$DR_STAGE" == *"stage root/stage."* ]]
-    # sbx cp gets this spelling, space and all.
+    # Keep the space in the path that sbx cp receives.
     [[ "$DR_STAGE_WIN" == *'stage root\stage.'* ]]
     printf 'x\n' > "$DR_STAGE/a file.md"
     [ -f "$DR_STAGE/a file.md" ]
     rm -rf "$DR_STAGE"
 }
 
-@test "dr_stage: no host-owned root is a refusal, not a repo-local fallback" {
+@test "dr_stage: requires a staging root outside the repository" {
     need_win_stage
-    # No override, no LOCALAPPDATA, and no cmd.exe to ask Windows. The answer
-    # must be a refusal that names the override, and never a return to
-    # .draugr/tmp, which is the directory this change exists to leave.
+    # Give Draugr no override, LOCALAPPDATA, or cmd.exe. It must report how
+    # to set a staging root without falling back to .draugr/tmp.
     DRAUGR_STAGE_ROOT= LOCALAPPDATA= PATH=/usr/bin:/bin run dr_stage
     [ "$status" -ne 0 ]
     [[ "$output" == *"DRAUGR_STAGE_ROOT"* ]]
     [ ! -d "$DR_REPO/.draugr/tmp" ]
 }
 
-# --- the shared ceiling, in the channel with the biggest trees ---------------
+# --- Incoming size and file limits ------------------------------------------
 #
-# Hardening 1. The data pull takes one of the shared receive steps and leaves
-# three, for reasons its own code states. These are about the one it takes.
-#
-# The variable is EXPORTED, not written as a prefix of `run`. `run` is a shell
-# function, so a prefix assignment stays in this shell and never reaches
-# dr-data, which is a child process. A test written the other way passes for
-# the wrong reason: no limit is set, and nothing is refused.
+# Export the limit so the dr-data child process receives it. An assignment
+# before the Bats run function can leave the variable in the test shell.
 @test "dr-data pull: more than DRAUGR_INCOMING_MAX_FILES publishes nothing" {
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
@@ -945,7 +862,7 @@ setup_pull() {
     run dr-data pull -y
     [ "$status" -ne 0 ]
     [[ "$output" == *"DRAUGR_INCOMING_MAX_FILES is 1"* ]]
-    # The transfer happened (it is the review) and the publication did not.
+    # The first copy staged the files. The local copy did not run.
     grep -q '^REAL' "$DR_FAKE_RSYNC_LOG"
     [ ! -e "$REPO/one.csv" ]
     [ ! -e "$REPO/two.csv" ]
@@ -962,11 +879,9 @@ setup_pull() {
     [ ! -e "$REPO/big.bin" ]
 }
 
-# ORDER, asked without a prompt rather than by reading the source. The tree is
-# over the limit AND holds a runnable file, and the command runs without -y:
-# if the limit came after the question, this ends in "cancelled" at an
-# EOF on stdin instead of naming the limit.
-@test "dr-data pull: the limit is applied before you are asked to approve" {
+# Put a runnable file in a tree that exceeds the limit. Without -y,
+# a prompt would reach EOF. The command must report the limit first.
+@test "dr-data pull: checks the limit before asking for approval" {
     setup_pull || skip "no writable Windows drive path"
     fake_rsync names
     printf 'echo one\n' > "$DR_FAKE_MOUND/one.sh"
@@ -978,18 +893,13 @@ setup_pull() {
     [[ "$output" != *"Pull them anyway"* ]]
 }
 
-# MEASURED, and the reason this command needs no destination check of its own
-# (tmp/h1-rsync-dest.log, rsync 3.2.7): publishing `data/out.txt` onto a repo
-# where `data` is a symlink out of the tree REPLACES the link with a real
-# directory and leaves the outside file alone, and the same for a symlinked
-# file. --keep-dirlinks reverses exactly that, and writes through the link.
-# It is not a flag anybody adds on purpose here. It is one somebody copies
-# from an rsync recipe.
-@test "dr-data: --keep-dirlinks is never passed, because it writes through a link" {
+# In a test with rsync 3.2.7, publication replaced a destination symlink
+# and left its target alone. This worked for both directory and file links.
+# --keep-dirlinks would make rsync follow a directory link instead.
+@test "dr-data: omits --keep-dirlinks" {
     run bash -c "grep -n 'keep-dirlinks' '$DR_ROOT/bin/dr-data' | grep -vE '^[0-9]+:[[:space:]]*#'"
     [ -z "$output" ]
-    # Not passing because the grep is broken: the same command sees the flag
-    # in a fixture that has it.
+    # Make sure that the grep also detects the flag in a fixture.
     printf 'rsync -a --keep-dirlinks src dst\n' > "$DR_TMP/fixture.sh"
     run bash -c "grep -n 'keep-dirlinks' '$DR_TMP/fixture.sh' | grep -vE '^[0-9]+:[[:space:]]*#'"
     [ -n "$output" ]
