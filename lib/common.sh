@@ -403,15 +403,14 @@ dr_sbx_disk_held() {
 # ---------------------------------------------------------------------------
 # Path translation
 #
-# One repository has three names. A mix-up of these names causes more bugs in
-# this tool than any other cause:
+# The same workspace uses a different path in each environment.
 #
-#   WSL      /mnt/c/src/myproject   where you cd to, and where git runs
-#   Windows  C:\src\myproject       the workspace path that sbx.exe accepts
-#   Mound    /c/src/myproject       where sbx mounts it in the microVM
+#   WSL      /mnt/c/src/myproject   the path for cd and Git on the host
+#   Windows  C:\src\myproject       the path that sbx.exe accepts
+#   Mound    /c/src/myproject       the path where sbx mounts it
 #
-# The functions do not call wslpath. They are written by hand, so that they are
-# pure functions. CI can then test them on a machine with no WSL.
+# These helpers convert strings without calling wslpath. CI can
+# test the conversions without WSL.
 # ---------------------------------------------------------------------------
 
 # dr_path_win /mnt/c/src/p -> C:\src\p
@@ -420,56 +419,43 @@ dr_path_win() {
     # no value (drive, rest) only declares the variable as local.
     local p=$1 drive rest
 
-    # Accept only /mnt/<one letter>/... or exactly /mnt/<one letter>. These are
-    # glob patterns, not regexes. [A-Za-z] is one character from that set. `:`
-    # is the command that does nothing. Here it means "matched, continue".
-    # All other paths return 1. The caller reads 1 as "not a Windows path".
+    # Accept /mnt/<drive> and paths below it. The drive is one
+    # letter. Return 1 for any other path.
     case "$p" in
         /mnt/[A-Za-z]/*|/mnt/[A-Za-z]) : ;;
         *) return 1 ;;
     esac
 
-    # ${p:5:1} is a substring: 1 character at offset 5. That is the drive letter
-    # in "/mnt/c/...". ${p:6} is all the text from offset 6 to the end.
+    # Take the drive letter at offset 5 and the rest of the path after it.
     drive=${p:5:1}
     rest=${p:6}
 
-    # ${rest#/} removes one leading "/" if there is one ("#" removes a prefix).
-    # tr changes forward slashes into backslashes. In single quotes, '\\' is
-    # two characters. tr reads them as one escaped backslash. This is not an
-    # escape for bash. Thus the linter needs the directive below.
+    # Remove one leading slash and convert the rest to backslashes.
+    # tr reads the two backslashes in its argument as one.
     # shellcheck disable=SC1003
     printf '%s:\\%s' "$(printf '%s' "$drive" | tr '[:lower:]' '[:upper:]')" "$(printf '%s' "${rest#/}" | tr '/' '\\')"
 }
 
-# dr_path_win_kit <path>: a Windows path that sbx.exe can READ. Use it for kits
-# only.
+# dr_path_win_kit <path>: give sbx.exe a path to a local kit.
 #
-# A workspace and a kit are different cases. This is the one place where the
-# difference helps. A workspace on the ext4 file system of WSL is not possible.
-# The microVM cannot bind-mount a path behind the Windows network redirector.
-# Thus dr_require_win_path refuses such a path. sbx never bind-mounts a kit. It
-# reads the kit on the host and packs it. Thus the UNC path works for a kit.
+# sbx reads and packs a kit on the host. A WSL network path works
+# for that read, but the microVM cannot bind-mount a workspace
+# through the Windows network redirector. Use dr_path_win for a workspace.
 #
-# A test on sbx 0.37.1 showed this. A kit under ~/.config on ext4 was given as
-# \\wsl.localhost\<distro>\.... sbx accepted it. sbx ran its install command in
-# the sandbox and applied its network rule. Thus the default location of the kit
-# library can be ~/.config/draugr/kits, and not a Windows drive.
-#
-# Do NOT use this function for a workspace. For that reason, dr_path_win stays
-# strict.
+# sbx 0.37.1 accepted a kit under ~/.config on ext4 at
+# \\wsl.localhost\<distro>\.... It ran the kit's install command and
+# applied its network rule. That allows the default kit store to
+# use ~/.config/draugr/kits.
 dr_path_win_kit() {
     local p=$1 out
 
-    # A path on a Windows drive has a real path with a drive letter. That path
-    # is always better: it needs no network redirector and no distro name.
+    # Use the drive letter if the path is already on a Windows drive.
     if out=$(dr_path_win "$p"); then
         printf '%s' "$out"
         return 0
     fi
 
-    # WSL sets $WSL_DISTRO_NAME. Thus this stays a pure function. As with all
-    # code here, CI can test it on a machine with no WSL.
+    # Use WSL_DISTRO_NAME for the network path. CI can set it in a fixture.
     [ -n "${WSL_DISTRO_NAME:-}" ] || return 1
     # shellcheck disable=SC1003  # '\\' is one escaped backslash for tr, not bash
     printf '\\\\wsl.localhost\\%s%s' \
@@ -477,8 +463,7 @@ dr_path_win_kit() {
 }
 
 # dr_path_mound /mnt/c/src/p -> /c/src/p
-# The mound path is the WSL path without "/mnt". The reason is that sbx mounts
-# a workspace at the same path that it has on Windows.
+# Remove /mnt because sbx uses the Windows drive and path in the mound.
 dr_path_mound() {
     local p=$1
     case "$p" in
@@ -491,8 +476,8 @@ dr_path_mound() {
 dr_path_from_win() {
     local p=$1 drive rest
 
-    # Accept "C:\..." or "C:/..." or only "C:". In a glob, a backslash needs
-    # an escape. Thus [\\/] means "a slash of either kind".
+    # Accept "C:\...", "C:/...", or "C:". Escape the backslash
+    # in the Bash pattern so the bracket matches either slash.
     case "$p" in
         [A-Za-z]:[\\/]*|[A-Za-z]:) : ;;
         *) return 1 ;;
@@ -504,28 +489,15 @@ dr_path_from_win() {
     printf '/mnt/%s%s' "$drive" "$(printf '%s' "$rest" | tr '\\' '/')"
 }
 
-# dr_simple_name <text>: is this ONE path component, and nothing else?
+# dr_simple_name <text>: check one part of a path.
 #
-# The question behind it is always the same: a name arrived from somewhere
-# that Draugr does not control (a plugin registry that a build mound wrote, a
-# marketplace that named itself, a version string from a CLI), and the host is
-# about to put it in a path. `_mkt=${_id#*@}` of an id like `x@../../..`
-# builds `<store>/cache/../../../x`, and the cleanup then deletes what it
-# finds there. A security review reproduced exactly that with a planted
-# registry entry.
+# Names from a registry or tool can become paths to files that Draugr
+# reads or changes. Check each derived component before joining them.
+# A joined path can hide an empty part or a parent directory reference.
 #
-# The allowed set is the one the rest of this file already used in three
-# places by hand: letters, digits, and `_ . + -`. What it refuses:
-#
-#   empty          a component that disappears, so the path means its parent
-#   . and ..       traversal
-#   only dots      `...` is not a name that a host can keep
-#   a leading -    a name that the next command reads as an option
-#   a slash        the whole point: one component, not a path
-#
-# A name is NOT a path. Call this once for each component, never on the joined
-# string: `a/../b` fails here, but `a` and `..` and `b` must each be asked, or
-# a safe-looking concatenation hides an empty or traversing part.
+# Allow letters, digits, and _ . + -. Reject an empty name, a name
+# made only of dots, a leading hyphen, and path separators. The
+# leading hyphen could make another command treat the name as a flag.
 dr_simple_name() {
     case "$1" in
         ''|.|..|-*)          return 1 ;;
@@ -539,16 +511,11 @@ dr_simple_name() {
     return 0
 }
 
-# dr_path_contained <root> <path>: is <path> a STRICT descendant of <root>?
+# dr_path_contained <root> <path>: check whether path lies below root.
 #
-# Both sides are canonicalised first, which is the part that matters. A name
-# check cannot see a LINK: `<store>/cache/mkt/plug` can be a name made only of
-# letters and still be a link to somewhere else entirely, and a deletion
-# through it deletes there. readlink -f resolves every link and every `..` in
-# both paths, so the comparison is between the two real places.
-#
-# Strict: a path equal to the root is NOT contained. Nothing here should ever
-# delete or replace the root it is confined to.
+# readlink -f resolves links and parent references before comparison.
+# An ordinary-looking name can still point outside the intended root.
+# If both paths resolve to the root itself, return 1 to protect it.
 dr_path_contained() {
     local root=$1 path=$2 rroot rpath
     rroot=$(readlink -f -- "$root" 2>/dev/null) || return 1
@@ -561,40 +528,30 @@ dr_path_contained() {
     return 1
 }
 
-# dr_require_win_path <path>: the limit that the README states first.
+# dr_require_win_path <path>: stop if the workspace is off a Windows drive.
 dr_require_win_path() {
     dr_path_mound "$1" >/dev/null 2>&1 && return 0
     dr_die \
         "$1 is not on a Windows drive" \
-        "sbx.exe is a Windows binary, and its workspaces are Windows paths. A repo" \
-        "on the ext4 file system of WSL has no path that sbx can mount." \
-        "Move the project to /mnt/c/ (or another Windows drive), and work on it there."
+        "sbx.exe needs a workspace on a Windows drive. It cannot mount one from the Linux filesystem in WSL." \
+        "Move the project to /mnt/c/ or another Windows drive. Run the command from the new location."
 }
 
-# dr_path_canon_case <path>: a path on a Windows drive, with the letter case
-# that the disk uses. The function returns all other paths unchanged.
+# dr_path_canon_case <path>: use the spelling on disk for a Windows path.
 #
-# Why this function exists: Windows drives ignore letter case. Thus /mnt/c/code
-# and /mnt/c/Code are one directory. But git, pwd, and $PWD all return the
-# case that you typed, and bash compares strings with case. Thus each value
-# that uses the path as a key can differ, because of how you went to the
-# directory with cd.
+# On a drive that ignores case, /mnt/c/code and /mnt/c/Code can
+# refer to one directory. Git, pwd, and $PWD can still report
+# the spelling that the user typed. Bash compares that text by case.
 #
-# This is not a cleanup. A real failure occurred. A repo that was trusted as
-# /mnt/c/Code/draugr-gateway was UNTRUSTED from /mnt/c/code/draugr-gateway.
-# The file and its hash were the same. The record is "<hash>  <path>", and the
-# lookup is a grep -xF. Thus the case of one letter was the only difference.
-# Draugr refused the hook (fatal) and skipped .draugr.conf (a warning). The
-# run then used the DEFAULTS for the agent, the sandbox name, the ports, and
-# the mounts. Nothing looked broken. The fault cost an evening, two times.
+# This once caused a trust lookup to miss a previously trusted
+# configuration. The hash matched, but grep -xF compared both the
+# hash and the path. Draugr blocked the hook and skipped .draugr.conf.
+# The defaults for the agent, mound, ports, and mounts then applied.
 #
-# The function changes ONLY /mnt/<drive>/ paths. The ext4 file system of WSL
-# uses case. There, two names that differ in case are two different files. A
-# change of case there is the bug, not the fix.
-#
-# The function does each part of the path in turn, because only the file
-# system knows the real case. `[ -e ]` cannot tell you. On a drive that ignores
-# case, it says yes to each spelling. That is why this type of bug is hidden.
+# Only resolve the case of /mnt/<drive>/ paths. On WSL's ext4
+# filesystem, two spellings can name different files. List each
+# directory in turn to read its actual spelling. A test with -e
+# alone cannot tell which spelling a case-insensitive drive uses.
 dr_path_canon_case() {
     local p=$1 out rest comp pick lc entry name
 
@@ -606,11 +563,9 @@ dr_path_canon_case() {
     out=/mnt/${p:5:1}
     rest=${p:7}
 
-    # SPLIT FIRST, WITH GLOBBING OFF. The shell applies pathname expansion to
-    # `set -- $rest`. A directory with the real name "[0-9]" or "*" then expands
-    # to a different value. After nullglob is set below, it expands to nothing.
-    # $- holds the letters of the current options. With it, the code can find
-    # out if noglob is set, and not change it.
+    # Disable pathname expansion while splitting on /. Otherwise a
+    # component like [0-9] or * can expand to a different name.
+    # Read $- to restore the previous noglob setting.
     local had_f=0
     case $- in *f*) had_f=1 ;; esac
     set -f
@@ -621,15 +576,11 @@ dr_path_canon_case() {
     IFS=$oldifs
     if [ "$had_f" = 0 ]; then set +f; fi
 
-    # NOW turn on globbing, for the directory listings. dotglob shows .draugr.
-    # The real bug occurred on that part of the path. With nullglob, a missing
-    # directory gives nothing, not the pattern itself. The code resets both
-    # options before it returns. If they stay on, globbing changes for each
-    # caller after this function.
+    # Use dotglob to find paths like .draugr. Use nullglob so a
+    # missing directory yields no match. Restore both settings for the caller.
     #
-    # Use `if shopt -q`, not `shopt -q x && y=1`. With `set -e`, the second
-    # form STOPS THE SHELL when the option is off. The reason is that the full
-    # && list then returns non-zero. An `if` asks, and does not fail.
+    # Test these options in if statements. Each branch can record an
+    # option without treating an unset option as a failure.
     local had_dot=0 had_null=0
     if shopt -q dotglob; then had_dot=1; fi
     if shopt -q nullglob; then had_null=1; fi
@@ -641,16 +592,13 @@ dr_path_canon_case() {
         lc=${comp,,}
         for entry in "$out"/*; do
             name=${entry##*/}
-            # An exact match wins at once. If there is none, keep the first
-            # match that ignores case, and continue to look for an exact
-            # match. A drive can be mounted with case. Then both spellings can
-            # exist, and the spelling that was asked for is the correct one.
+            # Prefer an exact name. Otherwise keep the first match
+            # that differs only in case. A case-sensitive mount can
+            # contain both spellings.
             if [ "$name" = "$comp" ]; then pick=$name; break; fi
             if [ -z "$pick" ] && [ "${name,,}" = "$lc" ]; then pick=$name; fi
         done
-        # If no file on the disk has that name, keep the name that was asked
-        # for. The function reports a spelling. It does not say that the path
-        # exists.
+        # Keep the requested spelling if the directory has no match.
         out="$out/${pick:-$comp}"
     done
 
@@ -663,26 +611,21 @@ dr_path_canon_case() {
 # Repository helpers
 # ---------------------------------------------------------------------------
 
-# The top of the working tree. If there is none, a fatal error that names the fix.
+# Print the working tree root. If Git cannot find it, stop with advice.
 dr_repo_root() {
     local root
     root=$(git rev-parse --show-toplevel 2>/dev/null) || dr_die \
         "$PWD is not a git repository" \
-        "Draugr works on one repository at a time. The sandbox gets a clone of it." \
-        "Run 'git init' here, or cd into your project." \
-        "If you want Draugr to create a repository, set DRAUGR_ON_MISSING_REPO and run dr-init."
-    # ONE spelling, for each case that you used with cd. git reports the path as
-    # you typed it. DR_REPO is the key for the trust record, the kit stamp, and
-    # the sandbox name. Thus the case change occurs here, one time, and not in
-    # each of them.
+        "Run 'git init' here, or change to a directory in your project's Git repository." \
+        "To create a repository through Draugr, set DRAUGR_ON_MISSING_REPO and run dr-init."
+    # Use the spelling on disk before callers derive the trust key,
+    # kit stamp, and mound name from the repository path.
     dr_path_canon_case "$root"
 }
 
-# If there is no repository, or no commit yet, the function prints nothing and
-# succeeds. In both cases, git exits with 128. Each caller here reads "no
-# branch" as an answer, not as a fault. Without the `|| true`, this stops each
-# caller that runs with `set -e`, and all callers do. It did exactly that
-# before, when dr-init got a directory that was not yet a repository.
+# With no repository or no commits, Git can return 128. Return success
+# with no branch name so callers with set -e can continue, such as dr-init
+# when it starts in a directory with no repository.
 dr_repo_branch() {
     git -C "${1:-$PWD}" rev-parse --abbrev-ref HEAD 2>/dev/null || true
 }
@@ -691,25 +634,18 @@ dr_repo_is_clean() {
     [ -z "$(git -C "${1:-$PWD}" status --porcelain 2>/dev/null)" ]
 }
 
-# dr_last_commit_line: "<short hash> <subject>" for one revision, cut to fit.
+# dr_last_commit_line: print "<short hash> <subject>" for one revision.
 #
-# It exists for the reminder in dr-status. Coming back to a project after a
-# month, the question is "where was I", and a branch name does not answer it.
+# dr-status uses the host's HEAD for this line. Asking the mound
+# could start it. The counts for unsent or unmerged work use the
+# fetched ref from the last dr-sync.
 #
-# THE HOST REVISION, and that is the whole choice. dr-status must not ask the
-# mound: a question starts a stopped one, and a report must not act. What this
-# repository knows about the mound is <remote>/<branch>, which is only true as
-# of the last dr-sync, and the unmerged and unsent rows already report that
-# difference. HEAD is free, always true, and the place where you commit.
+# Use Git's %s format to get the subject without the body. Under
+# UTF-8, count characters. Replace characters after the first 79
+# with an ellipsis if the subject exceeds 80 characters.
 #
-# 80 COLUMNS OF SUBJECT, and the first line only. `%s` is already the first line
-# of the message, so a body cannot reach this however long it is. A longer
-# subject is cut to 79 and ends in one ellipsis, so the whole stays 80, it is
-# still one line in a terminal, and it says that it was cut. The cut counts
-# characters and not bytes under a UTF-8 locale, which every caller has.
-#
-# A repository with no commit prints nothing and returns 1. dr-init makes such a
-# repo in its create modes, and a status screen must not show an error there.
+# Return 1 with no output if the revision is missing. This also covers
+# the empty repository that dr-init can create.
 dr_last_commit_line() {
     local rev=${1:-HEAD} dir=${2:-$DR_REPO} short subject
     short=$(git -C "$dir" rev-parse --short --verify --quiet "$rev") || return 1
@@ -721,13 +657,13 @@ dr_last_commit_line() {
 # ---------------------------------------------------------------------------
 # Configuration
 #
-# The order of precedence, from lowest to highest:
-#   built-in defaults -> user config -> project config -> project-local -> env -> flags
+# Later layers replace values from earlier layers. The order is
+# built-in defaults, user configuration, project configuration,
+# local project configuration, environment, then flags.
 #
-# The code records the source of each key. Thus dr-config can answer "why does
-# it do that". The current shell sources the layers, because only then do their
-# assignments take effect. The code compares the keys before and after each
-# source, and that difference tells which layer set each key.
+# Source each file in the current shell so its assignments take
+# effect. Compare the values before and after each file to record
+# the source that dr-config shows.
 # ---------------------------------------------------------------------------
 
 DR_CONFIG_USER="${DRAUGR_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/draugr}"
@@ -737,31 +673,23 @@ DR_TRUST_FILE="$DR_CONFIG_USER/trusted"
 # what the mound can reach.
 DR_NAMES_FILE="$DR_CONFIG_USER/names"
 
-# The agents that sbx can run. Draugr has a module for two of them, in
-# lib/agents/. The other eight get default.sh, because Draugr has no specific
-# knowledge of them.
-#
-# The list is data, not text in the docs, because the code BUILDS the argument
-# key of each agent from it. To give a new agent its key, add the agent here.
-# No other change is necessary.
+# Agents that sbx can run. Claude Code and Codex have their own
+# modules under lib/agents/. Other agents use default.sh.
+# Add an agent here to include its argument key in DR_KEYS.
 DR_AGENTS=(claude codex copilot cursor docker-agent droid gemini kiro opencode shell)
 
-# dr_agent_args_key <agent>: the argument key for that agent.
+# dr_agent_args_key <agent>: build the argument key for one agent.
+# Uppercase the agent name and replace hyphens with underscores.
+# For example, docker-agent needs DRAUGR_AGENT_ARGS_DOCKER_AGENT.
+# The last hyphen in tr's first set means a literal hyphen.
 #
-# The key is in uppercase, and "-" becomes "_". The reason is that docker-agent
-# is a legal agent name, but DRAUGR_AGENT_ARGS_DOCKER-AGENT is not a legal
-# variable name. In the first set of tr, a "-" at the end is a literal and not a
-# range. Thus the two sets are 'a-z-' and 'A-Z_', and they have the same length.
-#
-# This function is above DR_KEYS, not next to the similar functions. The reason
-# is that the code calls it to build the array below when the file is sourced.
+# Define this function before building DR_KEYS when the file loads.
 dr_agent_args_key() {
     printf 'DRAUGR_AGENT_ARGS_%s' "$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"
 }
 
-# All the keys that Draugr knows. dr-config goes through this list, and
-# dr-doctor compares the configuration with it. If a configuration file has an
-# unknown DRAUGR_* key, Draugr reports it and does not ignore it.
+# The configuration keys that dr-config lists. dr-doctor uses
+# this list when it reports the configuration.
 DR_KEYS=(
     DRAUGR_AGENT DRAUGR_AGENT_ARGS DRAUGR_AGENT_CONTINUE DRAUGR_ATTACH DRAUGR_SANDBOX DRAUGR_MEMORY DRAUGR_CPUS DRAUGR_CLONE
     DRAUGR_TEMPLATE DRAUGR_KIT DRAUGR_KIT_STORE DRAUGR_MOUNTS
@@ -781,99 +709,72 @@ DR_KEYS=(
     DRAUGR_FORGE DRAUGR_FORGE_NOSCAN DRAUGR_FORGE_LAYERS DRAUGR_FORGE_EXPORTS
 )
 
-# One DRAUGR_AGENT_ARGS_<AGENT> for each agent. The loop adds them, so that
-# nobody types them.
-#
-# These are the only keys with NO built-in default, on purpose. _dr_defaults
-# does not set them. Thus an empty value that is set stays different from a
-# value that is not set. A user can want "no arguments for codex, whatever the
-# general key says". The user writes that as DRAUGR_AGENT_ARGS_CODEX="".
+# Add one argument key per agent. Leave these keys unset by default.
+# An unset key uses the general arguments. An empty value such as
+# DRAUGR_AGENT_ARGS_CODEX="" gives Codex no configured arguments.
 for _dr_a in "${DR_AGENTS[@]}"; do
     DR_KEYS+=("$(dr_agent_args_key "$_dr_a")")
 done
 unset _dr_a
 
-# The -g is necessary. A caller can source this file from a function, and
-# each bats test does. Then a plain `declare -A` limits the array to that
-# function. The array is lost when the function returns. A later
-# DR_ORIGIN[DRAUGR_KIT]= is then a subscript of an *indexed* array, that is,
-# arithmetic on the string ".draugr/kit".
+# Keep this array global when a function sources this file. Without -g,
+# Bash discards a local declaration at function return and can read a
+# later string key as arithmetic on an indexed array.
 declare -gA DR_ORIGIN=()
 
-# The value of the general DRAUGR_AGENT_ARGS before a key for one agent
-# replaced it, the origin of that value, and the key that replaced it. All three
-# are empty if no replacement happened. dr-doctor reports the combination,
-# because you cannot see it in another way: the replacement overwrites both the
-# value and its origin. See the comment at the swap.
+# Record the general arguments, their source, and the per-agent key
+# that replaced them. Keep these records empty if no replacement happened.
+# dr-doctor uses them to explain an override.
 DR_AGENT_ARGS_REPLACED=
 DR_AGENT_ARGS_REPLACED_FROM=
 DR_AGENT_ARGS_REPLACED_BY=
 
-# Configuration layers that exist on the disk, but that Draugr did NOT source,
-# because they are not trusted. Without this list, a skipped layer looks the
-# same as a layer that set nothing. dr-config reads the list and says so. You
-# then know why the value that you wrote is not in the table. The -g is
-# necessary for the same reason as above.
+# Keep the paths of untrusted configuration files that Draugr skipped.
+# dr-config uses the list to explain why an expected value did not apply.
 declare -ga DR_UNTRUSTED=()
 
-# The keys that a skipped layer NAMED, out of the list below. One line each,
-# "<key> <file>", because a key can be named in both repo layers.
+# Record each guarded key named in a skipped file as "<key> <file>".
+# Both layers of a repository can name the same key.
 declare -ga DR_UNTRUSTED_KEYS=()
 
-# DR_KEYS_RETIRED: a key that USED to work, and the key that replaces it.
+# DR_KEYS_RETIRED maps old keys to their replacements.
 #
-# WHY THIS EXISTS. Nothing in Draugr reports an unknown DRAUGR_* key. A test in
-# the 0.12.0 cycle showed it: with the installed copy one version behind,
-# DRAUGR_AGENT_CONTINUE=true was accepted, did nothing, and exited 0 -- no row
-# in dr-config, no warning. The comment above DR_KEYS claims otherwise and is
-# wrong. So a renamed key would quietly stop being read, a mound would come up
-# with no published port or no reachable port, and nothing would say why.
+# An older install once accepted DRAUGR_AGENT_CONTINUE=true without
+# using or reporting it. A renamed key could fail the same way and
+# silently change the mound's port access.
 #
-# THE FORMAT is "<new key>|<one sentence>". The part before the pipe is the key
-# to use, and the sentence says anything the reader needs beyond the name. A
-# key that SPLIT into two names its behaviour-preserving replacement first, and
-# the sentence names the other one, because the reader has to choose.
+# Use "<new key>|<sentence>" for each value. The key must preserve
+# the previous setting's behavior. If a key splits into two, name
+# the other key and explain its purpose in the sentence.
 #
 #     [DRAUGR_OLD_NAME]="DRAUGR_NEW_NAME|it did X, so DRAUGR_NEW_NAME is the same thing."
 #
-# IT IS EMPTY, and that is deliberate. The mechanism lands and is tested before
-# any key is retired, so that no working tree exists in which a key was renamed
-# and this refusal was not there to catch it. dr_config_require_resolved reads
-# it; tests/config.bats drives it with a fixture entry.
+# dr_config_require_resolved reports these entries. tests/config.bats
+# uses a fixture entry to exercise the mechanism.
 declare -gA DR_KEYS_RETIRED=(
-    [DRAUGR_PORTS]="DRAUGR_WIN_PUBLISH|it published a port of the mound where Windows could reach it, which is what DRAUGR_WIN_PUBLISH does."
-    [DRAUGR_HOST_PORTS]="DRAUGR_WSL_REACH|it opened the WSL machine's address, so DRAUGR_WSL_REACH is the same behaviour. For a port on WINDOWS, which it could never reach, use DRAUGR_WIN_REACH."
+    [DRAUGR_PORTS]="DRAUGR_WIN_PUBLISH|This publishes mound ports on Windows."
+    [DRAUGR_HOST_PORTS]="DRAUGR_WSL_REACH|This lets the mound reach ports in WSL. For ports on Windows, use DRAUGR_WIN_REACH."
 )
 
-# Each retired key that something set, and where it came from. "<key> <origin>",
-# the same shape as DR_UNTRUSTED_KEYS, because a key can be set in more than one
-# layer and the LAST one wins, exactly as DR_ORIGIN works for a live key.
+# Save the first source that sets each retired key. Scan the environment
+# first, so a later file cannot take credit for an exported value.
 declare -gA DR_RETIRED_FROM=()
 
-# DR_KEYS_BOUNDARY: the keys that decide what the mound may reach, what leaves
-# your host, and what Draugr refuses.
+# Guard keys that control what the mound can reach, what leaves the
+# host, and what actions Draugr can take.
 #
-# WHY THIS LIST EXISTS. A configuration layer that Draugr declines to source is
-# reported (dr_trust_check says so on every command), and the run continues with
-# the values of the layers below it. Those are not "the safe values": they are
-# the values of somebody else. Measured with a throwaway repo whose .draugr.conf
-# asked for one mount, its own kit and DRAUGR_EXCLUSIVE=true, none of it
-# trusted. What was in force was a DIFFERENT mount and a DIFFERENT kit from
-# ~/.config/draugr/config, and exclusive=false from the built-in default. A
-# different kit is a different set of network rules. `dr-up` would have built
-# that mound.
+# If Draugr skips an untrusted file, values from earlier layers still
+# apply. In a test, a mount and kit came from ~/.config/draugr/config
+# instead, and DRAUGR_EXCLUSIVE used its built-in default of false.
+# A different kit can give the mound different network access.
 #
-# So for these keys, "the file was skipped" is not an answer, and the commands
-# that ACT stop until it is resolved. The ones that only report do not: a
-# command you run to see the state has to work in the state you are looking at.
-# That split follows D4 (fatal on create, never on destroy), and it is the
-# DEFAULT here, with the reporting commands named, so that a command written
-# later inherits the refusal rather than having to remember it.
+# Stop commands that act on these settings until the user resolves
+# the skipped file. Keep status and removal commands available.
+# New commands use the same guard unless they opt into reporting.
 #
-# A key belongs here when a wrong value weakens a boundary. DRAUGR_AGENT does
-# not: the wrong agent is obvious the moment it starts. DRAUGR_REQUIRE_CLEAN
-# does not either: its default is the strict value and no lower layer can make
-# it looser than "refuse to start on a dirty tree".
+# Put a key here if an unintended value can weaken an access limit.
+# DRAUGR_AGENT is clear when the agent starts. DRAUGR_REQUIRE_CLEAN
+# already defaults to refusing a start from a dirty tree.
 declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_KIT DRAUGR_KIT_STORE          # the kit carries the network rules
     DRAUGR_CLONE                         # a clone, or your tree bind-mounted
@@ -891,20 +792,10 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
 )
 
-# The commands that this gate does NOT stop. They print everything it has to
-# say and carry on. Two reasons, and they are different reasons:
-#
-#   they only report       A command you run to see the state has to work in
-#                          the state you are looking at. Otherwise the way out
-#                          of a bad configuration is hidden behind it.
-#
-#   they only take away    D4, and the same reasoning as F09's "or
-#                          destroying": refusing to remove a mound because a
-#                          configuration file is not trusted TRAPS you. The
-#                          keys below decide what a mound may reach; none of
-#                          them decides anything about taking one away.
-#                          `dr-up --recreate` is not here, because it builds
-#                          one afterwards.
+# Allow commands that report the configuration or remove a mound.
+# They still show the warning. Reports help the user resolve it.
+# Removal must work even when the user chooses to leave a file untrusted.
+# dr-up --recreate also creates a mound, so the guard applies to it.
 #
 # dr-config, dr-trust, and dr-name skip dr_context so that they can
 # report or fix an unresolved configuration. Commands with both query
@@ -925,27 +816,16 @@ _dr_defaults() {
     # changes. To continue the last session by default, set it to "--continue".
     DRAUGR_AGENT_ARGS=
 
-    # "Resume the last session", whatever the configured agent calls that.
-    #
-    # It is a separate key because DRAUGR_AGENT_ARGS holds the flags of the
-    # AGENT, written as the agent spells them. A --continue there is the
-    # spelling of Claude Code, and a codex mound fails at each attach on it.
-    # This key holds the INTENTION, and lib/agents/<agent>.sh holds the
-    # spelling. Thus one value in ~/.config/draugr/config works for every
-    # agent whose words Draugr knows.
+    # Ask the agent to resume its last session. Each module under
+    # lib/agents/ supplies the matching flag. Use DRAUGR_AGENT_ARGS
+    # for arguments that the configured agent accepts directly.
     DRAUGR_AGENT_CONTINUE=
 
-    # ssh | sbx: how dr-go and dr-shell get a terminal in the mound.
-    #
-    # The default is ssh, because only with ssh does Ctrl-Z work. sbx.exe is a
-    # WINDOWS binary that WSL interop runs. If you suspend it, you suspend the
-    # relay, not a process in the sandbox. The session then stops and fails
-    # after some seconds with "inspect exec: context deadline exceeded". Tests
-    # on sbx 0.37.1 showed both results.
-    #
-    # Over ssh, the remote pty does its own job control. Ctrl-Z stops the agent
-    # and gives you a shell in the mound, and fg takes you back. That is the
-    # reason that Draugr runs in WSL.
+    # Select how dr-go and dr-shell open a terminal in the mound.
+    # SSH is the default. Over SSH, Ctrl-Z suspends the agent and fg resumes it.
+    # sbx.exe runs on Windows through WSL. Ctrl-Z suspends the relay.
+    # In a test on sbx 0.37.1, the connection then ended with
+    # "inspect exec: context deadline exceeded".
     DRAUGR_ATTACH=ssh
 
     DRAUGR_SANDBOX=              # empty => draugr-<repo leaf>
@@ -953,56 +833,44 @@ _dr_defaults() {
     DRAUGR_CPUS=                 # empty => sbx default (all)
     DRAUGR_CLONE=true
     DRAUGR_TEMPLATE=
-    # A LIST, with spaces between the items. sbx accepts --kit more than one
-    # time and merges the results. Thus the items add to each other. They do
-    # not replace each other.
+    # Separate kits with spaces. sbx takes one --kit per entry and
+    # merges them in order.
     DRAUGR_KIT=.draugr/kit
     DRAUGR_KIT_STORE="$DR_CONFIG_USER/kits"
 
-    # WHICH MACHINE EACH OF THESE THREE MEANS, because "host" meant all of them
-    # and cost a whole evening. Draugr runs in WSL, on Windows, and drives
-    # sandboxes that are neither.
-    #
-    # Ports the MOUND listens on, published so that WINDOWS can reach them.
-    # "8080:80" is Windows 8080 to mound 80. They are on the Windows loopback,
-    # so a browser there reaches them and curl inside WSL does not. sbx fixes
-    # these when it CREATES the mound, so a change needs dr-up --recreate, or
-    # dr-ports during a session.
+    # Publish mound ports on Windows loopback. "8080:80" connects
+    # Windows 8080 to mound 80. The Windows browser can reach it.
+    # WSL has a separate loopback. To change the ports, use
+    # dr-up --recreate or use dr-ports while the mound runs.
     DRAUGR_WIN_PUBLISH=
 
-    # Ports on WINDOWS that the mound may connect to, at Windows 127.0.0.1.
-    # A mound reaches those only through its own proxy, as host.docker.internal,
-    # so raw TCP never works and an HTTP client finds the proxy by itself. This
-    # is the route to the forge, whose ssh forward is pinned on 18022.
+    # Let the mound reach Windows loopback services through its proxy
+    # at host.docker.internal. HTTP clients can use the proxy directly.
+    # A raw TCP connection needs a different route. The Forge SSH
+    # forward uses Windows port 18022.
     DRAUGR_WIN_REACH=
 
-    # Ports on the WSL machine that the mound may connect to. Only port
-    # numbers: each dr-up finds the address again, and Draugr never stores it,
-    # because WSL gets a new one at every boot. The service must listen on
-    # 0.0.0.0, because this address is not its loopback.
+    # List the ports the mound can reach in WSL. dr-up finds the WSL
+    # address again because it can change at boot. Bind the service
+    # to 0.0.0.0 so it listens outside WSL loopback.
     DRAUGR_WSL_REACH=
     DRAUGR_MOUNTS=
 
-    # The OWN model of the agent, for when it must not be the cloud of its
-    # vendor. The default is empty. Then nothing changes in how the agent
-    # connects to its service.
+    # Set a model to use it with the agent's configured endpoint.
+    # An empty value keeps the agent's usual model service.
     DRAUGR_MODEL=
-    # Where that model is served. It is a port number on THIS machine, or a
-    # full URL. Each attach finds the address of a port again, because the
-    # address changes after a reboot. Draugr uses a URL exactly as written.
-    # The default is the query-only proxy in share/ollama-proxy, not port 11434
-    # of Ollama. The reason is that the port of Ollama for inference also
-    # serves DELETE /api/delete.
+    # Give a local port or a full URL. On each attach, Draugr finds
+    # the current address for a port. It uses a URL as written.
+    # The default uses the query-only proxy under share/ollama-proxy.
+    # Ollama port 11434 also accepts DELETE /api/delete.
     DRAUGR_MODEL_URL=11435
-    # The fast, low-cost model for background work. Empty means "the same as
-    # DRAUGR_MODEL". Two models are faster only if both stay in memory. If the
-    # second model removes the first from memory, the reloads cost more time
-    # than the smaller model saves.
+    # Set the model for background work. If empty, use DRAUGR_MODEL.
+    # If two models cannot stay in memory, switching between them can
+    # cost more time than using the same model for both.
     DRAUGR_MODEL_FAST=
-    # Any environment variables for the session of the agent, as NAME=value
-    # pairs with spaces between them. Use this for each value that has no
-    # Draugr key. It was written for the context limit of a local model. The
-    # variable for that limit has no documentation, and its name can change.
+    # Set environment variables for the agent as space-separated
+    # NAME=value pairs. Use this for values with no Draugr key,
+    # for example a local model's context limit.
     DRAUGR_ENV=
 
     DRAUGR_DATA=
@@ -1011,22 +879,15 @@ _dr_defaults() {
     DRAUGR_DATA_DELETE=false
     DRAUGR_DATA_CHMOD=D755,F644
 
-    # The maximum size of one file for `dr-data diff`, in bytes. Data files are
-    # often very large, and a real diff of a 4 GB CSV helps nobody. Thus for a
-    # larger file, the command reports the name and the size, not the content.
-    # 256 KB is enough for the scripts and configuration files that you read
-    # carefully.
+    # For dr-data diff, report only the name and size if a file
+    # exceeds this many bytes. The default is 256 KB.
     DRAUGR_DATA_DIFF_MAX=262144
 
-    # THE CEILING ON EVERYTHING THAT ARRIVES FROM A MOUND: a data pull, a
-    # memory export, a Codex plugin build. One pair of keys, because all three
-    # write onto this host and a limit for each channel is three limits to keep
-    # in step. The defaults are far above every real data set, memory store and
-    # plugin library measured in this project, so reaching one means something
-    # surprising arrived, and the refusal names the key. Empty, or 0, is no
-    # limit at all, which is a decision you are allowed to make. The size takes
-    # K, M, G and T; a bare number is bytes. dr_incoming_within_limits says
-    # what this does and does not prevent.
+    # Limit incoming data, memory exports, and Codex plugin builds.
+    # Draugr reports the key if a receive exceeds its limit.
+    # Use empty or 0 to remove that limit. The size takes K, M, G,
+    # or T. A number without a suffix gives bytes.
+    # See dr_incoming_within_limits for the checks.
     DRAUGR_INCOMING_MAX_FILES=100000
     DRAUGR_INCOMING_MAX_SIZE=8G
 
@@ -1039,116 +900,86 @@ _dr_defaults() {
     DRAUGR_REQUIRE_CLEAN=true
     DRAUGR_AUTO_SYNC=true
 
-    # Off by default. Users expect the mound to continue to run. A stop also
-    # breaks a workflow that the kit format supports on purpose.
-    # publishedPorts and startup commands exist, so that a mound can SERVE
-    # something, and a stop ends that service. A test on one machine showed
-    # this: a running mound uses about 1.4 GB. A cold start takes 4.2s, and a
-    # start of a running mound takes 0.36s. Turn it on for a project that
-    # serves nothing. Do not make it the default.
+    # Leave this off to keep mound services running when the session
+    # ends. In a test, a running mound used about 1.4 GB. A cold start
+    # took 4.2s and a start of an already running mound took 0.36s.
+    # For a project with no background services, you can turn it on.
     DRAUGR_STOP_ON_EXIT=false
 
-    # What to do when you give Draugr a directory that is not a repository.
-    # The default is "fail". A new git repo in the directory of a user is a
-    # real change. Draugr must not make it because of a typing error in a path.
-    #   fail              refuse, and tell the other choices
-    #   create-add-all    init and commit all files ("I forgot to git init")
-    #   create-data-only  init with a .gitignore of "*", so git tracks no file
-    #                     and all files go through DRAUGR_DATA
+    # Choose what to do if the directory has no Git repository.
+    # By default, stop so a mistyped path cannot create a repository.
+    #   fail              stop and report the other choices
+    #   create-add-all    initialize Git and commit all files
+    #   create-data-only  initialize Git with .gitignore set to "*"
+    #                     and transfer files through DRAUGR_DATA
     DRAUGR_ON_MISSING_REPO=fail
 
     DRAUGR_MEM_SYNC=auto
     DRAUGR_MEM_STORE="${XDG_DATA_HOME:-$HOME/.local/share}/draugr/memory"
-    # How much of the CONVERSATION goes with the memory. The two are different
-    # things. The memory is what the agent learned, and it is small. The
-    # transcript is the conversation itself, and it is large. In this project one
-    # transcript measured 180 MB against 184 KB of memory. A recreate without
-    # the transcript loses the conversation, and the memory cannot bring it
-    # back. Thus the amount is a choice, and not a fixed answer.
-    #   off      the memory only. What Draugr did before this key existed
-    #   newest   the memory, the newest transcript, and the files of that
-    #            session. That is the one that `--continue` reads
-    #   all      the memory and every transcript
-    # `all` grows the store, and the disk of WSL does not give the space back.
+    # Choose which session records to export with agent memory.
+    # In this project, one transcript took 180 MB. Memory took 184 KB.
+    # If you recreate a mound without the transcript, the memory
+    # alone cannot restore the conversation.
+    #   off     memory only
+    #   newest  memory, the latest transcript, and its session files
+    #   all     memory and all transcripts
+    # --continue reads the latest session. Exporting all sessions
+    # grows the store. Deleting files can leave the WSL disk large.
     DRAUGR_MEM_TRANSCRIPTS=newest
 
-    # The plugin library that dr-plugin manages. It is on a Windows drive, so
-    # that a mound can mount it. The default is empty, and then the feature is
-    # off. The memory store has a good default location, but this directory
-    # has none. It must be mountable into a mound, and $HOME in WSL is not.
-    # See docs/CLAUDE_PLUGINS.md.
+    # Set a directory on a Windows drive for the plugin library.
+    # The mound needs to mount it. An empty value turns the feature
+    # off. See docs/CLAUDE_PLUGINS.md.
     DRAUGR_PLUGIN_STORE=
 
-    # Run-state dependencies: other repositories whose mounds must be RUNNING
-    # before the mound of this repository is useful. If it is empty, the
-    # feature is off. Draugr writes no claim and makes no directory, and dr-up
-    # does the same as before. See docs/DEPENDENCIES.md.
+    # List repositories whose mounds must run before this one.
+    # Empty means no dependencies or claims. See docs/DEPENDENCIES.md.
     DRAUGR_REQUIRES=
 
-    # Draugr reads the next two keys from the configuration of the DEPENDENCY,
-    # never from the configuration of the consumer. Both keys tell what type
-    # of resource the mound of this repository is. Exclusive use is a property
-    # of the resource. A gateway in front of one desktop is exclusive. A
-    # database with a queue is not. If each consumer decides, one careless
-    # repository can break it.
+    # Read this key and DRAUGR_LINGER from the dependency's configuration.
+    # The dependency sets how other projects can share it. A gateway
+    # for one desktop can require exclusive use. A database with a
+    # queue can allow multiple users.
     DRAUGR_EXCLUSIVE=false
 
-    # How long a mound that runs AS A DEPENDENCY continues to run after its
-    # last user leaves. The time is not in seconds. The resource that this was
-    # written for takes minutes to boot, and a dr-up --recreate must not cost
-    # that time. "off" keeps it running until somebody stops it. Draugr never
-    # stops a mound that you started yourself.
+    # Keep a dependency running for this interval after its last user
+    # leaves. This can avoid a cold start after dr-up --recreate.
+    # "off" leaves it running until someone stops it. Draugr leaves
+    # mounds that you started yourself running.
     DRAUGR_LINGER=10m
 
     DRAUGR_SCAN=true
     DRAUGR_SCAN_PATTERNS=".env *.pem *.key id_rsa id_ed25519 credentials.json secrets.*"
     DRAUGR_SCAN_FAIL=block
 
-    # The name of the forge VM, and the ONLY switch of the forge. Empty means
-    # that there is no forge, and that is correct for almost all users. The
-    # forge is a Windows 11 VM for builds of Windows software, controlled
-    # through AppSandbox. About one user in a hundred needs it. While this is
-    # empty, dr-forge refuses all actions. Thus nobody turns on the feature
-    # by accident.
-    #
-    # It is the name of a VM, not a path. The VM is the item that exists on
-    # both sides of the boundary. AppSandbox knows it by name, and so does the
-    # tunnel supervisor. See docs/FORGE.md.
+    # Set the AppSandbox VM name to enable Forge. AppSandbox and the
+    # tunnel supervisor both use this name. Leave it empty to disable
+    # Forge commands. See docs/FORGE.md.
     DRAUGR_FORGE=
     DRAUGR_FORGE_EXPORTS=
 
-    # The Defender state that you declare for the guest, and that dr-forge
-    # init CHECKS and reports. SEMICOLONS go between the paths. A Windows path
-    # can contain spaces but not semicolons. For the same reason, Windows uses
-    # semicolons in PATH. Empty declares nothing, and that is the correct
-    # default. init is general. Only the project knows which directories are
-    # build output and do not need a scan.
-    #
-    # DRAUGR NEVER CHANGES DEFENDER, and no file here holds a command that
-    # does. lib/forge/guest/reduce-churn.ps1 has the measured reason, and
-    # docs/CONFIG.md says how to make the change yourself.
+    # List the guest paths where you expect Defender to skip a scan.
+    # Separate paths with semicolons so spaces in names still work.
+    # dr-forge init reports whether the guest matches the list.
+    # Draugr makes no Defender changes. See docs/CONFIG.md.
     DRAUGR_FORGE_NOSCAN=
-    # Where dr-layer keeps the disk layers of the forge. Empty means
-    # C:\ForgeLayers, which is the default of layer.ps1. The two values must
-    # stay the same text. If this file sends the value, the output shows it
-    # as a choice of a user, not as the default. Use your FASTEST disk, not
-    # your largest. Each read goes through the chain. Thus the frozen parents
-    # that hold Windows, Visual Studio, and the engine get the most reads. A
-    # store on each drive is normal. The engine layers are the large ones.
+    # Put Forge layers here. An empty value uses C:\ForgeLayers, the
+    # default in layer.ps1. Leave the default there so reports can
+    # identify it as a default. Use fast storage for the parents.
+    # Reads can go through every level of the chain.
     DRAUGR_FORGE_LAYERS=
 }
 
-# --- how the code finds the source of each key ------------------------------
+# --- Record the source of each key ------------------------------------------
 #
-# Both helpers below use the *indirect expansion* of bash. When $k holds the
-# string "DRAUGR_AGENT", then:
+# Bash indirect expansion reads a variable by name. When $k holds
+# DRAUGR_AGENT, the two expressions below read that key.
 #
-#     ${!k}     is the value of the variable that $k NAMES, that is, $DRAUGR_AGENT
-#     ${!k-}    the same, but empty and not an error if it is not set
-#     printf -v NAME  writes into the variable NAME, and does not print
+#     ${!k}     reads the value of DRAUGR_AGENT
+#     ${!k-}    reads the value or gives an empty string if unset
+#     printf -v NAME  stores a value in NAME without printing it
 #
-# With them, the code can loop over DR_KEYS and read or write each key by name.
-# It needs no case statement with 23 branches.
+# The helpers use these forms to work with every key in DR_KEYS.
 
 # Copy each current key into a second set of variables with a prefix.
 # _dr_snapshot_into _DR_PREV_ saves $DRAUGR_AGENT as $_DR_PREV_DRAUGR_AGENT, and
@@ -1160,26 +991,13 @@ _dr_snapshot_into() {
     done
 }
 
-# _dr_retired_scan <origin>: record each retired key that is set NOW as coming
-# from <origin>.
+# _dr_retired_scan <origin>: record which source first set a retired key.
 #
-# ${!old+set} is set-ness, not emptiness, on purpose. DRAUGR_WSL_REACH= in a
-# file is still a reader who believes that line does something, and the refusal
-# is about that belief rather than about the value. It is the same distinction
-# STEP 1 of dr_load_config draws for the environment.
-#
-# FIRST WINS, and that is not the rule DR_ORIGIN uses for a live key.
-#
-# This asks "is it set now", which after the environment sets it is true
-# following every layer. With last-wins, a key exported in the shell was
-# reported as coming from whichever file was sourced last -- a file that does
-# not mention it. Measured by running it, after the unit tests missed it.
-#
-# So the environment is scanned before any file and keeps its attribution, and a
-# layer claims a key only when nothing has claimed it yet. Every origin then
-# names somewhere that really does set the key, which is all the message needs.
-# A key set in two layers names the broader one first, and the next run names
-# the next.
+# ${!old+set} also detects an empty assignment. An empty key still
+# needs to be removed or replaced. Scan the environment first.
+# A later file can leave an exported value in place without setting
+# it. Keep the first recorded source so the user knows where to fix it.
+# If two layers set the key, the next run can report the second one.
 _dr_retired_scan() {
     local origin=$1 old
     for old in "${!DR_KEYS_RETIRED[@]}"; do
@@ -1189,10 +1007,8 @@ _dr_retired_scan() {
     done
 }
 
-# Compare the current state with the saved "before" state. Each key that
-# changed gets the layer that the code sourced last as its source. Thus a
-# configuration file that sets three keys is the source of exactly those
-# three. With this, `dr-config` can tell where each value came from.
+# Give each changed key the current layer as its source. dr-config
+# uses the resulting map to report where each value came from.
 _dr_attribute() {
     local prefix=$1 origin=$2 k ref
     for k in "${DR_KEYS[@]}"; do

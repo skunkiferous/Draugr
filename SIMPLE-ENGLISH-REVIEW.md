@@ -363,6 +363,20 @@ Run the full test suite and lint checks.
   for when there are many project VMs".
 - Reviewed the kit test comments and names. The commands and assertions
   match the previous revision. All 94 kit tests passed.
+- The full suite at checkpoint `60f7436` passed 1,707 tests and skipped 96
+  that need Windows. Its one failure was the baseline path-case test in
+  tests/paths.bats. The focused path and repository run passed 119 tests
+  and reproduced the same failure.
+- Reviewed path translation, repository helpers, configuration defaults,
+  and source tracking in lib/common.sh. Clarified path errors and hints
+  for the two retired port keys. Corrected the comments to describe the
+  first recorded source of a retired value. All 208 targeted tests,
+  ShellCheck, and all four repository lint checks passed. Resume at
+  "Named host values".
+- Reviewed the Forge guide through "The loopback adapter", including
+  update layers, asset migration, VNC, and clipboard failures. Its
+  headings and fenced examples match. All 34 documentation and
+  repository tests passed. Resume at "The backend: AppSandbox".
 
 ## Documentation and release notes
 

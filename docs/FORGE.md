@@ -892,23 +892,20 @@ with a separate mound rule and gateway for each VM. The fixed
 
 ### An updates layer, for when there are many project VMs
 
-Software updates arrive all the time, but a frozen layer cannot take them. A click on "update now"
-is very small next to a new install of Windows, Visual Studio and a 100+ GB engine. Thus the
-question is where those updates go.
+A read-only layer cannot take software updates. Put Windows and tool
+updates in an empty layer above the engine. When you need new patches,
+replace that layer. The chain stays the same length. Keep each old
+layer until you rebuild every VM that depends on it.
 
-**The option: a layer that exists to be thrown away.** It starts empty, collects patches, and is
-*replaced*, not extended. Thus the chain never grows. The benefit is in the transition, because you
-cannot delete an old layer until each VM above it is rebuilt:
-
-| | held during the changeover |
+| Change | Disk space during the change |
 |---|---|
-| rebuild of the base layers | old base **and** new base: the full ~160 GB, two times |
-| replacement of an updates layer | one base, and the old and new updates layer: tens of GB, two times |
+| Rebuild the base layers | Old and new bases, about 160 GB each |
+| Replace an updates layer | One base plus the old and new updates layers, tens of GB each |
 
-**The place for it is not clear, and only one answer works.** Engine layers have *siblings*, one
-for each age. An updates layer **below** them (between layer 1 and the engines) invalidates each
-engine install each time that you replace it. That means a new install of 100+ GB for a Windows
-patch. It must be **above** the engine layer. That means **one updates layer for each engine age**:
+Use one updates layer per engine version. If you put the updates
+below the engine, replacing the updates layer would invalidate the
+engine installation. You would need to reinstall over 100 GB
+for a Windows patch.
 
 ```text
 layer-1  accounts, Visual Studio
@@ -920,165 +917,145 @@ layer-1  accounts, Visual Studio
         \__ layer-U-ue58
 ```
 
-That duplication is acceptable, because only the updates layer of the **active** age needs to stay
-current. An old age, kept for [asset migration](#the-asset-migration-workflow-and-what-it-means-for-the-disks),
-boots rarely, and can keep an old updates layer, or none. The important deduplication is between
-*projects that share one engine*, and exactly that stays.
+Keep the active engine's updates layer current. An older engine
+that you use only for [asset migration](#the-asset-migration-workflow-and-what-it-means-for-the-disks)
+can keep its existing updates layer or run without one. Projects that
+use the same engine can share its updates.
 
-**It holds less than it sounds, and that helps.** The engine is *not* in it. A new engine version is
-a new layer-2 sibling, not an update. Thus an updates layer holds Windows cumulative updates, Visual
-Studio, and the small things: `pacman -Syu`, `uv self update`. The base disables Windows Update
-(`NoAutoUpdate=1`, `wuauserv` stopped). Thus to refresh this layer, enable it again inside that
-layer, update, and turn it off again.
+Use the layer for Windows cumulative updates, Visual Studio, and
+tool updates such as `pacman -Syu` and `uv self update`. A
+new engine version gets a separate layer 2. The base disables
+Windows Update with `NoAutoUpdate=1` and stops `wuauserv`.
+To refresh the update layer, enable Windows Update in that layer,
+install the updates, then disable it again.
 
-**A rebuild of the VMs above it is necessary. Know why.** A differencing child stores only the
-blocks that it changed, and its NTFS metadata points at extents in the parent. Thus a swap to a
-parent with different contents is not safe, whatever `Set-VHD -ParentPath -IgnoreIdMismatch` lets
-you do. The children get a new fork. That is the cost.
+Create new project disks on the new updates layer. A differencing
+disk stores only the blocks that changed, and its NTFS metadata
+points to blocks in its parent. `Set-VHD -ParentPath -IgnoreIdMismatch`
+can change the parent path, but it cannot make a disk with different
+contents safe to use as the new parent.
 
 > ### The annual rebuild is a copy and a merge, not a reinstall *(measured)*
 >
-> **Copy the engine layer, move the updates layer onto the copy, and merge it down.** The result is a
-> new engine layer with the updates in it, built with no installer. Proved on test disks of 512 MB:
-> `tmp/test-merge.ps1`, 16 assertions, all passing:
+> Copy the engine disk. Repoint the updates disk to that copy and
+> merge it into the copy. In `tmp/test-merge.ps1`, all 16 checks
+> passed on 512 MB test disks.
 >
-> - **`Set-VHD` took the new parent with no `-IgnoreIdMismatch`.** A byte copy keeps the VHDX
->   identity. Thus Hyper-V accepts the copy as the same parent, and no safety test needs an
->   override. That is important. The flag exists for a move onto a *different* disk, which is the
->   dangerous case that this scheme never needs.
-> - **The chain read correctly through the new parent before the merge**: the files of the parent,
->   the own files of the child, the overwrite of the child winning, and the **deletion** of the child
->   holding. A differencing disk must record a deletion as an absence, not a change.
-> - **The merge made a standalone disk** with both layers, the deletion included, and used up the
->   child.
-> - **The original parent was not touched**: its own file intact, the update absent, its version of
->   the shared file unchanged, its deleted file back, and still a plain `Dynamic` disk. The full
->   scheme rests on that property, and it holds.
+> - `Set-VHD` accepted the byte-for-byte copy without
+>   `-IgnoreIdMismatch`. The copy kept the VHDX identity.
+> - Before the merge, the child could read the parent files and see
+>   its own new files, edits, and deletions through the copied parent.
+> - The merge produced a standalone disk with all those changes,
+>   including the deletion, and consumed the child.
+> - The original parent stayed a `Dynamic` disk. It kept the
+>   original files and did not receive the updates.
 >
-> **Scale the timings before you trust them.** 100 MB copied in 0.1 s and merged in 1.0 s, on one
-> volume. A real engine layer is 100+ GB, and we measured a cross-volume copy of that at
-> [~11 minutes](FORGE-DISKS.md#plan-the-time-for-a-disk-copy). The merge time follows the
-> size of the **child**, not of the parent. Thus an updates layer of a few tens of GB takes minutes,
-> not seconds. That is still much less than a new install of Windows, Visual Studio and an engine.
+> In the test on one volume, 100 MB copied in 0.1 s and merged in 1.0 s.
+> A real engine layer takes over 100 GB. A cross-volume copy took
+> [about 11 minutes](FORGE-DISKS.md#plan-the-time-for-a-disk-copy).
+> Merge time follows the size of the child. Expect minutes for an
+> updates layer with tens of GB of changes.
 
-**Use it only with several project VMs.** With one or two, run the updates inside the own layer 3 of
-the project, and skip the extra level. You then avoid one or two copies of a few tens of GB, which
-is cheaper than the extra work. The layer is worth it when enough projects share one engine, and the
-same patches N times are no longer free.
+If one or two projects share an engine, you can update them in
+their own layer 3. That saves the work of maintaining another
+layer. If several projects share an engine, one updates layer
+lets them share the patches.
 
-This is also why it was right to [number layers by depth, not by contents](#layers-stack-and-only-the-top-one-is-appsandboxs).
-When updates collect above it, the layer that *installed* Visual Studio no longer holds the Visual
-Studio that runs. A name from the contents silently becomes false.
+[Layer numbers give the disk depth](#layers-stack-and-only-the-top-one-is-appsandboxs).
+An updates layer can hold a newer Visual Studio than the parent
+that installed it.
 
 ### The asset-migration workflow, and what it means for the disks
 
-**Two engine versions are never necessary at the same time** *(the own process of the tester)*.
-That settles the question that the layers depended on. The process is strictly sequential:
+The tested asset migration workflow uses one engine version at a
+time.
 
-1. The asset is a full project, or you make an empty project and import the asset into it.
-2. Open it in the engine version that the asset supports. Look around, and run validation, because
-   some assets arrive broken. Delete what you do not want. **Close the engine.**
+1. If the asset comes as a project, use that project. Otherwise,
+   import it into a new empty project.
+2. Open the project in an engine version that supports the asset.
+   Run validation and review the result. Remove any files you do
+   not need. Close the engine.
 3. Back up the project.
-4. Open the **target** engine (usually 4.27), show incompatible projects, select this one, and
-   accept *convert in place*. The backup is the safety net. Look around and validate again.
-5. Make a *second* empty project, and copy the assets into it. An asset can seem to work, but depend
-   on files that it wrote **outside its own directory**. It breaks only when you move its directory
-   alone. Validate that project too.
-6. Only then does the asset join a library.
+4. Open the target engine, usually 4.27. Show incompatible projects
+   and select the project. Choose *convert in place*. Open the
+   converted project and run validation again.
+5. Create a second empty project. Copy only the assets into it.
+   Validate this project too. The asset can depend on files
+   outside its own directory, which the copy exposes.
+6. If validation passes, add the asset to the library.
 
-Two results for this design:
+With one child per engine version, changing versions takes a
+`VhdxPath` edit and a restart. Without layers, moving over
+100 GB for each change can take tens of minutes.
 
-**A change of engine version must be cheap, because the process changes it all the time.** That is
-where the [layer chain](#layers-stack-and-only-the-top-one-is-appsandboxs) is worth it. With one
-child for each engine version, a version change is a `VhdxPath` edit and a restart. No copy, and
-seconds, not the tens of minutes of a disk copy. Without layers, each change moves 100+ GB, and the
-full workflow is not usable in a VM.
+Backup and copying work on files. The `EngineAssociation`
+field in the `.uproject` JSON file selects the engine version.
+Setting it directly to the target version could avoid a dialog,
+but that still needs a test. Newer engines offer a commandlet, a
+command you can run without the editor, for validation. Try
+[rung 1](#the-ladder-of-doors) of the automation guide first.
 
-**Much of the process is text, not GUI.** Steps 3 and 5 are file operations. In step 4, "show all,
-then answer the version prompt" depends on the `EngineAssociation` field in the `.uproject`, which
-is JSON. If you set it to the target engine, the project possibly opens directly, with no dialog to
-click (*not tested, and cheap to test*). Modern versions have a commandlet for validation. Thus the
-part that needs the GUI is narrower than the manual process suggests. Try [rung 1](#the-ladder-of-doors)
-first, before you automate anything at rung 4.
 ### Why a shared screen is not optional
 
-Three facts push in the same direction, and the last one stays true after fixes to the other two:
+The guest in this setup uses Windows Home and has no RDP server.
+On AppSandbox 0.1.8 and 0.1.4, `open_display` crashed the
+daemon for a GPU-PV guest. The AppSandbox GUI also cannot run
+with the headless daemon. Opening the GUI for a screen check
+would interrupt the API and require a VM stop and restart.
 
-1. `open_display` **crashes the daemon** for a GPU-PV VM, on 0.1.8 as on 0.1.4.
-2. The GUI of AppSandbox **cannot run beside the headless daemon**. Thus each look at the screen
-   costs the agent its API, and a VM stop and start at each end.
-3. **This guest has no RDP**, because it is Windows Home.
+If the agent needs help with an installer, the user must be able to
+act on its open dialog. RDP takes over the console while a user
+connects. VNC shares the existing console session, so both can
+use the same desktop.
 
-With all three repaired, RDP is still the wrong tool, because **RDP does not share a screen. It
-opens a second one.** It takes away the console session while a human is connected, and gives it
-back changed. The desktop that the agent controlled is not the desktop that the human sees. The
-requirement is the opposite of remote access. When the agent stops halfway through an installer,
-the human must finish *that dialog*, on *that desktop*, and give it back during the task. That is
-screen *sharing*, and VNC does it. It attaches to the console session, and does not create one.
+Put a VNC server in the base image. In one test, the base image
+predated the VNC install. After moving the VM to that image,
+`ssh -L` opened the local port, but the viewer disconnected
+because the guest had no server. Running
+`windows\install-screen-access.ps1` installed the server in
+about a minute.
 
-Thus the screen server belongs in the base image beside the engine, not in a list of extras. The
-result came within the hour. The flat base was older than the VNC install. Thus **the first boot
-after the move of the VM onto it had no screen server**. The failure did not look like a missing
-program. `ssh -L` opens the local port whether or not something answers. Thus the tunnel reported
-success, and the viewer only disconnected. A new run of `windows\install-screen-access.ps1` fixed
-it in one scripted minute.
-
-Both scripts now prevent that mistake. `forge-screen.ps1` reads the greeting of the guest through
-the forward before it opens the viewer (*measured: a live server greets in 0.50 s, and a refused
-forward closes at 2.01 s*). `forge-repoint.ps1` tests the screen server after the VM boots. **All
-that you install in a guest after the flatten of its base is not there after a restore.** The screen
-server is only the first thing that showed it.
+`forge-screen.ps1` reads the guest's VNC greeting through
+the forward before opening the viewer. In a test, a live
+server greeted it in 0.50 s and a refused forward closed in
+2.01 s. `forge-repoint.ps1` checks the screen server after
+the VM boots. If you restore a flattened base, you lose
+software you installed afterward.
 
 ### When the clipboard stops crossing, look at the host, not the VM
 
-*(measured)*
+In one test, copy and paste worked inside the guest, but text
+could not cross between the host and guest in either direction.
+Both a VM restart and a viewer restart left the fault in place.
 
-A VM with no paste is half a machine. You must type each password, each path, each piece of
-configuration by hand from a screenshot. The agent is useful because a human can step in during a
-task, and that is hard when nothing can be carried in. Thus this section is worth its space, though
-the fault was not in the forge at all.
-
-**The symptom.** Copy and paste worked well *inside* the guest. Between host and guest, it did
-nothing, in both directions, with no error. It stayed after a full VM restart, and a restart of the
-VNC viewer.
-
-**What was really true**, from the host:
-
-| | while broken | once fixed |
+| Test | With the fault | After the fix |
 |---|---|---|
-| `GetClipboardOwner()` | **NONE** | a live window |
-| `SetClipboardData` / `GetClipboardData` (raw Win32) | worked | worked |
-| `Clipboard.SetText` (WinForms/OLE) | failed | worked |
-| the own clipboard, service and policies of the guest | healthy all the time | healthy |
-| `tvnviewer` as clipboard-chain head | alive, not hung, replied to `WM_NULL` in under 2 s | same |
+| `GetClipboardOwner()` | No owner | A live window |
+| `SetClipboardData` and `GetClipboardData` through Win32 | Worked | Worked |
+| `Clipboard.SetText` through WinForms and OLE | Failed | Worked |
+| The guest's clipboard, service, and policies | Worked | Worked |
+| `tvnviewer` as the first clipboard listener | Responded to `WM_NULL` in under 2 s | Responded |
 
-**The mechanism.** The clipboard of the host had **no owner**. That is the sign of a process that
-put data on the clipboard, and then exited or stopped answering. Usually that is *delayed-rendered*
-data. The content is not stored, but made on demand, by a `WM_RENDERFORMAT` message to the owning
-window. A reader asks a window that does not exist now, and gets nothing. The raw API still worked,
-because it never waits for the owner. That is exactly the split in the table.
+The Windows clipboard can ask the window that supplied some
+content to generate it when a reader needs it. Windows sends
+`WM_RENDERFORMAT` for this. If the owning window closes,
+the reader can get no data. Direct API calls that do not wait
+for the owner can still work.
 
-**Neither clear fix can work. Know why, and save the time:**
+The stuck clipboard belonged to the host. Restarting the VM
+could not reset it. TightVNC Viewer listens for updates through
+`SetClipboardViewer`, so restarting the viewer did not
+replace the clipboard owner.
 
-- **A restart of the VM** cannot help, because the stuck state is in the window station of the
-  *host*. The guest was healthy all the time. Do not follow your instinct here. The symptom shows
-  in the VM, so the VM looks guilty.
-- **A restart of the VNC viewer** cannot help either. The viewer is only a *listener* in the
-  clipboard chain, not the owner, and a restart of a listener does nothing about a dead owner.
-  (TightVNC Viewer registers through the legacy `SetClipboardViewer` chain. Thus it shows as the
-  chain head, and looks guilty, but it is only a bystander.)
-
-**The fix is one line on the HOST**, and it needs no code:
+On the Windows host, run the following command. This clears the
+clipboard and puts empty content on it from `clip.exe`.
+Then copy the text you want again.
 
 ```cmd
 cmd /c "type nul | clip"
 ```
 
-`clip.exe` opens the clipboard, empties it, and sets its own empty content *with a live owner*.
-That is exactly the sequence that cleared it. After that, copy something normally, and it works
-again.
-
-**A test in ten seconds** for this fault:
+After copying something, run the following check on the host.
 
 ```powershell
 Add-Type -TypeDefinition @'
@@ -1092,41 +1069,48 @@ public class Clip {
 "open  : $([Clip]::GetOpenClipboardWindow())" # non-zero = something is holding it, different fault
 ```
 
-An owner of `0` right after a copy is the sign. A non-zero *open* window is the other clipboard
-fault: a process holds it open. That fault names the guilty process, so it is the easier case.
+An owner value of `0` right after a copy matches this fault.
+A nonzero open-window value means a process is holding the
+clipboard open.
 
-**One measurement trap, which almost sent this in the wrong direction.** The `Set-Clipboard` of
-PowerShell, and all else built on WinForms, goes through the **OLE** clipboard. That needs
-`OleInitialize` on an STA thread. A shell from a script or a tool often has neither. Thus it throws
-*"Requested Clipboard operation did not succeed"* **on a fully healthy machine**. That false
-negative read exactly like the real fault, and gave a confident, wrong diagnosis that the clipboard
-of the host was broken. Test the clipboard with raw `OpenClipboard`/`SetClipboardData`/
-`GetClipboardData`, or from a real interactive session. Never use `Set-Clipboard` from a script.
+`Set-Clipboard` and WinForms use OLE. OLE needs
+`OleInitialize` on an STA thread. A script or tool can
+lack that setup. It can report *"Requested Clipboard operation
+did not succeed"* even if the clipboard is healthy.
+To test from a script, call `OpenClipboard`,
+`SetClipboardData`, or `GetClipboardData` directly.
+You can also test from an interactive session.
 
 ---
 
 ### The loopback adapter
 
-With no adapter, Windows has no network, and CryptoAPI does not even try to fetch OCSP, CRL or AIA
-data. `certutil -urlfetch -verify` fails each URL with `ERROR_NOT_CONNECTED (0x800708ca)`, and the
-chain ends `CRYPT_E_REVOCATION_OFFLINE`. Nothing shows in the log of the gateway, because no request
-happens. Clients that ignore revocation results work. That is why an earlier test of the full path
-passed. Clients that insist fail, and the engine integration of Visual Studio is one of them.
+If Windows has no network adapter, CryptoAPI does not request
+certificate revocation or issuer data. `certutil -urlfetch -verify`
+reports `ERROR_NOT_CONNECTED (0x800708ca)` for the URLs and
+ends with `CRYPT_E_REVOCATION_OFFLINE`. The gateway logs no
+request. The Visual Studio engine integration needs this data,
+so an earlier test with a client that accepts missing revocation
+results did not expose the failure.
 
-A Microsoft KM-TEST Loopback Adapter fixes it. It gets a link-local address and **no default
-route**, so it adds no way out. But Windows now reports a network, and CryptoAPI starts to fetch,
-through the proxy as all else does. Measured before and after, in the same guest:
+A Microsoft KM-TEST Loopback Adapter gives Windows a local
+network interface. It receives a link-local address and no
+default route. This lets CryptoAPI send requests through the
+existing proxy. In the same guest, the test gave these results.
 
-| | No adapter | With the loopback adapter |
+| Test | No adapter | With the loopback adapter |
 |---|---|---|
-| `INetworkListManager.IsConnected` | False | **True** (`IsConnectedToInternet` stays False) |
-| `certutil -urlfetch -verify` on the certificate of GitHub | `CRYPT_E_REVOCATION_OFFLINE` | **passed**, `dwErrorStatus=0` |
-| `curl` to `api.github.com` through the proxy | TLS failure | **HTTP 200** |
-| Direct `curl` to `1.1.1.1`, DNS for `example.com`, ping | all fail | **all still fail** |
+| `INetworkListManager.IsConnected` | False | True. `IsConnectedToInternet` stays False. |
+| `certutil -urlfetch -verify` on the GitHub certificate | `CRYPT_E_REVOCATION_OFFLINE` | Passed with `dwErrorStatus=0` |
+| `curl` to `api.github.com` through the proxy | TLS failure | HTTP 200 |
+| Direct `curl` to `1.1.1.1`, DNS for `example.com`, and ping | Failed | Failed |
 
-By hand, in the guest: run `hdwwiz.exe` → *Install the hardware that I manually select* → *Network
-adapters* → *Microsoft* → *Microsoft KM-TEST Loopback Adapter*. `netcfg` cannot do it now. On
-Windows 11, it installs only protocols, services and clients. In a script, it is what `devcon` does:
+To install the adapter by hand, run `hdwwiz.exe` in the guest.
+Select *Install the hardware that I manually select*. Select
+*Network adapters*, then *Microsoft*, then *Microsoft KM-TEST
+Loopback Adapter*. On Windows 11, `netcfg` installs protocols,
+services, and clients. Use the equivalent of `devcon` for a
+scripted adapter installation.
 
 ```powershell
 # create a root-enumerated *MSLOOP device and bind netloop.inf to it (elevated)
@@ -1164,10 +1148,11 @@ $reboot = $false
 Get-NetAdapter
 ```
 
-It applies at once, with no reboot, and stays after reboots. To undo it, uninstall the adapter in
-Device Manager. After that, make sure that `Get-NetRoute -DestinationPrefix '0.0.0.0/0'` returns
-**nothing**. If a default route ever shows, the guest has a way out that the gateway does not
-control.
+The change takes effect without a restart and stays after reboots.
+To remove it, uninstall the adapter in Device Manager. Run
+`Get-NetRoute -DestinationPrefix '0.0.0.0/0'` and make sure
+that it returns no entries. A default route would give the
+guest a path that the gateway cannot control.
 
 ## The backend: AppSandbox
 

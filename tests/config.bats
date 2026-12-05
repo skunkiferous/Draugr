@@ -579,8 +579,8 @@ DRAUGR_KIT_STORE=/mnt/c/kits
 #
 # An older version accepted DRAUGR_AGENT_CONTINUE=true without using it.
 # Report retired keys so an old configuration cannot silently lose a
-# value such as its published port. Use a fixture entry because the
-# retired-key map has no entries in this release.
+# value such as its published port. Use a fixture entry to exercise the
+# lookup without depending on a particular retired key.
 
 retired_fixture() {
     DR_KEYS_RETIRED=(
