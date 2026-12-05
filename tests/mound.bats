@@ -1,10 +1,9 @@
 #!/usr/bin/env bats
-# The mound lifecycle: dr-up, dr-go, dr-shell, dr-stop, dr-rm, dr-ls, dr-status.
+# Tests for dr-up, dr-go, dr-shell, dr-stop, dr-rm, dr-ls, and dr-status.
 #
-# Nothing here starts a hypervisor. tests/mocks/sbx records its command line and
-# replays a fixed `ls --json`. Thus these tests assert that Draugr builds the
-# right sbx call from a given configuration. That part does all the path
-# translation, and thus has all the bugs.
+# tests/mocks/sbx records each argument and returns a fixed ls --json result.
+# Use that log to check how Draugr turns configuration into sbx arguments.
+# These tests need no hypervisor.
 
 load helper
 
@@ -13,27 +12,25 @@ setup() {
     REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$REPO" || return 1
 
-    # dr_sandbox_name gets this from the folder, and the mock must agree. If
-    # not, dr_sandbox_state reports "absent", whatever DR_MOCK_STATE says.
+    # Give the mock the name that dr_sandbox_name derives from the folder.
+    # Otherwise the state check reports that the mound is absent.
     SANDBOX="draugr-$(basename "$REPO")"
     export DR_MOCK_NAME="$SANDBOX"
 }
 
 teardown() { dr_test_teardown; }
 
-# The recorded argv for one subcommand, for example calls create -> the create
-# line. tests/mocks/ssh logs under "ssh", so `calls ssh` finds the attaches in
-# the same file.
+# Return the logged arguments for a subcommand, such as calls create.
+# calls ssh returns the SSH attachments from the same log.
 calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
 
-# True if anything attached, by either transport. For tests where nothing must
-# attach, because a test refused before the agent started. Without it, such a
-# test silently loses its meaning when the default transport changes.
+# Return true if the command attached by SSH or sbx. Check both so
+# a test about a refusal stays valid if the default transport changes.
 attached() { [ -n "$(calls run)$(calls ssh)" ]; }
 
 # --- dr-up: the state machine -----------------------------------------------
 
-@test "dr-up: absent creates, with --clone by default" {
+@test "dr-up: creates a clone when the mound is absent by default" {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls create)" == *"--name $SANDBOX"* ]]
@@ -41,9 +38,8 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [[ "$(calls create)" == *"claude"* ]]
 }
 
-# The name decides, for the life of the mound, whether sbx can ever add a kit
-# to it in place, and sbx has no rename. So the capital goes before the build.
-@test "dr-up: a repo folder with a capital builds a lower-case mound" {
+# sbx cannot rename a mound. A lowercase name lets it add kits later.
+@test "dr-up: derives a lowercase mound name from a repository directory" {
     local repo
     repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
     cd "$repo" || return 1
@@ -52,9 +48,8 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [[ "$(calls create)" == *"--name draugr-myapp"* ]]
 }
 
-# Draugr 0.9 and older kept the capital, so such a mound exists on machines that
-# upgrade. Building the lower-case one beside it, in silence, leaves the
-# old mound holding its disk and the work inside it.
+# Draugr 0.9 and older kept uppercase letters. If that mound exists,
+# stop before creating another one that could hide the old work.
 @test "dr-up: refuses to build a second mound beside one with the older name" {
     local repo
     repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
@@ -66,8 +61,8 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [ -z "$(calls create)" ]
 }
 
-# A name you chose yourself is never second-guessed, whatever is on the machine.
-@test "dr-up: a DRAUGR_SANDBOX you set yourself is not called an older name" {
+# Treat an explicit mound name as the one that the user chose.
+@test "dr-up: honors a mound name set in DRAUGR_SANDBOX" {
     local repo
     repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
     cd "$repo" || return 1
@@ -77,35 +72,33 @@ attached() { [ -n "$(calls run)$(calls ssh)" ]; }
     [[ "$(calls create)" == *"--name draugr-chosen"* ]]
 }
 
-@test "dr-up: stopped starts via 'exec true' and does not create" {
+@test "dr-up: starts a stopped mound with 'exec true'" {
     DR_MOCK_STATE=stopped run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" == *"$SANDBOX true"* ]]
     [ -z "$(calls create)" ]
 }
 
-@test "dr-up: running is a no-op" {
+@test "dr-up: reuses a running mound" {
     DR_MOCK_STATE=running run dr-up
     [ "$status" -eq 0 ]
     [[ "$output" == *"already running"* ]]
     [ -z "$(calls create)" ]
-    # "no-op" means that it does not build or start anything. It does not mean
-    # "runs no commands". DRAUGR_MEM_SYNC=auto looks inside the mound on each
-    # dr-up, and that is an exec. Only the start must be absent.
+    # Reuse the running mound without creating or starting one.
+    # Automatic memory sync can still use exec to check its files.
     [[ "$(calls exec)" != *"$SANDBOX true"* ]]
 }
 
-@test "dr-up: twice in a row creates only one sandbox" {
+@test "dr-up: creates a single mound across two runs" {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    # The mock has no memory, so the test tells the second run that the sandbox
-    # exists. The real sbx reports exactly that.
+    # Set the mock state for the next run to represent the mound we created.
     DR_MOCK_STATE=running run dr-up
     [ "$status" -eq 0 ]
     [ "$(calls create | wc -l)" -eq 1 ]
 }
 
-@test "dr-up: reconcile only approved read-only Forge gateway mounts after its hook" {
+@test "dr-up: reconciles approved read-only Forge mounts after the gateway hook" {
     mkdir -p .draugr/hooks
     cat > .draugr.conf <<'EOF'
 DRAUGR_FORGE=mock-vm
@@ -142,10 +135,8 @@ EOF
     [[ "$share_call" != *VaultHolder* && "$share_call" != *TabuLua* ]]
 }
 
-# THE GATEWAY IS THE ONE dr_forge_publishes_proxy NAMES. The first version of
-# this feature matched the literal "127.0.0.1:18888:8888", so a gateway that
-# declares the host port without an address got no shares and no message, while
-# dr-forge and dr-layer both still called it the gateway.
+# Use the gateway that dr_forge_publishes_proxy recognizes. Matching one
+# literal address used to miss the same host port without an address.
 @test "dr-up: exports gateway mounts for every DRAUGR_WIN_PUBLISH form of the proxy port" {
     mkdir -p .draugr/hooks
     cat > .draugr.conf <<'EOF'
@@ -174,8 +165,7 @@ EOF
     share_call=$(grep -F 'bash -s -- /etc/samba/smb.conf' "$DR_MOCK_LOG" | grep -v -- ' --remember$')
     [[ "$share_call" == *' /c/TabuLua' ]]
 
-    # The mound side of the same number is not the gateway, as the proxy test
-    # in tests/forge.bats also asserts. Nothing is applied for it.
+    # A match on the mound port alone does not identify a gateway.
     : > "$DR_MOCK_LOG"
     printf "DRAUGR_WIN_PUBLISH='127.0.0.1:19999:18888'\n" >> .draugr.conf
     dr-trust --yes .draugr.conf
@@ -186,37 +176,31 @@ EOF
 
 # --- dr-up: rsync inside the mound -------------------------------------------
 #
-# dr-data runs ONE rsync across the ssh, and the base image of sbx carries none,
-# measured in a claude mound on 0.53. Moving data in and out is half of what
-# Draugr is for, so a new mound must not arrive without it. The mock answers the
-# probe as a mound that HAS rsync, unless DR_MOCK_NO_RSYNC says otherwise, so a
-# test about anything else sees no apt-get.
+# dr-data needs rsync on both sides of SSH. A Claude mound on sbx 0.53
+# had no rsync by default. The mock reports rsync installed unless
+# DR_MOCK_NO_RSYNC is set.
 
-@test "dr-up: a new mound gets rsync, because dr-data needs it at both ends" {
+@test "dr-up: installs rsync in a new mound for dr-data" {
     DR_MOCK_NO_RSYNC=1 DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" == *"install -y rsync"* ]]
-    # Through sudo -n, because the install runs as the agent user, who has sudo
-    # with no password. Without -n, a mound with a password prompt hangs.
+    # Run sudo -n as the agent user so an unexpected password prompt
+    # fails instead of waiting for input.
     [[ "$(calls exec)" == *"sudo -n apt-get"* ]]
-    # The index comes FIRST, in that order. At create time the kit of the agent
-    # is still fetching the package list in the background, and an install
-    # before it lands answers "unable to locate package rsync". A glob with two
-    # parts pins the order, which a test for each part alone does not.
+    # Fetch the package index first. Without an index, apt can report
+    # "unable to locate package rsync". Assert both commands in order.
     [[ "$(calls exec)" == *update*"install -y rsync"* ]]
-    # And it waits for the dpkg lock rather than failing when the two meet.
+    # Wait for the dpkg lock if the kit is installing packages.
     [[ "$(calls exec)" == *"DPkg::Lock::Timeout"* ]]
-    # The lock that actually bites is the LISTS lock, which that option does not
-    # cover, so the command retries on exactly that message and on nothing else.
-    # Only the TEXT can be asserted here: the retry runs inside the mound, and
-    # the mock never executes it. The behavior was measured in a real create.
+    # The dpkg option does not cover the lists lock. Check the retry
+    # command that handles that message. The mock records the command.
+    # A real creation run tested the retry itself.
     [[ "$(calls exec)" == *"Could not get lock"* ]]
     [[ "$output" == *"installing rsync"* ]]
 }
 
-@test "dr-up: a mound that already has rsync is never given apt-get" {
-    # The probe is one exec. The install reaches the network, so it must happen
-    # only where it is needed.
+@test "dr-up: skips apt-get when the mound has rsync" {
+    # Skip a network package install when the probe finds rsync.
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" == *"command -v rsync"* ]]
@@ -224,52 +208,41 @@ EOF
     [[ "$output" != *"installing rsync"* ]]
 }
 
-@test "dr-up: an rsync install that cannot work warns, and the create stands" {
-    # A Debian mirror that is down must not destroy a mound that is otherwise
-    # fine. The agent, git and dr-cp all work without rsync. Only the data
-    # channel is missing, and dr-data refuses on its own.
+@test "dr-up: warns when rsync installation fails and keeps the new mound" {
+    # Keep the new mound usable for the agent, Git, and dr-cp if
+    # the mirror is down. dr-data reports that rsync is missing.
     DR_MOCK_NO_RSYNC=stuck DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$output" == *"could not install rsync"* ]]
-    # The by-hand command, because the warning is useless without it.
+    # Give the user the command to install rsync by hand.
     [[ "$output" == *"dr-shell -- sudo -n apt-get install -y rsync"* ]]
-    # And what apt SAID. The first version captured the output and dropped it,
-    # so a real failure in a real mound named no cause, and the cause was the
-    # one that nobody can guess: no package index yet. The mock echoes its argv,
-    # and that argv only reaches the operator if the capture is printed.
-    #
-    # The string has to be one that ONLY the capture carries. "install -y rsync"
-    # is not: the by-hand hint below says that too, so the assertion passed with
-    # the capture thrown away, and the mutation went unnoticed.
+    # Include the captured apt output so the user can see the cause.
+    # The mock repeats its arguments there. Check a phrase unique to
+    # that output so the manual installation hint alone cannot pass.
     [[ "$output" == *"DPkg::Lock::Timeout"* ]]
     [[ "$(calls create)" == *"--name $SANDBOX"* ]]
 }
 
-@test "dr-up: no rsync probe for an existing mound that moves no data" {
-    # Nobody pays for a probe they have no use for.
+@test "dr-up: skips the rsync probe for an existing mound without data transfers" {
+    # Skip the probe if this project does not transfer data.
     DR_MOCK_NO_RSYNC=1 DR_MOCK_STATE=running run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" != *"rsync"* ]]
 }
 
-@test "dr-up: rsync reaches an existing mound where DRAUGR_DATA says data moves" {
-    # The mounds that exist today have no rsync, and a recreate to get one will
-    # cost the conversation of the agent. Thus the project that uses the channel
-    # gets the install at its next dr-up.
+@test "dr-up: installs rsync in an existing mound with DRAUGR_DATA set" {
+    # Add rsync to an existing mound if the project uses data transfers.
+    # Recreating the mound could lose the agent's conversation.
     export DRAUGR_DATA="*.parquet" DRAUGR_DATA_PUSH=manual
     DR_MOCK_NO_RSYNC=1 DR_MOCK_STATE=running run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls exec)" == *"install -y rsync"* ]]
 }
 
-@test "dr-up: --recreate installs rsync again, because the new mound is new" {
-    # A recreate throws the filesystem away, so the package goes with it. The
-    # state variable is read before the removal, and the recreate path sets it
-    # to absent. A guard that tests the wrong one leaves every rebuilt mound
-    # without rsync, and nothing says so until the first transfer.
-    # A recreate destroys a mound, so it asks what will be lost first. An
-    # unanswerable question is a refusal, and this test is about the rsync
-    # install after the rebuild. Thus the mound answers.
+@test "dr-up: installs rsync after --recreate" {
+    # Recreating a mound removes its packages. Test that dr-up treats
+    # it as new after removal. Give the old mound a working connection
+    # so the removal checks can complete before the install.
     dr_mound_answers
     DR_MOCK_NO_RSYNC=1 DR_MOCK_STATE=running run dr-up --yes --recreate
     [ "$status" -eq 0 ]
@@ -278,29 +251,27 @@ EOF
 
 # --- dr-up: the tracking ref after a create ----------------------------------
 #
-# draugr/<branch> lives in the HOST repository, so a removed mound leaves it
-# behind. The create then starts a mound at HEAD while that ref still names the
-# commit of the old one, and dr-status subtracts the two.
+# The host keeps draugr/<branch> after removal. A new clone starts
+# at HEAD. If the ref still names the old mound's commit, dr-status
+# reports a difference that does not apply to the new clone.
 
-# The ref as it is after a sync, and then one commit on top, which is the shape
-# that a recreate leaves behind.
+# Model the old tracking ref and add one host commit after it.
 stale_tracking_ref() {
     git update-ref "refs/remotes/draugr/$(git rev-parse --abbrev-ref HEAD)" "$(git rev-parse HEAD)"
     printf 'more\n' >> README.md
     git commit -qam "a commit the old mound never saw"
 }
 
-@test "dr-up: a create points the tracking ref at HEAD, because that is where the mound starts" {
+@test "dr-up: points the tracking ref at HEAD when the new clone starts there" {
     stale_tracking_ref
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [ "$(git rev-parse refs/remotes/draugr/main)" = "$(git rev-parse HEAD)" ]
 }
 
-@test "dr-up: the tracking ref move names itself in the reflog" {
-    # update-ref with no -m leaves an EMPTY reflog message, and the reflog is
-    # what gets asked later. A live create in another project left a jump of
-    # several months showing as a blank line between two fetch entries.
+@test "dr-up: records the reason for moving the tracking ref" {
+    # Use update-ref -m to record the reason for the move. A live create
+    # once left a blank reflog message for a large jump.
     stale_tracking_ref
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
@@ -309,9 +280,8 @@ stale_tracking_ref() {
     [[ "$output" == *"dr-up: the new mound starts at this commit"* ]]
 }
 
-@test "dr-up: and then dr-status calls nothing unsent" {
-    # The payoff, and the reason the ref is moved at all. Asserted through the
-    # screen that was wrong, not only through the ref underneath it.
+@test "dr-up: dr-status reports no unsent changes after creation" {
+    # Check the status message as well as the tracking ref.
     stale_tracking_ref
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
@@ -321,7 +291,7 @@ stale_tracking_ref() {
     [[ "$output" == *"none at your last dr-sync"* ]]
 }
 
-@test "dr-up: a recreate moves it too, which is the case that found this" {
+@test "dr-up: updates the tracking ref after recreation" {
     dr_mound_answers
     stale_tracking_ref
     DR_MOCK_STATE=running run dr-up --yes --recreate
@@ -329,10 +299,9 @@ stale_tracking_ref() {
     [ "$(git rev-parse refs/remotes/draugr/main)" = "$(git rev-parse HEAD)" ]
 }
 
-@test "dr-up: a tracking ref holding commits of its own is left alone" {
-    # Unmerged work of an agent, fetched by dr-sync. This ref is the only thing
-    # that reaches those commits, so moving it makes them collectable. The
-    # wrong number is the lesser evil, and the warning says what to run.
+@test "dr-up: keeps a tracking ref with unmerged commits" {
+    # The tracking ref can be the only reference to unmerged agent work.
+    # Preserve it so Git cannot collect those commits.
     local base agent
     base=$(git rev-parse HEAD)
     printf 'agent\n' > agent.txt
@@ -349,20 +318,17 @@ stale_tracking_ref() {
     [[ "$output" == *"dr-diff"* ]]
 }
 
-@test "dr-up: no tracking ref is created where none existed" {
-    # With no ref, dr-status says "never synced", which is true and useful. A
-    # ref written here replaces it with "none at your last dr-sync", and no
-    # sync has happened.
+@test "dr-up: leaves an absent tracking ref absent" {
+    # If dr-sync never ran, keep the status that reports no sync yet.
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     run git rev-parse --verify --quiet refs/remotes/draugr/main
     [ "$status" -ne 0 ]
 }
 
-@test "dr-up: a configured branch that is not the checked-out one is left alone" {
-    # HEAD is what the mound starts from, and this ref is about $DRAUGR_BRANCH.
-    # Where those are two different branches, nothing here knows what the mound
-    # holds for the configured one, so HEAD must not be written into it.
+@test "dr-up: keeps the tracking ref for a different configured branch" {
+    # Creation uses HEAD. Keep the tracking ref for another configured
+    # branch because the new clone's HEAD does not describe that branch.
     git branch other
     git update-ref refs/remotes/draugr/other "$(git rev-parse HEAD)"
     printf 'more\n' >> README.md
@@ -375,8 +341,7 @@ stale_tracking_ref() {
 }
 
 @test "dr-up: starting an existing mound leaves the tracking ref alone" {
-    # Only a create puts the mound at HEAD. A start changes nothing about what
-    # it holds, so the ref must keep saying what the last sync saw.
+    # Reuse keeps the mound's files and commits. Leave the last fetched ref.
     stale_tracking_ref
     local before
     before=$(git rev-parse refs/remotes/draugr/main)
@@ -387,19 +352,17 @@ stale_tracking_ref() {
 
 # --- dr-up: the stamps it writes into your repo ------------------------------
 #
-# dr-init adds the ignore rules for them, but dr-init runs once, at the start. A
-# project older than one of those rules keeps an untracked stamp, and with
-# DRAUGR_REQUIRE_CLEAN=true that eventually refuses dr-go with a message about
-# an uncommitted file rather than about a missing rule.
+# Older projects can lack the ignore rules that dr-init adds today.
+# With DRAUGR_REQUIRE_CLEAN=true, an untracked stamp can then block dr-go.
+# Report the missing rule when dr-up writes the stamp.
 
-@test "dr-up: a stamp that git neither ignores nor tracks is reported, with the fix" {
+@test "dr-up: reports how to ignore an untracked stamp" {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$output" == *"does not ignore"* ]]
     [[ "$output" == *".draugr/create.applied"* ]]
     [[ "$output" == *"dr-init"* ]]
-    # It warns and changes NOTHING. Writing .gitignore is the job of dr-init, not the
-    # job of the command that starts a mound.
+    # dr-init owns .gitignore. dr-up only reports the missing rule.
     [ ! -e "$REPO/.gitignore" ]
 }
 
@@ -412,10 +375,9 @@ stale_tracking_ref() {
     [[ "$output" != *"does not ignore"* ]]
 }
 
-@test "dr-up: a stamp somebody chose to commit is not nagged about" {
-    # `??` is the whole test, which is why a TRACKED stamp says nothing, changed
-    # or not. Without that precision, such a repo gets this warning at every
-    # create and the advice does not apply to it.
+@test "dr-up: omits the warning for a tracked stamp" {
+    # Only ?? in Git status marks the untracked stamp that needs a rule.
+    # A user can choose to track the stamp.
     mkdir -p "$REPO/.draugr"
     printf 'stale=1\n' > "$REPO/.draugr/create.applied"
     git -C "$REPO" add -f .draugr/create.applied
@@ -425,7 +387,7 @@ stale_tracking_ref() {
     [[ "$output" != *"does not ignore"* ]]
 }
 
-# --- dr-up: turning config into a command line -------------------------------
+# --- dr-up: build the command from configuration -----------------------------
 
 @test "dr-up: DRAUGR_CLONE=false drops --clone" {
     DRAUGR_CLONE=false DR_MOCK_STATE=absent run dr-up
@@ -456,8 +418,7 @@ stale_tracking_ref() {
 @test "dr-up: the repo is passed as a Windows path" {
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    # On each drive, the path must be translated: a colon and backslashes, and
-    # no trace of the /mnt form.
+    # Pass a drive letter and backslashes on each Windows drive.
     [[ "$(calls create)" == *':\'* ]]
     [[ "$(calls create)" != *"/mnt/"* ]]
 }
@@ -482,33 +443,27 @@ stale_tracking_ref() {
     [[ "$(calls create)" == *"--kit "*':\'* ]]
 }
 
-@test "dr-up: a missing default kit is silent, a missing configured one stops" {
-    # The default LOCATION is not requested by anybody, so a repo with no kit there is
-    # an ordinary repo and not an error.
+@test "dr-up: skips an absent default kit and stops for an absent requested kit" {
+    # A repository can omit the kit at the default path.
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$output" != *"missing configured kits"* ]]
 
-    # A kit asked for BY NAME and not there is fatal: it can carry the deny
-    # rules of the project, and the mound comes up without them.
+    # Stop if a requested kit is missing. It can carry the project's
+    # deny rules. Report the name the user wrote because the lookup
+    # can check both the repository and the store.
     #
-    # Reported by the name that you wrote, not by a resolved path. Draugr looks
-    # for a bare entry in two places. Thus "no kit at /repo/nope" hides half of
-    # the places where Draugr looked.
-    #
-    # The log is emptied first. It accumulates over a whole test, and the half
-    # above already created a mound, so "nothing was created" has to be asked
-    # about THIS run.
+    # Clear the log so we can detect a create in this run alone.
     : > "$DR_MOCK_LOG"
     DRAUGR_KIT=.draugr/nope DR_MOCK_STATE=absent run dr-up
     [ "$status" -ne 0 ]
     [[ "$output" == *".draugr/nope"* ]]
     [[ "$output" == *"missing configured kits"* ]]
-    # It refuses BEFORE it builds anything.
+    # Stop before it calls sbx create.
     [ -z "$(calls create)" ]
 }
 
-@test "dr-up: --print runs nothing" {
+@test "dr-up: prints the plan without running it" {
     DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
     [ -z "$(calls create)" ]
@@ -516,10 +471,9 @@ stale_tracking_ref() {
 
 # --- creation-time settings drift --------------------------------------------
 #
-# When sbx builds the sandbox, the ports, mounts, memory, image and agent become
-# fixed. If you edit one and run dr-up again, nothing happens. On an existing
-# mound, dr-up only starts it. These tests are about that silent no-op. You add
-# a mount, run dr-go, and the directory is absent.
+# Some values are fixed when sbx creates a mound. When dr-up reuses the
+# mound, a change to those values needs a report. Otherwise, a new mount
+# can look as if it was applied even when the path is absent.
 
 @test "dr-up: records what it built with" {
     DRAUGR_MOUNTS="/mnt/c/Docs:ro" DR_MOCK_STATE=absent run dr-up
@@ -527,7 +481,7 @@ stale_tracking_ref() {
     grep -q "^DRAUGR_MOUNTS=/mnt/c/Docs:ro$" "$REPO/.draugr/create.applied"
 }
 
-@test "dr-up: a changed mount list is reported, not silently ignored" {
+@test "dr-up: reports a change to the mount list" {
     DRAUGR_MOUNTS="/mnt/c/Docs:ro" DR_MOCK_STATE=absent run dr-up
     DRAUGR_MOUNTS="/mnt/c/Docs:ro /mnt/c/More:ro" DR_MOCK_STATE=running run dr-up
     [[ "$output" == *"changed after"* ]]
@@ -535,29 +489,28 @@ stale_tracking_ref() {
     [[ "$output" == *"dr-up --recreate"* ]]
 }
 
-@test "dr-up: an unchanged config says nothing" {
+@test "dr-up: omits the notice when the configuration matches" {
     DRAUGR_MOUNTS="/mnt/c/Docs:ro" DR_MOCK_STATE=absent run dr-up
     DRAUGR_MOUNTS="/mnt/c/Docs:ro" DR_MOCK_STATE=running run dr-up
     [[ "$output" != *"changed since"* ]]
 }
 
-@test "dr-up: ports are named as the one thing that needs no rebuild" {
+@test "dr-up: reports that ports can change without a rebuild" {
     DR_MOCK_STATE=absent run dr-up
     DRAUGR_WIN_PUBLISH="8080:8080" DR_MOCK_STATE=running run dr-up
     [[ "$output" == *"DRAUGR_WIN_PUBLISH"* ]]
     [[ "$output" == *"dr-ports"* ]]
 }
 
-@test "dr-up: a mount change is not reported as a port change" {
+@test "dr-up: reports a mount change under mounts" {
     DR_MOCK_STATE=absent run dr-up
     DRAUGR_MOUNTS="/mnt/c/Docs:ro" DR_MOCK_STATE=running run dr-up
     [[ "$output" == *"DRAUGR_MOUNTS"* ]]
     [[ "$output" != *"dr-ports"* ]]
 }
 
-@test "dr-up: a mound built before the stamp existed is not called drift" {
-    # Unknown is not drift. A warning on each dr-up for each older mound teaches
-    # people to ignore the important warning.
+@test "dr-up: omits a change report when the mound has no stamp" {
+    # An older mound with no stamp gives no prior values to compare.
     DR_MOCK_STATE=absent run dr-up
     rm -f "$REPO/.draugr/create.applied"
     DRAUGR_MEMORY=8g DR_MOCK_STATE=running run dr-up
@@ -571,14 +524,13 @@ stale_tracking_ref() {
     [ "$status" -eq 0 ]
     grep -q "^DRAUGR_MOUNTS=/mnt/c/Other:ro$" "$REPO/.draugr/create.applied"
 
-    # And the warning is gone, because the mound now matches the configuration.
+    # The newly built mound matches the configuration.
     DRAUGR_MOUNTS="/mnt/c/Other:ro" DR_MOCK_STATE=running run dr-up
     [[ "$output" != *"changed since"* ]]
 }
 
-@test "dr_create_drift: a key the stamp never held is not drift either" {
-    # An older Draugr wrote a stamp with fewer keys. If an absent line is a
-    # change, each upgrade looks like drift.
+@test "dr_create_drift: omits keys absent from the saved stamp" {
+    # An older stamp may not have a key that Draugr records today.
     DR_MOCK_STATE=absent run dr-up
     grep -v '^DRAUGR_CPUS=' "$REPO/.draugr/create.applied" > "$REPO/.draugr/tmp.applied"
     mv "$REPO/.draugr/tmp.applied" "$REPO/.draugr/create.applied"
@@ -586,18 +538,16 @@ stale_tracking_ref() {
     [[ "$output" != *"DRAUGR_CPUS"* ]]
 }
 
-@test "dr-init: the stamp is gitignored, so it cannot block dr-go" {
-    # DRAUGR_REQUIRE_CLEAN=true means that an untracked file stops a session. A
-    # file that Draugr writes itself must never do that.
+@test "dr-init: adds an ignore rule for the stamp" {
+    # An untracked file can block a session when the clean-tree check is on.
     run dr-init
     [ "$status" -eq 0 ]
     grep -qx '\.draugr/create\.applied' "$REPO/.gitignore"
 }
 
-# dr-init leaves .draugr.conf and the kit untracked, and .gitignore changed.
-# Thus the next dr-go refuses. A message at that time is better than a refusal
-# later.
-@test "dr-init: says the tree it just dirtied will refuse dr-go" {
+# dr-init can leave .draugr.conf and the kit untracked and .gitignore
+# edited. Tell the user about the clean-tree check before the next dr-go.
+@test "dr-init: warns that files from setup can block dr-go" {
     run dr-init
     [ "$status" -eq 0 ]
     [[ "$output" == *"Commit these changes before running dr-go"* ]]
@@ -605,7 +555,7 @@ stale_tracking_ref() {
 
 # --- dr-go -------------------------------------------------------------------
 
-@test "dr-go: a dirty tree blocks, and explains why" {
+@test "dr-go: explains why a dirty tree blocks the session" {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
@@ -613,12 +563,10 @@ stale_tracking_ref() {
     ! attached
 }
 
-# .gitignore IS THE CIRCULAR CASE. You add a pattern to it, so that other files
-# do not block. That edit then blocks by itself. It cannot be exempt, because
-# the clone ignores what the COMMITTED .gitignore ignores. Thus the refusal must
-# say why, and name the alternative for one checkout. docs/HACKING.md, "Working
-# on Draugr".
-@test "dr-go: a dirty .gitignore says why it cannot be exempted" {
+# The clone uses the committed .gitignore. An uncommitted edit to that
+# file still blocks a session even if it would ignore another path.
+# Report the local checkout option from docs/HACKING.md.
+@test "dr-go: explains why a dirty .gitignore blocks the session" {
     printf 'scratch/\n' >> "$REPO/.gitignore"
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
@@ -627,9 +575,7 @@ stale_tracking_ref() {
     ! attached
 }
 
-# THE NEGATIVE HALF, and the reason for the test above. Nobody reads advice that
-# prints for each dirty file. Without this, a message test cannot tell a
-# specific message from a fixed one.
+# Give .gitignore advice only if that file blocks the session.
 @test "dr-go: an ordinary dirty file gets no .gitignore advice" {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-go
@@ -641,8 +587,7 @@ stale_tracking_ref() {
 @test "dr-go: --dirty overrides the clean-tree check" {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-go --dirty
-    # Still fails, but on the terminal test, not the clean one. That proves that
-    # --dirty got past it.
+    # A later terminal error proves that --dirty passed the clean-tree check.
     [[ "$output" != *"The agent starts from the committed history."* ]]
     [[ "$output" == *"needs a terminal"* ]]
 }
@@ -657,8 +602,7 @@ stale_tracking_ref() {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
-    # Data changes are exempt, so it gets past the clean test to the terminal
-    # test.
+    # Exempt the data change so dr-go reaches the terminal check.
     [[ "$output" != *"The agent starts from the committed history."* ]]
     [[ "$output" == *"needs a terminal"* ]]
 }
@@ -672,10 +616,9 @@ stale_tracking_ref() {
     [[ "$output" == *"The agent starts from the committed history."* ]]
 }
 
-@test "dr-go: the refusal names only what blocked, and counts what did not" {
-    # `git status --short` also lists the exempt files. That reads as "Draugr
-    # ignores DRAUGR_DATA", but DRAUGR_DATA does its job. A user reported this,
-    # on a repo with fifteen changing .tsv files and one stray script.
+@test "dr-go: lists blockers and counts exempt files" {
+    # Show the dirty source file separately from exempt data. One
+    # user saw a stray script listed with fifteen changing .tsv files.
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     printf 'wip\n' > "$REPO/source.py"
@@ -685,7 +628,7 @@ stale_tracking_ref() {
     [[ "$output" == *"1 other changed file(s) match DRAUGR_DATA"* ]]
 }
 
-@test "dr-go: with no DRAUGR_DATA there is nothing to count" {
+@test "dr-go: omits the data count if DRAUGR_DATA is empty" {
     printf 'wip\n' > "$REPO/source.py"
     DR_MOCK_STATE=running run dr-go
     [[ "$output" == *"source.py"* ]]
@@ -699,35 +642,32 @@ stale_tracking_ref() {
     ! attached
 }
 
-@test "dr-go: creates the mound before discovering it cannot attach" {
+@test "dr-go: creates a mound before reporting the missing terminal" {
     DR_MOCK_STATE=absent run dr-go
     [ "$status" -ne 0 ]
     [ -n "$(calls create)" ]
 }
 
-# THE MOUND DECIDES, NOT THE KEY. dr-up reuses the mound that exists, so
-# DRAUGR_CLONE describes the next one. A mound built with DRAUGR_CLONE=false
-# keeps your tree read-write after the key is set back to true, and that is the
-# mound a security review attached to with no prompt at all. DR_MOCK_TREE is
-# what sandboxd reports about it.
-@test "dr-go: a bind-mounted mound prompts and will not assume yes" {
+# Check the actual mount. Changing DRAUGR_CLONE affects the next build
+# and can leave an older mound with write access to the host tree.
+# DR_MOCK_TREE gives the state that sandboxd reports.
+@test "dr-go: asks before attaching to a bind-mounted working tree" {
     DR_MOCK_TREE=writable DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
     [[ "$output" == *"read-write"* ]]
     ! attached
 }
 
-@test "dr-go: the key alone does not raise the question for a clone mound" {
-    # DRAUGR_CLONE=false against a mound that IS a clone. The agent cannot
-    # write your tree, so there is nothing to confirm, but the key is not in
-    # effect either, and one dim line says so.
+@test "dr-go: uses the existing clone to decide whether to prompt" {
+    # If the existing mound is a clone, a bind-mount setting applies
+    # only to the next build. Report that without asking for confirmation.
     DRAUGR_CLONE=false DR_MOCK_TREE=clone DR_MOCK_STATE=running run dr-go
     [[ "$output" != *"read-write"* ]]
     [[ "$output" == *"This mound uses a clone."* ]]
 }
 
-@test "dr-go: a mound sandboxd cannot describe still prompts" {
-    # "I could not tell" is not "it is safe". Only a confirmed clone is quiet.
+@test "dr-go: asks before attaching when the mount type is unknown" {
+    # If the probe cannot confirm a clone, ask before attaching.
     DR_MOCK_TREE=fail DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
     [[ "$output" == *"cannot tell"* ]]
@@ -736,16 +676,10 @@ stale_tracking_ref() {
 
 # --- dr-go: DRAUGR_AGENT_ARGS ------------------------------------------------
 #
-# dr-go refuses to attach without a terminal. It refuses *before* it prints
-# anything about the agent, so these tests cannot assert on its output. `script`
-# gives a pty, so that the attach really happens. The test then asserts on what
-# the mock recorded. That is the truth, not a log line.
-#
-# Over ssh, the command line of the agent is inside the rcfile, which travels in
-# base64. Thus these tests decode it. It is the string that the bash of the
-# mound runs. An assertion on an earlier form only tests our own intentions.
-# head -1, because the attach is the first connection of a session. A later
-# auto-sync also fetches over ssh://, and git puts its own line here.
+# dr-go needs a terminal. Use script to provide a pseudo-terminal so
+# the attach reaches the mock. Decode the SSH session's base64 rcfile
+# to see the arguments that Bash receives in the mound.
+# Read the first SSH call. A later automatic fetch can log another one.
 go_rc() {
     DR_MOCK_STATE=running dr_pty "dr-go $*" >/dev/null 2>&1 || true
     calls ssh | head -1 | sed 's/.*printf %s //; s/ | base64.*//' | base64 -d
@@ -755,12 +689,12 @@ go_rc() {
     [[ "$(go_rc)" == *"; claude; "* ]]
 }
 
-@test "dr-go: DRAUGR_AGENT_ARGS is passed without being asked" {
+@test "dr-go: passes DRAUGR_AGENT_ARGS by default" {
     export DRAUGR_AGENT_ARGS="--continue"
     [[ "$(go_rc)" == *"; claude --continue; "* ]]
 }
 
-@test "dr-go: several configured args all survive" {
+@test "dr-go: passes each configured argument" {
     export DRAUGR_AGENT_ARGS="--continue --model opus"
     [[ "$(go_rc)" == *"; claude --continue --model opus; "* ]]
 }
@@ -770,31 +704,29 @@ go_rc() {
     [[ "$(go_rc --bare)" != *"--continue"* ]]
 }
 
-@test "dr-go: an explicit -- replaces the configured args, it does not add" {
+@test "dr-go: uses arguments after -- in place of configured arguments" {
     export DRAUGR_AGENT_ARGS="--continue"
     out=$(go_rc -- --model opus)
     [[ "$out" == *"; claude --model opus; "* ]]
     [[ "$out" != *"--continue"* ]]
 }
 
-@test "dr-go: a bare -- with nothing after it means no args" {
+@test "dr-go: uses no arguments when -- has nothing after it" {
     export DRAUGR_AGENT_ARGS="--continue"
     [[ "$(go_rc --)" != *"--continue"* ]]
 }
 
 @test "dr-go: the same args reach sbx run under DRAUGR_ATTACH=sbx" {
-    # The old transport still exists, and still builds "-- <args>". One test,
-    # not a second copy of the full set. It tests that the fallback exists and
-    # gets the same arguments.
+    # Check that the sbx transport passes the same -- <args> form.
     export DRAUGR_ATTACH=sbx DRAUGR_AGENT_ARGS="--continue"
-    # Auto-sync off. It fetches over ssh://, and puts a line in the same log.
+    # Turn off automatic sync so its SSH fetch stays out of this log.
     export DRAUGR_AUTO_SYNC=false DRAUGR_MEM_SYNC=off
     DR_MOCK_STATE=running dr_pty "dr-go" >/dev/null 2>&1 || true
     [[ "$(calls run)" == *"-- --continue"* ]]
     [ -z "$(calls ssh)" ]
 }
 
-@test "dr-config: DRAUGR_AGENT_ARGS is a known setting with provenance" {
+@test "dr-config: shows DRAUGR_AGENT_ARGS with its source" {
     printf 'DRAUGR_AGENT_ARGS="--continue"\n' > "$REPO/.draugr.conf"
     run dr-trust --yes "$REPO/.draugr.conf"
     [ "$status" -eq 0 ]
@@ -805,9 +737,7 @@ go_rc() {
 
 # --- dr-shell ----------------------------------------------------------------
 #
-# The default transport is ssh, and tests/attach.bats covers it. These two test
-# the sbx form. It still exists behind DRAUGR_ATTACH, and without tests it
-# breaks with nobody noticing.
+# tests/attach.bats covers SSH. This group covers the sbx transport.
 
 @test "dr-shell: a command after -- runs without a terminal" {
     DRAUGR_ATTACH=sbx DR_MOCK_STATE=running run dr-shell -- ls -la
@@ -821,7 +751,7 @@ go_rc() {
     [[ "$(calls exec)" == *"-u root"* ]]
 }
 
-@test "dr-shell: an absent sandbox says so rather than letting sbx fail" {
+@test "dr-shell: reports an absent mound before calling sbx" {
     DR_MOCK_STATE=absent run dr-shell -- ls
     [ "$status" -ne 0 ]
     [[ "$output" == *"does not exist"* ]]
@@ -836,43 +766,39 @@ go_rc() {
     [[ "$(calls stop)" == *"$SANDBOX"* ]]
 }
 
-@test "dr-stop: already stopped is success, not an error" {
+@test "dr-stop: succeeds when the mound is already stopped" {
     DR_MOCK_STATE=stopped run dr-stop
     [ "$status" -eq 0 ]
     [[ "$output" == *"already stopped"* ]]
     [ -z "$(calls stop)" ]
 }
 
-@test "dr-stop: absent is an error naming dr-ls" {
+@test "dr-stop: suggests dr-ls when the mound is absent" {
     DR_MOCK_STATE=absent run dr-stop
     [ "$status" -ne 0 ]
     [[ "$output" == *"dr-ls"* ]]
 }
 
-@test "dr-rm: will not destroy anything without a terminal or --yes" {
+@test "dr-rm: requires a terminal or --yes before removal" {
     DR_MOCK_STATE=running run dr-rm
     [ "$status" -ne 0 ]
     [ -z "$(calls rm)" ]
 }
 
-# A PROBE THAT FAILED IS NOT A MOUND THAT EXISTS. dr_sandbox_state dies when it
-# cannot reach sandboxd, and that death ends only the subshell of a
-# `[ "$(dr_sandbox_state ...)" != absent ]`, whose empty output then differs from
-# "absent". dr-rm read that as "it exists" and went on to ask sbx to destroy it.
-@test "dr-rm: an unreachable daemon removes nothing" {
+# If dr_sandbox_state exits in a subshell, it can leave an empty
+# result. The old check treated that as a present mound. Refuse
+# removal when the probe cannot tell whether the mound exists.
+@test "dr-rm: stops removal if the daemon cannot be reached" {
     export DR_MOCK_FAIL=ls
     run dr-rm --yes
     [ "$status" -ne 0 ]
-    # The exact words of the check of dr-rm ITSELF. "cannot tell whether" alone is not
-    # enough: with the defect put back, the command still stopped further down
-    # the chain and still printed that phrase from dr_sandbox_exists, so the
-    # assertion passed while the line it is about was gone. A mutation run
-    # showed this.
+    # Check the message from dr-rm itself. A later check can also say
+    # "cannot tell whether", so that phrase alone missed the old bug.
     [[ "$output" == *"Could not check whether $SANDBOX exists"* ]]
     [ -z "$(calls rm)" ]
 }
 
-@test "dr_sandbox_exists: an unreachable daemon is not an existing mound" {
+@test "dr_sandbox_exists: fails the existence check when the daemon cannot answer" {
     dr_load_common
     export DR_MOCK_FAIL=ls
     run dr_sandbox_exists "$SANDBOX"
@@ -880,7 +806,7 @@ go_rc() {
     [[ "$output" == *"cannot tell whether"* ]]
 }
 
-@test "dr_sandbox_exists: still answers yes and no while the daemon answers" {
+@test "dr_sandbox_exists: distinguishes existing and absent mounds when the daemon answers" {
     dr_load_common
     DR_MOCK_STATE=running run dr_sandbox_exists "$SANDBOX"
     [ "$status" -eq 0 ]
@@ -888,9 +814,9 @@ go_rc() {
     [ "$status" -eq 1 ]
 }
 
-@test "dr-rm: --yes removes, forcing past sbx's own prompt" {
-    # --yes answers the question. It does not answer the three tests before it,
-    # and an unanswerable one is a refusal. Thus the mound answers here.
+@test "dr-rm: removes with --yes after the checks pass" {
+    # Give the mound a working connection. --yes answers the prompt
+    # after the safety checks have passed.
     dr_mound_answers
     DR_MOCK_STATE=running run dr-rm --yes
     [ "$status" -eq 0 ]
@@ -912,9 +838,9 @@ go_rc() {
     [[ "$output" == *"-> $SANDBOX"* ]]
 }
 
-# A mound built by Draugr 0.9 or older kept the case of the repo folder, and
-# sbx cannot rename it. It must not look like the mound of somebody else.
-@test "dr-ls: marks a mound that an older Draugr named, too" {
+# Draugr 0.9 and older kept uppercase letters. Mark that older
+# name when it belongs to the current project.
+@test "dr-ls: marks an older name for the current project" {
     local repo
     repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
     cd "$repo" || return 1
@@ -923,21 +849,20 @@ go_rc() {
     [[ "$output" == *"-> draugr-MyApp"* ]]
 }
 
-@test "dr-ls: does not mark someone else's sandbox" {
+@test "dr-ls: leaves other sandboxes unmarked" {
     DR_MOCK_NAME=unrelated DR_MOCK_STATE=running run dr-ls
     [ "$status" -eq 0 ]
     [[ "$output" != *"->"* ]]
 }
 
-@test "dr-ls: a Windows path survives jq intact" {
-    # Regression: jq's @tsv escapes backslashes, so C:\Code came out as
-    # C:\\Code.
+@test "dr-ls: prints the Windows path with its original backslashes" {
+    # jq @tsv escaped C:\Code as C:\\Code. Keep the original Windows path.
     DR_MOCK_STATE=running run dr-ls
     [[ "$output" == *'C:\Code\testrepo'* ]]
     [[ "$output" != *'C:\\Code'* ]]
 }
 
-@test "dr-ls: says so when there are none" {
+@test "dr-ls: reports an empty sandbox list" {
     DR_MOCK_STATE=absent run dr-ls
     [ "$status" -eq 0 ]
     [[ "$output" == *"no sandboxes"* ]]
@@ -958,10 +883,9 @@ go_rc() {
     [[ "$output" == *"clean"* ]]
 }
 
-@test "dr-status: the clone row describes the MOUND, not the key" {
-    # A row that reads DRAUGR_CLONE describes the mound you get NEXT.
-    # The dangerous disagreement is the one where the key says clone and the
-    # mound is a bind mount, so the row has to come from sandboxd.
+@test "dr-status: reports the current mound's mount type" {
+    # DRAUGR_CLONE applies to a new mound. The row for an existing
+    # mound must use the mount state that sandboxd reports.
     DR_MOCK_TREE=writable DRAUGR_CLONE=true DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"bind mount"* ]]
@@ -971,13 +895,13 @@ go_rc() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"read-only"* ]]
 
-    # And "I could not tell" says so, instead of describing the key.
+    # If sandboxd cannot report the mount state, show that it is unknown.
     DR_MOCK_TREE=fail DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"cannot tell"* ]]
 }
 
-@test "dr-status: an uncommitted change is reported with its consequence" {
+@test "dr-status: reports what happens to uncommitted changes" {
     printf 'wip\n' > "$REPO/scratch.txt"
     DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
@@ -1010,13 +934,12 @@ go_rc() {
 }
 
 @test "dr-status: headings stay with their rows when stdout is captured" {
-    # Regression: headings went to stderr and rows to stdout. Thus the two
-    # streams had separate buffers, and "repo" printed above the "repository"
-    # heading.
+    # If headings and rows go to different streams, buffering can
+    # place a row before its heading.
     DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
 
-    # On stdout alone, each heading must still come before its own first row.
+    # Verify the order of the headings and rows on stdout alone.
     DR_MOCK_STATE=running dr-status > "$DR_TMP/out" 2>/dev/null
     grep -q '^repository$' "$DR_TMP/out"
     [ "$(grep -n '^repository$' "$DR_TMP/out" | cut -d: -f1)" \
@@ -1025,16 +948,16 @@ go_rc() {
       -lt "$(grep -n '  name ' "$DR_TMP/out" | cut -d: -f1)" ]
 }
 
-@test "dr-status: names the last commit, which is what you want after a month away" {
+@test "dr-status: reports the short hash and subject of the last commit" {
     DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"last commit"* ]]
     [[ "$output" == *"first"* ]]
-    # The short hash, next to the subject, so it can be fed to git.
+    # Report the short hash so the user can pass it to Git.
     [[ "$output" == *"$(git -C "$REPO" rev-parse --short HEAD)"* ]]
 }
 
-@test "dr-status: the last-commit row takes the subject, not the body" {
+@test "dr-status: uses only the subject in the last-commit row" {
     printf 'two\n' > "$REPO/two.txt"
     git -C "$REPO" add -A
     git -C "$REPO" commit -qm "the subject line" -m "the body, which must not appear"
@@ -1044,7 +967,7 @@ go_rc() {
     [[ "$output" != *"must not appear"* ]]
 }
 
-@test "dr-status: a subject longer than 80 columns is cut, and says so" {
+@test "dr-status: adds an ellipsis to a subject over 80 characters" {
     local long
     long=$(printf 'x%.0s' $(seq 1 200))
     printf 'three\n' > "$REPO/three.txt"
@@ -1054,23 +977,21 @@ go_rc() {
     DR_MOCK_STATE=running run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"…"* ]]
-    # The whole 200 characters must NOT be there, and the kept part must.
+    # Check the retained prefix and confirm that the subject was shortened.
     [[ "$output" != *"$long"* ]]
     [[ "$output" == *"${long:0:79}…"* ]]
 }
 
 @test "dr_last_commit_line: 80 characters pass whole, 81 are cut" {
-    # The boundary, tested from both sides. An off-by-one here shows as a line
-    # that wraps in a terminal, which nobody reports as a bug.
+    # Check both sides of the 80-character limit.
     dr_load_common
     local at80 at81 out
     at80=$(printf 'y%.0s' $(seq 1 80))
     at81=$(printf 'y%.0s' $(seq 1 81))
     DR_REPO="$REPO"
 
-    # EXACT equality on the subject half, not a suffix match. With a subject of
-    # one repeated character, `*<79 of them>…` also matches a cut at 80, so a
-    # suffix test cannot see an off-by-one. ${out#* } drops the hash.
+    # Compare the entire subject. A suffix match could miss an extra
+    # copy of the same character. Strip the short hash first.
     git -C "$REPO" commit -q --allow-empty -m "$at80"
     out=$(dr_last_commit_line HEAD)
     [ "${out#* }" = "$at80" ]
@@ -1081,9 +1002,8 @@ go_rc() {
     [ "${out#* }" = "${at81:0:79}…" ]
 }
 
-@test "dr_last_commit_line: a repo with no commit prints nothing and fails" {
-    # dr-init makes such a repo in its create modes, and a status screen must
-    # show no row rather than an error.
+@test "dr_last_commit_line: returns failure with no output in a repository without commits" {
+    # dr-init can create an empty repository. Status needs no error row.
     dr_load_common
     local empty
     empty="$DR_TMP/fresh"
@@ -1101,38 +1021,36 @@ go_rc() {
 
 # --- dr-stop --all ------------------------------------------------------------
 #
-# A sweep of the full machine. On purpose, it is NOT limited to sandboxes that
-# Draugr named. A running mound holds a Hyper-V microVM open, whatever created
-# it. The reasons for this command are to get memory back, or to clean up before
-# a shutdown. Neither cares which tool made them. Thus it lists them and asks.
+# List all running sbx sandboxes before asking to stop them.
+# This includes those that other tools created, so the user can
+# free their memory or prepare for a shutdown.
 
 @test "dr-stop --all: stops every running sandbox in one call" {
     DR_MOCK_NAMES="draugr-one draugr-two other-tool" DR_MOCK_STATE=running \
         run dr-stop --all --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"3 running sandbox(es)"* ]]
-    # One sbx call with all three. A partial sweep can stop halfway, and then
-    # you do not know which ones stopped.
+    # Check one sbx call for all three sandboxes.
     line=$(grep "^stop " "$DR_MOCK_LOG")
     [[ "$line" == *"draugr-one"* ]]
     [[ "$line" == *"draugr-two"* ]]
     [[ "$line" == *"other-tool"* ]]
 }
 
-@test "dr-stop --all: reaches past Draugr's own sandboxes, and says so first" {
-    # The list is the consent. You cannot approve a sweep that you cannot see.
+@test "dr-stop --all: lists sandboxes from other tools before stopping them" {
+    # Show the complete list so the user can choose whether to continue.
     DR_MOCK_NAMES="other-tool" DR_MOCK_STATE=running run dr-stop --all --yes
     [[ "$output" == *"other-tool"* ]]
 }
 
-@test "dr-stop --all: nothing running is success, not an error" {
+@test "dr-stop --all: succeeds if no sandbox is running" {
     DR_MOCK_STATE=stopped run dr-stop --all --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"no sandboxes are running"* ]]
     [ -z "$(grep "^stop " "$DR_MOCK_LOG" || true)" ]
 }
 
-@test "dr-stop --all: an absent list is not an error either" {
+@test "dr-stop --all: succeeds with an empty list" {
     DR_MOCK_STATE=absent run dr-stop --all --yes
     [ "$status" -eq 0 ]
 }
@@ -1143,9 +1061,8 @@ go_rc() {
     [ -z "$(grep "^stop " "$DR_MOCK_LOG" || true)" ]
 }
 
-@test "dr-stop --all: says stopping is not syncing" {
-    # The trap of this command: a stop feels like it puts work in a safe place.
-    # It does not. dr-sync fetches the commits.
+@test "dr-stop --all: explains that dr-sync fetches commits" {
+    # Tell the user to fetch commits with dr-sync before relying on them.
     DR_MOCK_NAMES="draugr-one" DR_MOCK_STATE=running run dr-stop --all --yes
     [[ "$output" == *"dr-sync"* ]]
 }
@@ -1156,8 +1073,7 @@ go_rc() {
 }
 
 @test "dr-stop --all: works outside any repository" {
-    # Usually you need this when you leave a terminal that is not in a project.
-    # Thus it must not go through dr_context.
+    # The machine-wide command needs no repository in the current directory.
     cd "$DR_TMP" || return 1
     DR_MOCK_NAMES="draugr-one" DR_MOCK_STATE=running run dr-stop --all --yes
     [ "$status" -eq 0 ]
@@ -1166,23 +1082,19 @@ go_rc() {
 
 # --- DRAUGR_STOP_ON_EXIT ------------------------------------------------------
 #
-# Off by default. A stop is clean-up, not protection. The dr-sync that just ran
-# protects the work of the agent. A stop also silently kills all that the kit
-# serves through publishedPorts or startup commands. Measured: an idle mound
-# holds ~1.4 GB. A cold start takes 4.2s, and an attach to a live one 0.36s.
-# Thus both choices have a real cost.
+# dr-sync saves the fetched work. Stopping a mound frees memory and
+# ends services from publishedPorts or startup commands. In one test,
+# an idle mound held about 1.4 GB. A cold start took 4.2s. Attaching
+# to an already running mound took 0.36s.
 
-# dr-go needs a terminal before it attaches. Thus these go through a pty, as
-# go_argv does, but they keep the OUTPUT, not the recorded argv.
+# Supply a pseudo-terminal and record the text that dr-go prints.
 go_output() {
     DR_MOCK_STATE=running dr_pty "dr-go $*" 2>&1 || true
 }
 
-@test "dr-go: leaves the mound to stop itself, and says so" {
-    # It must not promise that the mound stays up. sandboxd stops it a short
-    # time after the last session. Thus "still runs. To stop it: dr-stop" was
-    # true for about half a minute. After that, it sent the reader to dr-stop
-    # for a stop that the daemon already did.
+@test "dr-go: explains that sandboxd can stop the mound after the session" {
+    # sandboxd can stop a mound shortly after the last session.
+    # A message that promises it will stay up becomes false.
     run go_output
     [[ "$output" == *"stops itself"* ]]
     [[ "$output" == *"dr-stop"* ]]
@@ -1197,21 +1109,18 @@ go_output() {
     [[ "$output" == *"stopped $SANDBOX"* ]]
 }
 
-@test "dr-go: the stop is the LAST thing it does" {
-    # All the exit steps talk to the mound: the sync, the memory export, the
-    # data pull. A stop before them makes each one a cold start or a failure.
-    # Thus the order is important.
+@test "dr-go: stops the mound after the other exit steps" {
+    # Run sync, memory export, and data pull before the stop. Those
+    # commands can fail or need a cold start if the mound is already stopped.
     export DRAUGR_STOP_ON_EXIT=true
     run go_output
     [[ "$(tail -1 "$DR_MOCK_LOG")" == stop* ]]
 }
 
-# Codex can keep a process after you leave it. The export at exit then refuses,
-# correctly, and DRAUGR_STOP_ON_EXIT ended that process a moment later. The
-# memory stayed in the mound until somebody ran dr-mem export by hand, and that
-# is the copy dr-rm destroys. The stop is what makes the export possible, so
-# the export runs after it.
-@test "dr-go: an export that the running agent refused runs again after the stop" {
+# Codex can leave a process running after the session. Memory export
+# refuses while that process runs. If dr-go stops the mound, retry
+# export after the process ends so a later removal cannot lose that copy.
+@test "dr-go: retries an export after the agent stops" {
     export DRAUGR_STOP_ON_EXIT=true DRAUGR_AGENT=codex
     dr_mound_codex_dir
     mkdir -p "$DR_CODEXDIR/memories"
@@ -1222,18 +1131,17 @@ go_output() {
     run go_output
     [[ "$output" == *"Codex is running in"* ]]
     [[ "$output" == *"Retrying the memory export after stopping the agent"* ]]
-    # This file does not source lib/common.sh, so the store is found, not named.
+    # Find the saved file without sourcing lib/common.sh in this test.
     [ -n "$(find "${XDG_DATA_HOME:-$HOME/.local/share}/draugr/memory" \
                -path '*/codex/memory/memories/MEMORY.md' 2>/dev/null)" ]
-    # Still stopped at the end, as the key asks: the export started it again.
+    # Check that the final stop still happens after the export restarts it.
     [[ "$(tail -1 "$DR_MOCK_LOG")" == stop* ]]
     [ "$(calls stop | wc -l)" -eq 2 ]
 }
 
-@test "dr-go: without DRAUGR_STOP_ON_EXIT, a refused export is not retried or blamed" {
-    # The agent still runs, and nothing here ends it. "Try again with: dr-mem
-    # export" would fail again in the same way. The module has already said
-    # what to run.
+@test "dr-go: leaves a refused export for the user if the agent stays running" {
+    # The agent stays running. A retry in that state would fail again.
+    # Use the agent module's advice.
     export DRAUGR_AGENT=codex
     dr_mound_codex_dir
     mkdir -p "$DR_CODEXDIR/memories"
@@ -1247,29 +1155,26 @@ go_output() {
     [ -z "$(calls stop)" ]
 }
 
-@test "dr-go: a mound that will not stop warns rather than failing" {
-    # The session is over and the work is fetched, so this is untidy, not
-    # dangerous. An exit here hides the exit code of the agent.
+@test "dr-go: warns if the stop fails and keeps the session status" {
+    # After the session, keep the agent's exit code and warn about the stop.
     export DRAUGR_STOP_ON_EXIT=true DR_MOCK_FAIL=stop
     run go_output
     [[ "$output" == *"could not stop"* ]]
     [[ "$output" == *"still runs"* ]]
 }
 
-@test "dr-go: an off-by-default key stays off when set to anything but true" {
-    # dr_is_true decides, so "yes", "1" and typos all mean "leave it".
+@test "dr-go: enables a stop on exit only when the value is true" {
+    # dr_is_true treats other values such as "yes" and "1" as false.
     export DRAUGR_STOP_ON_EXIT=maybe
     run go_output
     [ -z "$(calls stop)" ]
 }
 
-# --- data is not "uncommitted work" ------------------------------------------
+# --- Data files and uncommitted source changes -------------------------------
 #
-# A repo whose CONTENT is data, for example a hundred tracked .tsv files, has a
-# dirty tree almost all the time. The clean-tree test is not for that. When both
-# were in one report, each command said that sixteen things were wrong, and
-# nothing was. "the clone will not have them" was false. Data arrives by rsync
-# before the agent starts.
+# A repository with tracked data can change often. If rsync transfers
+# those edits before the agent starts, report them separately from
+# source edits that the clone will not receive.
 
 @test "dr-status: data files are counted apart from uncommitted work" {
     mkdir -p "$REPO/tmp"
@@ -1291,14 +1196,14 @@ go_output() {
     [[ "$output" == *"1 changed"* ]]
 }
 
-@test "dr-status: no data row when nothing data-shaped is dirty" {
+@test "dr-status: omits the data row if no data files are dirty" {
     printf 'wip\n' > "$REPO/source.py"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=stopped run dr-status
     [[ "$output" == *"1 uncommitted change(s)"* ]]
     [[ "$output" != *"dr-data push"* ]]
 }
 
-@test "dr-status: a clean tree says so without mentioning data at all" {
+@test "dr-status: reports a clean tree and omits the data row" {
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=stopped run dr-status
     [[ "$output" == *"clean"* ]]
     [[ "$output" != *"apart from data"* ]]
@@ -1321,7 +1226,7 @@ go_output() {
     [[ "$output" == *"dr-data push"* ]]
 }
 
-@test "dr-send: a genuine uncommitted change is still named" {
+@test "dr-send: names an uncommitted source change" {
     printf 'wip\n' > "$REPO/source.py"
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
@@ -1331,12 +1236,11 @@ go_output() {
     [[ "$output" != *"big.bin"* ]]
 }
 
-# --- an exemption that carries nothing ---------------------------------------
+# --- Dirty data when automatic push is off ----------------------------------
 
-@test "dr-go: warns when dirty data is exempted but nothing will push it" {
-    # DRAUGR_DATA lets the session start with a dirty data file, because dr-data
-    # carries it. With push off, nothing carries it. The agent then uses the old
-    # copy in the mound. DRAUGR_REQUIRE_CLEAN exists to prevent exactly that.
+@test "dr-go: warns about unsent data when automatic push is off" {
+    # DRAUGR_DATA exempts dirty data because dr-data normally sends it.
+    # With push off, warn that the agent might still see the older copy.
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DRAUGR_DATA_PUSH=manual DR_MOCK_STATE=running run dr-go
@@ -1344,14 +1248,14 @@ go_output() {
     [[ "$output" == *"dr-data push"* ]]
 }
 
-@test "dr-go: silent when push is auto, which is the default" {
+@test "dr-go: omits the warning when automatic push is on" {
     mkdir -p "$REPO/tmp"
     printf 'churn\n' > "$REPO/tmp/big.bin"
     DRAUGR_DATA="tmp/**" DR_MOCK_STATE=running run dr-go
     [[ "$output" != *"will not reach the mound automatically"* ]]
 }
 
-@test "dr-go: silent when push is off but no data file is dirty" {
+@test "dr-go: omits the warning when there are no dirty data files" {
     printf 'wip\n' > "$REPO/source.py"
     DRAUGR_DATA="tmp/**" DRAUGR_DATA_PUSH=off DR_MOCK_STATE=running run dr-go
     [[ "$output" != *"will not reach the mound automatically"* ]]

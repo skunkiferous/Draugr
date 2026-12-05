@@ -389,6 +389,10 @@ Run the full test suite and lint checks.
   Forge guide. The text now describes the GPU modes that Forge accepts.
   All 34 documentation and repository tests passed. Resume at "The
   channel: how the mound reaches the forge".
+- Reviewed mound lifecycle test names and comments. The commands,
+  fixtures, and assertions match the previous revision. All 122 tests
+  passed. The checklist covers all 179 files from the starting revision.
+  Six entries remain open below.
 
 ## Documentation and release notes
 
@@ -579,7 +583,7 @@ Run the full test suite and lint checks.
 - [x] `tests/mocks/ss`
 - [x] `tests/mocks/ssh`
 - [x] `tests/model.bats`
-- [ ] `tests/mound.bats`
+- [x] `tests/mound.bats`
 - [x] `tests/names.bats`
 - [x] `tests/paths.bats`
 - [x] `tests/plugin.bats`
