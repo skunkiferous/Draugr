@@ -17,11 +17,33 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+## [0.15.0] — 2026-12-05
+
+### Changed
+
+- The Simple English review covered the whole repository: comments, user
+  messages, and documentation in 176 files, across the commands, the shared
+  library, the test suites, the shipped kits, and the guides. It changed prose
+  and the matching test assertions. The commands kept their behavior. Unlike
+  the earlier passes, this one also rewrote the release notes below, so the
+  wording of a past entry may differ from the release it describes. The
+  recorded facts, versions, and dates are unchanged.
+
+### Fixed
+
 - `dr-trust` and every trust lookup now read the file under the spelling on
   disk. A lookup hashed the path as the caller typed it, so on a filesystem
   that keeps two spellings of one name apart it opened a different file and
   reported a trusted configuration as untrusted. A path from
   `DRAUGR_REQUIRES` is the case that reaches this.
+- Draugr now quotes the path when it suggests a `dr-trust` command after
+  skipping an untrusted configuration file. A path with a space in it produced
+  a line that did not work when pasted. The suggestion from `dr-name check`
+  still prints the path unquoted.
+- The generated gateway configuration no longer says that an extra `:ro` mount
+  becomes a read-only Forge share. Since 0.14.1 a mount is a share only when
+  `DRAUGR_FORGE_EXPORTS` names it, so the comment described the older
+  behavior.
 
 ## [0.14.1] — 2026-12-03
 
@@ -2198,7 +2220,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.15.0
 [0.14.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.1
 [0.14.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.0
 [0.13.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.13.0
