@@ -21,7 +21,7 @@ The two security review reports in the working directory are untracked.
 To resume, read the latest checkpoint and run `git status --short`. Use the
 unchecked list to pick up the next batch. If a guide has partial edits,
 start at the section recorded in the checkpoints. In the changelog, resume
-at 0.5.0 Added.
+at 0.4.0 Added.
 
 Before the last checkpoint, make sure that every file is accounted for.
 Run the full test suite and lint checks.
@@ -290,13 +290,21 @@ Run the full test suite and lint checks.
   Updated matching assertions. All 144 targeted tests passed. ShellCheck
   and all four repository lint checks passed.
 
+- Finished the configuration reference, including agent arguments, local
+  models, data transfers, memory, dependencies, and Forge. The headings and
+  fenced examples match. All 160 configuration, documentation, model, and
+  repository tests passed.
+- Reviewed the 0.5.0 release notes. The release headings and fenced examples
+  match. All 34 documentation and repository tests passed.
+  Resume at 0.4.0 Added.
+
 ## Documentation and release notes
 
 - [ ] `CHANGELOG.md`
 - [x] `README.md`
 - [x] `docs/AGENT-SUPPORT.md`
 - [x] `docs/CLAUDE_PLUGINS.md`
-- [ ] `docs/CONFIG.md`
+- [x] `docs/CONFIG.md`
 - [x] `docs/DEPENDENCIES.md`
 - [x] `docs/DESIGN.md`
 - [x] `docs/FORGE-DISKS.md`

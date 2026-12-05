@@ -177,23 +177,23 @@ Keeping shell code out of the file lets `dr-name` rewrite it safely.
 Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `docker-agent`, `droid`, `gemini`,
 `kiro`, `opencode`, `shell`. Draugr passes it to `sbx create` as the agent name.
 
-Attach, Ctrl+Z, the clone, Git, and data review share one workflow. Memory, resume, plugins,
-and model providers use native implementations. See the [support matrix](AGENT-SUPPORT.md).
-Draugr only claims memory layouts it measured:
+Use the same commands to attach to the mound, move code, and review data
+for each agent. Memory transfers, resume, plugins, and local models depend on
+the agent. [Agent support matrix](AGENT-SUPPORT.md)
 
-| | memory | `dr-mem` |
+| Agent | Memory location | `dr-mem` support |
 |---|---|---|
-| `claude` | `~/.claude/projects/<PATH-KEY>/memory/`, for each project | full |
-| `codex` | `$CODEX_HOME` selected memories, transcripts, indexes, and databases, and the context of the whole mound | quiet snapshot |
-| other agents | not measured | refuses, and says so |
+| `claude` | `~/.claude/projects/<PATH-KEY>/memory/` for each project | Memory and transcript transfers |
+| `codex` | Selected memories, transcripts, indexes, and databases in `$CODEX_HOME` | Copies the selected context for the mound when Codex is idle |
+| Other agents | Untested | Reports that transfers are unavailable |
 
-An agent with no Draugr module still works. `dr-mem` refuses, and does not copy a directory into a
-place that the agent never reads. To turn off the automatic half, set `DRAUGR_MEM_SYNC=off`.
+You can attach to agents without a memory module. Set `DRAUGR_MEM_SYNC=off`
+to skip automatic memory transfers.
 
-If you change this on an existing repository, `dr-up` reports creation drift. The agent is fixed in
-the sandbox spec, so the change needs `dr-up --recreate`. One mound holds one agent. For a Claude
-mound and a Codex mound on the same project at the same time, give them separate names and
-separate remotes in `.draugr.local.conf`:
+The sandbox specification fixes the agent at creation. If you change it
+later, `dr-up` reports a configuration change and asks you to rebuild. To keep
+Claude Code and Codex mounds for one project, set a different mound name and
+remote for each in `.draugr.local.conf`.
 
 ```bash
 DRAUGR_SANDBOX=draugr-myproject-codex
@@ -207,73 +207,71 @@ the mound. For Codex, run `sbx secret set -g openai --oauth` on Windows.
 [Agent support](AGENT-SUPPORT.md)
 
 ### `DRAUGR_AGENT_ARGS`
-Default empty. Arguments that Draugr gives to the agent after `--` on each `dr-go`. Use it for the
-flags that you otherwise type in each session:
+Default empty. Draugr passes these arguments to the agent on each `dr-go`.
+Set flags that you use in every session here.
 
 ```bash
 DRAUGR_AGENT_ARGS="--continue"        # dr-go resumes by default
 ```
 
-The command line **replaces** these, and does not add to them. That follows the same order as all
-other values. It is also the only way to drop a configured argument for one run:
+Arguments on the command line replace the configured value for one run.
 
-| | |
+| Command | Arguments passed |
 |---|---|
-| `dr-go --bare` | pass the agent nothing |
-| `dr-go -- --model opus` | pass these instead |
+| `dr-go --bare` | No configured agent arguments |
+| `dr-go -- --model opus` | `--model opus` |
 
-These are the own flags of the agent, passed as you wrote them. Thus the agent sets the
-spelling, not Draugr. "Continue from last time" is `--continue` for Claude Code, and
-`resume --last` for Codex. The Codex form is a subcommand, not a flag, but it works here too:
+Use the spelling that the agent accepts. To resume, Claude Code takes
+`--continue` and Codex takes the subcommand `resume --last`.
 
 ```bash
 DRAUGR_AGENT_ARGS="resume --last"     # dr-go resumes the last Codex thread
 ```
 
-Neither means anything to `shell`.
+The `shell` agent does not use either form.
 
-There is one exception. If an argument needs a session that does not exist, `dr-go` drops it for
-that one run. A new mound has no session. With a configured `--continue`, Claude Code then prints
-`No conversation found to continue` and stops before the attach. `dr-go` names the argument that it
-dropped, and the place that set it. The next `dr-go` continues the session that this run makes.
+If the mound has no Claude Code transcript, Claude Code prints
+`No conversation found to continue` and exits. When the mound reports that
+it has no session, `dr-go` drops `--continue` for one run. It reports the flag
+and the configuration that set it. If the probe cannot answer, `dr-go` keeps
+the arguments.
 
-If the mound answers that it has no session, `dr-go` drops the argument. If `dr-go` gets no
-answer, it keeps your arguments as you wrote them. A correct argument that `dr-go` drops loses the
-session that it was to continue. That is worse than the refusal of Claude Code.
+For Codex, Draugr also handles `resume --last`. If the probe finds no session,
+Draugr can drop the resume arguments and keep the model and configuration
+arguments. It leaves explicit IDs, changes of scope, unfamiliar flags, and
+unknown probe results to Codex. If only a database holds the history, Codex
+selects the thread itself.
 
-Draugr also handles ordinary Codex `resume --last`. It preserves explicit IDs, changed scope,
-unfamiliar options, and unknown probes. With database-only history, Codex selects the eligible
-thread itself. Model and config arguments survive a known-empty fallback.
-
-Use native model and reasoning settings in the per-agent value, for a model your account offers:
+Use native model and reasoning arguments for a model that your account offers.
 
 ```bash
 DRAUGR_AGENT_ARGS_CODEX='resume --last --model gpt-6.1-sol -c model_reasoning_effort="xhigh"'
 ```
 
-Check the reasoning values that the model supports. These arguments do not select an alternative
-provider. `DRAUGR_MODEL` does that. No host `config.toml` or login is copied.
+Make sure that the model supports the reasoning value. Use `DRAUGR_MODEL`
+to select a local provider. Draugr leaves the host `config.toml` and host
+sign-in files on the host.
 
 > ### Codex on a ChatGPT plan usually needs a model named here
 >
-> `sbx` writes only `model_provider = "sandboxd"` into the `config.toml` of the mound, and no
-> `model`. Thus the Codex of the image uses its own built-in default. On a ChatGPT-plan account,
-> your plan often does not include that default, and **each prompt fails** with:
+> sbx sets `model_provider = "sandboxd"` in the mound's `config.toml` and leaves
+> the model to Codex. If your ChatGPT plan does not include that default,
+> each prompt can fail with this error.
 >
 > ```text
 > ERROR: {"detail":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}
 > ```
 >
-> That is not a credentials problem, and a sign-in does not fix it. `sbx secret ls` shows
-> `openai (oauth configured)` all the time. Name a model that your account has:
+> If `sbx secret ls` shows `openai (oauth configured)`, select a model that
+> your plan includes.
 >
 > ```bash
 > DRAUGR_AGENT_ARGS="--model gpt-5.6-terra"
 > ```
 >
-> Both `codex` and `codex exec` accept `-m/--model`. We tested this on the 0.146.0 in the image of
-> `sbx`. To see the models of your account, look at the model cache of a Codex that you logged in
-> to on the host:
+> The sbx image test used Codex 0.146.0. Both `codex` and `codex exec`
+> accepted `-m/--model`. To list models, read the cache of a Codex
+> installation where you signed in on the host.
 >
 > ```bash
 > jq -r '.. | .id? // empty' ~/.codex/models_cache.json | sort -u
@@ -320,8 +318,8 @@ If the mound has no session to resume, `dr-go` drops the resume
 argument for that run.
 
 ### `DRAUGR_AGENT_ARGS_<AGENT>`
-Default **unset**. These are the only keys with no built-in value, on purpose. There is one for
-each agent. When that agent is the configured one, it wins over `DRAUGR_AGENT_ARGS`:
+Unset by default. If you set the key for the active agent, Draugr uses it in
+place of `DRAUGR_AGENT_ARGS`.
 
 | | |
 |---|---|
@@ -331,28 +329,26 @@ each agent. When that agent is the configured one, it wins over `DRAUGR_AGENT_AR
 | `DRAUGR_AGENT_ARGS_KIRO` | `DRAUGR_AGENT_ARGS_OPENCODE` |
 | `DRAUGR_AGENT_ARGS_SHELL` | `DRAUGR_AGENT_ARGS_DOCKER_AGENT` |
 
-The name is the agent in uppercase, with `-` changed to `_`. `docker-agent` is a legal agent name,
-but a hyphen is not legal in a variable name.
+Use the agent name in uppercase and replace any hyphen with an underscore.
+For example, `docker-agent` uses `DRAUGR_AGENT_ARGS_DOCKER_AGENT`.
 
-These exist because `DRAUGR_AGENT_ARGS` holds the flags of the *agent*. Thus a machine value is
-wrong when you run a second agent. `--settings` is the spelling of Claude Code, and a codex mound
-that gets it fails at each attach. Thus put the generic key in a project, and this one in
-`~/.config/draugr/config`:
+Set machine-wide agent flags in `~/.config/draugr/config` with these keys.
+A general value would also give Claude Code flags such as `--settings` to
+Codex.
 
 ```bash
 DRAUGR_AGENT_ARGS_CLAUDE="--continue"
 DRAUGR_AGENT_ARGS_CODEX="resume --last"
 ```
 
-**A shell conditional cannot do this job.** That is why these are keys, and not advice. Draugr
-sources `~/.config/draugr/config` *before* the project configuration, and the project usually sets
-`DRAUGR_AGENT`. Thus while the machine layer runs, `$DRAUGR_AGENT` still holds the default, whatever
-the project sets later.
+Draugr reads the machine-wide file before the project's configuration.
+A conditional in that file sees the current agent, which the project can
+override later. Draugr selects the per-agent key after reading both files.
 
-It **replaces** the generic key, and does not add to it. `.draugr/kit.<agent>/` follows the same
-rule against `.draugr/kit/`. And unset is not the same as empty. If you leave one out, Draugr uses
-`DRAUGR_AGENT_ARGS`. If you set it to `""`, that means "nothing for this agent", and wins over a
-generic value. `dr-config` shows which one won:
+If the key is unset, Draugr uses `DRAUGR_AGENT_ARGS`. Set it to `""` to pass
+no configured arguments to this agent. The same replacement rule applies to
+`.draugr/kit.<agent>/` when `.draugr/kit/` also exists. Run `dr-config` to see
+the selected source.
 
 ```text
 DRAUGR_AGENT_ARGS   --continue   ~/.config/draugr/config (via DRAUGR_AGENT_ARGS_CLAUDE)
@@ -389,22 +385,20 @@ when you need a shell in the mound. With this mode, `dr-shell --root`
 passes `-u root` to sbx.
 
 ### `DRAUGR_SANDBOX`
-Default `draugr-<repo folder name>`, in **lower case**. `sbx` rejects underscores and most
-punctuation, so Draugr keeps only lower-case letters, digits, `.` and `-`: `My_Project` becomes
+Default `draugr-<repo folder name>`. Draugr lowercases the name and keeps only
+letters, digits, periods, and hyphens. For example, `My_Project` becomes
 `draugr-my-project`.
 
-Set it explicitly to connect Draugr to a sandbox that you created by hand.
+Set this key to use a sandbox that you created by hand. When sbx applies a
+kit in place, it saves an image named `sandboxes-swap/<sandbox>`. Image names
+reject capital letters and `+`. sbx cannot rename a sandbox, so use a name
+that works as an image name when you create the mound.
 
-**Why lower case.** To add a kit without destroying the mound, `sbx` commits an image called
-`sandboxes-swap/<sandbox>`, and an image name takes neither a capital letter nor a `+`. `sbx` has
-no rename, so the name a mound is born with decides for its whole life whether `dr-kit apply` can
-ever work on it. The only place to prevent that is here, before the mound is built.
-
-Draugr 0.9 and older kept the case of the folder, so `C:\Code\MyApp` gave `draugr-MyApp`. Such a
-mound still works, and keeps its name. This key changed what Draugr derives, not what `sbx`
-holds. Draugr still recognizes it: `dr-ls` marks it as the mound of this repo, and `dr-up` refuses to
-build a second one beside it and names both ways on. Set this key to that old name to keep it, or
-remove it and build again under the new one. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+Draugr 0.9 and earlier kept the folder's case. For example, `C:\Code\MyApp`
+gave `draugr-MyApp`. `dr-ls` still marks that mound for the current project.
+`dr-up` stops before it creates a second one. To keep the old mound, set this
+key to the old name. To use the new name, remove the old mound and rebuild.
+[Troubleshooting](TROUBLESHOOTING.md)
 
 ### `DRAUGR_MEMORY`
 Default empty, which means the default of `sbx`: 50% of host RAM, with a limit of 32 GiB. Binary
@@ -414,12 +408,12 @@ units: `8g`, `1024m`.
 Default empty, which means all host CPUs.
 
 ### `DRAUGR_CLONE`
-Default `true`. The agent works on a private clone inside the mound. Your working tree is mounted
-**read-only** at `/run/sandbox/source`.
+Default `true`. The agent works in a private clone inside the mound. Draugr
+mounts your working tree read-only at `/run/sandbox/source`.
 
-`false` bind-mounts your real working tree read-write, and Draugr exists to prevent that. Each
-time, `dr-go` asks you to confirm, and no configuration key can stop that prompt. Refer to
-[SECURITY.md](SECURITY.md).
+If you set `false`, the agent gets a writable mount of your host working
+tree. `dr-go` asks you to confirm each time.
+[Safety model](SECURITY.md)
 
 ### `DRAUGR_TEMPLATE`
 Default empty. A container image to use in place of the default of the agent.
@@ -649,49 +643,43 @@ run `dr-up --recreate`.
 ## Running the agent on a local model
 
 ### `DRAUGR_MODEL`
-Default empty. The name of a model for **the agent itself**, in place of the cloud of its vendor:
+Default empty. Set the name of the model that the agent will use at the
+configured endpoint.
 
 ```bash
 DRAUGR_MODEL="qwen3.8:27b"
 ```
 
-Empty, the default, means that the agent reaches its own service as before, and nothing else in
-this section applies.
+If the value is empty, the agent uses its usual provider. Set
+`DRAUGR_WSL_REACH` to let code in the mound call a WSL service. Set
+`DRAUGR_MODEL` to change the endpoint for the agent itself. You can use both
+keys in the same project.
 
-This is not the same feature as [`DRAUGR_WSL_REACH`](#draugr_wsl_reach). They are easy to mix up,
-because they use the same port. That key lets **the code that you work on** call a local service.
-This key changes what **the agent** is. A project that uses an LLM, and an agent that runs on one,
-are different things. It is normal to want both at the same time.
+Use a model name that the endpoint serves. For Ollama, read the name from
+`ollama list`. `qwen3.8:27b` and `qwen3.8` name different models. The
+endpoint reports an unknown model at the first prompt.
 
-Draugr does not make sure that the name exists. The endpoint gets it at the first prompt, and an
-unknown name fails there. Read the spelling from `ollama list`. For Ollama, `qwen3.8:27b` and
-`qwen3.8` are different names, and only the first is installed.
-
-> **Alone, this does not keep your code here.** By design, it changes where the agent sends your
-> code. It does not change what the mound can reach. The default policy of `sbx` allows the AI
-> service endpoints, with ~190 other hosts. To close that, you also need kit `deny` rules.
-> [SECURITY.md](SECURITY.md#running-the-agent-on-a-local-model) gives the benefit and the cost.
+> If the mound must stay off external AI services, add kit `deny` rules.
+> Changing the model leaves network access to the hosts that sbx allows,
+> including the AI service endpoints.
+> [Network policy for local models](SECURITY.md#running-the-agent-on-a-local-model)
 
 ### `DRAUGR_MODEL_URL`
 > Accepts a name of type `port`, as in `DRAUGR_MODEL_URL="@model"`. See [Names for host values](#names-for-host-values).
 
-Default `11435`. Where that model is served, in one of two spellings:
+Default `11435`. Use a port number on this machine or a full URL.
 
 | Value | Meaning |
 |---|---|
-| `11435` | a port on **this machine**, whose address Draugr resolves at each attach |
-| `https://llm.corp.example` | a fixed endpoint, used exactly as written |
+| `11435` | Draugr resolves this host's address each time you attach |
+| `https://llm.corp.example` | Draugr uses the address you supplied |
 
-A bare port number is the local case. It gets the same treatment as `DRAUGR_WSL_REACH`. Draugr
-never writes down the address, because WSL gets a new address at each boot. A rule with a literal IP
-is correct until the next reboot. Then it fails **closed and silently**.
+A port number uses the same address lookup as `DRAUGR_WSL_REACH`. WSL can
+get a new address at boot, so Draugr resolves it on demand.
 
-**A bare port must also be named by a reach key. If it is not, `dr-go` refuses to start.** The two
-keys are both necessary. This one says where the model is. That one is where you consent to a hole
-into your machine. Draugr does not make the consent from the address. It is a refusal, not a
-warning, because the combination cannot work. Without the rule, the interception layer of the
-sandbox accepts the connection of the mound, and drops it. The agent then fails at its first prompt,
-with a timeout that names nothing. The message names the one line that fixes it:
+If you set a port, include it in `DRAUGR_WSL_REACH` or `DRAUGR_WIN_REACH`.
+That entry grants access from the mound to the model. Without it, `dr-go`
+stops before starting the agent.
 
 ```
 dr-go: DRAUGR_MODEL_URL is port 11435, which no reach key names
@@ -700,75 +688,63 @@ dr-go: DRAUGR_MODEL_URL is port 11435, which no reach key names
   On Windows:          DRAUGR_WIN_REACH="11435"
 ```
 
-**Either reach key satisfies it.** The shipped `share/ollama-proxy` runs in WSL, and nothing stops a
-model server on Windows instead. A port the mound may reach is a port the mound may reach, and
-asking which machine it is on would be a third place to get that wrong.
+Use the reach key for the machine that runs the model server. The
+`share/ollama-proxy` setup runs in WSL. For a full URL, the normal network
+policy applies. Use `dr-policy --check` to test the hostname.
 
-A URL with a scheme is exempt. It is the address of another party, under the normal network policy,
-and `DRAUGR_WSL_REACH` does not apply to it. Test that one with `dr-policy --check`.
+The default port `11435` is for the query-only Ollama proxy. Ollama's native
+port `11434` also accepts `POST /api/pull`, `POST /api/create`, and
+`DELETE /api/delete`. Model creation can read local files. Ollama has no
+authentication or read-only mode.
+[Ollama proxy](../share/ollama-proxy/)
 
-The default is `11435`, not the `11434` of Ollama, on purpose. Ollama has no authentication and no
-read-only mode. Thus the inference port also serves `POST /api/pull`, `POST /api/create` (which
-reads local files) and `DELETE /api/delete`. `11435` is the query-only proxy in
-[`share/ollama-proxy/`](../share/ollama-proxy/). With it as the default, you get the safe setup
-without this paragraph.
+The endpoint must support the API for your agent. Claude Code uses Anthropic
+Messages at `/v1/messages`. Codex uses streaming Responses at
+`/v1/responses`, including tool calls. Draugr adds `/v1` to the Codex base URL
+if it is missing. Codex local providers need sbx 0.53 or later. Earlier
+releases selected OpenAI when given `--model`.
+[Local provider support](AGENT-SUPPORT.md#local-providers)
 
-Draugr takes a value with a scheme literally, and never resolves it: a model on a different
-machine, or a company endpoint in front of several. It must speak the API that the configured agent
-expects. Claude uses Anthropic Messages at `/v1/messages`. Codex uses Responses streaming at
-`/v1/responses`, including tool calls. Draugr appends `/v1` to its base URL when absent.
-Codex local providers require sbx 0.53 or later. When `--model` was supplied, earlier releases
-selected OpenAI instead. See [measured support](AGENT-SUPPORT.md#local-providers).
-
-**The own API of the vendor is a legal value, and there Draugr does nothing for the
-authentication.** The proxy of `sbx` rewrites the authorization header for the hosts of Anthropic,
-whatever the mound sent. Measured: a request from inside a mound with no credential gets an answer.
-Thus the placeholder token from Draugr is inert, not wrong. In that case, the key gives the model
-pinning below: three tiers fixed to names that you selected, not the defaults of the account. It
-cannot give a different credential. That is `sbx secret`, and
-[SECURITY.md](SECURITY.md#running-the-agent-on-a-local-model) says why.
+You can also use the vendor's API URL. For Anthropic hosts, the sbx proxy
+adds the stored credential regardless of the token the mound sends. A test
+request without a token reached the API. In this case, use this
+configuration to select the model names. Use `sbx secret` to change the
+credential.
+[Credentials and local models](SECURITY.md#running-the-agent-on-a-local-model)
 
 ### `DRAUGR_MODEL_FAST`
-For Codex, a separate fast tier has no measured equivalent. A different value produces a
-warning and the session uses `DRAUGR_MODEL`. The mapping below applies to Claude Code.
-
-Default: the value of `DRAUGR_MODEL`. The model for the cheap background calls of the agent. That is
-the Haiku tier of Claude Code, which it uses for summaries and titles, not for your work:
+Default is the value of `DRAUGR_MODEL`. Claude Code uses this value for the
+Haiku tier, which handles tasks such as summaries and titles. Codex uses
+`DRAUGR_MODEL` for the whole session. If you set a different fast model for
+Codex, Draugr prints a warning.
 
 ```bash
 DRAUGR_MODEL="qwen3.8:27b"
 DRAUGR_MODEL_FAST="qwen3:8b"      # only if both fit in VRAM at once
 ```
 
-The default is the main model, not a smaller one. That is the careful choice, and the reason is
-memory, not quality. Two models are faster only if both stay loaded. With the KV cache, a 17 GB
-model and a 5 GB model do not both fit on a 24 GB card. Thus the second one removes the first, and
-each background call pays a reload, and the next foreground call pays it again. One loaded model is
-better than two that take turns. Set this only after you make sure that `ollama ps` still reports
-`100% GPU` with both loaded.
+Use a separate fast model only if both models fit in GPU memory. In the
+example, a 17 GB model and a 5 GB model can exceed a 24 GB card once they add
+the cache used for inference. If one model displaces the other, requests
+have to reload them. Make sure that `ollama ps` shows `100% GPU` for both
+models when both are loaded.
 
 ### How it reaches the agent
 
-We write this down, because two of the three clear routes do not work.
+Draugr writes local model settings to the Bash startup file that it sends
+to the mound at attach. That is when it knows the current host address.
+To change models, leave the session and run `dr-go` again.
+[Attach behavior](#draugr_attach)
 
-**Not over ssh.** The ssh proxy of `sbx` ignores `AcceptEnv`. We measured this on 0.37.1. That is
-why [`share/ssh-config.snippet`](../share/ssh-config.snippet) sends only `LANG` and `LC_*`. Nothing
-crosses that way today. Thus `SendEnv ANTHROPIC_BASE_URL` is a value that silently does nothing.
+The sbx SSH proxy ignored `AcceptEnv` in the test on sbx 0.37.1.
+`SendEnv ANTHROPIC_BASE_URL` therefore left the value unset. A kit also uses
+static configuration that would keep an old address after a WSL reboot.
+The shipped SSH snippet sends only `LANG` and `LC_*`.
+[SSH configuration snippet](../share/ssh-config.snippet)
 
-**Not in the kit.** The `environment.variables` of a kit are static and committed, but the local
-address changes at each boot. For the same reason, `DRAUGR_WSL_REACH` names a port, not an address.
-
-**Thus in the attach rcfile.** That is the startup script in [`DRAUGR_ATTACH`](#draugr_attach),
-which Draugr makes on the host and sends into the mound at each attach. Draugr builds it when the
-address is known, and that is exactly the necessary shape. The variables are exported there. You
-can attach a mound started for one model to a different model, with no rebuild.
-
-That is why these keys are **not** in `dr_create_facts`, and never show as drift. As for
-`DRAUGR_AGENT_ARGS`, they apply at attach, not at creation. A change costs a `Ctrl+D` and another
-`dr-go`, not a recreate.
-
-The agent decides which variables to export, not Draugr. Thus this is part of the module interface
-in [`lib/agents/`](../lib/agents/), beside the memory functions:
+Each agent module supplies its own settings. These keys apply at attach
+and stay out of `dr_create_facts`.
+[Agent modules](../lib/agents/)
 
 | | |
 |---|---|
@@ -776,56 +752,44 @@ in [`lib/agents/`](../lib/agents/), beside the memory functions:
 | `dr_agent_model_env <url> <model> <fast>` | the `KEY=value` lines to export |
 | `dr_agent_model_args <url> <model>` | native argument lines, one argument per line |
 
-For `claude`, that is `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (necessary, but Ollama ignores
-it) and the three `ANTHROPIC_DEFAULT_*_MODEL` tiers. Codex uses native `-c` provider overrides
-with Responses and `requires_openai_auth=false`. Both attach transports use the same rcfile.
-If the module of an agent
-returns failure for `dr_agent_model_supported`, `DRAUGR_MODEL` is an error, not a value that
-silently does nothing.
+Claude Code uses `ANTHROPIC_BASE_URL`, a placeholder `ANTHROPIC_AUTH_TOKEN`,
+and the three `ANTHROPIC_DEFAULT_*_MODEL` values. Codex uses `-c` overrides
+for a Responses provider with `requires_openai_auth=false`. Both attach
+methods use the same startup file. If the agent module does not support a
+local provider, Draugr reports an error for `DRAUGR_MODEL`.
 
 ### What checks that the model is really there
 
-One probe, `dr_model_probe`, serves each caller. The test that refuses to start a session and the
-test that explains why must be the same test. If not, `dr-doctor` approves what `dr-go` then
-rejects. It answers with a word, not a status:
+`dr-go`, `dr-status`, and `dr-doctor` use `dr_model_probe` to report the
+endpoint's state.
 
 | | |
 |---|---|
-| `proxy` | the query-only front door, with a model server behind it |
-| `stalled` | the proxy answers, but nothing is behind it |
-| `bare` | a model server with no proxy: the agent can also administer it |
-| `alive` | it answers, and is neither of those: the endpoint of another party |
-| `dead` | nothing listens |
-| `unknown` | no `curl` here, so the probe cannot run |
+| `proxy` | The query-only proxy can reach its model server |
+| `stalled` | The proxy answers but cannot reach its model server |
+| `bare` | The model server answers without a query-only proxy |
+| `alive` | The endpoint answers, for example a company endpoint with no `/healthz` |
+| `dead` | The probe gets no response |
+| `unknown` | The probe cannot run without `curl` |
 
-`alive` is why this is not a boolean. A company endpoint does not know `/healthz`, answers 404, and
-works well. Thus "not the proxy" must not mean "not working". If it does, Draugr refuses the one
-case that a full URL is for.
+If the result is `dead` or `stalled`, `dr-go` stops. Start the model service
+or run `DRAUGR_MODEL= dr-go` to use the usual provider once. A `bare` result
+warns that the agent can also use the server's administration API.
 
-**`dr-go` refuses on `dead` and `stalled`**, after `dr-up` and before the agent starts. Neither can
-give a partial session. Each prompt fails with a dial error that names an address and nothing else.
-To continue, start the service, or run `DRAUGR_MODEL= dr-go` to use the cloud once. `bare` is a
-warning, not a refusal, because it works. It is only more exposed than the default setup.
-
-It runs after `dr-up`, because the proxy documents `post-up` as the hook to start itself. It runs
-before the terminal test, so that a scripted `dr-go` fails on the real problem, and not on the
-missing tty.
-`dr-doctor` reports all six. When `DRAUGR_MODEL` is set, `dr-status` shows the model and whether it
-answers. If not, a model that does not answer looks the same as one that does, until the first
-prompt.
+The probe runs after `dr-up` so that a `post-up` hook can start the proxy.
+It runs before `dr-go` asks for a terminal. `dr-doctor` reports all six
+states. If `DRAUGR_MODEL` is set, `dr-status` shows the model and its state.
 
 ### What `dr-doctor` has to stop saying
 
-`dr-doctor` reports a missing agent credential: *"no 'anthropic' secret. The agent starts signed
-out."* With `DRAUGR_MODEL` set, that advice is wrong. You do not need that secret, on purpose, and
-the advice signs you in to a service that the agent does not call. While `DRAUGR_MODEL` is set,
-`dr_agent_secret` returns failure. That already means "this agent has no secret to name", so no new
-mechanism is necessary.
+When `DRAUGR_MODEL` is set, `dr_agent_secret` tells `dr-doctor` to skip
+the vendor sign-in check. A local model usually needs no vendor credential.
+For example, the check normally reports "no 'anthropic' secret. The agent starts
+signed out." when the Anthropic credential is missing.
 
-This gets one case wrong. `DRAUGR_MODEL_URL` can point at the own API of the vendor. Then the
-secret is necessary again. The proxy of `sbx` still gives it, and an expired one fails each prompt
-with a 401. `dr-doctor` is silent exactly when its advice is right. A small change can limit the
-silence to a URL that is not the own host of the vendor. Nobody made that change yet.
+If `DRAUGR_MODEL_URL` points to the vendor API, the sbx proxy still needs
+the stored credential. An expired credential can return HTTP 401 on every
+prompt. `dr-doctor` also skips the sign-in check for that URL.
 
 ---
 
@@ -838,48 +802,31 @@ Default empty. `NAME=value` pairs, separated by spaces, exported into the sessio
 DRAUGR_ENV="CLAUDE_CODE_DISABLE_1M_CONTEXT=1 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=25"
 ```
 
-The way out, for all that has no Draugr key of its own. On a local model, the most important value
-is the point where Claude Code compacts. It must come down from the advertised window of the model
-to what your card really holds. Its variable is **not in the documentation of Claude Code**, and it
-showed up between two point releases. A typed `DRAUGR_MODEL_CONTEXT` fixes that name in code. This
-key leaves the decision to you.
+Use this key for environment variables that the agent reads directly.
+For example, set the Claude Code compaction point to fit what the GPU can
+hold. Claude Code added the variable in a point release. Its documentation
+did not list it in the tested version.
 
-**Values cannot contain spaces**, because spaces separate entries. All other list keys here have
-the same limit, for the same reason. A configuration file is shell. Nobody remembers a quoting
-scheme inside a quoted string correctly.
+Separate entries with spaces. Keep spaces out of each value. `dr-go`
+requires an equals sign and a valid shell name for each entry. It rejects
+`PATH` and `HOME` because those values can stop the agent from starting.
 
-Draugr **makes sure that the entries are valid, and does not pass them through as they are**. `dr-go` refuses an
-entry with no `=`, or a name that is not a shell identifier, before it builds the mound. That is
-necessary. The agent *ignores* an environment variable that it does not know, and does not reject
-it. Thus a typo gives a session that looks fully correct, and acts as if you never set the value.
-This key exists to prevent exactly that failure. Draugr refuses `PATH` and `HOME` fully. Both
-replace, and do not extend. A replacement inside the mound ends the next `dr-go` in
-`command not found`, before the agent starts.
-
-It applies in the **attach rcfile** in [`DRAUGR_ATTACH`](#draugr_attach), as the model variables
-do, for the same reasons. Thus it is not a `dr_create_facts` entry, and never shows as drift. A
-change costs `Ctrl+D` and another `dr-go`, not a recreate.
-
-Draugr exports it **after** the values from [`DRAUGR_MODEL`](#draugr_model), so an explicit value
-wins. A way out that the tool can silently overrule is not a way out. Draugr reports a collision,
-and is not silent about it. With two values and a hidden winner, you lose an afternoon.
+`dr-go` writes these entries to the Bash startup file. After a change, leave
+the agent and run `dr-go` again. The command reports a conflict when an
+entry replaces a value from the agent module or local model configuration.
+[Attach behavior](#draugr_attach)
 
 ```
 dr-go: DRAUGR_ENV sets ANTHROPIC_BASE_URL, and that replaces the value from DRAUGR_MODEL
 ```
 
-The module of an agent can also set variables for **each** of its sessions, with or without a
-model. They come first of all, so `DRAUGR_MODEL` and `DRAUGR_ENV` can replace them, and a
-replacement is reported in the same way. Today only Codex has one: `WAYLAND_DISPLAY=none`, which
-makes its copies reach the clipboard of Windows. See
-[Codex says it copied, but nothing arrives in the Windows clipboard](TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard).
+Draugr exports the agent module's session variables first, then the local
+model variables, then your `DRAUGR_ENV` entries. The Codex module sets
+`WAYLAND_DISPLAY=none` so that copying text can reach the Windows clipboard.
+[Codex clipboard troubleshooting](TROUBLESHOOTING.md#codex-says-it-copied-but-nothing-arrives-in-the-windows-clipboard)
 
-It reaches **only the session of the agent**, not `dr-shell`. A shell in the mound is to look
-around, and it starts with no rcfile.
-
-> The `.draugr.conf` of a project can set any variable in the environment of the agent this way.
-> That gives no more reach than the rest of that file has. It is shell, and Draugr runs it. The
-> same `dr-trust` acceptance controls it.
+`dr-shell` starts without the agent startup file. The same `dr-trust` review
+applies to a project that sets `DRAUGR_ENV` in its `.draugr.conf`.
 
 ---
 
@@ -916,25 +863,19 @@ If an ignore rule only applies on the host checkout, put it in
 `.git/info/exclude`. Git keeps that rule local to the checkout.
 
 ### `DRAUGR_STOP_ON_EXIT`
-Default `false`. When true, `dr-go` stops the mound after you leave the agent. That is the last step,
-after the sync, the memory export and the data pull, because each of those needs a running mound.
+Default `false`. If set to `true`, `dr-go` stops the mound as soon as the
+sync, memory export, and data pull finish. Otherwise, sandboxd waits briefly
+after its last session disconnects.
 
-Off by default, and the difference is smaller than it looks. sandboxd stops a mound a short time
-after its last session disconnects. When you leave the agent, that session disconnects. Thus this
-key changes only the time of the stop: now, or a short time later. The mound stops in both cases. If
-`dr-go` leaves the mound running, it tells you so.
+Stopping at once ends services that the kit started. It also removes the
+chance for a second terminal to attach to an already running mound. The
+table shows the delay and start times from one machine.
 
-The key changes one thing: the grace period (the time before sandboxd stops an idle mound). A stop
-at once kills all that the kit starts through `publishedPorts` or `startup` commands. It also ends
-the time in which a second `dr-go` attaches to the running mound, and does not start it cold. In
-that time, an attach costs 0.36 s, and a cold start costs 4.2 s. After that time, you pay for the
-cold start, with or without the key.
-
-It also decides one case of the memory export. An agent can still run after you leave it: Codex can
-keep a process after its window closes. The export at exit then refuses, because the databases of
-the agent can still change. The stop ends that process. Thus with this key, `dr-go` runs the export
-again after the stop, at the cost of one cold start, and then stops the mound again. Without the
-key, the export says what to run: `dr-stop && dr-mem export`.
+If Codex leaves a process running after its window closes, memory export
+stops because the process can still write to its databases. With this
+setting on, `dr-go` stops the process with the mound, starts it to retry the
+export, and stops it again. With the setting off, the export points to
+`dr-stop && dr-mem export`.
 
 | measured on one machine | |
 |---|---|
@@ -943,83 +884,80 @@ key, the export says what to run: `dr-stop && dr-mem export`.
 | attach to a running mound | 0.36 s |
 | grace period before sandboxd stops an idle mound | 30 s on sbx 0.37.1 |
 
-The grace period comes from sbx, not from Draugr. This page gives the value because it decides
-what this key is worth. Do not rely on it. Measure it again after each upgrade of sbx.
-
-Turn it on for each project that serves nothing, or in `~/.config/draugr/config` if the four seconds
-are acceptable to you. It does **not** protect your work. The `dr-sync` that already ran protects
-the work of the agent. Refer to [the durability model](WORKFLOW.md#what-is-durable-and-what-is-not).
+sbx sets the delay. Measure it again after upgrading sbx. Set this key
+per project, or in `~/.config/draugr/config` to apply it machine-wide.
+`dr-sync` fetches the agent's committed work before the stop.
+[What data stays](WORKFLOW.md#what-is-durable-and-what-is-not)
 
 ### `DRAUGR_AUTO_SYNC`
-Default `true`. Runs `dr-sync` when you leave the agent. It only fetches. Nothing is merged, and your
-branch does not move. Thus the worst case is a few seconds, and a remote-tracking branch that you
-ignore.
+Default `true`. When you leave the agent, `dr-sync` fetches its work into
+a remote-tracking branch. Your current branch stays at the same commit.
 
 ### `DRAUGR_ON_MISSING_REPO`
-Default `fail`. What to do when you point Draugr at a directory that is not a git repository.
+Default `fail`. This key tells Draugr what to do if the current directory
+has no Git repository.
 
-| Value | |
+| Value | Action |
 |---|---|
-| `fail` | Refuse, and name the alternatives. Clone mode needs a repository, and clone mode keeps your files read-only for the agent. |
-| `create-add-all` | `git init`, and commit all files. For *"this is a code project, and I forgot `git init`"*. Names that look like credentials, and `DRAUGR_DATA` patterns, go into .gitignore **first**, and are never committed. |
-| `create-data-only` | `git init` with a `.gitignore` of `*`. Thus git tracks nothing, and `git status` is always empty. Files travel by `DRAUGR_DATA`, which Draugr sets to `*` for you. For folders of documents or data. |
+| `fail` | Stop and list the available modes. Clone mode needs a Git repository. |
+| `create-add-all` | Run `git init`, write ignore rules for credential patterns and `DRAUGR_DATA`, then commit the files that Git can add. |
+| `create-data-only` | Run `git init` with `*` in `.gitignore`. Set `DRAUGR_DATA` to `*` to transfer the files separately. |
 
-Only `dr-init` and `dr-up` ever create a repository. `dr-status`, `dr-scan` and the others still
-refuse. A command that shows the state must not change the state.
-
-`create-data-only` loses `dr-diff` and `dr-merge`, because there are no commits to compare. For
-review, `dr-data status` reports which files are different, but not what changed inside them.
+Only `dr-init` and `dr-up` can create the repository. Use `dr-data status`
+to list files that differ in data-only mode. `dr-diff` and `dr-merge` need
+commits.
 
 ---
 
 ## Moving data
 
-Large or half-processed files travel beside git, not through it. Refer to
-[WORKFLOW.md](WORKFLOW.md#working-with-data-files).
+Use `dr-data` to move files outside Git, including large and unfinished
+files. [Data transfers](WORKFLOW.md#working-with-data-files)
 
 ### `DRAUGR_DATA`
-Default empty. Patterns relative to the repo, separated by spaces. There are three shapes, and the
-shape sets the meaning:
+Default empty. Separate the patterns with spaces. Each path is relative to
+the repository root.
 
-| Entry | Means |
+| Entry | Match |
 |---|---|
-| `scratch/raw/` | trailing slash: that directory and all under it |
-| `tmp/**` | contains a slash: a path pattern, anchored at the repo root |
-| `*.parquet` | no slash: a bare name or extension, matched at **any** depth |
+| `scratch/raw/` | A trailing slash selects the directory and its contents |
+| `tmp/**` | A slash within the pattern anchors it to the repository root |
+| `*.parquet` | A pattern without a slash matches a name at any depth |
 
-Draugr always excludes `.git` and `.draugr`, whatever you write here. Without that,
-`DRAUGR_DATA="*"` pushes your `.git` over that of the clone in the mound, and even `*.sample`
-reaches into `.git/hooks/`.
+Draugr excludes `.git` and `.draugr` even if a pattern matches them.
 
 ### `DRAUGR_DATA_PUSH`
-Default `auto`. Host → sandbox, before the agent starts. `auto`, `manual` or `off`.
+Default `auto`. Push from the host to the mound before the agent starts.
+Use `auto`, `manual`, or `off`.
 
-The first transfer of a large tree is a real wait. It happens inside `dr-up`, when you expect a
-prompt. That is why `dr-data status` and `manual` exist.
+The first push of a large directory can delay `dr-up`. To control when it
+runs, choose `manual`. Use `dr-data status` to see which files differ.
 
 ### `DRAUGR_DATA_PULL`
-Default `manual`. Sandbox → host, when you detach. A pull overwrites host files, so you must turn
-it on.
+Default `manual`. This setting selects whether Draugr pulls data from the
+mound after you leave the agent. Enable automatic pulls only if you want
+them to overwrite matching host files.
 
 ### `DRAUGR_DATA_DELETE`
-Default `false`. Whether a transfer also removes deleted files (`rsync --delete`). Even when `true`,
-each run asks. The destructive case: you cleaned one side, and forgot that the other side holds your
-only copy.
+Default `false`. Set it to `true` to let `rsync --delete` remove files on
+the destination when they are absent from the source. Draugr still asks
+before each deletion run. Check which side holds the copy you need.
 
 ### `DRAUGR_DATA_CHMOD`
-Default `D755,F644`. Files on `/mnt/c` are mode 777 under WSL, and a plain transfer takes that into
-the mound. This sets normal modes on the way **in**.
+Default `D755,F644`. Set the permissions that data gets when you push it
+into the mound. Windows files on `/mnt/c` can otherwise arrive with mode
+777, which lets every user write and execute them.
 
-It does nothing on the way **out**. Know why: DrvFs ignores `chmod`. Thus a file pulled onto
-`/mnt/c` arrives as `-rwxrwxrwx`, whatever the value of this key. Measured: the pulled file passes
-`test -x`, and runs. This key does not stop the sandbox from putting an executable on your host.
-[`dr-data diff`](SECURITY.md#the-data-channel-has-no-commit-to-read) is that guard.
+This key applies only to pushes. DrvFs can ignore changes from `chmod`.
+A test pulled a file to `/mnt/c` and saw mode `-rwxrwxrwx`. It passed
+`test -x` and ran. Review incoming files with `dr-data diff` before you pull.
+[Data transfer safety](SECURITY.md#the-data-channel-has-no-commit-to-read)
 
 ### `DRAUGR_DATA_DIFF_MAX`
-Default `262144` (256 KB). The size limit for each file in `dr-data diff`. Text files at or under it
-show as a real unified diff. A larger file shows only by name and size, because a diff of a 4 GB CSV
-helps nobody. Binary files never show, whatever their size. Increase it for a large generated file
-that you really need to read.
+Default `262144` (256 KB). `dr-data diff` shows line changes for text files
+at or below this size. For larger text files and binary files, the report
+lists the files without showing their contents. Raise the limit to see
+changes in a larger text file.
 
 ---
 
@@ -1028,39 +966,41 @@ that you really need to read.
 ### `DRAUGR_MEM_SYNC`
 Default `auto`.
 
-| Value | |
+| Value | Behavior |
 |---|---|
-| `auto` | Import on `dr-up`, export when you leave the agent. The import only fills a mound with **no** memory, because the store is always the older copy. |
-| `manual` | No automatic transfers. But `dr-rm` still refuses to destroy unexported memory, and `dr-status` still reports it. |
-| `off` | You keep no agent memory: no transfers, no refusal, no memory section. |
+| `auto` | Import on `dr-up` if the mound has no memory. Export when you leave the agent. |
+| `manual` | Transfer only on request. `dr-rm` still stops for unexported memory, and `dr-status` reports it. |
+| `off` | Turn off transfers, the memory status section, and the guard for unexported memory. |
 
 ### `DRAUGR_MEM_TRANSCRIPTS`
-Default `newest`. How much of the conversation travels with the memory.
+Default `newest`. This key selects which conversation files travel with
+the memory.
 
-| Value | |
+| Value | Contents |
 |---|---|
-| `off` | The memory only. That is what Draugr carried before this key existed. |
-| `newest` | The memory, the newest transcript, and the files of that session. `--continue` reads the newest transcript, so this is the amount that makes a recreate invisible to you. |
-| `all` | The memory and every transcript of this project. |
+| `off` | Memory only, as in older releases |
+| `newest` | Memory, the newest transcript, and its session files. Claude Code uses that transcript for `--continue`. |
+| `all` | Memory and every project transcript |
 
-The memory and the conversation are different things, and they differ in size by three orders of
-magnitude. In this project the memory is 184 KB of markdown, and one transcript is 180 MB. Thus
-`all` grows the store on each export, and the disk of WSL does not give that space back when you
-delete from it.
+On the test project, Markdown memory used 184 KB and one transcript used
+180 MB. With `all`, the store grows as more sessions are exported. Deleting
+files in WSL does not automatically shrink its virtual disk.
 
-Each export prints the size that it moved, and where it put the transcripts, with the command that
-deletes them from this host again. `dr-mem export` also keeps the copy from the export before as
-`memory.previous`, so a store can hold two transcripts while you have one.
+Each export prints the size, the transcript location, and the command to
+delete the host transcript copies. `dr-mem export` keeps the preceding
+copy in `memory.previous`.
 
-With a transcript in the store, `dr-mem check` sees it. Thus `dr-rm` and `dr-up --recreate` refuse
-while a conversation is not exported, the same way they already refuse for the memory.
-`dr-up --recreate --force` and `dr-rm --force` still proceed.
+`dr-mem check` checks transcripts as well as memory. If it finds
+unexported work, `dr-rm` and `dr-up --recreate` stop. Both commands can
+discard that work with `--force`.
 
 ### `DRAUGR_MEM_STORE`
 > Accepts a name of type `path`, as in `DRAUGR_MEM_STORE="@memories"`. See [Names for host values](#names-for-host-values).
 
-Default `~/.local/share/draugr/memory`. Where `dr-mem export` writes: by the host form of the
-project key, then by agent.
+Default `~/.local/share/draugr/memory`. `dr-mem export` writes to the
+directory for the project key on the host. Each agent has its own directory
+under that key.
+
 ```text
 ~/.local/share/draugr/memory/
 └── c--Code-TabuLua/          the project, host-keyed so it never starts with "-"
@@ -1072,13 +1012,12 @@ project key, then by agent.
         └── memory/           memories/*.md, and the SQLite session state
 ```
 
-The memories of two agents for one project are different things, with different shapes. Thus each
-gets its own corner. The project comes first, so that all about it stays in one place. A store
-from before 0.2.0 had `memory/` directly in the corner of the project. After the upgrade, the first
-`dr-mem` or `dr-status` moves it under `claude/`, and says so.
+A store from before 0.2.0 keeps `memory/` directly under the project key.
+After the upgrade, the first `dr-mem` or `dr-status` moves that directory
+under `claude/` and reports the move.
 
-It can be in any place, also on the filesystem of WSL. Draugr moves the files through the repo,
-because `sbx cp` is a Windows binary that cannot write to a WSL path.
+The store can use a Windows or WSL path. Draugr stages transfers on a path
+that the Windows sbx copy command can write to.
 
 ---
 
@@ -1087,14 +1026,14 @@ because `sbx cp` is a Windows binary that cannot write to a WSL path.
 ### `DRAUGR_PLUGIN_STORE`
 > Accepts a name of type `path`, as in `DRAUGR_PLUGIN_STORE="@plugins"`. See [Names for host values](#names-for-host-values).
 
-Codex uses an independent `codex/seed` publication beneath this directory, with its own receipt,
-build lock, and rollback copy. Mount the `codex` parent read-only and install generated kits.
-Claude seed variables and `--settings` do not apply. See [Codex plugins](AGENT-SUPPORT.md#codex-plugins).
-The layout and three-key setup below describe the existing Claude library.
+Default empty. Set this key to the host directory that `dr-plugin` manages.
+Put it on a Windows drive so sbx can mount it. Mount the library read-only.
 
-Empty by default, and the feature is off until you set it. It names the directory that `dr-plugin`
-manages. That is the plugin library that each mound reads, on your host as inert files, and mounted
-**read-only**.
+Codex uses `codex/seed` with its own build lock, receipt, and rollback copy.
+Mount the `codex` parent read-only. Install plugins with generated kits.
+[Codex plugin setup](AGENT-SUPPORT.md#codex-plugins)
+
+Claude Code uses this layout.
 
 ```text
 /mnt/c/Code/claude-plugins/
@@ -1103,49 +1042,41 @@ manages. That is the plugin library that each mound reads, on your host as inert
 └── settings.json   which plugins are switched on
 ```
 
-This one **must be on a Windows drive**, not as [`DRAUGR_MEM_STORE`](#draugr_mem_store). A mound
-must point at it, and sbx workspaces are Windows paths. Thus a store on the filesystem of WSL can
-never be mounted. `dr-plugin` refuses such a store.
-
-With it set, `dr-plugin` works. But the plugins do **not** reach your mounds yet. That needs three
-more values. `dr-plugin` with no arguments tests them, and prints the exact lines if they are
-missing. Refer to [docs/CLAUDE_PLUGINS.md](CLAUDE_PLUGINS.md).
-
----
+For Claude Code, set the mount, seed path, and settings file as well.
+Run `dr-plugin` with no arguments to see the lines to add.
+[Claude Code plugin setup](CLAUDE_PLUGINS.md)
 
 ---
 
 ## What arrives from a mound
 
-Three channels write files on your host with bytes the agent produced: a **data pull**
-(`dr-data pull`), a **memory export** (`dr-mem export`) and a **Codex plugin build**
-(`dr-plugin`). They use different transfer tools, and they ask the same questions before anything
-is published: which shapes the tree is allowed to have, how much of it is allowed, and where it is
-allowed to land.
-[`docs/SECURITY.md`](SECURITY.md#what-arrives-from-a-mound-and-what-it-has-to-pass) describes the
-sequence. These two keys are the only part of it you set.
+`dr-data pull`, `dr-mem export`, and a Codex build with `dr-plugin` write
+files that a mound produced. Draugr checks the file types, total size, and
+destination before it moves the files into place.
+[Incoming file validation](SECURITY.md#what-arrives-from-a-mound-and-what-it-has-to-pass)
 
-The same two limits apply to all three mound transfers and to archives from another machine.
-Both `dr-archive import` and `dr-archive verify` use these limits.
+The same file count and size limits apply to these transfers and to archives
+that you verify or import with `dr-archive`.
 
 ### `DRAUGR_INCOMING_MAX_FILES`
 Default `100000`. The largest number of files Draugr publishes from one transfer. Empty or `0`
 turns the check off.
 
 ### `DRAUGR_INCOMING_MAX_SIZE`
-Default `8G`. The largest total size Draugr publishes from one transfer. Takes `K`, `M`, `G` and
-`T`. A bare number is bytes. Empty or `0` turns the check off. A value that is not a size is a
-refusal, not a guess, because a typo in a limit must not read as "no limit".
+Default `8G`. The largest combined size that Draugr accepts for one transfer.
+Use `K`, `M`, `G`, or `T` as a suffix. A number without a suffix means
+bytes. To turn off the limit, use an empty value or `0`. Draugr stops if it
+cannot read the size.
 
-For mound transfers, Draugr first copies files to a staging directory. This lets it examine the same files it will publish.
-The limits control what reaches the repository, memory store, and plugin library. Draugr removes the temporary files when the command exits.
+For mound transfers, Draugr copies the files to a staging directory first.
+It examines the same files that it will move into place. It removes the
+staging files when the command exits.
 
-For archives, Draugr measures the files from the member headers before it extracts them.
-After extraction, it measures the files in the staging directory again.
+For archives, Draugr reads the sizes in the archive headers first. After
+extraction, it measures the staged files again.
 
-The defaults are far above every real data set, memory store and plugin library this project has
-measured, so a refusal means something surprising arrived. Raise the key if your data genuinely is
-that large. The refusal names which of the two fired and what it measured.
+If a transfer exceeds a limit, the error shows the limit and the measured
+value. Raise the limit if the transfer contains the files that you expect.
 
 ### `DRAUGR_ARCHIVE_MAX`
 
@@ -1161,164 +1092,136 @@ Use `--no-data` to leave out the project data.
 
 ## Run-state dependencies
 
-One `dr-up` starts the mounds that the mound of this repository needs, if they are not already
-running, then the mound itself. Empty by default, so this does not exist until a project asks for
-it. [docs/DEPENDENCIES.md](DEPENDENCIES.md) has the full design, with what a claim is, and why an
-old claim is harmless.
+`dr-up` starts any mounds that this project requires before it starts this
+one. It uses dependencies only when you configure them.
+[Run-state dependency design](DEPENDENCIES.md)
 
 ### `DRAUGR_REQUIRES`
 > Accepts a name of type `path`, as in `DRAUGR_REQUIRES="@tabulua"`. See [Names for host values](#names-for-host-values).
 
-Empty by default. **Repository paths**, separated by spaces, whose mounds must run before this one
-is of any use. It was written for the gateway, which gives a forge VM its only way out.
+Default empty. List the repository paths that this project depends on.
+Separate paths with spaces. A Forge project can use this key to start its
+gateway mound.
 
 ```bash
 DRAUGR_REQUIRES="$HOME/code/draugr-gateway"
 ```
 
-Each entry is a repository, not a sandbox name, because `dr-up` starts a mound. Absolute paths,
-paths relative to `~/`, and paths relative to the repo all work. To start one, Draugr runs the own
-`dr-up` of that repository. That is idempotent, and it runs the `post-up` hook of that repository.
-The readiness test of a dependency is already in that hook. "Ready" means that its `dr-up` returned
-0.
+Use absolute paths, paths starting with `~/`, or paths relative to the project.
+Draugr runs `dr-up` in each dependency repository. That command is safe to
+run again. It runs that project's `post-up` hook. The dependency is ready
+when its `dr-up` returns 0.
 
-> **To require a repository is to run its code.** Its `.draugr.conf` is shell, and its hooks run on
-> your machine, as you. Draugr refuses a dependency whose configuration you did not accept with
-> `dr-trust`. It does not continue with default values. Without its configuration, `DRAUGR_SANDBOX`
-> is `draugr-<leaf>`, and a start of the wrong mound is worse than a stop.
+> Review a dependency before you accept it with `dr-trust`. Its configuration
+> is shell code, and its hooks run on your machine as your user. Draugr stops
+> if the dependency is untrusted. Running with defaults could start the
+> wrong mound, for example `draugr-<leaf>`.
 
-`dr-up --skip-deps` starts only this mound. `dr-dep` shows what is required, what runs, and who else
-uses it.
+Use `dr-up --skip-deps` to start only the current mound. Use `dr-dep` to see
+its dependencies, their state, and their users.
 
 ### `DRAUGR_EXCLUSIVE`
-Default `false`. Draugr reads it from the configuration of the **dependency**, never from that of
-the consumer, because exclusivity belongs to the resource. A gateway in front of one Windows desktop
-is exclusive. A database that queues its callers is not.
+Default `false`. Set `true` in the dependency's configuration if only one
+project can use it at a time. For example, a gateway that serves one Windows
+desktop can require exclusive use.
 
-With `true`, Draugr refuses the second project that wants it, by name:
+If a second project requests it, Draugr names the project that holds it.
 
 ```text
 dr-up: gwmound is exclusive, and /home/you/code/TabuLua uses it since 14:02
 ```
 
-The dependency declares it, not the projects that use it. If each consumer decides, one careless
-repository defeats it. If the holder of a lock is gone, Draugr takes the lock over, and does not
-wait. The first terminal in a project never locks out a second terminal in the same project.
+If the holder has gone, Draugr takes the lock. A second terminal in the
+same project can use the existing lock.
 
 ### `DRAUGR_LINGER`
-Default `10m`. Draugr also reads it from the configuration of the dependency. It sets how long a
-mound that is up **as a dependency** stays up after its last user leaves. `off` keeps it up until
-somebody stops it.
+Default `10m`. Configure this value in the dependency repository. It sets
+how long a mound started for another project stays up after its last user
+leaves. Use a value such as `30s`, `10m`, or `1h`. Use `off` to keep it
+running until you stop it.
 
-The delay is the purpose. A `dr-up --recreate`, a crash and a retry, or a terminal closed and
-another opened, all drop the count for a few seconds. A forge VM that takes minutes to boot must not
-fail because of that. A new user inside the window cancels the stop. Write `30s`, `10m`, `1h` or
-`off`. Draugr refuses all other values, and does not guess.
-
-This never touches a mound that you started yourself, only a mound that the `dr-up` of a different
-repository started.
+If a user returns during this period, Draugr cancels the stop. This lets a
+project restart or reopen a terminal without restarting its dependencies.
+Draugr leaves mounds that you started directly running.
 
 ---
 
 ## Safety rails
 
 ### `DRAUGR_SCAN`
-Default `true`. Runs `dr-scan` before the mound exists, and that is the purpose. Draugr must find a
-credential before anything can read it.
+Default `true`. Run `dr-scan` before creating the mound so it can report
+possible credentials before the agent can read them.
 
 ### `DRAUGR_SCAN_PATTERNS`
-Default `.env *.pem *.key id_rsa id_ed25519 credentials.json secrets.*`. Globs matched against the
-**basename** of each file that git does not track, ignored or not. That is the full purpose.
+Default `.env *.pem *.key id_rsa id_ed25519 credentials.json secrets.*`.
+Each glob matches the file name without the directory. The scan includes
+ignored files if Git does not track them.
 
 ### `DRAUGR_SCAN_FAIL`
-Default `block`. `block` makes a finding a refusal. `warn` reports and continues.
+Default `block`. With `block`, Draugr stops if the scan finds a possible
+credential. With `warn`, Draugr reports the finding and continues.
 
-Keep `block`. `.gitignore` hides files from git, not from the filesystem. The agent can read an
-untracked `.env` through the read-only mount, though it is not in the clone of the agent.
+Keep `block` if those files must stay private. A file in `.gitignore` can
+still appear through the read-only mount of the host working tree.
 
 ### `DRAUGR_FORGE`
-Default empty, which means that **there is no forge**. That is the right answer, unless you need
-work done inside a Windows VM. Set it to the name of the VM, and `dr-forge` starts to work. If you
-leave it empty, `dr-forge` refuses each action. Thus nobody gets the feature by accident.
+Default empty. Set the name of the Windows VM to enable `dr-forge`.
+AppSandbox and the tunnel supervisor both use that name.
+[Forge configuration](FORGE.md)
 
-It names a **VM**, not a path, because the VM exists on both sides of the boundary. AppSandbox
-knows it by name, and so does the tunnel supervisor. All else follows from that name: which disk,
-which engine, where the layers are. Refer to [FORGE.md](FORGE.md).
-
-**It is the only key that the forge needs**, and `dr-forge up` keeps it that way. `up` needs the
-gateway mound to run, and gets it from [`DRAUGR_REQUIRES`](#draugr_requires). That key already
-means "this repo needs the mound of that one". `dr-dep up` starts all mounds named there, so
-nothing must find which one is the gateway. Thus a game project that uses the forge names it as any
-other mound that it depends on, and its configuration has nothing special for the forge.
-
-From inside the own directory of the gateway, `dr-forge up` starts the own mound of that
-repository. It knows it by its `DRAUGR_WIN_PUBLISH`, which publish `127.0.0.1:18888`. The only way out of
-the VM arrives on that port. Each other part that `up` needs comes with Draugr, also the tunnel
-supervisor. Thus no other repository must be present, or have a specific layout.
+`dr-forge up` starts mounds named in `DRAUGR_REQUIRES`, including the gateway
+if the project needs it. If you run the command in the gateway's own
+repository, it starts that mound. Draugr identifies it by the
+`DRAUGR_WIN_PUBLISH` entry for `127.0.0.1:18888`, where the VM reaches the
+gateway. Draugr supplies the tunnel supervisor.
 
 ### `DRAUGR_FORGE_NOSCAN`
-Default empty. The Microsoft Defender state that you **declare** for the guest, which `dr-forge
-init` **checks and reports**. Guest paths, separated by **semicolons**. A Windows path can contain
-spaces, but not semicolons. That is why Windows itself separates paths that way.
+Default empty. List guest paths that you expect Microsoft Defender to
+exclude. Separate paths with semicolons. A path can include spaces.
 
 ```bash
 DRAUGR_FORGE_NOSCAN="C:\UE_4.27;D:\work\MyGame;D:\work\MyGame\DerivedDataCache"
 ```
 
-**Draugr does not change Defender. You do.** `init` reads the state in the guest and says which of
-the declared paths are excluded and which are not. A difference is **not a failure**: the build
-works either way. It is slower, and the disk of the guest grows faster.
+`dr-forge init` reads the Defender settings and reports which paths match.
+The build can run if the settings differ. Scanning each build file can
+slow a build and make a differencing disk grow faster.
+[Forge disk layers](FORGE.md#what-is-a-layer-not-the-base)
 
-**Why a check, and not the change.** Draugr used to make the change itself, and that was a mistake
-with a measurement behind it. The signature that Defender has for a real-time-protection-off command
-matches the **text** of that command, in any file, and does not care whether anything ever runs it:
-it quarantined the session transcript of an agent that had merely **read** that part of the script.
-A data file, not a script. The signature is right about what the line does, so the honest response
-is not to argue with it. Thus **no file in Draugr holds a command that writes to Defender**. Not in
-a script, not in an example, not in a comment, not in this page. A test in `tests/repo.bats`
-keeps it that way. An agent that reads this repository copies what it reads into logs, patches and
-transcripts that this project does not control, so a doc is no safer a place for such a line than a
-script is.
+In a test, Defender quarantined an agent transcript that quoted a command
+to disable real-time protection. The agent only read the command. An agent
+can copy repository text into logs and transcripts. `tests/repo.bats`
+checks that Draugr files carry no commands that write to Defender.
 
-**Why you still want the state.** Real-time protection reads each file that a build writes, and each
-file that it reads back. In a forge VM a differencing disk handles that write pattern worst
-([FORGE.md](FORGE.md#what-is-a-layer-not-the-base)). `init` is generic, and it cannot know which trees
-are build output that you can make again, and which hold something worth scanning. Thus Draugr holds
-the question, and your project gives the paths.
+If you need to change the guest settings, open its desktop with
+`dr-forge screen`. Open **Windows Security → Virus & threat protection →
+Manage settings**. Use **Add or remove exclusions** for specific paths.
+The real-time protection setting is on the same page.
 
-**How to make the change, in the guest.** Open its desktop (`dr-forge screen`), then **Windows
-Security → Virus & threat protection → Manage settings**. The real-time protection switch is at the
-top of that page, and *Add or remove exclusions* is further down it. Neither needs a command.
-Microsoft documents the PowerShell route for the same two settings, under *Configure and validate
-exclusions for Microsoft Defender Antivirus* and the `Defender` module reference. This project does
-not reproduce those commands, for the reason above.
-
-**`*` declares that real-time protection is off**, and declares no path:
+If the expected state is that real-time protection is off, use `*` by
+itself.
 
 ```bash
 DRAUGR_FORGE_NOSCAN="*"
 ```
 
-The list is also the switch, because one key with a special value is easier to keep correct than two
-keys that can disagree, and `*` cannot be a real path. Other entries beside it declare nothing more,
-and `init` says so.
+Other paths beside `*` have no effect. `dr-forge init` reports that it reads
+the setting as a declaration about real-time protection.
 
-**Think about this one.** The guest downloads installers and assets from vendor stores, so the
-protection has a job. An exclusion of the build trees moves the busy path out of its way, and keeps
-the protection. That is why it is the default shape. When `*` is defensible, this is why. The guest
-has **no network adapter**, so each byte that it fetches already passed the allowlist of the
-gateway. Also, the security claim of the forge is [already weaker than that of a
-mound](SECURITY.md). Why it is a real decision: an agent that controls that guest can run all that
-the allowlist reaches.
+The guest downloads installers and assets from vendor stores. Excluding
+only build directories keeps scanning active elsewhere. The guest has
+no network adapter, so its downloads pass through the gateway allowlist.
+An agent that controls the guest can run code from the hosts on that list.
+[Forge safety model](SECURITY.md)
 
-Three practical notes. **Tamper Protection** is on by default on Windows 11, and refuses a scripted
-change to real-time protection while the call returns with no error. That is one more reason that
-the only honest half of this is the check. **Windows turns real-time protection on again** after
-some updates, so a guest that matched can stop matching with nothing changed in your configuration.
-The report tells you, and a run of `init` does not undo it. **Reading the exclusions needs administrator
-rights**, and a shell without them does not fail: the call returns a message where a path belongs.
-An ssh session into the guest is elevated, so `init` reads the real list, and says that it could not
-rather than report your paths as missing.
+Windows 11 enables Tamper Protection by default. It can ignore a scripted
+change even when the call reports success. Windows can also turn
+real-time protection back on after an update. `dr-forge init` reports the
+new state.
+
+Reading exclusions requires administrator rights. Without them, the query
+can return a message in place of a path. `dr-forge init` reads the exclusions
+over an elevated SSH session and reports if it cannot get the list.
 
 ---
 
@@ -1345,34 +1248,31 @@ Default empty, which means `C:\ForgeLayers`. Where
 DRAUGR_FORGE_LAYERS="D:\ForgeLayers"
 ```
 
-**It must be your fastest disk, not your biggest.** Reads walk the chain. If the top layer does not
-hold a block, the read goes to its parent, and so on down. Thus the frozen parents are the busy read
-path. They hold Windows, Visual Studio and the engine. On a spinning disk, to save space on an SSD,
-they slow each read of the project. Archives are the opposite case, and go on the big slow disk,
-because nothing reads them until a restore.
+Use fast storage for layers that the VM reads often. If a block is missing
+from the top disk, the VM reads its parents until it finds that block.
+Windows, Visual Studio, and the engine put regular reads on those parent
+disks. Keep archives on larger storage if you read them only to restore.
 
-It must also be **outside the own tree of AppSandbox**, but not for the clear reason. A deletion of
-a VM removes *the folder of its disk*, with all its contents. Thus the risk follows the VM
-**registration**, not the path. A base under `C:\ForgeLayers` with a VM that still points at it is
-as deletable as one under `ProgramData`. `dr-layer freeze --unregister` ends that risk. A place
-outside the tree of AppSandbox gives a different benefit. Nothing that AppSandbox does to its own
-directory can reach a layer that was never in it: an uninstall, a reset, a later clean-up.
+Place the layers outside the AppSandbox directory to keep upgrades and
+cleanup of that directory away from them. AppSandbox VM deletion can
+remove the directory of a registered disk wherever it lives. Use
+`dr-layer freeze --unregister` to remove that registration when you
+freeze a layer.
 
-**Layer stores on more than one drive are normal.** The engine layers are the big ones. Thus they
-are often on the big disk, while `layer-0` stays on the fast one. This key is the default, and
-`dr-layer --root <path>` overrides it for one command. The guards that look for the children of a
-layer search the `ForgeLayers` of each fixed drive, whatever the value of this key. A chain across
-drives is the real shape of this machine. A test showed this: a scan of one root found no children
-for a layer that had four on a different drive.
+You can keep layers on more than one drive. For example, keep `layer-0` on
+the fastest drive and the large engine layers on a larger one. Use
+`dr-layer --root <path>` to change the root for one command. Draugr searches
+`ForgeLayers` on fixed drives for child disks because a child can be on a
+different drive from its parent.
 
 ## Hooks
 
-Not keys, but the same job. Executable scripts at
+Draugr runs executable hooks from
 `.draugr/hooks/{pre-up,post-up,post-create,pre-attach,post-attach,post-sync,pre-rm}`.
 
-They run on the **host**, in WSL, with the merged configuration in the environment. The commands of
-a kit cannot do that, because a kit runs inside the mound, and cannot see your machine. If a hook
-exits non-zero, the command stops. Thus a hook can say no.
+Hooks run in WSL on the host with the merged configuration in their
+environment. Kit commands run inside the mound. If a hook returns a
+nonzero status, the Draugr command stops.
 
-`post-create` runs only when Draugr really builds a sandbox. `post-up` runs on each `dr-up`, also
-when it only starts a stopped mound.
+`post-create` runs when Draugr builds a sandbox. `post-up` runs on every
+`dr-up`, including when the command starts an existing mound.

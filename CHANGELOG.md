@@ -1504,201 +1504,156 @@ indirect result to make a security decision.
 
 ### Added
 
-- **Run-state dependencies** — `DRAUGR_REQUIRES` names other repositories whose mounds have to be
-  running before this one is any use, and one `dr-up` brings them up first, in order, idempotently.
-  The forge's gateway is the case it was written for; nothing in the mechanism knows what a forge is.
-  New command `dr-dep`, new keys `DRAUGR_REQUIRES`, `DRAUGR_EXCLUSIVE` and `DRAUGR_LINGER`, all
-  empty or off by default, so a repository that requires nothing behaves exactly as before.
+- `DRAUGR_REQUIRES` lists repositories whose mounds must start before the current one.
+  `dr-up` starts those mounds in order. The feature supports the Forge gateway and other
+  dependencies. If you list no dependencies, `dr-up` starts only the current mound.
 
-  **Bringing a dependency up is that repository's own `dr-up`**, which is the whole protocol: it is
-  idempotent, and it runs that repository's `post-up` hook, which is where a readiness check already
-  lives. "Ready" means its `dr-up` returned 0, and nothing else had to be invented.
+  Draugr runs `dr-up` in each dependency repository. That command is safe to run again.
+  The dependency's `post-up` hook can check readiness. A return status of 0 from its
+  `dr-up` means that the dependency is ready.
 
-  **A claim is never trusted because it exists.** It counts only while the claimant's mound is
-  running, or while it is younger than a five-minute grace that covers the gap between claiming and
-  building. So a reboot, a crash, a `dr-stop` and a `dr-rm` all release claims by the same rule,
-  and there is nothing to clean up. Claims live in `$XDG_STATE_HOME/draugr/run`, which house rule 7
-  now names: run-state is deleted freely and would make `~/.config/draugr` unsafe to copy.
+  A claim is a record that one project uses a dependency. It counts if the project's
+  mound is running or if the claim is less than five minutes old. The grace period
+  covers the time between making the claim and starting the mound. After a reboot,
+  crash, `dr-stop`, or `dr-rm`, the same rule expires old claims. Draugr keeps claims
+  in `$XDG_STATE_HOME/draugr/run` so they stay out of copies of `~/.config/draugr`.
 
-  **The lock is optional and declared by the dependency**, not by the projects that use it, because
-  exclusivity is a property of the resource: a gateway fronting one desktop is exclusive, a database
-  that queues its callers is not. With `DRAUGR_EXCLUSIVE=true` the second project is refused **by
-  name and since when**, a lock whose holder is gone is taken over rather than waited for, and a
-  second terminal in the same project is never locked out by the first.
+  A dependency can set `DRAUGR_EXCLUSIVE=true` to allow one project at a time.
+  If a second project requests it, Draugr reports the current holder and when it
+  took the lock. Draugr takes over a lock if the holder is gone. Two terminals from
+  one project can share the same lock.
 
-  **Stopping is counted, and late.** One warden process per running dependency holds the session
-  that stops sbx auto-stopping an idle mound after 30 s, counts valid claims, and stops the mound
-  once `DRAUGR_LINGER` (default `10m`) has passed with none. The delay is the point: a
-  `dr-up --recreate` or a reopened terminal must not cost the minutes a forge VM takes to boot. Both
-  deaths are safe in the same direction — if the warden dies the mound stays up, and the next
-  `dr-up` starts another.
+  A warden process holds a session open for each running dependency. This keeps sbx
+  from stopping it after 30 seconds of idle time. If no claim remains for
+  `DRAUGR_LINGER` (default `10m`), the warden stops the mound. The delay lets a project
+  rebuild or reopen a terminal without restarting a slow dependency. If the warden
+  exits early, the mound stays up and the next `dr-up` starts a new warden.
 
-  **Requiring a repository means running its code**, so its config and hooks must be accepted with
-  `dr-trust` first. Draugr refuses rather than carrying on with defaults, because a config that is
-  not sourced leaves `DRAUGR_SANDBOX` at `draugr-<leaf>` — and claiming and starting the wrong mound
-  is worse than stopping. Cycles are refused by name, and `dr-doctor` checks every declared path,
-  its trust and its state before the next `dr-up` has to.
+  Review the configuration and hooks of each dependency. Accept the dependency with
+  `dr-trust` before you use it. If the configuration is untrusted, Draugr stops before
+  it can start a mound under a default name such as `draugr-<leaf>`. It reports
+  dependency cycles by name. `dr-doctor` reports each dependency's path, trust, and state.
 
-  `dr-up --skip-deps` starts a mound alone. `dr-dep claim` works on resources that are not mounds at
-  all, which is how `dr-forge` will claim the forge VM with the same lock everything else uses.
-  The design, its failure modes and its acceptance criteria are
-  [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+  `dr-up --skip-deps` starts only the current mound. `dr-dep claim` also works for other
+  resources, such as a Forge VM.
+  [Dependency design](docs/DEPENDENCIES.md)
 
-- **`dr-plugin`** — the plugin library every mound reads, managed as one verb each instead of the
-  four-to-six command recipes it replaces. `add`, `update`, `remove`, `enable`, `disable`, `clean`,
-  `rollback`, and a `status` that checks whether your mounds are actually pointed at the library and
-  prints the exact lines when they are not. New key `DRAUGR_PLUGIN_STORE`, empty by default.
+- `dr-plugin` manages a shared plugin library. It can add, update, remove, enable, disable,
+  clean up, and roll back plugins. Its status shows which configuration values to add
+  if your mounds do not use the library. `DRAUGR_PLUGIN_STORE` is empty by default.
 
-  The three verbs that need a mound create one for the job and destroy it in a `trap`. Your host
-  still never runs plugin code: it holds the result, mounted back read-only.
+  Add, update, and remove run the plugin CLI in a temporary mound. The host stores
+  the resulting files for other mounds to mount read-only. Draugr copies the current
+  library with `cp -a`. It swaps the result into place when a build succeeds.
+  `sbx cp` would merge the two directories and leave removed files in place.
 
-  **It does not use `dr-cp`, and that is the point.** `sbx cp` extracts a tar, so it merges
-  directories and replaces same-named files — which is why a hand-built library accumulates
-  superseded versions for ever and why a manual removal reclaims nothing. `dr-plugin` works on a
-  host-side `cp -a` copy and swaps it into place, so a removal really removes. Measured end to end:
-  removing one plugin took the library from 33 MB to 30 MB, and `clean` took an updated one from
-  38 MB to 33 MB by dropping the version the CLI had superseded and left behind.
+  In tests, removing one plugin reduced the library from 33 MB to 30 MB. Running
+  `clean` after an update reduced it from 38 MB to 33 MB by removing an older version.
 
-  A failed build changes nothing — the library being edited is always the copy — and the one it
-  replaced stays as `seed.old`, which `dr-plugin rollback` swaps back. Running rollback twice
-  returns you to where you started.
+  If a build fails, the current library stays in place. After a successful build,
+  `seed.old` holds the previous copy. `dr-plugin rollback` swaps the two. A second
+  rollback returns to the starting copy.
 
-  Plugin support is per-agent, like memory: `dr_agent_plugin_*` in `lib/agents/<agent>.sh`, with
-  Claude Code implemented and everything else refusing rather than guessing. A wrong guess here
-  would put third-party code in a directory mounted into every mound on the machine.
+  The agent interface for plugins is `dr_agent_plugin_*` in `lib/agents/<agent>.sh`.
+  This release supports Claude Code and stops for other agents.
 
-- **[docs/CLAUDE_PLUGINS.md](docs/CLAUDE_PLUGINS.md)** — using Claude Code plugins in a mound
-  without installing them on your host. A plugin is not a skill: it is code that runs, so it belongs
-  inside the mound like the agent itself. Five options, ordered by reach, and the one that scales
-  documented in full — a plugin *seed* built inside a mound, carried out as inert files, and mounted
-  read-only into every mound afterwards.
+- [The Claude Code plugin guide](docs/CLAUDE_PLUGINS.md) covers five ways to use plugins
+  inside a mound. A seed is a prepared library that you build in a mound and mount
+  read-only in other mounds. The guide covers adding, updating, and removing plugins,
+  including adding to a seed from a fresh mound.
 
-  The page covers the whole life of a seeded plugin: adding one, adding one from a mound that never
-  held the others, updating, removing, and the swap that all three end in. The thread running
-  through it is that `sbx cp` extracts a tar, so **directories merge and same-named files are
-  replaced** — which means a copy onto an existing seed adds and never removes, and the one file it
-  does replace is `known_marketplaces.json`. Get that wrong and the seed keeps every byte of a plugin
-  nothing registers any more.
+  `sbx cp` extracts a tar archive. It merges directories and replaces files of the same
+  name. A copy over an old seed can keep the old plugin files and replace
+  `known_marketplaces.json` with a registry that no longer names them.
 
-  Two sections say what the seed does not carry: a plugin's `data/` directory, credentials included,
-  which is created in the mound and dies with `dr-rm`; and egress for whatever a plugin's MCP server
-  or hooks call at session time. The second is a `dr-policy` question rather than a seed one, and it
-  is worth knowing what it looks like: sbx refuses with **HTTP 403 from the proxy** rather than a
-  connection failure, so a blocked plugin reports an authentication problem and sends you to check
-  credentials that were never wrong. `dr-policy --denied` names the host.
+  Each mound keeps its own plugin state and credentials under `data/`. `dr-rm` removes
+  those files. If a hook or MCP server needs network access at session time, use the
+  project policy to grant it. The sbx proxy returns HTTP 403 for a blocked request,
+  which some clients report as an authentication error. `dr-policy --denied` names the host.
 
-  It closes with a follow-up that turned out better than expected: `--plugin-dir` aimed straight at a
-  plugin inside the read-only seed **works**, with no install and nothing copied into the mound —
-  and so do hooks. Measured with a throwaway plugin in the mount whose `SessionStart` hook reported
-  on itself: it ran, and its attempt to write into its own directory was refused without the session
-  minding. It is still not the recommendation, because the seed path pins the plugin's version and no
-  subcommand accepts the flag, so only a live session can ever confirm one is loaded.
+  The test also used `--plugin-dir` to load a plugin directly from a read-only seed.
+  Its `SessionStart` hook ran. The mount refused the hook's test write, and the session
+  continued. The path pins a version. To make sure that the plugin loads, start a
+  session because the CLI subcommands do not accept that flag.
 
-- **`dr-cp -L`** (`--follow-link`), passed through to `sbx cp`. Windows will not create a symlink
-  without `SeCreateSymbolicLinkPrivilege`, so a tree containing one cannot be copied to a Windows
-  drive at all — and plugins contain them: `superpowers` ships `AGENTS.md` as a link to `CLAUDE.md`,
-  which is enough to fail the whole copy and leave a partial tree behind.
+- `dr-cp -L` (`--follow-link`) passes the flag to `sbx cp`. Windows needs
+  `SeCreateSymbolicLinkPrivilege` to create symbolic links. A copy of the `superpowers`
+  link from `AGENTS.md` to `CLAUDE.md` can stop with only part of the tree copied.
 
-  Note that `sbx`'s `-L` is not `cp -L` or `docker cp -L`, which follow only a link named as the
-  source. It follows links found anywhere in the tree — measured against sbx 0.37.1, a seed of three
-  marketplaces came out whole, 2262 files, with no link left in it. Opt-in, because for any other
-  copy, silently turning links into copies would change what came out of the mound.
+  On sbx 0.37.1, the flag followed links anywhere inside a tree. A seed with three
+  marketplaces and 2262 files copied successfully. `cp -L` and `docker cp -L` follow
+  a link named as the source. Use `dr-cp -L` when you want a copy of each link target.
 
-- **`dr-up --force`**, which skips the checks below. Separate from `--yes` for the reason `dr-rm`
-  keeps them separate: `--yes` means "stop asking me", `--force` means "I know it is there and I
-  want it gone".
+- `dr-up --force` skips the rebuild guards. `--yes` accepts prompts. These flags have
+  the same roles as in `dr-rm`.
 
-- **`DRAUGR_AGENT_ARGS_<AGENT>`** — one per agent, winning over `DRAUGR_AGENT_ARGS` whenever that
-  agent is the one configured. `DRAUGR_AGENT_ARGS_CLAUDE`, `..._CODEX`, and so on for every agent in
-  the new `DR_AGENTS`; the name uppercases the agent and turns `-` into `_`, because `docker-agent`
-  is a legal agent name and a hyphen is not legal in a variable name.
+- `DRAUGR_AGENT_ARGS_<AGENT>` sets machine-wide arguments for one agent. Use the
+  uppercase agent name and replace hyphens with underscores. For example, the
+  `docker-agent` key ends in `DOCKER_AGENT`.
 
-  `DRAUGR_AGENT_ARGS` holds the *agent's* own flags — `--continue` is Claude Code's, `resume --last`
-  is Codex's — so a machine-wide value is a contradiction the moment a second agent is in play, and
-  every mound running another agent is handed a flag it has never heard of at each attach. The
-  generic key was therefore usable only per project, which is the wrong scope for a preference.
+  Claude Code uses `--continue` and Codex uses `resume --last`. A general
+  `DRAUGR_AGENT_ARGS` value can give an agent arguments it cannot use.
+  `dr_load_config` selects the per-agent key at step 5, after the project's
+  configuration can set `DRAUGR_AGENT`. A shell conditional in
+  `~/.config/draugr/config` would see the earlier value.
 
-  It has to be a key rather than advice, because **a shell conditional cannot do this job**:
-  `~/.config/draugr/config` is sourced before the project's config, and `DRAUGR_AGENT` is normally
-  set by the project, so `$DRAUGR_AGENT` still holds the default while the machine-wide layer runs.
-  The choice is made in `dr_load_config` STEP 5 instead, once the whole cascade has spoken.
+  If you leave the key unset, Draugr uses the general value. If you set it to `""`,
+  Draugr passes no configured arguments for that agent. The same replacement rule
+  applies to `.draugr/kit.<agent>/` and `.draugr/kit/`. `dr-config` reports the
+  source, for example `~/.config/draugr/config (via DRAUGR_AGENT_ARGS_CLAUDE)`.
 
-  These are the only keys with **no built-in default**, deliberately. Leaving one unset falls
-  through to the generic key; setting it to `""` is a decision — "nothing for this agent" — and beats
-  a generic value. A default would have made those two indistinguishable. The per-agent key replaces
-  rather than extends, the same rule `.draugr/kit.<agent>/` follows against `.draugr/kit/`, and
-  `dr-config` names the winner: `~/.config/draugr/config (via DRAUGR_AGENT_ARGS_CLAUDE)`.
-
-- **tests/cp.bats**, which did not exist. `dr-cp` had no tests at all, which is how the path bug
-  below survived: `tests/mocks/sbx` accepts both spellings — it has to, since it also stands in for
-  the mound side — so the tests assert on the argv Draugr *built*, not on whether the mock liked it.
+- `tests/cp.bats` checks the arguments that `dr-cp` passes to sbx. The mock accepts both
+  path forms because it also handles paths on the mound side.
 
 ### Fixed
 
-- **`dr-cp --to` left everything it copied owned by root.** `sbx cp` writes into a mound as
-  `root:root` while the agent is uid 1000, so `dr-cp` has always chowned the result afterwards. That
-  chown ran through `sbx exec`, which defaults to the agent — and the agent cannot chown a root-owned
-  tree. So it failed on every copy in, and surfaced as the warning written for the rare case:
+- `dr-cp --to` now changes ownership of the copied files to the agent. `sbx cp` writes
+  as `root:root`. The old `sbx exec` call ran the ownership change as the agent (uid
+  1000), so it failed and left the files unwritable to that user.
 
   ```text
   dr-cp: copied, but could not chown /home/agent/seed to the agent (uid 1000)
   drwxr-xr-x 4 root root  /home/agent/seed
   ```
 
-  The result was readable and not writable, which is the failure the chown exists to prevent, and it
-  arrived looking like an aberration rather than the norm. `sbx exec -u root` is the fix. Found while
-  putting a plugin seed back into a fresh mound, where an unwritable copy stops `claude plugin
-  marketplace add` dead.
+  Draugr now uses `sbx exec -u root` for the change. The failure first appeared when
+  `claude plugin marketplace add` needed to write to a seed copied into a fresh mound.
 
-- **`dr-doctor` told you to sign in with a command sbx refuses.** Its hint was one hardcoded line,
-  `sbx secret set -g <service> --oauth`, and against `anthropic` sbx answers:
+- `dr-doctor` now gets the sign-in instructions from `dr_agent_signin` in the agent
+  module. The old hint always used `sbx secret set -g <service> --oauth`. For
+  `anthropic`, sbx responds with this error.
 
   ```text
   ERROR: anthropic OAuth cannot be started from `sbx secret set`;
          sign in from inside the Claude sandbox
   ```
 
-  The flag is real, but `sbx secret set --help` gives it only for `openai` — so the advice was
-  correct for Codex and wrong for Claude Code, which is the agent Draugr was built against. The
-  secret store holds the *result* of a login rather than the means to perform one, and for Anthropic
-  the only thing that can run the flow is Claude Code itself.
+  For Claude Code, run `dr-go` and then `/login` in the mound. For Codex, the hint
+  keeps the `--oauth` form for `openai`. Other agents get an interactive
+  `sbx secret set` command.
 
-  The hint now comes from the agent module as `dr_agent_signin`, alongside `dr_agent_secret` which
-  already named the service. Claude Code's says to `dr-go` and run `/login` inside the mound; Codex's
-  keeps the `--oauth` form that genuinely works there; an unmeasured agent gets the interactive
-  `sbx secret set`, which cannot be wrong.
+- `dr-config` uses `${!k-}` to read values. The previous `${!k}` stopped the entire
+  listing under `set -u` if a key had no built-in value.
 
-- **`dr-config` crashed on a setting with no built-in default.** It read values with `${!k}` rather
-  than `${!k-}`, so an unset key under `set -u` aborted the whole listing. Nothing had no default
-  until now, which is why it never showed; `${!k-}` is what the rest of the loader already used.
-
-- **`dr-cp` now spells the host side of a copy the way Windows spells it.** `sbx.exe` is a Windows
-  binary run over interop and translates nothing, so an absolute WSL path arrived as a Windows one:
+- `dr-cp` converts absolute WSL paths on the host side with `dr_path_win`. Without
+  conversion, Windows sbx tried to read the WSL spelling as a Windows path.
 
   ```text
   ERROR: extract to /mnt/c/Code/x: GetFileAttributesEx \mnt\c\Code: The system cannot find the
          path specified.
   ```
 
-  `dr_path_win` already existed for this and `dr-up` already used it for mounts; `dr-cp` simply
-  never applied it. Relative destinations are deliberately left alone — interop resolves those
-  against the Windows working directory, which is why `dr-cp out.log .` has always worked and had to
-  keep working.
+  For a relative path, Windows uses the current directory. `dr-cp out.log .` keeps
+  working the same way.
 
-- **`dr-cp`'s failure hint named the wrong cause.** It said "check the path exists on the source
-  side" for every failure, and the path existed in both of the real ones. It now names the two by
-  the words `sbx` prints: "a required privilege is not held" means a symlink and `-L`, "not found in
-  container" means the mound-side path.
+- `dr-cp` now uses the sbx error to report the reason a copy failed. For
+  "a required privilege is not held", it points to symbolic links and `-L`.
+  For "not found in container", it points to the path inside the mound.
 
-- **`dr-up --recreate` was quietly more destructive than `dr-rm`.** It called `sbx rm --force`
-  directly, so it skipped the two guards `dr-rm` runs before destroying a mound: the check for
-  commits the agent made and you never fetched, and the one for memory you never exported. Its only
-  warning was that uncommitted work would be lost.
-
-  That is the worst place for the omission to sit. `--recreate` is what you run after editing the
-  config — adding a mount, changing a port — which is not a moment anyone is thinking about the
-  agent's memory. Both checks now run first, worded for the command you were actually running, and
-  `--force` overrides them. The policy guard already there now honours `--force` too.
+- Before `dr-up --recreate` removes the mound, it checks for unfetched commits and
+  unexported memory. Previously it called `sbx rm --force` and skipped those checks
+  from `dr-rm`. `dr-up --force` can override both checks and the check for network
+  rules that you added by hand.
 
 ## [0.4.0] — 2026-09-05
 
