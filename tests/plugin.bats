@@ -680,3 +680,18 @@ make_plugin_skill() {
     [[ "$output" == *"creating the build mound"* ]]
     [[ "$output" == *"copying the library into the mound filesystem"* ]]
 }
+
+# A Simple English pass once deleted this trap while rewording the comment above
+# it, and nothing caught it: build_mound_stop stayed defined, nothing called it,
+# and every dr-plugin run left draugr-plugin-build behind, so the next run
+# refused until --force. Assert the registration, not only the function, and
+# assert it comes first: a trap set after the create cannot remove a mound whose
+# create failed.
+@test "dr-plugin registers its build mound cleanup before it creates the mound" {
+    local t c
+    t=$(grep -n 'trap build_mound_stop' "$DR_ROOT/bin/dr-plugin" | head -1 | cut -d: -f1)
+    c=$(grep -n 'dr_sbx create --name' "$DR_ROOT/bin/dr-plugin" | head -1 | cut -d: -f1)
+    [ -n "$t" ]
+    [ -n "$c" ]
+    [ "$t" -lt "$c" ]
+}

@@ -375,7 +375,7 @@ one engine without a full copy of Windows.
 
 - After you create a child, keep its parent read-only. Any write to
   the parent makes its children invalid. Keep the parent outside
-  each VM folder. See the [VM folder deletion rules](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+  each VM folder. See the [VM folder deletion rules](FORGE-DISKS.md#the-vm-folder-comes-from-the-disk-path).
 - Windows updates, caches, and configuration also go into the child.
   A child grows as Windows writes to new blocks. Deleting a 10 GB
   file in the guest does not shrink the disk file.
@@ -728,7 +728,7 @@ give each project its own name, such as `layer-3-tabulua`.
 
 The 15-character limit comes from the Windows guest hostname. The disk
 path can use a longer name, such as `layer-2-ue-5.5.3\disk.vhdx`.
-[AppSandbox locates the VM folder from that path](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+[AppSandbox locates the VM folder from that path](FORGE-DISKS.md#the-vm-folder-comes-from-the-disk-path).
 You only need a VM while you build a layer or work in a project layer.
 
 AppSandbox uses the top disk. `asb_vm_delete` removes the whole
@@ -2464,7 +2464,7 @@ scheduled tasks, Defender, and SSH need a live Windows guest.
 
 `dr-forge rm` checks the directory AppSandbox will delete.
 AppSandbox derives that directory from the disk path. See
-[the disk guide](FORGE-DISKS.md#the-vms-folder-is-derived-from-the-disk-path-not-from-its-name).
+[the disk guide](FORGE-DISKS.md#the-vm-folder-comes-from-the-disk-path).
 In a live test, each VM reported `diskDirectory: C:\ForgeLayers`.
 Each actual disk lived in its own subfolder beside the frozen
 layers. A disk one level higher can put the whole store at

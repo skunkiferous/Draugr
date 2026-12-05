@@ -311,6 +311,7 @@ build_mound_start() {
 
     # Register cleanup before creating the mound. sbx 0.53 removed -q
     # from create, so leave it off for both old and new versions.
+    trap build_mound_stop EXIT INT TERM
     dr_info "creating the build mound $BUILD_SANDBOX"
     dr_sbx create --name "$BUILD_SANDBOX" "$DRAUGR_AGENT" "$(dr_path_win "$BUILD")" \
         || dr_die "could not create the build mound" \

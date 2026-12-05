@@ -170,11 +170,11 @@ EOF
     pub=$(ps_win_slash "${FORGE_KEYS%/*}/invalid.pub")
     run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest/install-tunnel-key.ps1' -PubKeyFile '$pub'; exit \$LASTEXITCODE"
     [ "$status" -eq 1 ]
-    [[ "$output" == *'does not look like a public key'* ]]
+    [[ "$output" == *'Expected a public key on one line'* ]]
 
     run forge_keys_ps "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$PS_FORGE/guest/revoke-key.ps1' -WslPubKeyFile '$pub'; exit \$LASTEXITCODE"
     [ "$status" -eq 1 ]
-    [[ "$output" == *'does not look like a public key'* ]]
+    [[ "$output" == *'Expected a public key on one line'* ]]
     [ ! -e "$FORGE_KEYS" ]
 }
 
