@@ -54,12 +54,11 @@ Draugr shows the settings in force and their sources.
 dr-status: Draugr skipped /mnt/c/src/myproject/.draugr.conf because it is not trusted.
   Approving this file lets Draugr run its shell code.
   Read the file. If you trust it, run dr-trust /mnt/c/src/myproject/.draugr.conf
-dr-status: 3 setting(s) that decide what the mound may reach are NOT what the project asked for:
+dr-status: Draugr skipped 3 access setting(s) in untrusted files. These values apply now:
     DRAUGR_EXCLUSIVE       in force: false                        from built-in default
     DRAUGR_KIT             in force: .draugr/kit vim              from ~/.config/draugr/config
     DRAUGR_MOUNTS          in force: /mnt/c/Code/other:ro          from ~/.config/draugr/config
-  Those files set them, and Draugr did not read them, so it cannot tell
-  what you asked for. The values above are the ones in force.
+  Draugr cannot determine the values in the skipped files without loading them.
 ```
 
 A command that acts on these settings stops and names `dr-trust`.
@@ -682,8 +681,8 @@ That entry grants access from the mound to the model. Without it, `dr-go`
 stops before starting the agent.
 
 ```
-dr-go: DRAUGR_MODEL_URL is port 11435, which no reach key names
-  The mound cannot connect to it, and the agent will fail at its first prompt.
+dr-go: The mound has no rule to reach DRAUGR_MODEL_URL on port 11435.
+  Add one of the following settings before you start the agent.
   On the WSL machine:  DRAUGR_WSL_REACH="11435"
   On Windows:          DRAUGR_WIN_REACH="11435"
 ```
@@ -817,7 +816,7 @@ entry replaces a value from the agent module or local model configuration.
 [Attach behavior](#draugr_attach)
 
 ```
-dr-go: DRAUGR_ENV sets ANTHROPIC_BASE_URL, and that replaces the value from DRAUGR_MODEL
+dr-go: DRAUGR_ENV overrides the ANTHROPIC_BASE_URL value from DRAUGR_MODEL.
 ```
 
 Draugr exports the agent module's session variables first, then the local

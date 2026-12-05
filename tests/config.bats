@@ -387,7 +387,7 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" != *"refusing to act"* ]]
     # Keep the warning in a report that can run with a skipped file.
     [[ "$output" == *"DRAUGR_MOUNTS"* ]]
-    [[ "$output" == *"carries on"* ]]
+    [[ "$output" == *"can continue without these settings"* ]]
 }
 
 @test "untrusted config: allows removal" {
@@ -599,10 +599,10 @@ retired_fixture() {
     DR_PROG=dr-up
     run dr_config_require_resolved
     [ "$status" -ne 0 ]
-    [[ "$output" == *"were renamed"* ]]
+    [[ "$output" == *"renamed setting(s) in this configuration"* ]]
     [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
     # Check the label that identifies the retired key.
-    [[ "$output" == *"names a renamed key"* ]]
+    [[ "$output" == *"the configuration uses renamed settings"* ]]
     [[ "$output" == *".draugr.conf"* ]]
     # Check the replacement key and the reason.
     [[ "$output" == *"use DRAUGR_AGENT"* ]]
@@ -667,7 +667,7 @@ retired_fixture() {
     DR_PROG=dr-up
     run dr_config_require_resolved
     [ "$status" -ne 0 ]
-    [[ "$output" == *"names a renamed key"* ]]
+    [[ "$output" == *"the configuration uses renamed settings"* ]]
     [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
 }
 
@@ -708,7 +708,7 @@ retired_fixture() {
     run dr_config_require_resolved
     [ "$status" -eq 0 ]
     [[ "$output" == *"DRAUGR_OLD_TEST"* ]]
-    [[ "$output" == *"carries on"* ]]
+    [[ "$output" == *"can continue without these settings"* ]]
 }
 
 # A configuration without retired keys continues normally.

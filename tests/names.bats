@@ -275,7 +275,7 @@ names_repo() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"refusing to act"* ]]
     [[ "$output" == *"@db"* ]]
-    [[ "$output" == *"carries on"* ]]
+    [[ "$output" == *"can continue without these settings"* ]]
 }
 
 @test "names: an unusable line in the table stops a command that acts" {

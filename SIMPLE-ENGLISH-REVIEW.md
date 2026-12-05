@@ -261,6 +261,11 @@ Run the full test suite and lint checks.
   memory import. All 50 attach tests and 25 missing-repository tests passed.
 - Reviewed the 0.9.0 and 0.8.0 release notes. The release headings and fenced
   examples match. All 34 documentation and repository tests passed.
+- Reviewed lib/common.sh from "The shared preamble" through the SSH
+  attach helpers. Updated examples and assertions for skipped settings,
+  renamed settings, host bindings, and model endpoints. All 455 targeted
+  tests, ShellCheck, and all four repository lint checks passed.
+  Resume at "Sandbox names and state".
   Resume at 0.7.0 Added.
 - The full Bats run after the dr-up changes passed 1,707 tests and skipped
   96 Windows PowerShell tests. The only failure matched the baseline

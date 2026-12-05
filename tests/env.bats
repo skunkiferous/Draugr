@@ -145,7 +145,7 @@ teardown() { dr_test_teardown; }
     DRAUGR_ENV="ANTHROPIC_BASE_URL=http://elsewhere:1234"
     run dr_attach_rc claude
     [ "$status" -eq 0 ]
-    [[ "$output" == *"and that replaces the value from DRAUGR_MODEL"* ]]
+    [[ "$output" == *"DRAUGR_ENV overrides the ANTHROPIC_BASE_URL value from DRAUGR_MODEL."* ]]
     [[ "$output" == *"export ANTHROPIC_BASE_URL=http://elsewhere:1234"* ]]
 }
 
@@ -201,7 +201,7 @@ teardown() { dr_test_teardown; }
     DRAUGR_ENV="WAYLAND_DISPLAY=wayland-0"
     run dr_attach_rc codex
     [ "$status" -eq 0 ]
-    [[ "$output" == *"replaces the value that Draugr sets for Codex"* ]]
+    [[ "$output" == *"value that Draugr sets for Codex."* ]]
     last=$(printf '%s\n' "$output" | grep "export WAYLAND_DISPLAY=" | tail -1)
     [ "$last" = "export WAYLAND_DISPLAY=wayland-0" ]
 }

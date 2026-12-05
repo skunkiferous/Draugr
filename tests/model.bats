@@ -89,7 +89,7 @@ teardown() { dr_test_teardown; }
     DRAUGR_WSL_REACH=
     run dr_model_check
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no reach key names"* ]]
+    [[ "$output" == *"The mound has no rule to reach DRAUGR_MODEL_URL"* ]]
 }
 
 # Allow either reach setting. The shipped Ollama proxy runs in WSL.
@@ -118,7 +118,7 @@ teardown() { dr_test_teardown; }
     run dr_model_check
     [ "$status" -ne 0 ]
     # Read the message because a crash can return the same status.
-    [[ "$output" == *"no reach key names"* ]]
+    [[ "$output" == *"The mound has no rule to reach DRAUGR_MODEL_URL"* ]]
 }
 
 @test "dr_model_check: a URL needs no DRAUGR_WSL_REACH at all" {

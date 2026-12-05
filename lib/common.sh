@@ -1653,12 +1653,11 @@ dr_trust_check() {
 # The shared preamble
 # ---------------------------------------------------------------------------
 
-# dr_context: the first step of each command that uses a mound.
+# dr_context: load the repository and mound configuration.
 #
-# It sets DR_REPO (the WSL path) and DR_REPO_WIN (the same repo, in the format
-# that sbx.exe requires). It also loads the configuration layers, and they set
-# DRAUGR_SANDBOX. The variables here have no `local`, so they go into the scope
-# of the caller on purpose.
+# Set DR_REPO to the WSL path and DR_REPO_WIN to the path that
+# sbx.exe needs. Load the configuration to set DRAUGR_SANDBOX.
+# These variables are available to the calling command.
 dr_context() {
     DR_REPO=$(dr_repo_root)
     dr_require_win_path "$DR_REPO"
@@ -1668,28 +1667,21 @@ dr_context() {
     dr_config_require_resolved
 }
 
-# dr_config_require_resolved: stop if a skipped layer set a boundary key.
+# dr_config_require_resolved: report configuration errors.
 #
-# dr_trust_check has already said that a file was not read. This says what that
-# MEANS for the keys in DR_KEYS_BOUNDARY: for each one the skipped file names,
-# the value that is in force and where it came from. The two are rarely the
-# same, and the difference is the whole point: "not read" sounds like "no
-# values", and what it really means is "the values of somebody else".
-#
-# It stops, because the wording of the review is to require resolution before
-# activating a security-sensitive configuration, and because the cure is one
-# command. Some commands are exempt: see _dr_config_gate_exempt.
+# If an untrusted file names a key in DR_KEYS_BOUNDARY, show the
+# current value and the file that supplied it. This tells the
+# user which values control access while the file is skipped.
+# Also report retired keys and missing or invalid bindings.
+# Stop before a command uses an unresolved configuration.
+# See _dr_config_gate_exempt for commands that can continue.
 dr_config_require_resolved() {
     local entry key file shown=() hints=() headline=
     local problems bad
 
-    # --- a key that was renamed, and is therefore not read -------------------
-    #
-    # It goes first. The blocks below are about values in force; this one says a
-    # line of your configuration does nothing, which is the thing to fix before
-    # reading any other complaint.
+    # Report renamed keys first because Draugr ignores them.
     if [ ${#DR_RETIRED_FROM[@]} -gt 0 ]; then
-        dr_error "${#DR_RETIRED_FROM[@]} setting(s) in this configuration were renamed, and are not read:"
+        dr_error "Draugr ignores ${#DR_RETIRED_FROM[@]} renamed setting(s) in this configuration:"
         for key in "${!DR_RETIRED_FROM[@]}"; do
             printf '    %-22s from %s\n' "$key" "${DR_RETIRED_FROM[$key]}" >&2
             entry=${DR_KEYS_RETIRED[$key]}
@@ -1697,20 +1689,14 @@ dr_config_require_resolved() {
             [ "$entry" = "${entry%%|*}" ] ||
                 printf '      %s%s%s\n' "$_DR_DIM" "${entry#*|}" "$_DR_OFF" >&2
         done
-        printf '  %sA renamed key is not read, and nothing else in Draugr reports one.%s\n' \
-            "$_DR_DIM" "$_DR_OFF" >&2
-        hints+=("Edit the file(s) above, or see them all:  dr-config")
-        headline="refusing to act on a configuration that names a renamed key"
+        hints+=("Replace the renamed settings in the files above.")
+        headline="Draugr stopped because the configuration uses renamed settings."
     fi
 
-    # --- a layer that Draugr did not read -----------------------------------
-    #
-    # One line for each key, with the value in force and the layer it came
-    # from. The entries are "<key> <file>", so the key is the part before the
-    # first space and the file is the rest. A path can hold a space, and a key
-    # cannot.
+    # Each skipped entry has the form "<key> <file>".
+    # Split at the first space. File paths can contain spaces.
     if [ ${#DR_UNTRUSTED_KEYS[@]} -gt 0 ]; then
-        dr_error "${#DR_UNTRUSTED_KEYS[@]} setting(s) that decide what the mound may reach are NOT what the project asked for:"
+        dr_error "Draugr skipped ${#DR_UNTRUSTED_KEYS[@]} access setting(s) in untrusted files. These values apply now:"
         for entry in "${DR_UNTRUSTED_KEYS[@]}"; do
             key=${entry%% *}
             file=${entry#* }
@@ -1718,31 +1704,25 @@ dr_config_require_resolved() {
                 "$key" "$(_dr_show_value "$key")" "${DR_ORIGIN[$key]:-built-in default}" >&2
             shown+=("$file")
         done
-        printf '  %sThose files set them, and Draugr did not read them, so it cannot tell%s\n' \
-            "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %swhat you asked for. The values above are the ones in force.%s\n' \
+        printf '  %sDraugr cannot determine the values in the skipped files without loading them.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         hints+=("Read it, then:  dr-trust ${shown[0]}")
         headline="refusing to act on a configuration Draugr could not read"
     fi
 
-    # --- a name that this host does not bind --------------------------------
-    #
-    # Report unresolved names here so that skipped configuration files
-    # and missing bindings share one refusal and one set of exemptions.
+    # Use the same stop and exemptions for skipped files and
+    # missing host bindings.
     problems=$(dr_name_problems)
     if [ -n "$problems" ]; then
-        dr_error "$(printf '%s\n' "$problems" | grep -c .) reference(s) in this configuration name nothing on this host:"
+        dr_error "$(printf '%s\n' "$problems" | grep -c .) configuration reference(s) have no binding on this host:"
         while IFS= read -r entry; do
             [ -n "$entry" ] || continue
             key=${entry%% *}; entry=${entry#* }
             printf '    %-22s %-12s %s\n' \
                 "$key" "${entry%% *}" "$(dr_name_explain "${entry#* }")" >&2
         done <<< "$problems"
-        printf '  %sA name says what the project needs. This host says what it means.%s\n' \
-            "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sWhat is bound here:  dr-name list%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-        hints+=("Bind it here, then retry:  dr-name set <type> <name> <value>")
+        printf '  %sRun dr-name list to see the bindings on this host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        hints+=("Set the missing binding with dr-name set <type> <name> <value>. Then retry.")
         [ -n "$headline" ] || headline="refusing to act on a configuration Draugr could not resolve"
     fi
 
@@ -1751,54 +1731,43 @@ dr_config_require_resolved() {
     if [ ${#DR_NAME_BAD[@]} -gt 0 ]; then
         dr_error "${#DR_NAME_BAD[@]} line(s) of $DR_NAMES_FILE cannot be used:"
         for bad in "${DR_NAME_BAD[@]}"; do printf '    %s\n' "$bad" >&2; done
-        hints+=("Fix those line(s), or rewrite one:  dr-name set <type> <name> <value>")
+        hints+=("Fix those lines in the file, or replace a binding with dr-name set <type> <name> <value>.")
         [ -n "$headline" ] || headline="refusing to act on a bindings table Draugr could not read"
     fi
 
-    # An exempt command has said everything above and goes on. Everything else
-    # stops here, and names the one command that ends it.
+    # Allow an exempt command to continue after it reports errors.
     [ ${#hints[@]} -gt 0 ] || return 0
     if _dr_config_gate_exempt; then
-        printf '  %s%s carries on: it changes nothing that these keys decide.%s\n' \
+        printf '  %s%s can continue without these settings.%s\n' \
             "$_DR_DIM" "${DR_PROG:-this command}" "$_DR_OFF" >&2
         return 0
     fi
     dr_die "$headline" "${hints[@]}" \
-        "Every key and where it came from:  dr-config"
+        "Run dr-config to see which file supplied each setting."
 }
 
-# The value of a key for the report above, with a word for empty, because an
-# empty line in a table reads as "the tool has nothing to say".
+# Print the current value or "(empty)" for the report.
 _dr_show_value() {
     local v=${!1:-}
     if [ -z "$v" ]; then printf '(empty)'; else printf '%s' "$v"; fi
 }
 
-# dr_context_create: dr_context, for the two commands that can create a repo.
+# dr_context_create: load the configuration before creating a repository.
 #
-# Only dr-up and dr-init call this. All other commands use dr_context, which
-# refuses. The reason is the same as for dr-status, which does not start a
-# stopped mound. A command that you run to see the state must not change the
-# state.
+# Only dr-up and dr-init can create a repository. Other commands
+# use dr_context so that an inspection cannot create one.
 #
-# The difficult part is the order. The policy is in the configuration. The
-# project configuration is in the directory, and the directory is not yet a
-# repository. Thus the code must first load the configuration for a plain
-# path, and call dr_load_config EXACTLY ONE TIME. A second call sees the
-# values from the first call, and thinks that they came from the environment.
-# It then gives them precedence over each configuration file. Thus the code
-# loads one time, then acts.
+# Load the configuration once, even if the directory has no
+# repository. A second load would treat the first load's values
+# as environment variables and give them a higher priority.
 dr_context_create() {
     local dir
     dir=$(git rev-parse --show-toplevel 2>/dev/null) || dir=$PWD
     dr_require_win_path "$dir"
     dr_load_config "$dir"
 
-    # BEFORE dr_repo_create, so that nothing is created when Draugr could not
-    # read the configuration it was handed. This is D4's case: a mound, or a
-    # repository, built from values nobody established. The file that
-    # dr_repo_create may write itself is trusted the moment it is written, so
-    # this cannot fire on it.
+    # Stop before creating anything if Draugr cannot load the
+    # configuration. dr_repo_create trusts the file it writes itself.
     dr_config_require_resolved
 
     if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
@@ -1810,23 +1779,16 @@ dr_context_create() {
     DR_REPO_WIN=$(dr_path_win "$dir")
 }
 
-# dr_scan_name_matches <path>: does this name look like a credential file?
+# dr_scan_name_matches <path>: match the name against credential patterns.
 #
-# ONE MECHANISM FOR TWO QUESTIONS THAT MUST AGREE. dr-scan asks it about the
-# untracked files of a repository. dr_repo_create asks it about the files that
-# a FIRST COMMIT is about to include. A disagreement between those two is the
-# shape of a finding: dr-scan reports only UNTRACKED files, so a credential
-# that went into the initial commit is invisible to the scan that exists to
-# find it, for ever.
+# Use the same patterns for dr-scan and the first commit.
+# The agent gets a copy of committed files and dr-scan checks
+# only untracked files.
 #
-# THE PATTERNS ARE SPLIT WITH read -ra, and that is not a style choice.
-# `for pat in $DRAUGR_SCAN_PATTERNS` does word splitting AND PATHNAME
-# EXPANSION, so each pattern was first matched against the directory the
-# command happened to run in. With a `visible.key` next to it, the pattern
-# `*.key` became the single word `visible.key`, every candidate was then
-# compared with that one name, a `nested/hidden.key` matched nothing, and
-# DRAUGR_SCAN_FAIL=block exited 0. `read` does no pathname expansion, so the
-# patterns arrive at `case` as patterns.
+# Use read -ra to split the patterns on spaces before case
+# matches them. An unquoted expansion would expand each pattern
+# against the current directory first. If *.key expands to
+# visible.key, for example, it stops matching hidden.key.
 dr_scan_name_matches() {
     local base=${1##*/} pat
     local -a pats=()
@@ -1840,25 +1802,22 @@ dr_scan_name_matches() {
     return 1
 }
 
-# dr_repo_create <dir>: do what DRAUGR_ON_MISSING_REPO says. For "fail", it is
-# a fatal error. It sets DR_REPO_CREATED to the mode that it used. The caller
-# then knows that the repository is new, and that the caller must commit the
-# files that it writes next. If the repo existed before, the value is empty.
+# dr_repo_create <dir>: create a repository if DRAUGR_ON_MISSING_REPO permits it.
+# Set DR_REPO_CREATED to the mode used for the new repository.
+# The caller uses it to commit the setup files it writes afterward.
 DR_REPO_CREATED=
 
 dr_repo_create() {
     local dir=$1 mode=${DRAUGR_ON_MISSING_REPO:-fail}
 
-    # Make sure that the mode is correct before the code writes a file. A
-    # typing error in the value then gives a clean refusal, not half a
-    # repository.
+    # Reject an invalid mode before writing any files.
     case "$mode" in
         fail) dr_die \
             "$dir is not a git repository" \
             "Draugr works on one repository at a time. The sandbox gets a clone of it." \
-            "Run 'git init' here, or set DRAUGR_ON_MISSING_REPO so that Draugr does it:" \
-            "  create-add-all     commit the files that are here, then use git as usual" \
-            "  create-data-only   track no file; the files go through DRAUGR_DATA" ;;
+            "Run git init here, or set DRAUGR_ON_MISSING_REPO to one of these values." \
+            "  create-add-all     Commit the files in this directory." \
+            "  create-data-only  Keep your files out of Git. Use DRAUGR_DATA for transfers." ;;
         create-add-all|create-data-only) : ;;
         *) dr_die "DRAUGR_ON_MISSING_REPO is '$mode'" \
                   "Expected one of: fail, create-add-all, create-data-only." \
@@ -1868,29 +1827,25 @@ dr_repo_create() {
     git -C "$dir" init -q -b "${DRAUGR_BRANCH:-main}" \
         || dr_die "could not create a git repository in $dir"
 
-    # A commit needs an identity. If the machine has no global identity, git
-    # prints a message of four lines from inside the Draugr command. Thus set
-    # an identity locally, only for this temporary repo, and tell the user.
+    # If Git has no commit identity, set and report one for this repository.
     if ! git -C "$dir" var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
         git -C "$dir" config user.name Draugr
         git -C "$dir" config user.email draugr@localhost
-        dr_info "no git identity is configured; set a local identity for this repo"
+        dr_info "Git had no commit identity. Draugr set one for this repository."
     fi
 
     case "$mode" in
     create-data-only)
-        # The dummy repo has one tracked file. That file ignores all files, also
-        # itself. Thus `git status` is always empty, and DRAUGR_REQUIRE_CLEAN
-        # never finds a change. -f is necessary, because the pattern also
-        # matches .gitignore.
+        # The ignore rule covers every file, including .gitignore.
+        # Use -f to commit that rule. A clean tree lets
+        # DRAUGR_REQUIRE_CLEAN pass.
         printf '%s\n' '# Draugr data-only mode: git tracks nothing here.' '*' \
             > "$dir/.gitignore"
         git -C "$dir" add -f .gitignore
         git -C "$dir" commit -qm "Draugr: data-only repository"
 
-        # The mode does nothing if dr-data has no files to copy. Thus give it a
-        # pattern. Set the value in this shell and on the disk. A second load of
-        # the configuration is the load that dr_context_create must not do.
+        # Give dr-data a default pattern when creating configuration.
+        # Set it in the file and this shell without loading the file again.
         if [ ! -f "$dir/.draugr.conf" ]; then
             printf '%s\n' \
                 '# Draugr wrote this file for a directory that had no git repository.' \
@@ -1899,21 +1854,12 @@ dr_repo_create() {
                 'DRAUGR_DATA="*"' \
                 'DRAUGR_ON_MISSING_REPO=create-data-only' > "$dir/.draugr.conf"
             dr_trust_add "$dir/.draugr.conf"
-            # SET IT HERE, AND ONLY HERE: in the branch that just WROTE that value
-            # to the file. The default must agree with what a child process reads.
-            # A child reads the file again. It does not inherit this shell.
-            #
-            # A real failure occurred on the first dr-up of a new gateway. The
-            # code set the value in all cases. Thus dr-up held '*' for a
-            # configuration that says nothing about data. dr-up passed its own
-            # `-n "$DRAUGR_DATA"` guard and called dr-data. dr-data read the
-            # file, found nothing, and stopped. The first message of the new
-            # gateway was "auto data push failed", for a push that it did not need.
-            #
-            # A data-only repo that has a configuration with no data names no
-            # data. That is a full answer, and `dr-forge gateway` uses it. A
-            # gateway holds a proxy and an allowlist, and the mound already
-            # mounts its source read-only.
+            # Set the default in this shell only if we wrote the file.
+            # A child command reads that file in its own shell. If the
+            # existing file has no data patterns, a default in this shell
+            # can start a transfer that the child cannot run.
+            # The Forge gateway uses its read-only source mount and
+            # intentionally declares no data patterns.
             [ -n "${DRAUGR_DATA:-}" ] || {
                 DRAUGR_DATA='*'
                 DR_ORIGIN[DRAUGR_DATA]="data-only mode"
@@ -1924,27 +1870,19 @@ dr_repo_create() {
         ;;
 
     create-add-all)
-        # This mode commits all files. Thus first ignore each file that must NOT
-        # be committed. Two sets are important. The first set is a safety fix.
-        # dr-scan reports only UNTRACKED files. A committed credential goes into
-        # the clone of the agent and into the history. The scan that exists to
-        # find it then says nothing.
-        # AN EXISTING .gitignore USED TO MEAN NO PROTECTION AT ALL. The test
-        # was `[ ! -f "$dir/.gitignore" ]`, so an ordinary pre-existing ignore
-        # file (one `*.log` is enough) skipped every rule below, and the
-        # `git add -A` further down then committed the credential beside it.
-        # A security review staged a `private.key` that way.
+        # Append credential and checkout rules before staging the files.
+        # A committed credential is visible in the clone and history,
+        # and dr-scan only sees untracked files. A review found this
+        # could happen when an existing .gitignore skipped the old guard.
         #
-        # So the rules are APPENDED when the file exists, inside a marked
-        # block, and nothing that the user wrote is rewritten or reordered. Appended
-        # at the END on purpose: gitignore gives the last matching rule, so
-        # these win over an earlier `!negation` without touching it.
+        # Keep the user's rules. Append the marked block at the end so
+        # that its rules win over any earlier exceptions.
         local pat pats=() marker='# >>> Draugr (managed): credential and checkout patterns'
         if [ ! -f "$dir/.gitignore" ] || ! grep -qxF "$marker" "$dir/.gitignore"; then
             if [ ! -f "$dir/.gitignore" ]; then
                 printf '%s\n' '# Draugr wrote this file.' > "$dir/.gitignore"
             else
-                dr_info "appending a marked Draugr block to the .gitignore that is already there"
+                dr_info "Adding a marked Draugr block to the end of .gitignore."
                 printf '\n' >> "$dir/.gitignore"
             fi
             printf '%s\n%s\n' "$marker" \
@@ -1955,16 +1893,15 @@ dr_repo_create() {
             read -ra pats <<< "${DRAUGR_SCAN_PATTERNS:-}"
             [ ${#pats[@]} -eq 0 ] || printf '%s\n' "${pats[@]}" >> "$dir/.gitignore"
 
-            # The Draugr files for each checkout. Without these lines, the next
-            # dr-up writes .draugr/kit.applied, and the tree has changes. The
-            # dr-go after that refuses, in a repo that Draugr created as clean.
+            # Ignore files specific to this checkout. Otherwise a later
+            # dr-up can write .draugr/kit.applied and make dr-go report
+            # uncommitted changes.
             printf '\n%s\n' \
                 '# Draugr: these files describe this checkout, not the project.' \
                 >> "$dir/.gitignore"
             dr_checkout_ignores >> "$dir/.gitignore"
 
-            # Then the data patterns. rsync copies those files. The README says
-            # that both sides must ignore them in git.
+            # Ignore the files that rsync transfers. Both sides need these rules.
             read -ra pats <<< "${DRAUGR_DATA:-}"
             if [ ${#pats[@]} -gt 0 ]; then
                 printf '\n%s\n' '# DRAUGR_DATA goes next to git, not through it:' \
@@ -1974,25 +1911,16 @@ dr_repo_create() {
             printf '%s\n' '# <<< Draugr (managed)' >> "$dir/.gitignore"
         fi
 
-        # Tell what was committed and what changes now. This mode gives back a
-        # usual git repo, with the usual test for uncommitted changes. That
-        # surprises users who wanted the other mode.
+        # Report what went into the new repository. The usual clean-tree
+        # rules apply after this commit.
         git -C "$dir" add -A
 
-        # THE STAGED SET, NOT THE RULES. The block above is a rule, and a rule
-        # is a claim about what git will do. This asks git what it DID, with
-        # the same predicate dr-scan uses, because the one thing that must not
-        # happen here is a credential entering history, where no later scan
-        # can see it.
+        # Use Git's staged file list and the same check as dr-scan.
+        # This also catches paths that the ignore rules did not exclude.
+        # Remove matching files from the staged list and report them.
+        # The files stay on disk and the initial commit can continue.
         #
-        # A hit is unstaged and named in the block, and the commit goes ahead
-        # without it. Not a question: the file stays on disk, untouched and
-        # untracked, dr-scan reports it from now on, and committing it anyway
-        # is one `git add -f` away. A prompt here asks about
-        # something Draugr can simply not do.
-        #
-        # -z, because a file name can hold a newline, and git quotes such a
-        # name in its default output.
+        # Use -z because Git normally quotes names that contain newlines.
         local _f _staged=() _ls
         _ls=$(mktemp)
         if git -C "$dir" diff --cached --name-only -z > "$_ls" 2>/dev/null; then
@@ -2001,26 +1929,24 @@ dr_repo_create() {
             done < "$_ls"
         else
             rm -f "$_ls"
-            dr_die "cannot list what the first commit of $dir will contain" \
-                   "Without that list, nothing here can promise that no credential" \
-                   "goes into the history of this repository."
+            dr_die "Could not list the staged files in $dir." \
+                   "Draugr stopped before the first commit because it could not check for credentials."
         fi
         rm -f "$_ls"
 
         if [ ${#_staged[@]} -gt 0 ]; then
-            dr_warn "${#_staged[@]} file(s) look like credentials and are NOT in the first commit:"
+            dr_warn "Draugr excluded ${#_staged[@]} file(s) from the first commit because they look like credentials:"
             for _f in "${_staged[@]}"; do
                 printf '    %s\n' "$_f" >&2
-                # :(literal) so that a name holding a glob character means
-                # itself. The path also goes into the block, anchored with a
-                # leading slash: it reached the index although a pattern
-                # matched its name, so the pattern alone is not holding it.
+                # Use :(literal) so wildcard characters in a path match themselves.
+                # Add a rule for this exact path because it reached the index
+                # despite the credential pattern.
                 git -C "$dir" rm --cached -q -- ":(literal)$_f" 2>/dev/null || true
                 printf '/%s\n' "$_f" >> "$dir/.gitignore"
             done
-            printf '  %sThey stay on disk, untracked. dr-scan reports them from now on.%s\n' \
+            printf '  %sThe files stay on disk. Run dr-scan to report untracked credentials.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %sTo commit one anyway:  git add -f <file>%s\n' \
+            printf '  %sIf a file is safe to commit, stage it with git add -f <file>.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             git -C "$dir" add -- .gitignore
         fi
@@ -2028,31 +1954,27 @@ dr_repo_create() {
         git -C "$dir" commit -qm "Draugr: initial commit" \
             || dr_die "could not make the initial commit in $dir"
         DR_REPO_CREATED=$mode
-        dr_ok "created a git repository in $dir and committed the files that were there"
-        printf '  %sIt is now a usual repo. Commit before each session, or%s\n' \
+        dr_ok "Created a Git repository in $dir and made the first commit."
+        printf '  %sReview the first commit before you start a session.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %suse dr-go --dirty. Look at what was committed before you use it.%s\n' \
+        printf '  %sCommit later changes before each session, or use dr-go --dirty.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         ;;
     esac
 }
 
-# dr_repo_commit_setup <dir>: commit the files that dr-init wrote after the repo.
+# dr_repo_commit_setup <dir>: commit the files that dr-init wrote.
 #
-# dr-init writes .draugr.conf and the kit *after* the repository exists.
-# Without this function, the new repo has changes when dr-init returns. In
-# data-only mode, that is a real problem. The purpose of the mode is that the
-# tree is always clean. A change after the first command breaks that purpose.
-# If dr_repo_create did not just run, the function does nothing.
+# If dr_repo_create just made this repository, commit the setup
+# so that it stays clean. Leave an existing repository alone.
 dr_repo_commit_setup() {
     local dir=$1
     [ -n "$DR_REPO_CREATED" ] || return 0
 
     case "$DR_REPO_CREATED" in
     create-data-only)
-        # Use named paths and -f, because .gitignore says "*" and matches these
-        # files too. Do not use `add -A`, on purpose. This mode must not track
-        # the files of the user.
+        # Force-add the named setup files through the "*" ignore rule.
+        # Keep the user's files untracked in data-only mode.
         local p paths=()
         for p in .gitignore .draugr.conf .draugr/kit; do
             if [ -e "$dir/$p" ]; then paths+=("$p"); fi
@@ -2064,18 +1986,16 @@ dr_repo_commit_setup() {
         ;;
     esac
 
-    # An empty stage is a good result. It means that all files were already
-    # in place, and dr-init wrote nothing. --quiet exits with 1 when there IS a
-    # staged change. Thus the commit runs when the test fails.
+    # If git diff --quiet finds a staged change, commit it.
+    # Skip an empty commit when the setup files already match.
     git -C "$dir" diff --cached --quiet \
         || git -C "$dir" commit -qm "Draugr: project setup"
 }
 
 # dr_confirm <question>: ask before an action that you cannot undo.
 #
-# Three results, as in dr-trust: the user gave --yes, a person answered, or
-# there is no terminal. In the last case, the function refuses and does not
-# assume yes. A prompt that accepts by itself in a script is not a prompt.
+# Use --yes if the user supplied it. Otherwise require an
+# answer from a terminal. Refuse when no terminal is available.
 dr_confirm() {
     local reply
     if [ -n "${DR_ASSUME_YES:-}" ]; then
@@ -2092,11 +2012,10 @@ dr_confirm() {
     esac
 }
 
-# dr_require_tty <what>: fail early and clearly, not deep in sbx.
+# dr_require_tty <what>: require an interactive terminal.
 #
-# `sbx run` attaches an interactive session. Without a terminal, it starts and
-# then fails with "inspect exec: context deadline exceeded". That message tells
-# the reader nothing. A test on sbx 0.37.1 showed this.
+# Without one, sbx run starts and then fails with
+# "inspect exec: context deadline exceeded" in sbx 0.37.1.
 dr_require_tty() {
     [ -t 0 ] && [ -t 1 ] && return 0
     dr_die \
@@ -2108,32 +2027,23 @@ dr_require_tty() {
 # ---------------------------------------------------------------------------
 # Attach
 #
-# There are two transports, and they are NOT the same.
+# sbx run and sbx exec connect through the Windows sbx.exe.
+# WSL owns the terminal, so Ctrl-Z suspends the local relay.
+# The daemon stops receiving data and the session can fail
+# with "inspect exec: context deadline exceeded".
 #
-# `sbx run` and `sbx exec` connect to the mound through sbx.exe. sbx.exe is a
-# Windows binary that WSL runs through interop. The terminal where you type
-# belongs to WSL, but the process that reads it does not. Thus Ctrl-Z
-# suspends the relay, not a process in the sandbox. The key press never
-# arrives, and the daemon stops getting data from its client. Some seconds
-# later, the full session fails with "inspect exec: context deadline exceeded".
+# SSH gives the Linux shell in the mound a terminal. Ctrl-Z
+# suspends the agent and returns to that shell. fg resumes it.
+# Tests on sbx 0.37.1 showed both results. See docs/WORKFLOW.md.
 #
-# ssh does not have this problem. The client is a native Linux binary, and the
-# other end is a real pty. Thus job control occurs in the sandbox, which is the
-# correct place. Ctrl-Z stops the agent and gives you the shell of the mound,
-# and fg takes you back. Tests on sbx 0.37.1 showed both results. See
-# docs/WORKFLOW.md.
-#
-# That is why the default of DRAUGR_ATTACH is ssh. It is also the reason that
-# Draugr runs in WSL and not in PowerShell.
+# Use SSH by default for DRAUGR_ATTACH. Run Draugr from WSL.
 # ---------------------------------------------------------------------------
 
-# The Host pattern that dr-setup writes into ~/.ssh/config. git and rsync use
-# the same pattern. Thus an attach needs no port, no key, and no new setup.
+# Use the Host pattern from dr-setup. Git and rsync use the same
+# entry in ~/.ssh/config.
 dr_ssh_host() { printf '%s.sbx' "$DRAUGR_SANDBOX"; }
 
-# The code makes sure that the value is correct before it starts anything. A
-# typing error then gives a clean refusal. Draugr does not select a transport
-# for you with no message.
+# Reject an invalid transport before starting anything.
 dr_attach_check() {
     case "$DRAUGR_ATTACH" in
         ssh|sbx) return 0 ;;
@@ -2143,8 +2053,8 @@ dr_attach_check() {
     esac
 }
 
-# printf %q on each argument. This is the quoting of bash. Bash writes it here,
-# and bash reads it on the other side. Only that pair is sure to agree.
+# Use Bash's printf %q for each argument. The Bash shell in the
+# mound reads the resulting quotes.
 dr_shquote() {
     local out='' a
     for a in "$@"; do out+=" $(printf '%q' "$a")"; done
@@ -2154,32 +2064,26 @@ dr_shquote() {
 # ---------------------------------------------------------------------------
 # The agent's own model
 #
-# DRAUGR_MODEL sends the agent to a model that is not the cloud of its vendor.
-# The three functions here answer the three questions that this causes. Is the
-# value a port or a URL? Which address does the mound connect to? Can the
-# combination work?
+# DRAUGR_MODEL selects a model outside the vendor's cloud.
+# These helpers resolve the endpoint and test whether it works.
 # ---------------------------------------------------------------------------
 
-# dr_model_is_port <value>: true when DRAUGR_MODEL_URL names a local port.
+# dr_model_is_port <value>: return success for a number in DRAUGR_MODEL_URL.
 #
-# Only digits. There is no third form, on purpose. In the mound, "localhost"
-# means the MOUND. Thus a value such as localhost:11435 is a usual URL. The
-# host-port code below must not change it. If it does, the sandbox connects
-# to itself and fails, with no useful message.
+# Use only digits for a host port. Keep a value like
+# localhost:11435 as a URL. Inside the mound, localhost
+# refers to the mound.
 dr_model_is_port() {
     case "${1:-}" in
         ''|*[!0-9]*) return 1 ;;
     esac
 }
 
-# dr_model_url: DRAUGR_MODEL_URL as an address that the mound can open.
+# dr_model_url: print the endpoint that the mound can open.
 #
-# A port number becomes http://<this machine>:<port>. The code finds the
-# address NOW and does not store it. dr-reach finds it again at each start
-# for the same reason. WSL gets a new address at each boot, so a stored address
-# becomes wrong. Any other value is the endpoint of a different service, and
-# the function prints it unchanged. If the function cannot find the address, it
-# returns 1.
+# For a port, build http://<this machine>:<port> using the current
+# address. WSL can get a different address at each boot.
+# Print full URLs as given. Return 1 if there is no host address.
 dr_model_url() {
     local ip
     if ! dr_model_is_port "${DRAUGR_MODEL_URL:-}"; then
@@ -2190,57 +2094,41 @@ dr_model_url() {
     printf 'http://%s:%s' "$ip" "$DRAUGR_MODEL_URL"
 }
 
-# dr_model_probe <url>: what answers at that URL. It prints one word:
+# dr_model_probe <url>: print one word that describes the response.
 #
-#   proxy    the query-only proxy, with a model server behind it
-#   stalled  the proxy answers, but nothing is behind it
-#   bare     a model server with no proxy (the agent can also administer it)
-#   alive    something answers, but it is neither of those (another service)
-#   dead     nothing listens
-#   unknown  there is no curl here, so the code cannot ask
+#   proxy    the query-only proxy can reach the model server
+#   stalled  the proxy answers and the model server does not
+#   bare     the model server answers without the proxy
+#   alive    another service answers
+#   dead     no service answers
+#   unknown  curl is unavailable
 #
-# Only `dead` and `stalled` mean that the session cannot work. That difference
-# is the reason that the function returns a word and not a status. A company
-# endpoint that does not know /healthz answers 404, and it is fully usable. If
-# "not the proxy" means "broken", the code refuses the case for which
-# DRAUGR_MODEL_URL accepts a full URL.
-#
-# nginx itself serves /healthz, with no upstream. Thus /healthz separates the
-# proxy from the server behind it. That is how the code can tell `stalled`
-# from `proxy`. From inside the agent, the two fail in the same way.
+# Only dead and stalled prevent a session from using the endpoint.
+# A company endpoint can return 404 from /healthz and still work.
+# NGINX serves /healthz even when its model server is down.
+# Test the upstream separately to detect a stalled proxy.
 dr_model_probe() {
     local url=$1 code
     local -a np=()
     command -v curl >/dev/null 2>&1 || { printf 'unknown'; return 0; }
 
-    # A bare port in DRAUGR_MODEL_URL became the address of THIS machine. No
-    # route to your own machine goes through an HTTP proxy. The reason: an
-    # intercepting proxy ANSWERS for a host that it refuses. A test inside a
-    # mound showed the gateway of sbx return
+    # A numeric DRAUGR_MODEL_URL points to this host, so bypass the
+    # HTTP proxy for that probe. The sbx proxy can return 403 for
+    # a host it refuses. A probe that sees this HTTP response can
+    # report "alive" when no service listens.
     #
-    #   403  Blocked by network policy: domain 172.19.192.26:1
-    #        no matching allow rule - blocked by default deny policy
-    #
-    # 403 is not 000. Thus the probe reported `alive` for `dead`, dr_model_check
-    # did not refuse, and the agent attached to nothing. Each mound exports
-    # http_proxy, so this is the normal case there, not a rare one.
-    #
-    # NOT --noproxy for each URL. A full URL is the endpoint of another party,
-    # and a company proxy is how you reach it. A bypass there reports `dead`
-    # for a working endpoint, and refuses a session that can run.
-    # dr_model_is_port is the same test that dr_model_check uses to tell the
-    # two apart.
+    # Keep the user's proxy for a full URL. It can be necessary
+    # to reach a company endpoint. dr_model_check uses the same
+    # test to distinguish ports from full URLs.
     if dr_model_is_port "${DRAUGR_MODEL_URL:-}"; then
         np=(--noproxy '*')
     fi
 
-    # ${np[@]+...}, not "${np[@]}": on the bash version that this repo still
-    # supports, an empty array under `set -u` is an error. dr-status uses the
-    # same form.
+    # Use ${np[@]+...} because older Bash can report an empty
+    # array as unset under set -u.
     code=$(curl ${np[@]+"${np[@]}"} -s -o /dev/null -m 4 -w '%{http_code}' "$url/healthz" 2>/dev/null) || code=000
 
-    # The proxy answered. Ask the second question, which the proxy cannot answer
-    # for itself.
+    # The proxy answered. Now test its connection to the model server.
     if [ "$code" = 200 ]; then
         code=$(curl ${np[@]+"${np[@]}"} -s -o /dev/null -m 4 -w '%{http_code}' "$url/api/version" 2>/dev/null) || code=000
         [ "$code" = 200 ] && { printf 'proxy'; return 0; }
@@ -2248,8 +2136,8 @@ dr_model_probe() {
         return 0
     fi
 
-    # For curl, 000 means "no HTTP response": refused, unreachable, or timed
-    # out. Any other code means that something is there, but it has no /healthz.
+    # Curl reports 000 when there is no HTTP response.
+    # Any other code means that a service answered.
     [ "$code" = 000 ] && { printf 'dead'; return 0; }
 
     code=$(curl ${np[@]+"${np[@]}"} -s -o /dev/null -m 4 -w '%{http_code}' "$url/api/version" 2>/dev/null) || code=000
@@ -2257,74 +2145,57 @@ dr_model_probe() {
     printf 'alive'
 }
 
-# dr_model_check: refuse the two combinations that cannot work.
+# dr_model_check: stop if the agent or the network cannot use the model.
 #
-# Both are refusals and not warnings, because neither combination can work. If
-# the module of an agent cannot send it to another endpoint, the agent ignores
-# DRAUGR_MODEL and continues to use its cloud. That is the worst failure of
-# this feature. You think that the work stays local, but it does not.
-#
-# The second combination is a missing host-port rule. Without the rule, the
-# interception layer of the sandbox accepts the connection of the mound and
-# drops it. The result is a timeout at the first prompt of the agent. The
-# timeout names no cause.
+# If the adapter does not support a custom endpoint, the agent
+# can continue using the vendor's cloud. A host port without
+# a reach rule gives a timeout when the agent sends a prompt.
 dr_model_check() {
     local p
     [ -n "${DRAUGR_MODEL:-}" ] || return 0
 
     if ! dr_agent_model_supported; then
         dr_die "DRAUGR_MODEL is set, but Draugr cannot send $DRAUGR_AGENT to a different endpoint" \
-            "Each agent reads different variables, and nobody tested this agent." \
+            "Draugr has no custom model setup for this agent." \
             "Unset DRAUGR_MODEL, or run this project with DRAUGR_AGENT=claude."
     fi
 
-    # A URL is the address of a different service. The usual network policy
-    # controls it. Neither reach key applies to it, but dr-policy does.
+    # Full URLs use the normal network policy. Use dr-policy for
+    # their rules.
     dr_model_is_port "${DRAUGR_MODEL_URL:-}" || return 0
 
-    # EITHER REACH KEY SATISFIES IT. The shipped share/ollama-proxy runs in WSL,
-    # and nothing stops a model server on Windows instead. Asking which machine
-    # it is on would be a third place to get that wrong; a port the mound may
-    # reach is a port the mound may reach.
+    # Accept either reach key. The shipped Ollama proxy runs in
+    # WSL, and a model can also run on Windows.
     for p in ${DRAUGR_WSL_REACH:-} ${DRAUGR_WIN_REACH:-}; do
         [ "$p" = "$DRAUGR_MODEL_URL" ] && return 0
     done
 
-    # Name the one line that fixes it, not only the key. The keys are not
-    # duplicates. An address alone is not consent to open your machine, and
-    # Draugr does not treat it as consent.
-    dr_die "DRAUGR_MODEL_URL is port $DRAUGR_MODEL_URL, which no reach key names" \
-        "The mound cannot connect to it, and the agent will fail at its first prompt." \
+    # Show the rule to add. Setting an address alone gives the
+    # mound no access to the host port.
+    dr_die "The mound has no rule to reach DRAUGR_MODEL_URL on port $DRAUGR_MODEL_URL." \
+        "Add one of the following settings before you start the agent." \
         "On the WSL machine:  DRAUGR_WSL_REACH=\"$DRAUGR_MODEL_URL\"" \
         "On Windows:          DRAUGR_WIN_REACH=\"$DRAUGR_MODEL_URL\""
 }
 
-# dr_env_pairs: DRAUGR_ENV as one correct NAME=value on each line.
+# dr_env_pairs: print one valid NAME=value item per line.
 #
-# Use DRAUGR_ENV for each value that has no Draugr key. It exists because the
-# variable that limits the context of Claude Code has no documentation. It
-# came in between two point releases. A DRAUGR_MODEL_CONTEXT key fixes a name
-# that nobody published, and that name can change. A plain passthrough
-# leaves that decision to the user.
-#
-# The code makes sure that each value is correct, because each failure here is
-# otherwise silent. The agent IGNORES an unknown variable, and does not refuse
-# it. A name with a typing error gives a session that looks correct, but acts
-# as if the value did not exist. That is the failure that this key exists to
-# prevent.
+# Use DRAUGR_ENV for variables without a Draugr key. The
+# variable that limits Claude Code's context was undocumented
+# and can change. A pass-through setting lets the user choose.
+# Reject invalid items so that a session cannot start with a
+# missing value and no explanation.
 dr_env_pairs() {
     local entry name
     local -a entries=()
     [ -n "${DRAUGR_ENV:-}" ] || return 0
 
-    # read -ra splits on white space WITHOUT globbing. dr_kit_refs documents the
-    # same trap. An expansion with no quotes changes a value that contains *
-    # into a list of the current directory.
+    # Use read -ra to split on white space without expanding
+    # wildcard characters against files in the current directory.
     read -ra entries <<< "$DRAUGR_ENV"
 
     for entry in "${entries[@]}"; do
-        # A value with no "=" is not a pair. The usual cause is that the user
-        # forgot that a space separates the items.
+        # Require an equals sign in every space-separated item.
         case "$entry" in
             *=*) ;;
             *) dr_die "DRAUGR_ENV: \"$entry\" is not NAME=value" \
@@ -2334,9 +2205,7 @@ dr_env_pairs() {
 
         name=${entry%%=*}
 
-        # The shell cannot export a name that is not a shell identifier. Then
-        # the rcfile fails to source, and the full session fails, not only
-        # this variable.
+        # Reject invalid shell names before Bash loads the startup file.
         case "$name" in
             ''|[0-9]*|*[!A-Za-z0-9_]*)
                 dr_die "DRAUGR_ENV: \"$name\" is not a variable name" \
@@ -2344,88 +2213,70 @@ dr_env_pairs() {
                     "The item was:  $entry" ;;
         esac
 
-        # PATH looks safe, but it is not. It REPLACES the value and does not add
-        # to it. An absolute PATH removes the directory of the agent binary. The
-        # next dr-go then ends with "command not found" before the agent starts.
-        # The kit spec has the same warning about the same risk.
+        # Overriding PATH or HOME can prevent the mound from starting
+        # the agent. Keep both values from the mound.
         case "$name" in
             PATH|HOME)
                 dr_die "DRAUGR_ENV must not set $name" \
-                    "Draugr and the agent both need it in the mound. If you replace" \
-                    "it here, the session breaks before it starts." ;;
+                    "The session needs the value from the mound to start." ;;
         esac
 
         printf '%s\n' "$entry"
     done
 }
 
-# dr_attach_rc <command...>: the bash rcfile that starts the agent.
+# dr_attach_rc <command...>: write the Bash startup file for the agent.
 #
-# The simple method HANGS: the agent command directly in the rcfile. When bash
-# runs its startup files, job control is not yet on. Thus the first Ctrl-Z
-# suspends a process that nothing can then resume. PROMPT_COMMAND starts the
-# agent at the first prompt. At that time, the shell owns the terminal, and the
-# agent is a usual job.
+# Bash sets up job control after it reads startup files.
+# PROMPT_COMMAND starts the agent at the first prompt so the
+# shell can suspend and resume it.
 #
-# 148 is 128 + SIGTSTP. $? holds it after a foreground job STOPPED and did not
-# finish. It keeps the two endings separate:
-#
-#   Ctrl-Z       -> 148 -> stay, and you have the shell of the mound
-#   agent exits  -> its own status -> leave, the same as `sbx run`
-#
-# It is necessary. A suspended job does not skip the rest of its command list.
-# Thus a plain `agent; exit` also ends the session on Ctrl-Z. A test showed
-# this, after the code was first written that way.
+# Ctrl-Z returns 148 (128 + SIGTSTP). Keep the shell open in
+# that case. When the agent exits, exit with its status.
+# An unconditional exit after the agent would also run when
+# the user suspends it.
 dr_attach_rc() {
     local cmd url k v model_keys='' envpairs native agentenv agent_keys=''
     local native_args=()
     cmd=$(dr_shquote "$@")
 
-    # Native plugin decisions are overrides, not a replacement config.toml.
+    # Apply native plugin settings as overrides to config.toml.
     native=$(dr_agent_launch_args) || return 1
     if [ -n "$native" ]; then
         mapfile -t native_args <<< "$native"
         cmd=$(dr_shquote "$@" "${native_args[@]}")
     fi
 
-    # Collect the pairs before the loop, and do not pipe them into it.
-    # dr_env_pairs stops on a bad item. A process substitution loses that exit.
-    # The result is an rcfile without the variables, and a session that looks
-    # correct. When the function returns, the message is already on stderr.
+    # Collect the pairs before the loop so an error in dr_env_pairs
+    # stops startup. A process substitution loses that exit status.
     envpairs=$(dr_env_pairs) || return 1
 
-    # The same rule for what the agent module adds to every session. A failed
-    # module writes no rcfile, so no session starts with half of its setup.
+    # Stop before writing any startup file if the agent module fails.
     agentenv=$(dr_agent_session_env) || return 1
 
-    # Single quotes everywhere: this code must not expand these lines. They are
-    # a file for a bash that has not started yet, on a different machine.
+    # Use single quotes so the Bash process in the mound expands these lines.
     # shellcheck disable=SC2016
     printf '%s\n' \
         '# Draugr wrote this file at attach time. The next dr-go overwrites it.' \
         '[ -f ~/.bashrc ] && . ~/.bashrc'
 
-    # What this agent needs in each session, with or without DRAUGR_MODEL.
-    # These come first. They are the general setup of the agent, so the more
-    # specific values below must be able to replace them.
+    # Write the agent defaults before model and user variables.
+    # The later values can override the defaults.
     while IFS='=' read -r k v; do
         [ -n "$k" ] || continue
         agent_keys+=" $k"
         printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
     done <<< "$agentenv"
 
-    # The own model of the agent, when DRAUGR_MODEL asks for one. This is the
-    # only possible place. The ssh proxy of sbx accepts no AcceptEnv, so no
-    # variable gets through it. A kit is committed, but the address is known
-    # only now.
+    # Write the model address at startup. The address can change,
+    # and the sbx SSH proxy does not support AcceptEnv.
     if [ -n "${DRAUGR_MODEL:-}" ]; then
-        # The code must stop here, and not continue. Without an address, the
-        # variables stay unset, and the agent uses its cloud while you think
-        # that it does not. This feature must not have that failure.
+        # Stop when the address is missing. Otherwise the agent can
+        # fall back to the vendor's cloud.
         url=$(dr_model_url) || dr_die \
             "DRAUGR_MODEL is set, but Draugr could not find the address of this machine" \
             "The mound needs the address to connect to port ${DRAUGR_MODEL_URL:-}." \
-            "Examine the network with:  dr-doctor"
+            "Run dr-doctor to check the network."
 
         # Providers such as Codex use native CLI configuration. Collect the
         # result before mapfile, so a failed adapter cannot silently disappear.
@@ -2437,10 +2288,8 @@ dr_attach_rc() {
         fi
         cmd=$(dr_shquote "$@" ${native_args[0]+"${native_args[@]}"})
 
-        # Bash quotes the values with %q here, and bash reads them on the other
-        # side. The same pair agrees about the command line above. IFS splits
-        # only on the first =, because v is the last field. It takes all the
-        # text that is left, = too.
+        # Use %q for the Bash shell in the mound. Split each pair
+        # at the first equals sign so the value can contain more.
         while IFS='=' read -r k v; do
             [ -n "$k" ] || continue
             model_keys+=" $k"
@@ -2448,17 +2297,15 @@ dr_attach_rc() {
         done < <(dr_agent_model_env "$url" "$DRAUGR_MODEL" "${DRAUGR_MODEL_FAST:-$DRAUGR_MODEL}")
     fi
 
-    # DRAUGR_ENV comes last. Thus a value that the user set wins over a value
-    # that Draugr made. If the tool can replace a user value with no message,
-    # the user value is useless. The code still reports the conflict. Two
-    # values and a silent winner can cost an afternoon.
+    # Apply DRAUGR_ENV last so the user's values take precedence.
+    # Report a conflict with model or memory settings.
     while IFS='=' read -r k v; do
         [ -n "$k" ] || continue
         case " $model_keys " in
-            *" $k "*) dr_warn "DRAUGR_ENV sets $k, and that replaces the value from DRAUGR_MODEL" ;;
+            *" $k "*) dr_warn "DRAUGR_ENV overrides the $k value from DRAUGR_MODEL." ;;
         esac
         case " $agent_keys " in
-            *" $k "*) dr_warn "DRAUGR_ENV sets $k, and that replaces the value that Draugr sets for $(dr_agent_mem_label)" ;;
+            *" $k "*) dr_warn "DRAUGR_ENV overrides the $k value that Draugr sets for $(dr_agent_mem_label)." ;;
         esac
         printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
     done <<< "$envpairs"
@@ -2469,18 +2316,15 @@ dr_attach_rc() {
         "PROMPT_COMMAND='PROMPT_COMMAND=\$_dr_pc; $cmd; _dr_s=\$?; [ \$_dr_s -eq 148 ] || exit \$_dr_s'"
 }
 
-# dr_attach_remote <dir> [command...]: the one string that ssh gets.
+# dr_attach_remote <dir> [command...]: make the command that SSH runs.
 #
-# With no command, it is a plain interactive shell, for dr-shell. With a
-# command, it is the agent, which starts as described above.
-#
-# The rcfile goes in base64, not as a heredoc. It goes through ssh, which gives
-# it to a remote shell. Each layer between them needs its own quotes. base64 has
-# no special characters, so it needs no quotes.
+# With no command, start an interactive shell for dr-shell.
+# With a command, start the agent through its Bash startup file.
+# Encode the file as base64 so its contents pass through SSH
+# and the remote shell without another layer of quotes.
 dr_attach_remote() {
     local dir=$1; shift
-    # $HOME is the home of the MOUND. The shell on the other side of ssh expands
-    # it. Thus it stays in single quotes here.
+    # Use single quotes so the Bash shell in the mound expands $HOME.
     # shellcheck disable=SC2016
     local rc='$HOME/.cache/draugr/attach-rc' b64
 
@@ -2490,23 +2334,20 @@ dr_attach_remote() {
     fi
 
     b64=$(dr_attach_rc "$@" | base64 | tr -d '\n') || return 1
-    # The same again: each $ in this format string is for the other side.
+    # Let the remote shell expand variables in this format string.
     # shellcheck disable=SC2016
     printf 'mkdir -p $HOME/.cache/draugr && printf %%s %s | base64 -d > %s && cd %s && exec bash --rcfile %s -i' \
         "$b64" "$rc" "$(printf '%q' "$dir")" "$rc"
 }
 
-# dr_ssh_attach <dir> [command...]: give the terminal to ssh, and wait.
-#
-# It returns the status of the other side. The rcfile makes that the status of
-# the agent.
+# dr_ssh_attach <dir> [command...]: attach over SSH and return its status.
+# The startup file makes that status the agent's exit status.
 dr_ssh_attach() {
     local dir=$1 remote; shift
     remote=$(dr_attach_remote "$dir" "$@") || return 1
     dr_debug "ssh -t $(dr_ssh_host) $remote"
-    # Use -t, because there is a remote command. Without -t, ssh gives no pty,
-    # and the agent has no terminal to draw on. The callers already went
-    # through dr_require_tty, so there is a terminal to give.
+    # Use -t to give the remote agent a terminal. The caller has
+    # already checked for a local terminal with dr_require_tty.
     ssh -t "$(dr_ssh_host)" "$remote"
 }
 
