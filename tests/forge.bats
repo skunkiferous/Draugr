@@ -356,7 +356,8 @@ forge_key_mound() {
     [ "$status" -eq 0 ]
     [[ "$output" == *'ok   11 agent commands'* ]]
     [[ "$output" == *"not on this SSH session's PATH: draugr-visible"* ]]
-    [[ "$output" == *'ssh -O exit'* ]]
+    # With the destination: ssh -O exit on its own prints usage.
+    [[ "$output" == *'ssh -O exit mock-vm.forge'* ]]
     [[ "$output" != *'Run dr-forge init to install them'* ]]
 }
 

@@ -105,15 +105,21 @@ Standard output is your script's own. A diagnostic from the wrapper begins
 `draugr-exec:` or `draugr-visible:`. The exit code is your script's, and 125
 means the wrapper itself refused.
 
-### Each call is a new logon
+### Each call is a new process
 
 Pass a working directory on every call and set any environment variable
 again. Each call runs a fresh PowerShell process, even when the connection
 is reused, so nothing a previous call set survives.
 
-Each call is also a new logon. Do multi-step work in **one** piped script,
-especially anything that needs an SMB mount: a share one call mounted is not
-there for the next.
+The logon is a different matter, and it is not always new. Your mound reuses
+one SSH connection for a burst of commands, and Windows gives a connection
+one logon, so those calls share it. What the logon holds therefore does
+survive: an SMB mount made by one call is still there for the next. Do not
+treat a new call as a clean slate.
+
+Do multi-step work in **one** piped script even so. A script carries its own
+working directory and its own variables, and it does not depend on whether
+the connection happened to be reused.
 
 ### Jobs that outlive the call
 

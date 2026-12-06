@@ -2555,8 +2555,10 @@ changed. This cuts off `dr-sync`, `dr-send`, `dr-merge`, and `dr-data` access to
 `ssh <vm>.forge <command>` puts everything after the host name into one string, and that string
 crosses the agent's shell, SSH, `cmd.exe` and PowerShell. Each of the four has its own idea of a
 quote, so a script of any size does not survive the trip. The agent ends up sending one line at a
-time, and each line is a separate logon with its own working directory and its own view of any
-mounted share: a share mounted by one command is gone by the next.
+time. Each line gets its own working directory. On a NEW connection each line is also its own logon
+with its own view of any mounted share, so a share mounted by one command is gone by the next. Over
+a REUSED connection the logon is shared instead, so that state leaks from one command into the next
+rather than vanishing. Neither is a sound footing for a build.
 
 `draugr-exec` takes the script on standard input instead. Nothing is quoted at any layer, and the
 whole script runs in one logon. There is also no length limit: `cmd.exe` caps a command line at
@@ -2809,12 +2811,17 @@ Measured in a guest: the PATH entry was written while sshd had been running for 
 happened in between, and the next connection had it. Only a channel over an open master kept the
 older PATH, which is the same shared logon that makes multiplexing worth having.
 
+`doctor` names multiplexing as the likeliest cause rather than as a finding. The probe answers which
+launcher files exist and which names resolve, and never inspects the master or the machine PATH, so
+it is in no position to say which of the two is at fault.
+
 ```text
   ok   11 agent commands            4 of 4 installed, nobody signed in at the console
 dr-forge: installed but not on this SSH session's PATH: draugr-visible
-dr-forge:   A new connection reads the machine PATH. A channel over an open
-dr-forge:   multiplexed master keeps the PATH that master was given.
-dr-forge:   Close the master with ssh -O exit, or let ControlPersist expire.
+dr-forge:   A new connection reads the machine PATH, so the likeliest cause is
+dr-forge:   a channel over an open multiplexed master, which keeps the PATH it
+dr-forge:   was given. The socket belongs to the client that opened it: in the
+dr-forge:   mound run  ssh -O exit <vm>.forge  -- that ends every channel on it.
 dr-forge: Nobody is signed in at the guest console, so draugr-visible has no window to use.
 dr-forge:   A job it submits waits in the store until somebody signs in.
 dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no session.

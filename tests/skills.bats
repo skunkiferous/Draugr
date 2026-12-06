@@ -296,6 +296,10 @@ make_skill() {
     # What does not survive between calls.
     grep -qF 'Pass a working directory on every call and set any environment variable' "$s"
     grep -qF 'Do multi-step work in **one** piped script' "$s"
+    # The logon is NOT always new. A mound reuses one connection, so a
+    # share one call mounted IS there for the next. The skill said the
+    # opposite until a guest was measured.
+    grep -qF 'an SMB mount made by one call is still there for the next' "$s"
 
     # The jobs, and the rule that is easy to miss.
     grep -qF 'A detached job does its own mounting.' "$s"
