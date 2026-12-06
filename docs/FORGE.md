@@ -2557,10 +2557,13 @@ In `ssh <vm>.forge <command>`, the command passes through your shell, SSH,
 Each separate call runs in a new process with its own working directory.
 Windows creates a logon for a new SSH connection. If SSH reuses the
 connection, later commands share its logon and can see its SMB mounts.
+Without that reuse, each command gets its own logon. A share that one
+command mounts is then gone by the next.
 
 Send a script to `draugr-exec` through standard input. It runs the whole
 script in one PowerShell process and one Windows logon. Piping avoids the
-8,191-character limit that `cmd.exe` applies to command lines.
+8,191-character limit that `cmd.exe` applies to command lines. Standard
+input has no such limit.
 
 The guest probe in `dr-forge doctor --deep` uses a command line so that it
 can run before you install `draugr-exec`. `tests/forge.bats` checks the size
@@ -2796,13 +2799,18 @@ the request the deep probe already sends for the proxy result and the computer n
 costs no extra round trip.
 
 `doctor` reports which launcher files exist and which names the guest probe
-can find on its PATH. `install-exec.ps1` adds the launcher directory to the
-machine PATH. Windows OpenSSH reads that value when it creates a logon for a
-new connection. Commands that reuse an open master share its original logon
-and can keep an older PATH.
+can find on its PATH. It reports both because a PATH test on its own would
+call a correct install broken. `install-exec.ps1` adds the launcher
+directory to the machine PATH. Windows OpenSSH reads that value when it
+creates a logon for a new connection. Commands that reuse an open master
+share its original logon and can keep an older PATH.
 
 In a guest test, a new connection picked up the PATH entry while the SSH
-service kept running. A command over an open master kept the earlier PATH.
+service kept running. A second test showed that two channels over one master
+share a single Windows logon. A channel over an open master therefore keeps
+the environment that logon was given. That last step follows from the shared
+logon. It was not measured on its own.
+
 The doctor probe measures command lookup in its own session. The state of the
 machine PATH and the SSH master is unknown when that lookup fails.
 

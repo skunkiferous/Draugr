@@ -297,6 +297,9 @@ make_skill() {
     grep -qF 'Each call starts a new PowerShell process.' "$s"
     grep -qF 'For work with several steps, send one script on standard input.' "$s"
     grep -qF 'mount can remain available while commands share the same logon.' "$s"
+    # Cut twice already, and it answers the question a reader actually
+    # asks: the cap belongs to the command line, not to standard input.
+    grep -qF 'Standard input has no such limit.' "$s"
 
     # The jobs, and the rule that is easy to miss.
     grep -qF 'A detached job does its own mounting.' "$s"

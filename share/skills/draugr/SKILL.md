@@ -83,6 +83,7 @@ session 0.
 Your shell, SSH, `cmd.exe`, and PowerShell can each interpret quotes in a
 command. Send the script on standard input so the whole script runs
 together. This avoids the 8,191-character limit on `cmd.exe` command lines.
+Standard input has no such limit.
 
 ```sh
 ssh <vm>.forge draugr-exec    < build.ps1
@@ -110,7 +111,8 @@ every call. Set the environment variables that the process needs.
 
 Windows assigns a logon to a new SSH connection. If the mound reuses that
 connection, commands that run directly over SSH share its logon. An SMB
-mount can remain available while commands share the same logon.
+mount can remain available while commands share the same logon. Do not
+treat a new call as a clean slate.
 
 For work with several steps, send one script on standard input. Set its
 working directory and variables in the script. Mount any SMB shares that
