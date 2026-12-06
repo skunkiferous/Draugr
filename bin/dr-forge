@@ -986,27 +986,14 @@ else
             link '11 agent commands' "$have of $want installed, $seen" yes ''
         fi
         if [ -n "$unpathed" ]; then
-            dr_warn "installed but not on this SSH session's PATH: $unpathed"
-            # The machine PATH is correct, and a NEW connection reads it:
-            # Windows OpenSSH builds the environment for each logon rather
-            # than handing out the service's own. The likeliest cause is a
-            # MULTIPLEXED channel, which shares the master connection's
-            # Windows logon and so the environment that logon was given.
-            #
-            # "Likeliest" rather than "is". The probe answers which launcher
-            # files exist and which names resolve. It never looks at the
-            # master or at the machine PATH, so it cannot tell which of the
-            # two is at fault, and saying so would be a finding it did not
-            # make.
-            #
-            # Name the alias, because ssh -O exit without a destination
-            # prints usage. Say whose socket it is, because the master
-            # belongs to the client that opened it, and for an agent that is
-            # the mound rather than this host.
-            dr_info '  A new connection reads the machine PATH, so the likeliest cause is'
-            dr_info '  a channel over an open multiplexed master, which keeps the PATH it'
-            dr_info '  was given. The socket belongs to the client that opened it: in the'
-            dr_info "  mound run  ssh -O exit $vm.forge  -- that ends every channel on it."
+            dr_warn "This SSH session cannot find these installed launchers on PATH: $unpathed"
+            # The probe reports launcher files and command lookup in its
+            # SSH session. The machine PATH and master state are unknown.
+            # Send the close request from the client that opened the master.
+            dr_info '  A shared SSH connection (the master) can keep an older PATH.'
+            dr_info '  Closing the master ends every SSH channel on that connection.'
+            dr_info '  If the mound has an open master for this VM, run this in the mound.'
+            dr_info "    ssh -O exit $vm.forge"
         fi
         if [ "$gsession" = 0 ]; then
             dr_info 'Nobody is signed in at the guest console, so draugr-visible has no window to use.'

@@ -80,11 +80,9 @@ session 0.
 
 ### Pipe a script, do not quote one
 
-A command typed after the host name crosses your shell, SSH, `cmd.exe` and
-PowerShell, and each of the four has its own idea of a quote. Pipe the
-script in instead. Then nothing is quoted at any layer, and the whole
-script runs together. There is also no length limit: `cmd.exe` caps a
-command line at 8191 characters, and standard input has no cap at all.
+Your shell, SSH, `cmd.exe`, and PowerShell can each interpret quotes in a
+command. Send the script on standard input so the whole script runs
+together. This avoids the 8,191-character limit on `cmd.exe` command lines.
 
 ```sh
 ssh <vm>.forge draugr-exec    < build.ps1
@@ -107,19 +105,16 @@ means the wrapper itself refused.
 
 ### Each call is a new process
 
-Pass a working directory on every call and set any environment variable
-again. Each call runs a fresh PowerShell process, even when the connection
-is reused, so nothing a previous call set survives.
+Each call starts a new PowerShell process. Pass a working directory on
+every call. Set the environment variables that the process needs.
 
-The logon is a different matter, and it is not always new. Your mound reuses
-one SSH connection for a burst of commands, and Windows gives a connection
-one logon, so those calls share it. What the logon holds therefore does
-survive: an SMB mount made by one call is still there for the next. Do not
-treat a new call as a clean slate.
+Windows assigns a logon to a new SSH connection. If the mound reuses that
+connection, commands that run directly over SSH share its logon. An SMB
+mount can remain available while commands share the same logon.
 
-Do multi-step work in **one** piped script even so. A script carries its own
-working directory and its own variables, and it does not depend on whether
-the connection happened to be reused.
+For work with several steps, send one script on standard input. Set its
+working directory and variables in the script. Mount any SMB shares that
+the script needs in the same call.
 
 ### Jobs that outlive the call
 

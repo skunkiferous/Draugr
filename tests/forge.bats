@@ -345,18 +345,16 @@ forge_key_mound() {
     [[ "$output" == *'draugr-exec needs no session'* ]]
 }
 
-# install-exec.ps1 writes the MACHINE path, which a new connection reads. A
-# multiplexed channel shares the master connection's Windows logon and so the
-# environment that logon was given, which is what can still be missing a
-# directory added since. A PATH test on its own would call such an install
-# broken, so the two are reported apart.
-@test "dr-forge doctor --deep: a command off this session's PATH asks to close the master, not to install" {
+# A reused connection can have an older PATH even when the launcher exists.
+# The advice must name the client and the destination.
+@test "dr-forge doctor --deep: explains how to close a master when a launcher is missing from PATH" {
     deep_probe_with 'guest_cmds_path=draugr-shot,draugr-exec,draugr-job'
     run dr-forge doctor --deep
     [ "$status" -eq 0 ]
     [[ "$output" == *'ok   11 agent commands'* ]]
-    [[ "$output" == *"not on this SSH session's PATH: draugr-visible"* ]]
-    # With the destination: ssh -O exit on its own prints usage.
+    [[ "$output" == *'This SSH session cannot find these installed launchers on PATH: draugr-visible'* ]]
+    [[ "$output" == *'Closing the master ends every SSH channel on that connection.'* ]]
+    [[ "$output" == *'If the mound has an open master for this VM, run this in the mound.'* ]]
     [[ "$output" == *'ssh -O exit mock-vm.forge'* ]]
     [[ "$output" != *'Run dr-forge init to install them'* ]]
 }

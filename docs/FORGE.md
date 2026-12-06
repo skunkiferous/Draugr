@@ -2552,23 +2552,19 @@ changed. This cuts off `dr-sync`, `dr-send`, `dr-merge`, and `dr-data` access to
 
 ### A script on standard input: `draugr-exec` *(designed and built)*
 
-`ssh <vm>.forge <command>` puts everything after the host name into one string, and that string
-crosses the agent's shell, SSH, `cmd.exe` and PowerShell. Each of the four has its own idea of a
-quote, so a script of any size does not survive the trip. The agent ends up sending one line at a
-time. Each line gets its own working directory. On a NEW connection each line is also its own logon
-with its own view of any mounted share, so a share mounted by one command is gone by the next. Over
-a REUSED connection the logon is shared instead, so that state leaks from one command into the next
-rather than vanishing. Neither is a sound footing for a build.
+In `ssh <vm>.forge <command>`, the command passes through your shell, SSH,
+`cmd.exe`, and PowerShell. Each can interpret quotes differently.
+Each separate call runs in a new process with its own working directory.
+Windows creates a logon for a new SSH connection. If SSH reuses the
+connection, later commands share its logon and can see its SMB mounts.
 
-`draugr-exec` takes the script on standard input instead. Nothing is quoted at any layer, and the
-whole script runs in one logon. There is also no length limit: `cmd.exe` caps a command line at
-8191 characters, and standard input has no cap at all. So the cap is a reason to pipe rather than a
-caveat on piping.
+Send a script to `draugr-exec` through standard input. It runs the whole
+script in one PowerShell process and one Windows logon. Piping avoids the
+8,191-character limit that `cmd.exe` applies to command lines.
 
-One thing in Draugr still sends its script on a command line: the guest half of
-`dr-forge doctor --deep`, which cannot assume `draugr-exec` is installed, because whether it is
-installed is one of the things that probe answers. It pays the cap as a size budget, measured by
-`tests/forge.bats`.
+The guest probe in `dr-forge doctor --deep` uses a command line so that it
+can run before you install `draugr-exec`. `tests/forge.bats` checks the size
+of the probe script against that limit.
 
 ```sh
 ssh "$VM.forge" draugr-exec < build.ps1
@@ -2799,29 +2795,24 @@ in one line.
 the request the deep probe already sends for the proxy result and the computer name, so the link
 costs no extra round trip.
 
-**The test is the file and not the PATH.** `install-exec.ps1` adds its directory to the machine
-PATH, and a new connection reads it: Windows OpenSSH builds the environment for each logon rather
-than handing out the service's own. What can still hold an old PATH is a **multiplexed** channel,
-which shares the master connection's Windows logon and so the environment that logon was given. A
-PATH test on its own would report such a session's install as broken. The two answers are reported
-apart, and a command that is installed but out of reach is told to close the master rather than to
-install anything.
+`doctor` reports which launcher files exist and which names the guest probe
+can find on its PATH. `install-exec.ps1` adds the launcher directory to the
+machine PATH. Windows OpenSSH reads that value when it creates a logon for a
+new connection. Commands that reuse an open master share its original logon
+and can keep an older PATH.
 
-Measured in a guest: the PATH entry was written while sshd had been running for minutes, no restart
-happened in between, and the next connection had it. Only a channel over an open master kept the
-older PATH, which is the same shared logon that makes multiplexing worth having.
-
-`doctor` names multiplexing as the likeliest cause rather than as a finding. The probe answers which
-launcher files exist and which names resolve, and never inspects the master or the machine PATH, so
-it is in no position to say which of the two is at fault.
+In a guest test, a new connection picked up the PATH entry while the SSH
+service kept running. A command over an open master kept the earlier PATH.
+The doctor probe measures command lookup in its own session. The state of the
+machine PATH and the SSH master is unknown when that lookup fails.
 
 ```text
   ok   11 agent commands            4 of 4 installed, nobody signed in at the console
-dr-forge: installed but not on this SSH session's PATH: draugr-visible
-dr-forge:   A new connection reads the machine PATH, so the likeliest cause is
-dr-forge:   a channel over an open multiplexed master, which keeps the PATH it
-dr-forge:   was given. The socket belongs to the client that opened it: in the
-dr-forge:   mound run  ssh -O exit <vm>.forge  -- that ends every channel on it.
+dr-forge: This SSH session cannot find these installed launchers on PATH: draugr-visible
+dr-forge:   A shared SSH connection (the master) can keep an older PATH.
+dr-forge:   Closing the master ends every SSH channel on that connection.
+dr-forge:   If the mound has an open master for this VM, run this in the mound.
+dr-forge:     ssh -O exit <vm>.forge
 dr-forge: Nobody is signed in at the guest console, so draugr-visible has no window to use.
 dr-forge:   A job it submits waits in the store until somebody signs in.
 dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no session.
@@ -2831,7 +2822,7 @@ dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no 
 |---|---|
 | `4 of 4 installed` | every launcher the probe looks for is in the guest |
 | `missing: <names>` | `dr-forge init` has not run since those commands were added |
-| `not on this SSH session's PATH` | installed, but this channel shares an older master's logon |
+| `This SSH session cannot find these installed launchers on PATH` | The launcher files exist. The SSH session cannot find them by name. |
 | `nobody signed in at the console` | not a failure: `draugr-exec` needs no session, and a `draugr-visible` job waits in the store |
 | `did not answer this part of the probe` | an older guest, or a probe that stopped after the connection check |
 
