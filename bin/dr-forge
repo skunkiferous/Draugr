@@ -987,10 +987,14 @@ else
         fi
         if [ -n "$unpathed" ]; then
             dr_warn "installed but not on this SSH session's PATH: $unpathed"
-            # The machine PATH is correct. What is stale is the environment the
-            # service kept, so a new SSH session is not enough on its own.
-            dr_info '  sshd keeps the environment it had when the service started.'
-            dr_info '  Run dr-forge down and dr-forge up to pick up the PATH entry.'
+            # The machine PATH is correct, and a NEW connection reads it:
+            # Windows OpenSSH builds the environment for each logon rather
+            # than handing out the service's own. What holds an old PATH is a
+            # MULTIPLEXED channel. It shares the master connection's Windows
+            # logon, and so the environment that logon was given.
+            dr_info '  A new connection reads the machine PATH. A channel over an open'
+            dr_info '  multiplexed master keeps the PATH that master was given.'
+            dr_info '  Close the master with ssh -O exit, or let ControlPersist expire.'
         fi
         if [ "$gsession" = 0 ]; then
             dr_info 'Nobody is signed in at the guest console, so draugr-visible has no window to use.'

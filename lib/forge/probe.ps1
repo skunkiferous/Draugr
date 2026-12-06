@@ -280,12 +280,13 @@ if ($Deep -and $sshPort -and (Test-Path $AdminKey)) {
             # What it asks the guest, beyond the proxy:
             #
             # The agent commands. The test is the FILE and not the PATH:
-            # install-exec.ps1 adds its directory to the MACHINE path, and sshd
-            # keeps the environment it had when the service started, so a
-            # correct install can be missing from the PATH of this session
-            # until sshd restarts. A PATH test on its own would call that
-            # install broken, so the PATH is reported separately -- it is what
-            # the agent experiences.
+            # install-exec.ps1 adds its directory to the MACHINE path, which a
+            # new connection reads. A MULTIPLEXED channel does not: it shares
+            # the master connection's Windows logon, and so the environment
+            # that logon was given, so it can still be missing a directory
+            # added since. A PATH test on its own would call that install
+            # broken, so the PATH is reported separately -- it is what the
+            # agent experiences.
             #
             # The table in the script is the one place that lists those
             # commands. dr-forge derives the expected set from the WANT line

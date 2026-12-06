@@ -82,8 +82,9 @@ session 0.
 
 A command typed after the host name crosses your shell, SSH, `cmd.exe` and
 PowerShell, and each of the four has its own idea of a quote. Pipe the
-script in instead. Then nothing is quoted at any layer, there is no length
-limit, and the whole script runs together.
+script in instead. Then nothing is quoted at any layer, and the whole
+script runs together. There is also no length limit: `cmd.exe` caps a
+command line at 8191 characters, and standard input has no cap at all.
 
 ```sh
 ssh <vm>.forge draugr-exec    < build.ps1

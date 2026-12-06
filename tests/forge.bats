@@ -345,16 +345,18 @@ forge_key_mound() {
     [[ "$output" == *'draugr-exec needs no session'* ]]
 }
 
-# install-exec.ps1 writes the MACHINE path and sshd keeps the environment it
-# had when the service started, so a PATH test on its own would call a
-# correct install broken. The two are reported apart for that reason.
-@test "dr-forge doctor --deep: a command off this session's PATH asks for a restart, not an install" {
+# install-exec.ps1 writes the MACHINE path, which a new connection reads. A
+# multiplexed channel shares the master connection's Windows logon and so the
+# environment that logon was given, which is what can still be missing a
+# directory added since. A PATH test on its own would call such an install
+# broken, so the two are reported apart.
+@test "dr-forge doctor --deep: a command off this session's PATH asks to close the master, not to install" {
     deep_probe_with 'guest_cmds_path=draugr-shot,draugr-exec,draugr-job'
     run dr-forge doctor --deep
     [ "$status" -eq 0 ]
     [[ "$output" == *'ok   11 agent commands'* ]]
     [[ "$output" == *"not on this SSH session's PATH: draugr-visible"* ]]
-    [[ "$output" == *'dr-forge down and dr-forge up'* ]]
+    [[ "$output" == *'ssh -O exit'* ]]
     [[ "$output" != *'Run dr-forge init to install them'* ]]
 }
 

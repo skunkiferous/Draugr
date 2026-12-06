@@ -79,10 +79,10 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   older layer, so a Forge can have all of them, some of them, or have them
   installed and out of reach, and the only way to find out was to run one and
   read the failure. The link tests the launcher FILE rather than the PATH,
-  because sshd keeps the environment it had when the service started and a
-  correct install can be missing from an SSH session's PATH until it restarts;
-  a command in that state is told to restart the VM instead of to install
-  anything. Nobody signed in at the console is reported and is not a failure,
+  because a multiplexed channel shares the master connection's Windows logon
+  and so the environment that logon was given, and can be missing a directory
+  added since; a command in that state is told to close the master instead of
+  to install anything. Nobody signed in at the console is reported and is not a failure,
   since `draugr-exec` needs no session. The expected set of commands comes from
   the guest probe's own answer, so a command added to an installer reaches this
   report without an edit in `dr-forge`, and `tests/forge.bats` requires every

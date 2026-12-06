@@ -2558,8 +2558,15 @@ quote, so a script of any size does not survive the trip. The agent ends up send
 time, and each line is a separate logon with its own working directory and its own view of any
 mounted share: a share mounted by one command is gone by the next.
 
-`draugr-exec` takes the script on standard input instead. Nothing is quoted at any layer, there is
-no length limit, and the whole script runs in one logon.
+`draugr-exec` takes the script on standard input instead. Nothing is quoted at any layer, and the
+whole script runs in one logon. There is also no length limit: `cmd.exe` caps a command line at
+8191 characters, and standard input has no cap at all. So the cap is a reason to pipe rather than a
+caveat on piping.
+
+One thing in Draugr still sends its script on a command line: the guest half of
+`dr-forge doctor --deep`, which cannot assume `draugr-exec` is installed, because whether it is
+installed is one of the things that probe answers. It pays the cap as a size budget, measured by
+`tests/forge.bats`.
 
 ```sh
 ssh "$VM.forge" draugr-exec < build.ps1
@@ -2791,16 +2798,23 @@ the request the deep probe already sends for the proxy result and the computer n
 costs no extra round trip.
 
 **The test is the file and not the PATH.** `install-exec.ps1` adds its directory to the machine
-PATH, and sshd keeps the environment it had when the service started, so a correct install can be
-missing from the PATH of an SSH session until sshd restarts. A PATH test on its own would report
-that install as broken. The two answers are reported apart, and a command that is installed but out
-of reach gets the restart advice instead of the install advice.
+PATH, and a new connection reads it: Windows OpenSSH builds the environment for each logon rather
+than handing out the service's own. What can still hold an old PATH is a **multiplexed** channel,
+which shares the master connection's Windows logon and so the environment that logon was given. A
+PATH test on its own would report such a session's install as broken. The two answers are reported
+apart, and a command that is installed but out of reach is told to close the master rather than to
+install anything.
+
+Measured in a guest: the PATH entry was written while sshd had been running for minutes, no restart
+happened in between, and the next connection had it. Only a channel over an open master kept the
+older PATH, which is the same shared logon that makes multiplexing worth having.
 
 ```text
   ok   11 agent commands            4 of 4 installed, nobody signed in at the console
 dr-forge: installed but not on this SSH session's PATH: draugr-visible
-dr-forge:   sshd keeps the environment it had when the service started.
-dr-forge:   Run dr-forge down and dr-forge up to pick up the PATH entry.
+dr-forge:   A new connection reads the machine PATH. A channel over an open
+dr-forge:   multiplexed master keeps the PATH that master was given.
+dr-forge:   Close the master with ssh -O exit, or let ControlPersist expire.
 dr-forge: Nobody is signed in at the guest console, so draugr-visible has no window to use.
 dr-forge:   A job it submits waits in the store until somebody signs in.
 dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no session.
@@ -2810,7 +2824,7 @@ dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no 
 |---|---|
 | `4 of 4 installed` | every launcher the probe looks for is in the guest |
 | `missing: <names>` | `dr-forge init` has not run since those commands were added |
-| `not on this SSH session's PATH` | installed, but sshd holds the old environment |
+| `not on this SSH session's PATH` | installed, but this channel shares an older master's logon |
 | `nobody signed in at the console` | not a failure: `draugr-exec` needs no session, and a `draugr-visible` job waits in the store |
 | `did not answer this part of the probe` | an older guest, or a probe that stopped after the connection check |
 
