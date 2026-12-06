@@ -293,13 +293,10 @@ make_skill() {
     grep -qF 'draugr-visible --check` answers 0' "$s"
     grep -qF '125' "$s"
 
-    # What does not survive between calls.
-    grep -qF 'Pass a working directory on every call and set any environment variable' "$s"
-    grep -qF 'Do multi-step work in **one** piped script' "$s"
-    # The logon is NOT always new. A mound reuses one connection, so a
-    # share one call mounted IS there for the next. The skill said the
-    # opposite until a guest was measured.
-    grep -qF 'an SMB mount made by one call is still there for the next' "$s"
+    # Each call has its own process. Reused connections can share SMB mounts.
+    grep -qF 'Each call starts a new PowerShell process.' "$s"
+    grep -qF 'For work with several steps, send one script on standard input.' "$s"
+    grep -qF 'mount can remain available while commands share the same logon.' "$s"
 
     # The jobs, and the rule that is easy to miss.
     grep -qF 'A detached job does its own mounting.' "$s"
