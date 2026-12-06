@@ -9,6 +9,10 @@
 # It keeps the MSYS2 package databases, uv tool environments, logs under
 # C:\Draugr, and Windows component store. The manifest needs pacman -Q.
 #
+# C:\Draugr\jobs is the one exception to keeping logs under C:\Draugr, and it
+# is removed below. A job log is a build log, and a build log must not be baked
+# into a base image that every other VM is copied from.
+#
 #   powershell -ExecutionPolicy Bypass -File .\cleanup.ps1
 #   powershell -ExecutionPolicy Bypass -File .\cleanup.ps1 -WhatIfOnly
 param(
@@ -56,6 +60,15 @@ Remove-Quietly @($staged.FullName)
 $screen = 'C:\ProgramData\draugr-screen'
 Report 'screen installer directory' (Get-Mb $screen)
 Remove-Quietly @($screen)
+
+# Remove the job store. This script otherwise KEEPS logs under C:\Draugr, and
+# this is the exception: a job log is a build log, and a build log
+# must not travel inside a base image. The status records go with the logs,
+# because a record naming a log that is gone, in a guest that never ran the
+# job, is worse than no record at all.
+$jobs = 'C:\Draugr\jobs'
+Report 'job store' (Get-Mb $jobs)
+Remove-Quietly @($jobs)
 
 # Remove downloaded package archives without deleting the pacman
 # databases. pacman -Sc left the cache of installed packages intact

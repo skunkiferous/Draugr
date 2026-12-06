@@ -68,6 +68,95 @@ The operator handles VM creation, removal, snapshots, and configuration.
 Keep the AppSandbox API and its credentials on the host. The host can run
 `dr-sync`, `dr-diff`, and `dr-merge` for the VM, or `dr-data` for large files.
 
+### Session 0 is not the desktop
+
+SSH lands you in **session 0**, which has no desktop. The operator watches
+**session 1**, the one the VNC viewer shows. A program you start from
+session 0 runs where they cannot see it, so when it stops in front of a
+dialog, the one person who could clear it does not know it is there.
+
+Do not start a graphical program, or anything you may want help with, from
+session 0.
+
+### Pipe a script, do not quote one
+
+A command typed after the host name crosses your shell, SSH, `cmd.exe` and
+PowerShell, and each of the four has its own idea of a quote. Pipe the
+script in instead. Then nothing is quoted at any layer, there is no length
+limit, and the whole script runs together.
+
+```sh
+ssh <vm>.forge draugr-exec    < build.ps1
+ssh <vm>.forge draugr-visible < setup.ps1
+```
+
+`draugr-exec` is **headless**: no window, and it needs nobody signed in.
+`draugr-visible` is **visible**: it runs the script in session 1, in a
+window with its own title and colour. Use `draugr-visible` for anything the
+operator should see or might have to rescue, such as an installer, a
+sign-in, a dialog, or the editor.
+
+Ask before you rely on it. `ssh <vm>.forge draugr-visible --check` answers 0
+when somebody is signed in at the guest console, 1 when nobody is, and 2
+when it cannot tell.
+
+Standard output is your script's own. A diagnostic from the wrapper begins
+`draugr-exec:` or `draugr-visible:`. The exit code is your script's, and 125
+means the wrapper itself refused.
+
+### Each call is a new logon
+
+Pass a working directory on every call and set any environment variable
+again. Each call runs a fresh PowerShell process, even when the connection
+is reused, so nothing a previous call set survives.
+
+Each call is also a new logon. Do multi-step work in **one** piped script,
+especially anything that needs an SMB mount: a share one call mounted is not
+there for the next.
+
+### Jobs that outlive the call
+
+`draugr-visible --detach` prints a job id and returns at once, which is what
+to use for a build that takes hours. Read it back with `draugr-job`:
+
+```sh
+ssh <vm>.forge draugr-job list
+ssh <vm>.forge draugr-job status <id>
+ssh <vm>.forge draugr-job log <id> --tail 50
+ssh <vm>.forge draugr-job stop <id>
+```
+
+A detached job does its own mounting. It runs in a logon of its own, so a
+share the submitting call mounted is not there for it.
+
+`draugr-job list` also finds work you have forgotten, which makes it the
+first thing to run after your context has been compacted.
+
+### Look at the desktop
+
+`ssh <vm>.forge draugr-shot` takes a picture of the whole desktop and
+**prints the path it wrote**, so you do not need to know that path in
+advance and can read the file straight back. It runs from session 0 and
+shows session 1, so it is how a shell-only agent sees a visual result.
+
+### Move files with SFTP
+
+```sh
+sftp <vm>.forge
+sftp> put build.zip work/build.zip
+sftp> get work/out/report.txt
+```
+
+Use a home-relative path on the Forge side. A drive-qualified remote path
+such as `D:\work\build.zip` is read under the Forge user's home rather than
+as an absolute path, which puts the file somewhere you did not mean. The
+other side of a `put` or a `get` is a path in the mound.
+
+### Prefer not to touch the UI
+
+Flags and configuration files first. In-app scripting second. UI Automation
+only for what exposes controls. A screenshot last, to confirm what happened.
+
 ### Open a gateway share
 
 From the Forge's Windows PowerShell, sign in to the vault with the

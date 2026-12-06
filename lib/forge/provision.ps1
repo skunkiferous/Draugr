@@ -115,6 +115,8 @@ param(
     [switch]$SkipTools,
     [switch]$SkipAutomation,
     [switch]$SkipShot,
+    [switch]$SkipExec,
+    [switch]$SkipVisible,
     [switch]$SkipScreen,
     [switch]$SkipVault,
     [switch]$SkipVsCode,
@@ -1000,6 +1002,30 @@ if ($SkipShot) { Phase 'shot' 'skipped' } else {
     Copy-ToGuest @((Join-Path $PSScriptRoot 'guest\install-shot.ps1'))
     $rc = Invoke-GuestScript 'install-shot.ps1' $(if ($VerifyOnly) { @('-VerifyOnly') } else { @() })
     Phase 'shot' $(if ($rc -eq 0) { $(if ($VerifyOnly) { 'reported' } else { 'ok' }) } else { "FAILED ($rc)" })
+}
+
+# ============================================================== 9c. the script runner
+# An agent reaching the guest over SSH has to get a script past four layers of
+# quoting, and each separate command is a separate logon. install-exec.ps1
+# installs draugr-exec, which takes the script on standard input instead and
+# runs the whole of it in one logon.
+if ($SkipExec) { Phase 'exec' 'skipped' } else {
+    Say 'the script runner'
+    Copy-ToGuest @((Join-Path $PSScriptRoot 'guest\install-exec.ps1'))
+    $rc = Invoke-GuestScript 'install-exec.ps1' $(if ($VerifyOnly) { @('-VerifyOnly') } else { @() })
+    Phase 'exec' $(if ($rc -eq 0) { $(if ($VerifyOnly) { 'reported' } else { 'ok' }) } else { "FAILED ($rc)" })
+}
+
+# ============================================================= 9d. the visible runner
+# A script an agent sends over SSH runs in session 0, which has no desktop. So a
+# graphical program it starts, and any dialog that stops it, are invisible to the
+# operator. install-visible.ps1 installs draugr-visible, which runs a job in
+# session 1 in a window, and the scheduled task that gets it there.
+if ($SkipVisible) { Phase 'visible' 'skipped' } else {
+    Say 'the visible runner'
+    Copy-ToGuest @((Join-Path $PSScriptRoot 'guest\install-visible.ps1'))
+    $rc = Invoke-GuestScript 'install-visible.ps1' $(if ($VerifyOnly) { @('-VerifyOnly') } else { @() })
+    Phase 'visible' $(if ($rc -eq 0) { $(if ($VerifyOnly) { 'reported' } else { 'ok' }) } else { "FAILED ($rc)" })
 }
 
 # ============================================================== 10. the screen

@@ -2517,6 +2517,26 @@ From inside the mound, run `ssh <vm>.forge` for a shell or `ssh <vm>.forge whoam
 command. The alias uses the pinned port, so the VM served by the tunnel supervisor answers.
 `dr-forge doctor` reports the VM serving that port and can flag a running mound with no key.
 
+The block reuses one connection for a burst of commands, with `ControlMaster auto`,
+`ControlPath ~/.ssh/cm-%n` and `ControlPersist 2m`. Without reuse, every command pays a TCP connect,
+a key exchange, a host-key check and a public-key authentication, and forks another `socat`.
+
+`ControlPath` uses `%n`, the name as typed, and this matters for correctness rather than for tidiness.
+`%C` is a hash of `%l%h%p%r%j`, and the block pins `HostName`, `Port` and `User` for every `*.forge`,
+so `%C` is the same string for every Forge VM. A command meant for one guest would reach another and
+would still succeed, which no test that asserts only "ssh worked" can catch. Measured with `ssh -G`:
+`%n` gives `cm-vm-a.forge` and `cm-vm-b.forge`, while `%C` gives one identical hash for both names.
+`tests/forge.bats` asks `ssh -G` the same question, so the two paths have to differ.
+
+`ControlPersist` is short on purpose. `dr-forge` runs one VM at a time, so starting a second Forge
+stops the first, and a master that outlives its guest makes `ssh` wait rather than fail. Run
+`ssh -O check` before relying on a master. A short persist keeps that window small, which is why the
+cure is a duration rather than a cleanup step on the host: the control socket lives inside the mound,
+and `dr-forge` runs on the host.
+
+A mound that was authorized before this block gained the three options keeps its old configuration
+until `dr-forge key add` runs for it again.
+
 `dr-forge key list` shows authorized key comments, using `draugr-mound:<name>` for managed mound
 entries and labeling the conventional WSL comments. `dr-forge key rm <name>` removes that mound's
 managed entries. Use its full mound name, for example `dr-forge key rm draugr-researcher`.
@@ -2529,6 +2549,312 @@ the mound's public key before removing it from the guest as an Administrator, th
 to enroll it under the managed name. Revoking the WSL key requires `--force` and
 `~/.ssh/draugr_forge_ed25519.pub`. The public key selects the credential even if its guest comment
 changed. This cuts off `dr-sync`, `dr-send`, `dr-merge`, and `dr-data` access to the forge.
+
+### A script on standard input: `draugr-exec` *(designed and built)*
+
+`ssh <vm>.forge <command>` puts everything after the host name into one string, and that string
+crosses the agent's shell, SSH, `cmd.exe` and PowerShell. Each of the four has its own idea of a
+quote, so a script of any size does not survive the trip. The agent ends up sending one line at a
+time, and each line is a separate logon with its own working directory and its own view of any
+mounted share: a share mounted by one command is gone by the next.
+
+`draugr-exec` takes the script on standard input instead. Nothing is quoted at any layer, there is
+no length limit, and the whole script runs in one logon.
+
+```sh
+ssh "$VM.forge" draugr-exec < build.ps1
+
+cat <<'PS' | ssh "$VM.forge" draugr-exec
+  & $env:ProgramData\draugr-vault\mount-vault.ps1
+  Push-Location \\127.0.0.1\mount-example
+  .\Build.bat            # the SMB mount from the first line is still here
+PS
+```
+
+`lib/forge/guest/install-exec.ps1` installs it at `C:\ProgramData\draugr-exec\`, on the machine
+PATH. `dr-forge init` runs the installer in every VM, including VMs built from an older layer, and
+`dr-layer provision` has an `exec` phase. Through SSH the PATH change needs a new session.
+
+**The contract.** Standard output is the script's own, unchanged, which is where machine-readable
+output belongs. Every line of a diagnostic from the wrapper itself begins `draugr-exec:`; the
+script's own errors also reach stderr, without that prefix, which is how a reader tells the two
+apart. The exit code is the script's own, and 125 means the wrapper refused.
+
+**It does not share `dr-forge exec`'s error handling, on purpose.** That wrapper sets
+`$ErrorActionPreference = 'SilentlyContinue'` and then writes every `$Error` entry to stderr
+afterwards. For an operator reading `dr-forge exec` that is a feature: it surfaces what
+`SilentlyContinue` would otherwise hide. For a script an agent wrote it is a false failure, because
+a script that handles an error and then carries on exits 0 **with an error message on stderr**.
+`draugr-exec` imposes no preference and replays nothing, so the script's own choice is what decides.
+`tests/forge.bats` asserts both halves, so the two cannot quietly converge.
+
+**Two things about the exit code, both measured.** It comes from `$LASTEXITCODE`. A native command
+that fails early still decides it, even when later statements succeed, so nothing hides a failed
+build; end the script with an explicit `exit 0` to decide the status yourself. A non-terminating
+PowerShell error does not reach the exit code at all — a failing `Get-Item` as the last statement
+exits 0, exactly as it would at an interactive prompt — so a script that wants those counted sets
+`$ErrorActionPreference = 'Stop'` itself.
+
+**Measured details worth knowing before the first script.** Standard input is consumed by the
+submitted script, so a child process that reads it finds end of file: `set /p` leaves its variable
+unset and a child `powershell.exe` reads nothing. Give a child a file or a here-string. Both
+encodings are explicit, because both directions were wrong without them: `[Console]::In` decodes
+through the console input code page, which through SSH is never UTF-8, and turned three non-ASCII
+characters into seven; on the way out the console code page replaced `U+2713` with the single byte
+`0x56`, the letter `V`, which is valid text with the wrong content. The script is compiled in
+memory rather than written to a temporary `.ps1`, so nothing is left on disk, nothing depends on
+`$env:TEMP`, and no new script file appears for a virus scanner to open on every call. One
+consequence of that: `$PSScriptRoot` and `$PSCommandPath` are empty inside the script and
+`#Requires` is not honoured, so a script needing a directory of its own has to be given one.
+
+### The job store and `draugr-job` *(designed and built)*
+
+A build can run for an hour, and an SSH command that runs for an hour is a connection that has to
+stay up for an hour. Detaching a job is the next piece of work; what it needs first is somewhere to
+put a job and something that can read one back. Both are built before either launcher exists, and
+the reader is proven against a store written by hand, which is why its contract could be settled
+without a producer to argue with.
+
+**The store.** One directory per job under `C:\Draugr\jobs\`, holding `status.json`, `stdout.log`
+and `stderr.log`. The id begins with a UTC timestamp of fixed width, so sorting by name sorts by
+age and nothing has to be parsed to order a listing. Code lives in `C:\ProgramData\draugr-exec\`
+and data the agent reads lives under `C:\Draugr\`, which is what the rest of the guest already
+does: `shot.png` and `manifest.json` are there too.
+
+`install-exec.ps1` installs `draugr-job` alongside `draugr-exec` and makes the store, so the `exec`
+phase covers both and `--skip-exec` skips both. There is no phase of its own, because the two
+commands share the directory, the store and the one machine PATH entry; a second phase would be two
+names for one decision. The store is made at install time rather than by the first job, so
+`draugr-job list` answers before anything has run and the operator can find the place over VNC.
+
+```sh
+ssh "$VM.forge" draugr-job list
+ssh "$VM.forge" draugr-job list --json
+ssh "$VM.forge" draugr-job status "$ID"
+ssh "$VM.forge" draugr-job log "$ID" --tail 50
+ssh "$VM.forge" draugr-job log "$ID" --stderr
+ssh "$VM.forge" draugr-job stop "$ID"
+```
+
+**It never starts a job, and it deliberately cannot wait for one.** There is exactly one place per
+mode where a job is created, and neither of them is here; a second place would be a second
+definition of what a job is. There is no `wait` verb for the same reason: waiting is the
+synchronous launchers' job, and a wait here would be a session by another name.
+
+**`lost` is derived by the reader and never stored.** A job whose process died without writing a
+result cannot record that fact, because the thing that would write it is what died. So the state is
+worked out at read time, and the answer is the same for `list`, `status` and `--json` — a machine
+reader and a person never disagree about whether a job is lost.
+
+**A process id alone is not enough.** Windows reuses process ids, so a record naming a number that
+has come round again would report a long-dead job as running, and an agent would wait for it
+forever. The recorded start time settles it, and the comparison is a **window**, one minute below
+and five above. A floor alone rejects a process that was already running when the job began but
+accepts one that started afterwards — and that is the reuse that happens, because a job's own
+process has to die before its number is free. The limit, stated rather than hidden: a number reused
+within five minutes of the job's own start is not told apart by this means.
+
+**Two retention tiers, counted rather than aged.** Logs for the newest 20 finished jobs, records
+for the newest 200. The small record outlives the large logs on purpose: cheap history is kept
+while the bulk is reclaimed early, and `status` says `reclaimed by pruning` rather than showing an
+empty log. The thresholds are counts and not ages because this guest is often off for days — an
+age rule either deletes a burst of history the moment the guest comes back, or keeps everything
+through a long gap. A job that is not in a terminal state is never touched, whatever the counts
+say. `draugr-job prune` is the operator's escape hatch; the launchers prune by running this script,
+so the rule has one definition.
+
+**Exit codes.** 0 means the verb did what it says, 1 means the id is not in the store, and 125
+means `draugr-job` itself refused — a bad verb, a missing argument, an unknown option. 125 is the
+code `draugr-exec` uses for its own refusals, so one rule covers the family, and as there every
+diagnostic line begins `draugr-job:`. An agent that cannot tell a status from a failure retries the
+wrong one, which is why 1 and 125 are kept apart.
+
+**Two measured details.** A truncated log says so on **stderr**, not in the log, so nothing reading
+the log can take the notice for part of it; a log that stops without saying it stopped is worse
+than no log, because the reader concludes the build stopped there. And `ConvertTo-Json`'s famous
+single-element unwrap is a **pipeline** effect: `$recs | ConvertTo-Json` answers with an object when
+there is one record and with nothing at all when there are none, while
+`ConvertTo-Json -InputObject $recs` keeps the array in both cases. `list --json` is always an array.
+
+**`cleanup.ps1` removes the store.** That script otherwise keeps logs under `C:\Draugr`; the job
+store is the one exception, because a job log is a build log and a build log must not be baked into
+a base image that every other VM is copied from. The records go with the logs: a record naming a
+log that is gone, in a guest that never ran the job, is worse than no record at all.
+
+### A window the operator can see: `draugr-visible` *(designed and built)*
+
+`ssh <vm>.forge` lands in **session 0**, which has no desktop. The VNC viewer shows **session 1**.
+So a graphical program an agent starts over SSH runs where nobody can see it, and when it stops in
+front of a dialog the one person who could clear it does not know it is there.
+
+`draugr-visible` takes the script on standard input, like `draugr-exec`, and has it run in session 1
+in a window instead. It is `draugr-shot`'s mechanism with the hard-coded screenshot taken out.
+
+```text
+agent (session 0) -> draugr-visible.cmd -> submit.ps1 -> the scheduled task
+                                                               |
+                                       runner.ps1 (session 1) <-+
+                                             |
+                         C:\Draugr\jobs\<id> <-+   script, logs, status
+```
+
+```sh
+ssh "$VM.forge" draugr-visible            < job.ps1   # wait, stream the output, return its code
+ssh "$VM.forge" draugr-visible --detach   < job.ps1   # print the job id and return at once
+ssh "$VM.forge" draugr-visible --check                # is anybody signed in at the console?
+ssh "$VM.forge" draugr-visible --cwd D:\work --timeout 600 < job.ps1
+```
+
+`lib/forge/guest/install-visible.ps1` installs four files in `C:\ProgramData\draugr-visible\` and
+registers one task. `dr-forge init` runs it in every VM, including VMs built from an older layer,
+and `dr-layer provision` has a `visible` phase. `draugr-job` reads what it leaves behind.
+
+**`schtasks /run` cannot pass an argument**, so the job travels through the filesystem rather than
+on a command line: the submitter writes `script.ps1` into a new job directory and starts a task
+whose action never changes. That has one pleasant consequence — `$PSScriptRoot` inside the job is
+the job's own directory, which is a place it may write — and one measured requirement: the file is
+written **with a UTF-8 BOM**, because PowerShell 5.1 reads a BOM-less file as ANSI and a script with
+a non-ASCII character in it then becomes mojibake and fails to parse. `draugr-exec` compiles its
+script in memory and needs no BOM; this one has to be a file.
+
+**The drain loop, and the race it exists for.** The task is registered `MultipleInstances
+IgnoreNew`, so a second trigger while an instance is up is dropped without a word — a job submitted
+in that moment would never run. So the runner does not exit after one job: it looks for another
+first, and **the look and the exit decision both happen while holding a queue lock** that the
+submitter also takes to publish. Only two orders are then possible: the job is published first and
+this runner finds it, or this runner exits first and the submitter's trigger starts a new instance.
+
+That leaves one window, and it is the one worth describing because a **detached** submitter has
+already returned and cannot poll or re-trigger anything on its own behalf. If the runner released
+the lock and then exited, it would still be a running process for that moment, so the trigger would
+be dropped as a duplicate and the job would sit in the store with nobody coming for it. **The runner
+therefore exits without releasing the lock.** The operating system frees a mutex only when the
+holding process is gone, so a submitter can take it only once there is no instance left to drop its
+trigger. `tests/forge-ps.bats` asserts this by keeping a second handle open and checking that the
+wait comes back *abandoned* rather than clean — a clean release is the bug.
+
+**A claim, and why a process id is not enough.** A runner claims a job by writing `claim.json`
+before it starts the work, so a second instance leaves it alone. A claim left by a runner that was
+killed must not hold a job for the life of the VM, so a claim whose process is gone is taken over —
+and the check is the same window `draugr-job` uses, because Windows reuses process ids and a bare
+number would make a dead runner look alive. The record stays `accepted` until the job's own process
+is running, which is what makes `accepted` and `started` separate states rather than two words for
+the same thing.
+
+**The streams are teed, and the exit code is measured.** The job's output is shown in the window and
+captured to the job directory, with stdout and stderr kept apart — an agent reading stdout should
+not have to filter diagnostics out of its own data. Two measurements make that work. A redirect to a
+**file** still passes through the console output code page, so without the wrapper setting UTF-8 an
+accented character reaches the log as cp850 and `U+2713` becomes the single letter `V`; and
+`Start-Process -PassThru` leaves `ExitCode` **empty** after `WaitForExit` unless the process
+`Handle` was touched while it was alive, so every job would otherwise report no result at all.
+
+**Two tiers of limit, both for a measured reason.** The task's `ExecutionTimeLimit` is **hours**, not
+`draugr-shot`'s two minutes: a cold Unreal Editor build took 3 h 56 min, so even a two-hour default
+would kill a build that was going to succeed. `-TimeLimitHours 0` means no limit at all. Separately,
+a log past its cap is trimmed from the **front**, keeping the newest bytes, because the end of a
+build log is what says what went wrong; `draugr-job status` reports the original size rather than
+leaving a quietly shorter log behind.
+
+**`--check`, so the agent can ask instead of waiting.** The task runs with `LogonType Interactive`,
+which means `schtasks /run` succeeds when nobody is signed in and then nothing happens. `--check`
+follows the project's three-answer convention — 0 a session is signed in, 1 nobody is, 2 cannot tell
+— the shape `dr-sync --check-only` and `dr-mem check` already use. A synchronous call that waits more
+than twenty seconds on a job that has not started says the same thing, and names `draugr-exec` for
+the jobs that need no window.
+
+**What the test suite does not reach.** The scheduled task itself and the window in session 1 are
+the guest's half: starting a real task on a development host would change that host. So the tests
+publish each job against a task name that does not exist — the documented refusal, which leaves the
+job in the store — and then run `runner.ps1` directly. Everything else, including both races, is
+exercised on the host.
+
+### What the guest already has: `doctor` link 11 *(designed and built)*
+
+`dr-forge init` installs the agent commands in a VM built from an older layer, so a Forge can have
+all of them, some of them, or have them installed and out of reach. Nothing reported which, and the
+way to find out was to run one and read the failure. Link 11 of `dr-forge doctor --deep` answers it
+in one line.
+
+```text
+  ok   11 agent commands            4 of 4 installed, session 1 signed in at the console
+```
+
+```text
+  BAD  11 agent commands            missing: draugr-job draugr-visible
+       Run dr-forge init to install them. It installs the agent commands on an
+       existing Forge without a rebuild, and reports what each phase changed.
+```
+
+**It needs `--deep`,** because only a command in the guest can answer it. The answers ride inside
+the request the deep probe already sends for the proxy result and the computer name, so the link
+costs no extra round trip.
+
+**The test is the file and not the PATH.** `install-exec.ps1` adds its directory to the machine
+PATH, and sshd keeps the environment it had when the service started, so a correct install can be
+missing from the PATH of an SSH session until sshd restarts. A PATH test on its own would report
+that install as broken. The two answers are reported apart, and a command that is installed but out
+of reach gets the restart advice instead of the install advice.
+
+```text
+  ok   11 agent commands            4 of 4 installed, nobody signed in at the console
+dr-forge: installed but not on this SSH session's PATH: draugr-visible
+dr-forge:   sshd keeps the environment it had when the service started.
+dr-forge:   Run dr-forge down and dr-forge up to pick up the PATH entry.
+dr-forge: Nobody is signed in at the guest console, so draugr-visible has no window to use.
+dr-forge:   A job it submits waits in the store until somebody signs in.
+dr-forge:   draugr-visible --check reports the same thing. draugr-exec needs no session.
+```
+
+| What the line says | What it means |
+|---|---|
+| `4 of 4 installed` | every launcher the probe looks for is in the guest |
+| `missing: <names>` | `dr-forge init` has not run since those commands were added |
+| `not on this SSH session's PATH` | installed, but sshd holds the old environment |
+| `nobody signed in at the console` | not a failure: `draugr-exec` needs no session, and a `draugr-visible` job waits in the store |
+| `did not answer this part of the probe` | an older guest, or a probe that stopped after the connection check |
+
+**Nobody signed in is not a failure.** `draugr-exec` runs without a session, so an empty console is
+reported in the detail and only a missing launcher fails the link. Treating it as a failure would
+make every headless Forge report a broken connection.
+
+**The expected set comes from the guest.** The probe sends the list it looked for and `dr-forge`
+reads that, rather than carrying a copy. A copy would cover the commands somebody remembered to add
+to it, and the failure would be silent: `doctor` would report the old set as complete.
+`tests/forge.bats` requires every `draugr-*.cmd` an installer writes to appear in the probe's table,
+so a new command reaches this report with no edit in `dr-forge`.
+
+**An empty list is the word `none`.** An empty probe field cannot be told from a field the guest
+never answered, and `doctor` has to tell "nothing installed" from "no answer" — the first is a
+failure with a cure, the second is a guest too old to ask.
+
+**The size budget.** The guest half of the probe travels as base64 of UTF-16LE on a command line,
+which `cmd.exe` caps at 8191 characters. That encoding is 8/3 of the script's size, so the script
+has about 3000 characters. Over the cap it arrives truncated and comes back as a parse error that
+says nothing about the cause, so the explanation lives on the host side of `probe.ps1`, the in-guest
+half stays terse, and `tests/forge.bats` measures the encoded length. `tests/forge-ps.bats` runs
+that extracted script with the real PowerShell against a fixture directory, which is the only place
+outside a VM where its three answers are checked.
+
+#### The mound's half: was it authorized before multiplexing?
+
+A mound authorized before the control options existed still works, which is why nothing reported it.
+Every command in it pays a fresh connect, key exchange, host-key check, authentication and `socat`,
+and a burst of them is slow for no visible reason. `doctor` now reads the managed block in a running
+mound and names the cure.
+
+```text
+dr-forge: the running mound 'draugr-testrepo' was authorized before SSH multiplexing.
+dr-forge:   Every command in it pays a new connection, so a burst of them is slow for no visible reason.
+dr-forge:   Run dr-forge key add in this project to rewrite the managed block. It keeps the existing key.
+```
+
+The marker is the `ControlPath` line rather than `ControlMaster`, so a block written before the `%n`
+fix is reported as well. That matters because `%C` is one identical hash for every `*.forge` name, so
+a command meant for one guest would run on another and succeed. The Forge key check and this one are
+answered by one `sbx exec`, because the slow part is entering the mound and not the test.
+`tests/forge.bats` uses the shipped snippet as the positive control, so a change to its `ControlPath`
+line fails that test instead of leaving this report quietly wrong.
 
 ### The gateway, generated: `dr-forge gateway` *(designed and built)*
 

@@ -268,6 +268,37 @@ if ($Deep -and $sshPort -and (Test-Path $AdminKey)) {
         if (($out -join ' ') -match 'DRAUGR_OK') {
             # Use a literal here-string so the guest expands its variables
             # when the script runs there.
+            #
+            # This script goes to the guest as base64 on a command line, and
+            # cmd.exe caps a command line at 8191 characters. UTF-16LE then
+            # base64 is about 2.7 times the script's size, so the script has a
+            # budget of roughly 3000 characters. A script over it would arrive
+            # truncated and come back as a parse error that says nothing about
+            # the cause, so the comments explaining it live out here and
+            # tests/forge.bats measures the encoded length.
+            #
+            # What it asks the guest, beyond the proxy:
+            #
+            # The agent commands. The test is the FILE and not the PATH:
+            # install-exec.ps1 adds its directory to the MACHINE path, and sshd
+            # keeps the environment it had when the service started, so a
+            # correct install can be missing from the PATH of this session
+            # until sshd restarts. A PATH test on its own would call that
+            # install broken, so the PATH is reported separately -- it is what
+            # the agent experiences.
+            #
+            # The table in the script is the one place that lists those
+            # commands. dr-forge derives the expected set from the WANT line
+            # rather than carrying a copy, and tests/forge.bats requires every
+            # draugr-*.cmd an installer writes to appear in the table, so a new
+            # command cannot leave doctor reporting the old set as complete.
+            #
+            # The console session, because draugr-visible has nowhere to put a
+            # window without one. explorer.exe is the test: it is the
+            # interactive shell, so it runs in the session a person is signed in
+            # to and in no other. install-visible.ps1 answers --check the same
+            # way and tests/forge.bats requires both files to keep using that
+            # test, so the two cannot drift into disagreeing.
             $guestPs = @'
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -275,6 +306,30 @@ $ProgressPreference = 'SilentlyContinue'
 # A VM can inherit a name such as layer-0 from the base image while
 # vms.cfg lists another name. This matters when comparing VMs.
 "DRAUGR_NAME=$env:COMPUTERNAME"
+# The agent commands: the FILE, not the PATH. See probe.ps1 beside the
+# here-string, which also holds this script's size budget.
+$agentCmds = [ordered]@{
+    'draugr-shot'    = 'C:\ProgramData\draugr-shot\draugr-shot.cmd'
+    'draugr-exec'    = 'C:\ProgramData\draugr-exec\draugr-exec.cmd'
+    'draugr-job'     = 'C:\ProgramData\draugr-exec\draugr-job.cmd'
+    'draugr-visible' = 'C:\ProgramData\draugr-visible\draugr-visible.cmd'
+}
+$present = @()
+$onPath = @()
+foreach ($name in $agentCmds.Keys) {
+    if (Test-Path -LiteralPath $agentCmds[$name]) { $present += $name }
+    if (Get-Command $name -EA SilentlyContinue) { $onPath += $name }
+}
+# 'none', because an empty probe field cannot be told from an absent one.
+"DRAUGR_CMDS_WANT=$(@($agentCmds.Keys) -join ',')"
+"DRAUGR_CMDS=$(if ($present.Count) { $present -join ',' } else { 'none' })"
+"DRAUGR_CMDS_PATH=$(if ($onPath.Count) { $onPath -join ',' } else { 'none' })"
+# explorer.exe runs in the session a person is signed in to and in no other.
+$sid = 0
+$shell = @(Get-Process -Name explorer -EA SilentlyContinue |
+    Where-Object { $_.SessionId -gt 0 })
+if ($shell.Count) { $sid = $shell[0].SessionId }
+"DRAUGR_SESSION=$sid"
 try {
     $r = Invoke-WebRequest -Uri 'https://www.unrealengine.com/' -Proxy 'http://127.0.0.1:3128' `
              -UseBasicParsing -TimeoutSec 20
@@ -294,6 +349,13 @@ try {
             foreach ($l in @($reply)) {
                 if ("$l" -match 'DRAUGR_CODE=(\d+)') { $code = $Matches[1] }
                 if ("$l" -match 'DRAUGR_NAME=(\S+)') { Emit 'guest_name' $Matches[1] }
+                # Each pattern ends at its own '=', so the DRAUGR_CMDS
+                # pattern cannot match the DRAUGR_CMDS_PATH line. The
+                # elseif chain stops at the tag a line carries.
+                if ("$l" -match 'DRAUGR_CMDS_WANT=(\S+)') { Emit 'guest_cmds_want' $Matches[1] }
+                elseif ("$l" -match 'DRAUGR_CMDS_PATH=(\S+)') { Emit 'guest_cmds_path' $Matches[1] }
+                elseif ("$l" -match 'DRAUGR_CMDS=(\S+)') { Emit 'guest_cmds' $Matches[1] }
+                if ("$l" -match 'DRAUGR_SESSION=(\d+)') { Emit 'guest_session' $Matches[1] }
             }
             Emit 'guest_proxy_code' $(if ($code) { $code } else { '000' })
             # Use 000 if nothing answers. A 500 here means the proxy refused

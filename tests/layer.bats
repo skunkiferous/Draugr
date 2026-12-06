@@ -353,12 +353,12 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$(sent)" == *"-TimeZone"* ]]
 }
 
-# Check all fourteen flags. A missing mapping lets the phase run
+# Check all sixteen flags. A missing mapping lets the phase run
 # even when the user asked to skip it.
 @test "dr-layer provision: passes each skip flag to its PowerShell switch" {
     run dr-layer provision base --skip-guest-base --skip-online --skip-tunnel-key \
         --skip-gateway --skip-tunnel --skip-msys2 --skip-tools --skip-automation \
-        --skip-shot --skip-screen --skip-vault --skip-vscode \
+        --skip-shot --skip-exec --skip-visible --skip-screen --skip-vault --skip-vscode \
         --skip-cleanup --skip-manifest
     [ "$status" -eq 0 ]
     local sentline
@@ -372,6 +372,8 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$sentline" == *"-SkipTools"* ]]
     [[ "$sentline" == *"-SkipAutomation"* ]]
     [[ "$sentline" == *"-SkipShot"* ]]
+    [[ "$sentline" == *"-SkipExec"* ]]
+    [[ "$sentline" == *"-SkipVisible"* ]]
     [[ "$sentline" == *"-SkipScreen"* ]]
     [[ "$sentline" == *"-SkipVault"* ]]
     [[ "$sentline" == *"-SkipVsCode"* ]]
@@ -393,7 +395,7 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$sentline" != *"-SkipCleanup"* ]]
     [[ "$sentline" != *"-SkipManifest"* ]]
     # Match the entire switch so -SkipTunnelKey cannot count as -SkipTunnel.
-    for sw in -SkipGuestBase -SkipOnline -SkipTunnelKey -SkipGateway -SkipTunnel -SkipMsys2               -SkipTools -SkipAutomation -SkipShot -SkipScreen -SkipVault -SkipVsCode; do
+    for sw in -SkipGuestBase -SkipOnline -SkipTunnelKey -SkipGateway -SkipTunnel -SkipMsys2               -SkipTools -SkipAutomation -SkipShot -SkipExec -SkipScreen -SkipVault -SkipVsCode; do
         printf '%s' "$sentline" | grep -qw -- "$sw" || { echo "not skipped: $sw"; return 1; }
     done
 }
@@ -461,21 +463,43 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$output" == *"guest-base"* ]]
     [[ "$output" == *"vscode"* ]]
     # Check that the names appear on one line.
-    [[ "$output" == *"tunnel msys2 tools automation shot screen vault vscode cleanup"* ]]
+    [[ "$output" == *"tunnel msys2 tools automation shot exec visible screen vault vscode cleanup"* ]]
 }
 
 # Verify the mapping for every supported phase.
+#
+# The list of phases is taken from the command's own refusal message, which
+# prints _DR_LAYER_PHASES. This test used to carry a copy of that list, and a
+# copy only covers the phases somebody remembered to add to it: when the exec
+# phase arrived, this test stayed green while its mapping went unverified.
 @test "dr-layer provision: every phase the list accepts also maps to a switch" {
-    local phase
-    for phase in guest-base online tunnel-key gateway tunnel msys2 tools automation \
-                 shot screen vault vscode cleanup manifest; do
+    local phase phases count switches
+    run dr-layer provision base --skip-nonsense
+    [ "$status" -eq 1 ]
+    phases=${output##*One of: }
+    # Guard the derivation. If the message is reworded, this loop must fail
+    # rather than quietly run zero iterations.
+    count=$(printf '%s\n' $phases | grep -c .)
+    [ "$count" -ge 15 ] || {
+        printf 'read %s phases from the refusal, expected 15 or more: %s\n' \
+            "$count" "$phases" >&2
+        return 1
+    }
+    for phase in $phases; do
         run dr-layer provision base "--skip-$phase"
         [ "$status" -eq 0 ] || {
             printf 'phase %s was refused:\n%s\n' "$phase" "$output" >&2
             return 1
         }
-        [[ "$(sent)" == *"-Skip"* ]] || {
-            printf 'phase %s sent no -Skip switch: %s\n' "$phase" "$(sent)" >&2
+        # Exactly one switch. Counting them means a phase with no mapping of
+        # its own cannot pass on the strength of another phase's switch.
+        # grep -c counts LINES, and the command line is one line, so the
+        # matches have to be put on separate lines and counted with wc.
+        switches=$(printf '%s\n' "$(sent)" | grep -o -- '-Skip[A-Za-z0-9]*' \
+                   | grep -c .)
+        [ "$switches" -eq 1 ] || {
+            printf 'phase %s sent %s -Skip switches: %s\n' \
+                "$phase" "$switches" "$(sent)" >&2
             return 1
         }
     done

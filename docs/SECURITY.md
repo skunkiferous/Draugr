@@ -774,7 +774,7 @@ The AppSandbox daemon manages VM creation, startup, shutdown, and
 removal. Its bearer token stays on the host. The mound receives SSH
 access to the guest on one port.
 
-### Four things worth knowing before you enable it
+### Five things worth knowing before you enable it
 
 - An agent can use a store account that you sign in to inside the guest.
   Stores such as Fab sell assets. The Unreal kit allows `**.fab.com` and
@@ -789,6 +789,14 @@ access to the guest on one port.
   is off in the guest. `dr-forge init` reports the setting. The guest can
   still connect to the internet through the gateway.
   [`DRAUGR_FORGE_NOSCAN`](CONFIG.md#draugr_forge_noscan)
+- `draugr-visible` lets the agent put a window on the guest desktop, with a
+  title and a colour it chooses. This adds no privilege: the agent is already
+  an Administrator in the guest and could already start a program in session 1
+  by hand. What is new is that it can ask for your attention, and that the
+  window it opens looks like any other window on that desktop. Read what a
+  window asks for before you answer it, and treat a prompt for a password or a
+  card the way you would treat one that arrived in a browser.
+  [`draugr-visible`](FORGE.md#a-window-the-operator-can-see-draugr-visible-designed-and-built)
 
 ### One alias, every VM
 

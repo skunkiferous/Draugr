@@ -221,7 +221,7 @@ flag_belongs() {  # <flag> <verb>...
 
 # List the default provision phases in the order they run.
 _DR_LAYER_PHASES='guest-base online tunnel-key gateway tunnel
-                  msys2 tools automation shot screen vault vscode
+                  msys2 tools automation shot exec visible screen vault vscode
                   cleanup manifest'
 # Enable netfx only with --netfx. It needs no separate skip flag.
 _DR_LAYER_PHASES_OFF='netfx'
@@ -339,6 +339,8 @@ if [ "$action" = provision ]; then
             tools)      args+=(-SkipTools) ;;
             automation) args+=(-SkipAutomation) ;;
             shot)       args+=(-SkipShot) ;;
+            exec)       args+=(-SkipExec) ;;
+            visible)    args+=(-SkipVisible) ;;
             screen)     args+=(-SkipScreen) ;;
             vault)      args+=(-SkipVault) ;;
             vscode)     args+=(-SkipVsCode) ;;

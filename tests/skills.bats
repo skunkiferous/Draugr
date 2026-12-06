@@ -271,6 +271,44 @@ make_skill() {
     ! grep -qF 'not yours to reach' "$s"
 }
 
+# The sentences in the skill that carry behaviour, asserted literally.
+#
+# A prose pass must not be able to delete the one instruction that stops a
+# window going where nobody can see it. The precedent is real: a Simple English
+# pass once deleted a cleanup trap in bin/dr-plugin while rewording the comment
+# above it.
+@test "share/skills: the Draugr skill tells an agent about session 0 and the two launchers" {
+    local s="$DR_ROOT/share/skills/draugr/SKILL.md"
+
+    # Where a window goes, and the instruction that follows from it.
+    grep -qF 'SSH lands you in **session 0**, which has no desktop.' "$s"
+    grep -qF 'Do not start a graphical program, or anything you may want help with, from' "$s"
+
+    # Pipe, do not quote. Both launchers, with the two words that name the
+    # difference.
+    grep -qF 'ssh <vm>.forge draugr-exec    < build.ps1' "$s"
+    grep -qF 'ssh <vm>.forge draugr-visible < setup.ps1' "$s"
+    grep -qF '`draugr-exec` is **headless**' "$s"
+    grep -qF '`draugr-visible` is **visible**' "$s"
+    grep -qF 'draugr-visible --check` answers 0' "$s"
+    grep -qF '125' "$s"
+
+    # What does not survive between calls.
+    grep -qF 'Pass a working directory on every call and set any environment variable' "$s"
+    grep -qF 'Do multi-step work in **one** piped script' "$s"
+
+    # The jobs, and the rule that is easy to miss.
+    grep -qF 'A detached job does its own mounting.' "$s"
+    grep -qF 'ssh <vm>.forge draugr-job list' "$s"
+
+    # draugr-shot has printed its path all along, which is what makes it usable
+    # by an agent that cannot see a screen.
+    grep -qF '**prints the path it wrote**' "$s"
+
+    # The SFTP trap, named rather than left to be rediscovered.
+    grep -qF 'Use a home-relative path on the Forge side.' "$s"
+}
+
 @test "dr-skills install: names every shipped skill before the question" {
     local d name count=0
     for d in "$DR_ROOT"/share/skills/*/; do count=$((count + 1)); done

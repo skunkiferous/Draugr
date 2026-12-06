@@ -75,6 +75,10 @@ tunnel_mutex=visible
 ssh_exec=yes
 guest_proxy_code=403
 guest_egress=yes
+guest_cmds_want=draugr-shot,draugr-exec,draugr-job,draugr-visible
+guest_cmds=draugr-shot,draugr-exec,draugr-job,draugr-visible
+guest_cmds_path=draugr-shot,draugr-exec,draugr-job,draugr-visible
+guest_session=1
 EOF
         fi
         ;;

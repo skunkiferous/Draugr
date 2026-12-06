@@ -11,6 +11,92 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- The mound's `Host *.forge` SSH block now reuses one connection for a burst of
+  commands, with `ControlMaster auto`, `ControlPath ~/.ssh/cm-%n` and
+  `ControlPersist 2m`. Each command used to pay a TCP connect, a key exchange, a
+  host-key check and a public-key authentication, and to fork another `socat`.
+  `ControlPath` is keyed by the name as typed, because every `*.forge` shares one
+  `HostName`, `Port` and `User`, so a hashed key would give one control socket
+  for every Forge VM and send a command to the wrong guest. A mound authorized
+  before this change keeps its old configuration until `dr-forge key add` runs
+  for it again.
+- `draugr-exec` in the Forge guest runs a PowerShell script that arrives on
+  standard input, in one logon. An agent reaching the guest with
+  `ssh <vm>.forge <command>` had to get its script past four separate ideas of
+  what a quote is, and each command was a separate logon with its own working
+  directory and its own view of any mounted share, so a share mounted by one
+  command was gone by the next. Now `ssh <vm>.forge draugr-exec < build.ps1`
+  sends the script with no quoting at any layer and runs all of it together.
+  Standard output is the script's own, diagnostics go to stderr prefixed with
+  `draugr-exec:`, and the exit code is the script's. `dr-forge init` installs it
+  in every VM, including VMs built from an older layer, and `dr-layer provision`
+  has a new `exec` phase. Unlike `dr-forge exec`, it does not impose
+  `SilentlyContinue` and never replays handled errors, so a script that handles
+  an error and then succeeds exits 0 and says nothing.
+- The Forge guest now has a job store at `C:\Draugr\jobs` and `draugr-job` to
+  read it: `list`, `list --json`, `status`, `log` with `--tail` and `--stderr`,
+  `stop` and `prune`. It is the reader for the detached launchers that follow,
+  and it never starts a job itself. A job whose process died without writing a
+  result is reported as `lost`, worked out at read time because the thing that
+  would have recorded it is what died, and a process id is checked against the
+  recorded start time so a reused id cannot make a dead job look alive.
+  Retention has two tiers: logs for the newest 20 finished jobs and records for
+  the newest 200, counted rather than aged because the guest is often off for
+  days. A job that is not in a terminal state is never pruned. 0 means the verb
+  worked, 1 that the id is not in the store, and 125 that `draugr-job` refused.
+  `lib/forge/guest/cleanup.ps1` removes the store, which is its one exception to
+  keeping logs under `C:\Draugr`: a build log must not travel inside a base
+  image.
+- `draugr-visible` in the Forge guest runs a PowerShell script from standard
+  input in the session the operator can see. An agent reaching the guest over
+  SSH lands in session 0, which has no desktop, so a graphical program it
+  started was invisible and a dialog that stopped it was invisible with it. The
+  script now travels through the job store and a scheduled task runs it in
+  session 1 in a window with its own title and colour, output shown there and
+  captured to the job's logs at the same time. `--detach` prints a job id and
+  returns, `--check` answers whether anybody is signed in at the console (0, 1
+  or 2), and `--cwd` and `--timeout` are there for the rest. The task's
+  execution limit is eight hours by default and configurable, because a
+  measured cold Unreal Editor build took 3 h 56 min. One runner instance drains
+  the whole queue, oldest first, and it exits without releasing the queue lock
+  so that a job submitted as it leaves cannot be dropped as a duplicate
+  trigger. `dr-forge init` installs it in every VM, including VMs built from an
+  older layer, and `dr-layer provision` has a new `visible` phase.
+- The Draugr skill now tells an agent what working in a Forge actually
+  requires. It had nothing about session 0, nothing about where a window
+  appears, nothing about the cost of a new logon, and nothing about
+  `draugr-shot`, which has existed and printed the path it wrote the whole
+  time. The new sections cover session 0 against session 1 and the instruction
+  that follows from it, piping a script rather than quoting one, which launcher
+  is headless and which is visible, what does not survive between calls,
+  reading a detached job back with `draugr-job`, SFTP with the drive-qualified
+  path trap named, and the order to try before touching the UI at all.
+  `tests/skills.bats` asserts the sentences that carry behaviour literally, so
+  a later prose pass cannot quietly drop one.
+- `dr-forge doctor --deep` has an eleventh link: which agent commands the guest
+  has, which of them an SSH session can reach, and whether anybody is signed in
+  at the console. `dr-forge init` installs those commands in a VM built from an
+  older layer, so a Forge can have all of them, some of them, or have them
+  installed and out of reach, and the only way to find out was to run one and
+  read the failure. The link tests the launcher FILE rather than the PATH,
+  because sshd keeps the environment it had when the service started and a
+  correct install can be missing from an SSH session's PATH until it restarts;
+  a command in that state is told to restart the VM instead of to install
+  anything. Nobody signed in at the console is reported and is not a failure,
+  since `draugr-exec` needs no session. The expected set of commands comes from
+  the guest probe's own answer, so a command added to an installer reaches this
+  report without an edit in `dr-forge`, and `tests/forge.bats` requires every
+  `draugr-*.cmd` an installer writes to appear in the probe's table. The answers
+  ride inside the request the deep probe already sends, so the link costs no
+  extra round trip.
+- `dr-forge doctor` now reports a running mound that was authorized before SSH
+  multiplexing, and names `dr-forge key add` as the cure. Such a mound works, so
+  nothing reported it: every command in it pays a fresh connect, key exchange,
+  host-key check, authentication and `socat`, and a burst of them is slow for no
+  visible reason. The marker is the `ControlPath` line rather than
+  `ControlMaster`, so a block written before the `%n` fix is reported too. The
+  Forge key check and this one are answered by one `sbx exec`.
+
 ### Removed
 
 ### Changed

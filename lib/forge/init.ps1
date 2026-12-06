@@ -407,6 +407,32 @@ Phase 'desktop camera' $(if ($rc -ne 0) { "FAILED ($rc)" }
 # Treat a missing capture task as incomplete setup.
 if ($rc -ne 0) { Add-FailedPhase 'desktop camera' }
 
+# --- The script runner --------------------------------------------------------
+# Install draugr-exec in each VM, including VMs based on older layers, the same
+# way the capture task is installed above. It lets an agent pipe a PowerShell
+# script in over SSH rather than quote one on a command line, and runs the
+# whole script in one logon. See docs/FORGE.md, "A script on standard input".
+$rc = Invoke-GuestScript 'install-exec.ps1'
+Phase 'script runner' $(if ($rc -ne 0) { "FAILED ($rc)" }
+                        elseif (Test-Changed $script:guestOut) { 'installed. Pipe a script to draugr-exec' }
+                        else { 'already installed' })
+# Treat a missing runner as incomplete setup: an agent that cannot submit a
+# script falls back to one command per logon, which is the problem it solves.
+if ($rc -ne 0) { Add-FailedPhase 'script runner' }
+
+# --- The visible runner -------------------------------------------------------
+# Install draugr-visible in each VM, the same way. A script an agent sends over
+# SSH runs in session 0, which has no desktop, so the operator cannot see it and
+# cannot clear a dialog it stops in front of. This runs a job in session 1
+# instead, in a window. See docs/FORGE.md, "A window the operator can see".
+$rc = Invoke-GuestScript 'install-visible.ps1'
+Phase 'visible runner' $(if ($rc -ne 0) { "FAILED ($rc)" }
+                         elseif (Test-Changed $script:guestOut) { 'installed. Pipe a script to draugr-visible' }
+                         else { 'already installed' })
+# Treat a missing runner as incomplete setup. Without it every graphical job
+# runs where nobody can see it, which is the problem this solves.
+if ($rc -ne 0) { Add-FailedPhase 'visible runner' }
+
 # --- Guest name ---------------------------------------------------------------
 # Rename last so it can share a restart with any pagefile change.
 $rc = Invoke-GuestScript 'set-computer-name.ps1' "-Name $Vm"

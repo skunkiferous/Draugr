@@ -8,4 +8,22 @@ Host *.forge
     UserKnownHostsFile ~/.ssh/draugr_forge_known_hosts
     StrictHostKeyChecking accept-new
     ProxyCommand socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128
+    # Reuse one connection for a burst of commands. Without this, every
+    # command pays a TCP connect, a key exchange, a host-key check and a
+    # public-key authentication, and forks another socat.
+    #
+    # ControlPath MUST use %n, the name as typed on the command line. %C is a
+    # hash of %l%h%p%r%j, and this block pins HostName, Port and User for
+    # every *.forge, so %C is the SAME string for every Forge VM. A command
+    # meant for one guest would then run on another, and it would succeed.
+    # Measured with ssh -G: %n gives cm-vm-a.forge and cm-vm-b.forge, while
+    # %C gives one identical hash for both names.
+    #
+    # ControlPersist is short on purpose. dr-forge runs one VM at a time, so
+    # starting a second Forge stops the first and a surviving master then
+    # points at a guest that is gone. Run `ssh -O check` before relying on a
+    # master, because ssh waits on a dead one instead of failing.
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%n
+    ControlPersist 2m
 # <<< draugr mound forge (managed) <<<

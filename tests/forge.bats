@@ -96,6 +96,55 @@ EOF
     grep -Fx '    UserKnownHostsFile ~/.ssh/draugr_forge_known_hosts' "$block"
     grep -Fx '    StrictHostKeyChecking accept-new' "$block"
     grep -Fx '    ProxyCommand socat - PROXY:gateway.docker.internal:%h:%p,proxyport=3128' "$block"
+
+    # Connection multiplexing. ControlMaster and ControlPath are exact: the
+    # first turns reuse on, and the second decides WHICH guest a reused
+    # connection reaches. ControlPersist is matched as a duration rather than a
+    # value, because tuning it breaks nothing.
+    grep -Fx '    ControlMaster auto' "$block"
+    grep -Fx '    ControlPath ~/.ssh/cm-%n' "$block"
+    grep -Eqx '    ControlPersist [0-9]+[smh]?' "$block"
+
+    # %C hashes %l%h%p%r%j, and all of those are pinned here, so it would give
+    # one socket for every Forge VM. Anchor on a line that STARTS with the
+    # keyword: the comments above the directive discuss %C by name, and a
+    # looser pattern matches the explanation instead of the setting.
+    ! grep -Eq '^[[:space:]]*ControlPath[[:space:]].*%C' "$block"
+}
+
+# Ask ssh, not the file. A control socket shared between two guests still
+# connects and still runs the command, just on the wrong machine, so a test
+# that asserts "ssh succeeded" passes while the bug is live. `ssh -G` expands
+# ControlPath with no network and no guest.
+@test "dr-forge: each Forge VM gets its own control socket" {
+    local block="$DR_ROOT/share/ssh-config-forge-mound.snippet"
+
+    # tests/mocks holds an ssh stub with no -G, so ask for the real client the
+    # way tests/forge-ps.bats asks for the real powershell.exe.
+    local clean real a b
+    clean=${PATH//"$DR_ROOT/tests/mocks:"/}
+    real=$(PATH="$clean" command -v ssh 2>/dev/null) || true
+    [ -n "$real" ] || skip "no real ssh client on this machine"
+    [ "$real" != "$DR_ROOT/tests/mocks/ssh" ] || skip "only the mock ssh is on PATH"
+
+    a=$("$real" -G -F "$block" vm-a.forge </dev/null | sed -n 's/^controlpath //p')
+    b=$("$real" -G -F "$block" vm-b.forge </dev/null | sed -n 's/^controlpath //p')
+
+    # Both must be real paths. Without this, a missing or 'none' ControlPath
+    # would satisfy "they differ" by being empty, and the check would pass
+    # while multiplexing was off.
+    [ -n "$a" ]
+    [ -n "$b" ]
+    [ "$a" != none ]
+    [ "$b" != none ]
+    [ "$a" != "$b" ]
+
+    # Each socket is named for the guest it belongs to.
+    [[ "$a" == *vm-a.forge ]]
+    [[ "$b" == *vm-b.forge ]]
+
+    # And reuse is actually enabled, not merely keyed correctly.
+    "$real" -G -F "$block" vm-a.forge </dev/null | grep -qx 'controlmaster auto'
 }
 
 @test "dr-forge key: routes list and revoke to the selected guest" {
@@ -112,6 +161,24 @@ EOF
 
 @test "dr-forge key add: the guest authorizes by replacing the mound comment" {
     grep -F -- '-ReplaceComment draugr-mound:$KeyComment' "$DR_ROOT/lib/forge/guest.ps1"
+}
+
+# Start from the mock's own healthy answer and override only the named
+# facts. probe_with starts from a sparse base that fails several links on
+# purpose, which is wrong for a test about one deep link. Reading the
+# mock also means a fact added there reaches these tests with no edit here.
+deep_probe_with() {
+    local base="$DR_TMP/deep.base" o k
+    DR_MOCK_LOG= DR_MOCK_PROBE= "$DR_ROOT/tests/mocks/powershell.exe" \
+        -File probe.ps1 mock-vm > "$base" || return 1
+    for o in "$@"; do
+        k=${o%%=*}
+        grep -v "^$k=" "$base" > "$base.next" || true
+        mv "$base.next" "$base"
+    done
+    { cat "$base"; [ $# -eq 0 ] || printf '%s\n' "$@"; } > "$DR_TMP/deep-probe.txt"
+    DR_MOCK_PROBE="$DR_TMP/deep-probe.txt"
+    export DR_MOCK_PROBE
 }
 
 forge_key_mound() {
@@ -191,6 +258,161 @@ forge_key_mound() {
 
     run env DR_MOCK_STATE=stopped DRAUGR_WIN_REACH=18022 dr-forge doctor
     [[ "$output" != *'has no Forge SSH key'* ]]
+}
+
+# A mound authorized before Part 0 still works, which is why nothing
+# reported it: every command in it pays a fresh connection and a burst of
+# them is slow for no visible reason. Only dr-forge key add rewrites the
+# block.
+@test "dr-forge doctor: a mound authorized before multiplexing is told to run key add again" {
+    forge_key_mound
+    : > "$HOME/.ssh/draugr_forge"
+    : > "$HOME/.ssh/draugr_forge.pub"
+    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
+    [[ "$output" == *'was authorized before SSH multiplexing'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
+    [[ "$output" != *'has no Forge SSH key'* ]]
+
+    # The shipped block is the positive control. If its ControlPath line
+    # changes, this fails and points at the check in dr-forge rather than
+    # leaving the report quietly wrong.
+    cat "$DR_ROOT/share/ssh-config-forge-mound.snippet" >> "$HOME/.ssh/config"
+    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
+    [[ "$output" != *'before SSH multiplexing'* ]]
+    [[ "$output" != *'has no Forge SSH key'* ]]
+}
+
+# --- link 11: the commands an agent in a mound types ------------------------
+
+@test "dr-forge doctor --deep: reports the agent commands and the console session" {
+    deep_probe_with
+    run dr-forge doctor --deep
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'ok   11 agent commands'* ]]
+    [[ "$output" == *'4 of 4 installed'* ]]
+    [[ "$output" == *'session 1 signed in at the console'* ]]
+}
+
+@test "dr-forge doctor --deep: a missing agent command fails the link and names init" {
+    deep_probe_with 'guest_cmds=draugr-shot,draugr-exec' \
+                    'guest_cmds_path=draugr-shot,draugr-exec'
+    run dr-forge doctor --deep
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'BAD  11 agent commands'* ]]
+    [[ "$output" == *'missing: draugr-job draugr-visible'* ]]
+    [[ "$output" == *'Run dr-forge init to install them'* ]]
+}
+
+# The expected set is the probe's own WANT line. A copy of that list in
+# dr-forge would cover only the commands somebody remembered to add to it,
+# and would report the old set as complete.
+@test "dr-forge doctor --deep: the expected command set comes from the guest, not from dr-forge" {
+    deep_probe_with \
+        'guest_cmds_want=draugr-shot,draugr-exec,draugr-job,draugr-visible,draugr-later' \
+        'guest_cmds=draugr-shot,draugr-exec,draugr-job,draugr-visible'
+    run dr-forge doctor --deep
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'missing: draugr-later'* ]]
+}
+
+# none is the probe's measured empty list. It has to read as every command
+# missing, and not as a guest that said nothing.
+@test "dr-forge doctor --deep: a guest with none of the commands fails the link" {
+    deep_probe_with 'guest_cmds=none' 'guest_cmds_path=none'
+    run dr-forge doctor --deep
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'missing: draugr-shot draugr-exec draugr-job draugr-visible'* ]]
+}
+
+# A guest that answered the connection check but not this part of the probe
+# must not be reported as a guest with nothing installed.
+@test "dr-forge doctor --deep: an unanswered command probe is not an empty one" {
+    deep_probe_with 'guest_cmds_want=' 'guest_cmds=' 'guest_cmds_path=' 'guest_session='
+    run dr-forge doctor --deep
+    [[ "$output" == *'11 agent commands'*'did not answer this part of the probe'* ]]
+    [[ "$output" != *'BAD  11 agent commands'* ]]
+}
+
+# draugr-exec needs no session, so an empty console is a fact to report and
+# not a failure.
+@test "dr-forge doctor --deep: nobody signed in is reported without failing the link" {
+    deep_probe_with 'guest_session=0'
+    run dr-forge doctor --deep
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'ok   11 agent commands'* ]]
+    [[ "$output" == *'nobody signed in at the console'* ]]
+    [[ "$output" == *'draugr-visible has no window to use'* ]]
+    [[ "$output" == *'draugr-exec needs no session'* ]]
+}
+
+# install-exec.ps1 writes the MACHINE path and sshd keeps the environment it
+# had when the service started, so a PATH test on its own would call a
+# correct install broken. The two are reported apart for that reason.
+@test "dr-forge doctor --deep: a command off this session's PATH asks for a restart, not an install" {
+    deep_probe_with 'guest_cmds_path=draugr-shot,draugr-exec,draugr-job'
+    run dr-forge doctor --deep
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'ok   11 agent commands'* ]]
+    [[ "$output" == *"not on this SSH session's PATH: draugr-visible"* ]]
+    [[ "$output" == *'dr-forge down and dr-forge up'* ]]
+    [[ "$output" != *'Run dr-forge init to install them'* ]]
+}
+
+@test "dr-forge doctor: link 11 needs --deep and says so" {
+    run dr-forge doctor
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'11 agent commands'*'not tested. Use --deep'* ]]
+}
+
+# Every launcher an installer writes has to be in the probe's table, or
+# doctor reports the old set as complete and says nothing about the new
+# command.
+@test "dr-forge doctor: every agent command an installer writes is in the probe's table" {
+    local cmd names count
+    names=$(grep -oh 'draugr-[a-z]*\.cmd' "$DR_ROOT"/lib/forge/guest/install-*.ps1 | sort -u)
+    count=$(printf '%s\n' "$names" | grep -c .)
+    # A search that finds nothing would make the loop below vacuous.
+    [ "$count" -ge 4 ] || {
+        printf 'the search for installed launchers found only: %s\n' "$names" >&2
+        return 1
+    }
+    for cmd in $names; do
+        grep -qF -e "$cmd" "$DR_ROOT/lib/forge/probe.ps1" || {
+            printf '%s is installed in the guest, but dr-forge doctor never looks for it\n' "$cmd" >&2
+            return 1
+        }
+    done
+}
+
+# Two files answer "is anybody signed in at the console": the probe, which
+# has to work when draugr-visible is not installed, and draugr-visible
+# --check. explorer.exe is the test in both, because it is the interactive
+# shell and so runs in the signed-in session and in no other.
+@test "dr-forge doctor: the console-session test matches the one draugr-visible --check uses" {
+    local p="$DR_ROOT/lib/forge/probe.ps1"
+    local v="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    grep -qF -e 'Get-Process -Name explorer' "$p"
+    grep -qF -e 'Get-Process -Name explorer' "$v"
+    grep -qF -e '$_.SessionId -gt 0' "$p"
+    grep -qF -e '$_.SessionId -gt 0' "$v"
+}
+
+# The guest half of the deep probe travels as base64 of UTF-16LE on a
+# command line, which cmd.exe caps at 8191 characters. That is 8/3 of the
+# script's size, so about 3000 characters of script. Over the cap the
+# script arrives truncated and comes back as a parse error that says
+# nothing about the cause, so the budget is measured here instead.
+@test "dr-forge doctor: the guest probe script still fits on a command line" {
+    local chars
+    chars=$(sed -n "/\$guestPs = @'/,/^'@/p" "$DR_ROOT/lib/forge/probe.ps1" | wc -c)
+    [ "$chars" -gt 400 ] || {
+        printf 'the here-string extraction found only %s bytes\n' "$chars" >&2
+        return 1
+    }
+    [ "$chars" -le 3000 ] || {
+        printf 'the guest probe script is %s characters. Over about 3000 it cannot be sent.\n' "$chars" >&2
+        return 1
+    }
 }
 
 @test "dr-forge doctor: reports approved, missing and private gateway mounts and a stale vault credential" {
@@ -1380,6 +1602,383 @@ snap_facts() {
     grep -q 'GetCurrent()).User.Value' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     run grep -c 'UserId "\$env:USERDOMAIN' "$DR_ROOT/lib/forge/guest/install-shot.ps1"
     [ "$output" = 0 ]
+}
+
+# --- the script runner ------------------------------------------------------
+#
+# An agent in a mound reaches the guest with `ssh <vm>.forge <command>`, where
+# everything after the host name is one string that crosses the agent's shell,
+# SSH, cmd.exe and PowerShell, each with its own idea of a quote. draugr-exec
+# takes the script on standard input instead, so nothing is quoted anywhere and
+# the whole script is one logon.
+#
+# These tests read the installer's text. tests/forge-ps.bats runs the script it
+# generates.
+#
+# Several of them strip comment lines before searching. A comment that explains
+# why something is wrong has to stay free to name it, and a whole-file grep
+# then matches the explanation instead of the code. Two checks here were
+# written without that and passed against a file with the setting deleted.
+
+@test "lib/forge/guest/install-exec.ps1: names the Draugr installer as the source" {
+    [ -f "$DR_ROOT/lib/forge/guest/install-exec.ps1" ]
+    # Generated files must point to the installer in this repository.
+    run grep -c 'draugr-gateway' "$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    [ "$output" = 0 ]
+    run grep -c 'Draugr made this with lib/forge/guest/install-exec.ps1' \
+        "$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    # Both generated files say it: the runner and the trigger.
+    [ "$output" -ge 2 ]
+}
+
+# init uses DRAUGR_CHANGED to distinguish a new install from one
+# that is already present.
+@test "lib/forge/guest/install-exec.ps1: reports whether it changed anything" {
+    grep -q 'DRAUGR_CHANGED=0' "$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -q 'DRAUGR_CHANGED={0}' "$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    # Compare file bodies before writing. Otherwise a rerun claims an install
+    # every time and provisioning can never report a quiet run.
+    run grep -c 'already current' "$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    [ "$output" -ge 2 ]
+}
+
+# Through ssh, stdin is a pipe carrying UTF-8 while the console input code page
+# is not UTF-8. Measured: [Console]::In turned three characters into seven.
+# Outgoing, the console page replaced U+2713 with the single byte 0x56, the
+# letter V, which is valid text with the wrong content.
+@test "lib/forge/guest/install-exec.ps1: reads and writes UTF-8 explicitly" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -q 'OpenStandardInput' "$f"
+    grep -q 'System.IO.StreamReader' "$f"
+    grep -q 'UTF8Encoding($false)' "$f"
+
+    # Code only, both ways round.
+    run bash -c "grep -nE 'Console\]::In\.' '$f' | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+    run bash -c "grep -nE 'Console\]::OutputEncoding =' '$f' \
+        | grep -qvE '^[0-9]+:[[:space:]]*#'"
+    [ "$status" -eq 0 ]
+}
+
+# The submitted text is compiled in memory. The first draft wrote it to a
+# temporary .ps1 and dot-sourced that, on the grounds that the two differ on
+# exit-code propagation; measured, with try/catch in place they do not. Without
+# the file there is nothing to leave behind, no dependency on $env:TEMP, no new
+# .ps1 for a virus scanner to open on every call, and no encoding round trip to
+# get right -- PowerShell 5.1 reads a BOM-less .ps1 as ANSI, and a non-ASCII
+# script written without one fails to parse.
+@test "lib/forge/guest/install-exec.ps1: compiles the script without a temporary file" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+
+    # The runner's body alone. The claim is about run.ps1, and the installer
+    # also carries draugr-job, which writes status.json with WriteAllText on
+    # purpose: an atomic rename needs a file to rename. Grepping the whole
+    # installer would report that write as a violation of a rule about a
+    # different script.
+    local body="$DR_TMP/runner-body.ps1"
+    awk '
+        $0 ~ /^\$runnerBody = @.$/ { inside = 1; next }
+        inside && $0 ~ /^.@$/       { inside = 0; seen = 1; next }
+        inside                      { print }
+        END { exit !seen }
+    ' "$f" > "$body"
+    [ -s "$body" ]
+
+    grep -qF '& ([scriptblock]::Create($text))' "$body"
+    grep -q '} catch {' "$body"
+
+    # No file is written, and none of the encoding round trip survives.
+    local pat
+    for pat in 'WriteAllText' 'env:TEMP' 'UTF8Encoding\($true\)'; do
+        run bash -c "grep -nE '$pat' '$body' | grep -vE '^[0-9]+:[[:space:]]*#'"
+        [ -z "$output" ]
+    done
+
+    # & and not . : a child scope rather than the wrapper's own.
+    run grep -nE '^[[:space:]]*\. \(\[scriptblock\]' "$body"
+    [ "$status" -ne 0 ]
+}
+
+# An uncaught throw escapes the invocation, so without the catch the only sign
+# of a failed script is its exit code. And the code must come from
+# $LASTEXITCODE: measured, $? is True after the invocation whatever the script
+# did, because it reports the invocation and not the script.
+@test "lib/forge/guest/install-exec.ps1: reports a failure and takes the real code" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    run bash -c "grep -n \"Write-Err 'the script raised\" '$f' \
+        | grep -qvE '^[0-9]+:[[:space:]]*#'"
+    [ "$status" -eq 0 ]
+    run bash -c "grep -nE '\\\$DraugrExecCode = \\\$LASTEXITCODE' '$f' \
+        | grep -qvE '^[0-9]+:[[:space:]]*#'"
+    [ "$status" -eq 0 ]
+}
+
+# --- draugr-job, the text checks ---------------------------------------------
+
+# Code in C:\ProgramData\draugr-<name>, data the agent reads in C:\Draugr. The
+# guest already does this eight times each way, and a job record and its log
+# are data the agent reads.
+@test "lib/forge/guest/install-exec.ps1: the job store is under C:\\Draugr" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -qF "jobStore = 'C:\\Draugr\\jobs'" "$f"
+    # The code still goes to ProgramData, and the store must not follow it.
+    run bash -c "grep -nE 'jobStore = .C:..ProgramData' '$f'"
+    [ "$status" -ne 0 ]
+}
+
+# cleanup.ps1 otherwise KEEPS logs under C:\Draugr. The job store is the one
+# exception, because a job log is a build log and a build log must not be baked
+# into a base image that every other VM is copied from.
+@test "lib/forge/guest/cleanup.ps1: removes the job store and says why" {
+    local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
+    grep -qF "\$jobs = 'C:\\Draugr\\jobs'" "$f"
+    grep -qF 'Remove-Quietly @($jobs)' "$f"
+    grep -qF 'must not travel inside a base image' "$f"
+}
+
+# draugr-job NEVER launches a job. There is exactly one place per mode where a
+# job is created, and a second one here would be a second definition of what a
+# job is. `wait` is absent for the same reason: waiting is the synchronous
+# launchers' job, and a wait here would be a session by another name.
+@test "lib/forge/guest/install-exec.ps1: the job inspector starts nothing and does not wait" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    local body="$DR_TMP/job-body.ps1"
+    awk '
+        $0 ~ /^\$jobBody = @.$/ { inside = 1; next }
+        inside && $0 ~ /^.@$/   { inside = 0; seen = 1; next }
+        inside                  { print }
+        END { exit !seen }
+    ' "$f" > "$body"
+    [ -s "$body" ]
+
+    local pat
+    for pat in 'Start-Process' 'Register-ScheduledTask' 'schtasks' 'Start-Job' \
+               'Wait-Process' 'Wait-Job' 'Invoke-Expression'; do
+        run bash -c "grep -nE '$pat' '$body' | grep -vE '^[0-9]+:[[:space:]]*#'"
+        [ -z "$output" ]
+    done
+    run bash -c "grep -nE \"^'wait' \\{\" '$body'"
+    [ "$status" -ne 0 ]
+}
+
+# The retention rule has exactly one definition. When a launcher learns
+# --detach it prunes by running this script, rather than carrying a second copy
+# of the numbers that could drift from these.
+@test "lib/forge/guest/install-exec.ps1: the retention numbers are defined once" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    [ "$(grep -c '^\$KeepLogs = 20$' "$f")" -eq 1 ]
+    [ "$(grep -c '^\$KeepRecords = 200$' "$f")" -eq 1 ]
+    # And nowhere else in the tree, so there is nothing to drift from.
+    run bash -c "grep -rnE 'KeepLogs|KeepRecords' '$DR_ROOT/lib' '$DR_ROOT/bin' \
+        | grep -v 'install-exec.ps1'"
+    [ -z "$output" ]
+}
+
+# stop rewrites the record by renaming a complete file over it. A reader
+# polling for the record otherwise reads a half-written one, and that race
+# almost never gives a damaged read until the one time it matters. capture.ps1
+# moves shot.png into place for the same reason.
+#
+# This is a text check because the behaviour test cannot see the difference: a
+# direct write leaves no temporary file behind either, so "nothing was left
+# behind" passes just as well without the rename.
+@test "lib/forge/guest/install-exec.ps1: stop replaces the record by rename" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -qF '$tmp = "$sp.tmp"' "$f"
+    grep -qF 'Move-Item -LiteralPath $tmp -Destination $sp -Force' "$f"
+    # And the write goes to the temporary name, never to status.json itself.
+    run bash -c "grep -nE 'WriteAllText\(\\\$sp' '$f'"
+    [ "$status" -ne 0 ]
+}
+
+@test "lib/forge/guest/install-exec.ps1: installs a draugr-job trigger and reports both commands" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -qF 'rem draugr-job: inspect and stop detached Forge jobs.' "$f"
+    # ASCII, like the other trigger: cmd.exe reads a .cmd in the console code
+    # page and would echo a BOM.
+    #
+    # -e, because a pattern that starts with a dash is read as options
+    # otherwise: grep takes the E of -Encoding for its own -E and refuses.
+    grep -qF -e '-Encoding ASCII' "$f"
+    grep -qF 'ssh vm.forge draugr-job list' "$f"
+    # -VerifyOnly covers all four files. Checking two of them would report a
+    # half-installed guest as installed.
+    grep -qF 'foreach ($f in @($runner, $trigger, $job, $jobTrigger))' "$f"
+}
+
+# --- draugr-visible, the text checks -----------------------------------------
+
+# One store, two launchers, one inspector. The path appears in more than one
+# file because each guest script has to run alone through ssh with no imports,
+# so what is checked is that every spelling of it is the same spelling, and
+# that no other file has quietly grown a store of its own.
+@test "lib/forge: every file that names the job store names the same path" {
+    local spellings
+    # One dot per separator. An earlier version of this test used two, matched
+    # nothing, and then failed on the count rather than on the claim.
+    run bash -c "grep -rhoE 'C:.Draugr.jobs' '$DR_ROOT/lib/forge' | sort -u"
+    [ "$status" -eq 0 ]
+    [ -n "$output" ] || { printf 'the job store path was not found at all\n' >&2; return 1; }
+    spellings=$(printf '%s\n' "$output" | grep -c .)
+    [ "$spellings" -eq 1 ] || {
+        printf 'the job store is spelled %s different ways:\n%s\n' "$spellings" "$output" >&2
+        return 1
+    }
+    run bash -c "grep -rlE 'C:.Draugr.jobs' '$DR_ROOT/lib/forge' \
+        | xargs -n1 basename | sort | tr '\n' ' '"
+    [ "$output" = "cleanup.ps1 install-exec.ps1 install-visible.ps1 " ]
+}
+
+# LogonType Interactive is the mechanism, as in install-shot.ps1. Every other
+# setting differs from that file, and each difference has a reason.
+@test "lib/forge/guest/install-visible.ps1: the task is interactive, visible, and measured in hours" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    grep -qF 'LogonType Interactive' "$f"
+    grep -qF 'MultipleInstances IgnoreNew' "$f"
+    # NOT hidden. draugr-shot hides its console so the screenshot does not
+    # photograph it; here the window is the entire point.
+    run bash -c "grep -nE 'WindowStyle Hidden' '$f' | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+    # Hours, from a measurement, not minutes from a guess: a cold Unreal Editor
+    # build took 3 h 56 min, so draugr-shot's two minutes and even two hours
+    # would kill a build that was going to succeed.
+    grep -qF 'New-TimeSpan -Hours $TimeLimitHours' "$f"
+    grep -qF '3 h 56 min' "$f"
+    # And 0 means no limit, which Task Scheduler spells as a zero timespan.
+    grep -qF '[timespan]::Zero' "$f"
+}
+
+# A PowerShell function returns everything written to the pipeline, so a
+# Write-Output inside a function that also returns a value makes that text part
+# of the value. This cost a job while the runner was being built: the "taking
+# over" note became half of the claim function's return value, and Join-Path
+# then failed on a drive named after the note. Writing to the handle cannot do
+# that from anywhere, which is why Write-Err has always worked this way.
+@test "lib/forge/guest/install-visible.ps1: the runner writes its notes to the handle" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    local body="$DR_TMP/vis-runner-body.ps1"
+    awk '
+        $0 ~ /^\$runnerBody = @.$/ { inside = 1; next }
+        inside && $0 ~ /^.@$/      { inside = 0; seen = 1; next }
+        inside                     { print }
+        END { exit !seen }
+    ' "$f" > "$body"
+    [ -s "$body" ]
+
+    grep -qF '[Console]::Out.WriteLine' "$body"
+    run bash -c "grep -nE 'Write-Output' '$body' | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+}
+
+# The recorded pid and start time are the JOB process's, not the runner's.
+# draugr-job checks a recorded pid against the recorded start time, and a
+# runner that drains several jobs started long before the later ones, so its
+# own pair would make a running job report itself as lost.
+@test "lib/forge/guest/install-visible.ps1: the runner records the job process, not itself" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    local body="$DR_TMP/vis-runner-pid.ps1"
+    awk '
+        $0 ~ /^\$runnerBody = @.$/ { inside = 1; next }
+        inside && $0 ~ /^.@$/      { inside = 0; seen = 1; next }
+        inside                     { print }
+        END { exit !seen }
+    ' "$f" > "$body"
+    [ -s "$body" ]
+
+    grep -qF '$rec | Add-Member -NotePropertyName pid -NotePropertyValue $p.Id -Force' "$body"
+    run bash -c "grep -nE 'NotePropertyName pid -NotePropertyValue \\\$PID' '$body'"
+    [ "$status" -ne 0 ]
+    # MEASURED, and the reason the exit code works at all: with -PassThru the
+    # ExitCode is EMPTY after WaitForExit unless the Handle was touched while
+    # the process was alive.
+    grep -qF '$null = $p.Handle' "$body"
+}
+
+# The submitter starts the task with a cmdlet, and this is the cure for a bug
+# the project has already paid for once.
+@test "lib/forge/guest/install-visible.ps1: the submitter starts the task with a cmdlet" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    local body="$DR_TMP/vis-submit-body.ps1"
+    awk '
+        $0 ~ /^\$submitBody = @.$/ { inside = 1; next }
+        inside && $0 ~ /^.@$/      { inside = 0; seen = 1; next }
+        inside                     { print }
+        END { exit !seen }
+    ' "$f" > "$body"
+    [ -s "$body" ]
+
+    grep -qF 'Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop' "$body"
+    # And NOT schtasks with its stderr redirected. PowerShell 5.1 wraps a
+    # redirected native stderr line as a NativeCommandError, and the Stop
+    # preference makes it terminating, so a task that is not registered killed
+    # the script before it could say anything. tests/lint-native-stderr.sh
+    # looks for the pattern; this holds the cure in place.
+    run bash -c "grep -nE 'schtasks' '$body' | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+
+    # MEASURED: PowerShell 5.1 reads a BOM-less file as ANSI, so a job script
+    # with a non-ASCII character in it becomes mojibake and fails to parse.
+    # draugr-exec compiles its script in memory and needs no BOM; this one has
+    # to be a file, because schtasks /run cannot pass an argument and the job
+    # therefore travels through the filesystem.
+    grep -qF 'UTF8Encoding($true)' "$body"
+}
+
+@test "lib/forge/guest/install-visible.ps1: installs four files and verifies all of them" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    # Checking two of them would report a half-installed guest as installed.
+    grep -qF 'foreach ($f in @($submit, $runner, $wrap, $trigger))' "$f"
+    grep -qF 'rem draugr-visible: run a PowerShell script where the operator can see it.' "$f"
+    # The trigger is ASCII: cmd.exe reads a .cmd in the console code page and
+    # would echo a BOM.
+    grep -qF "Write-IfDifferent \$trigger \$triggerBody 'ASCII'" "$f"
+    # It passes every argument and the exit code through, and does nothing else.
+    grep -qF '%*' "$f"
+    grep -qF 'exit /b %ERRORLEVEL%' "$f"
+}
+
+# THE WRAPPER SPLIT, and this test is what keeps the decision honest.
+#
+# dr_forge_exec sets SilentlyContinue and then writes every $Error entry to
+# stderr. For an operator reading `dr-forge exec` that is a feature: it
+# surfaces what SilentlyContinue would otherwise hide. For a script an agent
+# wrote it is a false failure, because a handled error followed by success
+# exits 0 with an error message on stderr.
+#
+# Both halves are asserted. A test that only checked draugr-exec would pass
+# just as well if dr-forge exec had quietly lost its replay, and the two would
+# have converged with nothing to show it.
+@test "draugr-exec and dr-forge exec keep separate error contracts" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    local c="$DR_ROOT/lib/forge/common.sh"
+
+    # The host side keeps today's behaviour.
+    grep -q "ErrorActionPreference = 'SilentlyContinue'" "$c"
+    grep -q 'if ($Error.Count)' "$c"
+
+    # The guest runner has neither. Code only: the comments explain the split.
+    run bash -c "grep -n \"ErrorActionPreference = 'SilentlyContinue'\" '$f' \
+        | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+    # $Error[.[] and not plain $Error: the latter also matches
+    # $ErrorActionPreference, which the runner sets on purpose. What must be
+    # absent is a USE of the collection: $Error.Count, $Error[0], $Error.Clear.
+    run bash -c "grep -nE '\\\$Error[.[]' '$f' | grep -vE '^[0-9]+:[[:space:]]*#'"
+    [ -z "$output" ]
+
+    # And it hands the script the preference a typed session would have, so the
+    # script's own choice is what decides.
+    grep -q "ErrorActionPreference = 'Continue'" "$f"
+}
+
+# The trigger exists only so cmd.exe, the sshd default shell, can start
+# PowerShell. It must pass its own standard input through and give back the
+# exit code it got. Without the last line a failed build looks like a success.
+@test "lib/forge/guest/install-exec.ps1: the trigger passes stdin and the code through" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    grep -q 'draugr-exec.cmd' "$f"
+    grep -qF 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$runner" %*' "$f"
+    grep -qF 'exit /b %ERRORLEVEL%' "$f"
 }
 
 @test "dr-forge init: no message sends the reader to a gateway script" {

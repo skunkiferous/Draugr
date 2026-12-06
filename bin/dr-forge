@@ -929,15 +929,116 @@ else
         "$link10_fix"
 fi
 
-# Check for the Forge key inside a running mound. Leave stopped
-# mounds alone.
-# shellcheck disable=SC2016
+# Is one name in a comma-separated probe list? The probe answers an empty
+# list with the word none, which holds no command name, so a measured empty
+# list needs no special case here.
+in_probe_list() {
+    case ",$2," in *",$1,"*) return 0 ;; esac
+    return 1
+}
+
+# Link 11: the commands an agent in a mound actually types. Only a guest
+# probe can answer it, so it needs --deep.
+#
+# The expected set comes from the probe's own WANT line. A copy of that list
+# here would cover the commands somebody remembered to add to it, and the
+# failure would be silent: doctor would report the old set as complete.
+#
+# A guest with nobody signed in is NOT a failure. draugr-exec needs no
+# session, so the session goes in the detail and only a missing launcher
+# fails the link.
+if [ -z "$deep" ]; then
+    printf '  %s %-28s %s\n' '....' '11 agent commands' 'not tested. Use --deep' >&2
+else
+    cmds_want=$(dr_forge_fact guest_cmds_want '')
+    cmds=$(dr_forge_fact guest_cmds '')
+    cmds_path=$(dr_forge_fact guest_cmds_path '')
+    gsession=$(dr_forge_fact guest_session '')
+    if [ -z "$cmds_want" ] || [ -z "$cmds" ]; then
+        printf '  %s %-28s %s\n' '....' '11 agent commands' \
+            'not tested. The guest did not answer this part of the probe.' >&2
+    else
+        missing=
+        unpathed=
+        want=0
+        have=0
+        IFS=, read -r -a cmd_list <<< "$cmds_want"
+        for c in "${cmd_list[@]}"; do
+            [ -n "$c" ] || continue
+            want=$((want + 1))
+            if ! in_probe_list "$c" "$cmds"; then
+                missing="${missing:+$missing }$c"
+            else
+                have=$((have + 1))
+                in_probe_list "$c" "$cmds_path" || unpathed="${unpathed:+$unpathed }$c"
+            fi
+        done
+        case "$gsession" in
+            '') seen='the console session is unknown' ;;
+            0)  seen='nobody signed in at the console' ;;
+            *)  seen="session $gsession signed in at the console" ;;
+        esac
+        link11_fix='Run dr-forge init to install them. It installs the agent commands on an
+       existing Forge without a rebuild, and reports what each phase changed.'
+        if [ -n "$missing" ]; then
+            link '11 agent commands' "missing: $missing" no "$link11_fix"
+        else
+            link '11 agent commands' "$have of $want installed, $seen" yes ''
+        fi
+        if [ -n "$unpathed" ]; then
+            dr_warn "installed but not on this SSH session's PATH: $unpathed"
+            # The machine PATH is correct. What is stale is the environment the
+            # service kept, so a new SSH session is not enough on its own.
+            dr_info '  sshd keeps the environment it had when the service started.'
+            dr_info '  Run dr-forge down and dr-forge up to pick up the PATH entry.'
+        fi
+        if [ "$gsession" = 0 ]; then
+            dr_info 'Nobody is signed in at the guest console, so draugr-visible has no window to use.'
+            dr_info '  A job it submits waits in the store until somebody signs in.'
+            dr_info '  draugr-visible --check reports the same thing. draugr-exec needs no session.'
+        fi
+    fi
+fi
+
+# Check the Forge key and the managed SSH block inside a running mound.
+# Leave stopped mounds alone.
+#
+# Both questions in one sbx call, because the slow part is entering the mound
+# and not the test. The second question exists because a mound authorized
+# before the multiplexing options still works: every command in it pays a
+# fresh TCP connect, key exchange, host-key check, authentication and socat,
+# and nothing else reports that. Only `dr-forge key add` rewrites the block,
+# and it keeps the existing key.
+#
+# The marker is the ControlPath line rather than ControlMaster, so a block
+# that predates the %n fix is reported as well. %C is one identical hash for
+# every *.forge name, so with %C a command meant for one guest would run on
+# another and succeed.
 if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]] ]] &&
-    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] &&
-    ! dr_mound_sh '
-        test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"
-    ' >/dev/null; then
-    dr_warn "the running mound '$DRAUGR_SANDBOX' has no Forge SSH key. Run dr-forge key add in this project."
+    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
+    # shellcheck disable=SC2016  # $HOME belongs to the mound
+    mound_ssh=$(dr_mound_sh '
+        if test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"; then
+            echo key=yes
+        else
+            echo key=no
+        fi
+        if grep -qF "ControlPath ~/.ssh/cm-%n" "$HOME/.ssh/config" 2>/dev/null; then
+            echo mux=yes
+        else
+            echo mux=no
+        fi
+    ') || mound_ssh=
+    case "$mound_ssh" in
+        *key=no*)
+            dr_warn "the running mound '$DRAUGR_SANDBOX' has no Forge SSH key. Run dr-forge key add in this project." ;;
+        *mux=no*)
+            dr_warn "the running mound '$DRAUGR_SANDBOX' was authorized before SSH multiplexing."
+            dr_info '  Every command in it pays a new connection, so a burst of them is slow for no visible reason.'
+            dr_info '  Run dr-forge key add in this project to rewrite the managed block. It keeps the existing key.' ;;
+        '')
+            dr_warn "could not read the SSH setup in the running mound '$DRAUGR_SANDBOX'." ;;
+    esac
 fi
 
 # Report what the running gateway has configured for the read-only mounts.
