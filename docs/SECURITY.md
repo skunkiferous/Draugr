@@ -797,6 +797,18 @@ access to the guest on one port.
   window asks for before you answer it, and treat a prompt for a password or a
   card the way you would treat one that arrived in a browser.
   [`draugr-visible`](FORGE.md#a-window-the-operator-can-see-draugr-visible-designed-and-built)
+- An account that can write to the guest's job store at `C:\Draugr\jobs`
+  chooses what runs in the session you see, because that is where
+  `draugr-visible` reads a script from. Draugr refuses a store that is a link
+  or sits under one, verifies the scheduled task that drains it, and reports
+  the store's owner and any other account its access list lets write. It sets
+  no permission: if that report names an account you do not expect, move the
+  store to a location only your account and administrators can write. The
+  report lists entries and does not resolve group membership or deny entries,
+  and it names write access only. On a default install other local accounts
+  can usually read `C:\Draugr`, so treat a job's script and its logs as
+  readable by anyone with an account in that guest.
+  [the job store](FORGE.md#the-job-store-and-draugr-job-designed-and-built)
 
 ### One alias, every VM
 

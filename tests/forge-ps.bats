@@ -1289,6 +1289,12 @@ job_script() {
     JOB_DIR=$root
     JOB_RUN=$(ps_win_slash "$root")/job.ps1
     JOB_STORE=$(ps_win_slash "$root")/store
+    JOB_WIN=$(ps_win_slash "$root")
+    # A queue lock of this test's own. stop takes the visible runner's lock
+    # now, and the real name begins Global\, so without this two tests running
+    # in parallel would contend on one lock -- and a test could reach the queue
+    # of a real guest.
+    JOB_MUTEX='Global\draugr-test-job-'${DR_TMP##*/}
 }
 
 # Both streams, with the status kept. A pipe through tr would report tr's
@@ -1296,7 +1302,7 @@ job_script() {
 job() {
     local out status=0
     out=$("$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$JOB_RUN" \
-            -Store "$JOB_STORE" "$@" 2>&1) || status=$?
+            -Store "$JOB_STORE" -QueueMutex "$JOB_MUTEX" "$@" 2>&1) || status=$?
     printf '%s\n' "$out" | tr -d '\r'
     return "$status"
 }
@@ -1304,7 +1310,7 @@ job() {
 # One stream only, for the tests that care which stream a line went to.
 job_out() {
     "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$JOB_RUN" \
-        -Store "$JOB_STORE" "$@" 2>/dev/null | tr -d '\r'
+        -Store "$JOB_STORE" -QueueMutex "$JOB_MUTEX" "$@" 2>/dev/null | tr -d '\r'
 }
 job_err() {
     "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$JOB_RUN" \
@@ -1481,6 +1487,119 @@ job_kill_proc() {
     # polling for it never sees half of one. Nothing may be left behind.
     run bash -c "ls -1 '$JOB_DIR'/store/*/status.json.tmp 2>/dev/null | wc -l"
     [ "$output" -eq 0 ]
+}
+
+# Is a process still there? A script rather than an inline -Command, so no
+# PowerShell variable has to survive Bash quoting.
+job_proc_state() {
+    cat > "$JOB_DIR/alive.ps1" <<'PS'
+param([int]$Id)
+if (Get-Process -Id $Id -ErrorAction SilentlyContinue) { Write-Output 'alive' }
+else { Write-Output 'gone' }
+PS
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass \
+        -File "$JOB_WIN/alive.ps1" -Id "$1" 2>/dev/null | tr -d '\r'
+}
+
+# THE CANCELLATION RACE, from the stop side. stop takes the visible runner's
+# queue lock, so it cannot land between a runner claiming a job and recording
+# the process it started. In that window stop used to see a job with no
+# process, write stopped, and return 0, while the runner started the script.
+#
+# This is the test that tells the fix from the old code: the old stop took no
+# lock at all, so it would have written the record here and reported success.
+@test "draugr-job: stop refuses when it cannot take the queue lock" {
+    job_script
+    ps_hold_script "$JOB_DIR"
+    job_rec 20260101T000001Z-0001 accepted
+    local holder
+    rm -f "$JOB_DIR/held" "$JOB_DIR/go"
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$JOB_WIN/hold.ps1" \
+        -Name "$JOB_MUTEX" -Ready "$JOB_WIN/held" -Release "$JOB_WIN/go" \
+        >/dev/null 2>&1 &
+    holder=$!
+    ps_wait_for "$JOB_DIR/held"
+
+    run job stop 20260101T000001Z-0001 -LockWaitSeconds 1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not take the queue lock"* ]]
+    [[ "$output" == *"Nothing was changed"* ]]
+    # A refused stop must not look like a stop.
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       accepted"* ]]
+
+    : > "$JOB_DIR/go"
+    wait "$holder" || true
+}
+
+# The other half: a stop that CAN take the lock ends the process and waits for
+# it to really be gone before it writes the record. Stop-Process returns before
+# a process has finished dying, so the record used to be written on the
+# strength of having asked.
+@test "draugr-job: stop ends a running process and confirms it is gone" {
+    job_script
+    job_live_proc
+    job_rec 20260101T000001Z-0001 started started="$JOB_PID_STARTED" pid="$JOB_PID"
+
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"stopped"* ]]
+    [ "$(job_proc_state "$JOB_PID")" = gone ]
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       stopped"* ]]
+
+    job_kill_proc
+}
+
+# Draugr sets no Windows permissions anywhere, so WHERE the store is is the only
+# thing it can vouch for. A junction means every job lands wherever it points,
+# which may be writable by another account -- and prune deletes job directories,
+# which through a junction reaches whatever is on the other side.
+@test "draugr-job: a store that is a junction is refused" {
+    job_script
+    mkdir -p "$JOB_DIR/elsewhere"
+    rmdir "$JOB_DIR/store"
+    ps_make_junction "$JOB_DIR" "$JOB_WIN/store" "$JOB_WIN/elsewhere"
+
+    run job list
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"is a junction or a link"* ]]
+    # prune is the one that would delete through it.
+    run job prune --all
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"is a junction or a link"* ]]
+}
+
+# The shape a check of the leaf alone misses: the store itself is an ordinary
+# directory and its PARENT is the junction, so every job still lands somewhere
+# nobody chose. C:\Draugr\jobs with a junction at C:\Draugr is this shape.
+@test "draugr-job: a store under a junction is refused" {
+    job_script
+    mkdir -p "$JOB_DIR/real/store" "$JOB_DIR/elsewhere"
+    ps_make_junction "$JOB_DIR" "$JOB_WIN/linkdir" "$JOB_WIN/real"
+    # job() reads this when it runs, so pointing it through the link is enough.
+    JOB_STORE=$JOB_WIN/linkdir/store
+
+    run job list
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"lies under one"* ]]
+}
+
+# One job directory inside a real store, and it is a junction. Every verb
+# leaves it out rather than following it.
+@test "draugr-job: a job directory that is a junction is left out of the listing" {
+    job_script
+    job_rec 20260101T000001Z-0001 exited started=2026-01-01T00:00:02Z \
+        ended=2026-01-01T00:00:09Z code=0
+    mkdir -p "$JOB_DIR/elsewhere"
+    ps_make_junction "$JOB_DIR" "$JOB_WIN/store/20260101T000002Z-link" \
+        "$JOB_WIN/elsewhere"
+
+    run job list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"20260101T000001Z-0001"* ]]
+    [[ "$output" != *"20260101T000002Z-link"* ]]
 }
 
 # 1 is "that job is not here" and 125 is "draugr-job refused". They have to be
@@ -1694,8 +1813,11 @@ vis_field() { jq -r ".$2" < "$VIS_DIR/store/$1/status.json" | tr -d '\r'; }
 # keeps a HANDLE open without taking the lock, which is what makes "the runner
 # exited while holding it" observable at all: a mutex is destroyed when its
 # last handle closes, so without a second handle there is nothing left to see.
-vis_lock_helpers() {
-    cat > "$VIS_DIR/hold.ps1" <<'PS'
+# hold.ps1 keeps a named lock until told to let go, so a waiter can be known to
+# be blocked rather than merely slow. The runner tests and the draugr-job stop
+# test both need it, so it is written in one place.
+ps_hold_script() {
+    cat > "$1/hold.ps1" <<'PS'
 param([string]$Name, [string]$Ready, [string]$Release)
 $m = New-Object System.Threading.Mutex($false, $Name)
 if (-not $m.WaitOne([timespan]::FromSeconds(10))) { exit 1 }
@@ -1708,6 +1830,27 @@ while (-not (Test-Path $Release)) {
 $m.ReleaseMutex()
 $m.Dispose()
 PS
+}
+
+# Make a junction at a Windows path. A junction and not a symbolic link: a
+# junction needs no elevation, and this suite runs unelevated. New-Item accepts
+# any name for one, which is how the "script.ps1 is a link" branch is reachable
+# here at all.
+#
+# $1 is a fixture directory to put the helper script in, $2 and $3 are Windows
+# paths. Point $3 INSIDE the fixture: a recursive delete through a junction
+# reaches its target, which is the very hazard being tested.
+ps_make_junction() {
+    cat > "$1/junction.ps1" <<'PS'
+param([string]$Path, [string]$Target)
+New-Item -ItemType Junction -Path $Path -Target $Target -ErrorAction Stop | Out-Null
+PS
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass \
+        -File "$(ps_win_slash "$1")/junction.ps1" -Path "$2" -Target "$3" >/dev/null
+}
+
+vis_lock_helpers() {
+    ps_hold_script "$VIS_DIR"
     cat > "$VIS_DIR/watch.ps1" <<'PS'
 param([string]$Name, [string]$Ready, [int]$SleepMs = 2500)
 $m = New-Object System.Threading.Mutex($false, $Name)
@@ -1722,7 +1865,7 @@ PS
 }
 
 # Wait for a marker file a helper writes, rather than sleeping a guessed time.
-vis_wait_for() {
+ps_wait_for() {
     local n=0
     while [ ! -f "$1" ] && [ "$n" -lt 150 ]; do n=$((n + 1)); sleep 0.1; done
     [ -f "$1" ]
@@ -1876,6 +2019,155 @@ throw "deliberate"')
     grep -qF 'deliberate' "$VIS_DIR/store/$id/stderr.log"
 }
 
+# The store is where a script to be RUN in the operator's own desktop session
+# comes from. submit refuses to write into a junction rather than publish a job
+# wherever it points.
+@test "draugr-visible: submit refuses to publish into a store that is a junction" {
+    vis_scripts
+    mkdir -p "$VIS_DIR/elsewhere"
+    rmdir "$VIS_DIR/store"
+    ps_make_junction "$VIS_DIR" "$VIS_WIN/store" "$VIS_WIN/elsewhere"
+
+    run vis_submit_in 'Write-Output hi' --cwd "$VIS_WIN/cwd"
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"refuses to publish into it"* ]]
+    # Nothing reached the other side of the link.
+    run bash -c "ls -1A '$VIS_DIR/elsewhere' | wc -l"
+    [ "$output" -eq 0 ]
+}
+
+# The runner's own refusal, for both shapes, with a real job in the queue so a
+# pass cannot come from a runner that did nothing at all.
+#
+# The junctioned directory points at a COMPLETE job, record and script: without
+# that, Find-AndClaim stops at the unreadable record and the directory check is
+# never reached. The script.ps1 case is a junction carrying a file's name,
+# which is legal and needs no elevation.
+@test "draugr-visible: the runner skips a job whose directory or script is a junction" {
+    vis_scripts
+
+    # A whole job, moved out of the store, with a junction left in its place.
+    vis_handmade 20260101T000001Z-dirlink 'Set-Content -Path "$PSScriptRoot/ran.txt" -Value ran'
+    mv "$VIS_DIR/store/20260101T000001Z-dirlink" "$VIS_DIR/linked-job"
+    ps_make_junction "$VIS_DIR" "$VIS_WIN/store/20260101T000001Z-dirlink" \
+        "$VIS_WIN/linked-job"
+
+    # A real job directory whose script.ps1 is a junction.
+    vis_handmade 20260101T000002Z-scriptlink 'Set-Content -Path "$PSScriptRoot/ran.txt" -Value ran'
+    rm -f "$VIS_DIR/store/20260101T000002Z-scriptlink/script.ps1"
+    mkdir -p "$VIS_DIR/elsewhere"
+    ps_make_junction "$VIS_DIR" \
+        "$VIS_WIN/store/20260101T000002Z-scriptlink/script.ps1" "$VIS_WIN/elsewhere"
+
+    vis_handmade 20260101T000003Z-real 'Write-Output "the real job ran"'
+
+    run vis_runner
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"the job directory is a junction or a link"* ]]
+    [[ "$output" == *"its script.ps1 is a junction or a link"* ]]
+    # The real job still ran, so these are skips and not a dead runner.
+    [[ "$output" == *"the real job ran"* ]]
+    [ "$(vis_field 20260101T000003Z-real state)" = exited ]
+    # Neither skipped job ran anything.
+    [ ! -f "$VIS_DIR/linked-job/ran.txt" ]
+    [ ! -f "$VIS_DIR/store/20260101T000002Z-scriptlink/ran.txt" ]
+    # And neither was claimed, so a later runner is not blocked by them.
+    [ ! -f "$VIS_DIR/linked-job/claim.json" ]
+    [ ! -f "$VIS_DIR/store/20260101T000002Z-scriptlink/claim.json" ]
+}
+
+# Pull Resolve-Sid and Get-TaskMismatch out of the installer so they can be
+# called directly. Extracted and not copied: a copy would let these tests pass
+# while the shipped text said something else.
+vis_task_funcs() {
+    awk '/^function Resolve-Sid/            { inside = 1 }
+         inside                             { print }
+         inside && /^    return \$out/      { tail = 1 }
+         tail && /^}/                       { exit }' \
+        "$DR_ROOT/lib/forge/guest/install-visible.ps1" > "$VIS_DIR/taskfuncs.ps1"
+    [ -s "$VIS_DIR/taskfuncs.ps1" ] || return 1
+    grep -q 'function Get-TaskMismatch' "$VIS_DIR/taskfuncs.ps1" || return 1
+    cat > "$VIS_DIR/taskcase.ps1" <<'PS'
+param([string]$Funcs, [string]$Case)
+. $Funcs
+# The three values the installer works out once. The functions read them from
+# script scope, so a test supplies them the same way.
+$taskExec = 'powershell.exe'
+$taskArgs = '-NoProfile -ExecutionPolicy Bypass -File "C:\x\runner.ps1"'
+$taskSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+
+# $Arg and not $Args: PowerShell reserves $Args, and a parameter of that name
+# is swallowed. MEASURED -- the Arguments property then came back as an empty
+# array with no error at the call, so every case looked like a mismatch.
+function New-Task($Exec, $Arg, $Who, $Logon) {
+    return [pscustomobject]@{
+        Actions = @([pscustomobject]@{ Execute = $Exec; Arguments = $Arg })
+        Principal = [pscustomobject]@{ UserId = $Who; LogonType = $Logon }
+    }
+}
+
+$t = switch ($Case) {
+    'match'  { New-Task $taskExec $taskArgs $taskSid 'Interactive' }
+    'quoted' { New-Task ('"' + $taskExec + '"') $taskArgs $taskSid 'Interactive' }
+    # The same account, spelled as a name. Task Scheduler returns either form.
+    'named'  {
+        New-Task $taskExec $taskArgs `
+            ([System.Security.Principal.WindowsIdentity]::GetCurrent()).Name 'Interactive'
+    }
+    'args'   { New-Task $taskExec '-NoProfile -File "C:\evil\other.ps1"' $taskSid 'Interactive' }
+    'exec'   { New-Task 'cmd.exe' $taskArgs $taskSid 'Interactive' }
+    'who'    { New-Task $taskExec $taskArgs 'S-1-5-18' 'Interactive' }
+    'logon'  { New-Task $taskExec $taskArgs $taskSid 'S4U' }
+    'two'    {
+        $x = New-Task $taskExec $taskArgs $taskSid 'Interactive'
+        $x.Actions = @($x.Actions[0], $x.Actions[0])
+        $x
+    }
+    'none'   { $null }
+    default  { throw "unknown case $Case" }
+}
+
+$d = @(Get-TaskMismatch $t)
+if ($d.Count -eq 0) { Write-Output 'MATCH' } else { foreach ($x in $d) { Write-Output $x } }
+PS
+}
+
+vis_task_case() {
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/taskcase.ps1" \
+        -Funcs "$VIS_WIN/taskfuncs.ps1" -Case "$1" 2>&1 | tr -d '\r'
+}
+
+# The task runs in the installing account's own interactive session, so
+# whatever is registered under this name decides what appears on the operator's
+# desktop. Before this, a task of this name was reused with nothing looked at.
+@test "install-visible.ps1: a task is reused only when its action and account match" {
+    vis_scripts
+    vis_task_funcs
+
+    [ "$(vis_task_case match)" = MATCH ]
+    # Task Scheduler can hand back a quoted Execute. That is the same task.
+    [ "$(vis_task_case quoted)" = MATCH ]
+    # And it returns UserId as a SID or as a name. Without the translation the
+    # same account under two spellings reads as two, and a correct task is
+    # replaced on every run.
+    [ "$(vis_task_case named)" = MATCH ]
+
+    # Each difference is reported, and reported as what it is.
+    run vis_task_case args
+    [[ "$output" == *"its arguments are not this install's"* ]]
+    [[ "$output" == *"C:\\evil\\other.ps1"* ]]
+    run vis_task_case exec
+    [[ "$output" == *"it runs 'cmd.exe'"* ]]
+    run vis_task_case who
+    [[ "$output" == *"which is not this account"* ]]
+    run vis_task_case logon
+    [[ "$output" == *"its logon type is 'S4U', not Interactive"* ]]
+    run vis_task_case two
+    [[ "$output" == *"it has 2 actions, not one"* ]]
+    run vis_task_case none
+    [[ "$output" == *"it is not registered"* ]]
+}
+
 # THE FIRST OF THE TWO RACES. A job published while the runner is waiting for
 # the queue lock must still be run: the runner's scan happens after it gets the
 # lock, so it sees everything published before.
@@ -1889,7 +2181,7 @@ throw "deliberate"')
         -Name "$VIS_MUTEX" -Ready "$VIS_WIN/held" -Release "$VIS_WIN/release" \
         >/dev/null 2>&1 &
     holder=$!
-    vis_wait_for "$VIS_DIR/held"
+    ps_wait_for "$VIS_DIR/held"
 
     vis_runner > "$VIS_DIR/runner.log" 2>&1 &
     runpid=$!
@@ -1932,7 +2224,7 @@ throw "deliberate"')
         -Name "$VIS_MUTEX" -Ready "$VIS_WIN/watching" -SleepMs 2500 \
         > "$VIS_DIR/watch.out" 2>&1 &
     watcher=$!
-    vis_wait_for "$VIS_DIR/watching"
+    ps_wait_for "$VIS_DIR/watching"
 
     # The store is empty, so the runner scans, finds nothing and leaves.
     vis_runner >/dev/null 2>&1
@@ -1994,6 +2286,116 @@ throw "deliberate"')
     run vis_submit_in '' --check
     [ "$status" -eq 0 ]
     [[ "$output" == *"signed in at the guest console"* ]]
+}
+
+# The two functions that read and print a store's access list, lifted out of
+# the installer and run on their own, the same way vis_task_funcs does it.
+vis_store_funcs() {
+    awk '/^function Get-StoreWriters/                    { inside = 1 }
+         inside                                          { print }
+         inside && /group membership and deny entries/   { tail = 1 }
+         tail && /^}/                                    { exit }' \
+        "$DR_ROOT/lib/forge/guest/install-visible.ps1" > "$VIS_DIR/storefuncs.ps1"
+    [ -s "$VIS_DIR/storefuncs.ps1" ] || return 1
+    grep -q 'function Show-StoreAccess' "$VIS_DIR/storefuncs.ps1" || return 1
+    cat > "$VIS_DIR/storecase.ps1" <<'PS'
+param([string]$Funcs, [string]$Path, [string]$Case)
+. $Funcs
+switch ($Case) {
+    'writers' {
+        $w = @(Get-StoreWriters $Path)
+        if ($w.Count -eq 0) { Write-Output 'NONE' } else { $w | ForEach-Object { Write-Output $_ } }
+    }
+    'show'    { Show-StoreAccess $Path }
+    default   { Write-Output "unknown case" }
+}
+PS
+    # Grant one well-known account write access, to a directory of this test's
+    # own. Set-Acl and not icacls: a test may name the command, but this repo
+    # keeps the string out of the shell surfaces, and .NET is what the shipped
+    # code reads with.
+    cat > "$VIS_DIR/addace.ps1" <<'PS'
+param([string]$Path, [string]$Sid, [string]$Rights = 'Write', [string]$Kind = 'Allow')
+$acl = Get-Acl -LiteralPath $Path
+$rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    (New-Object System.Security.Principal.SecurityIdentifier($Sid)),
+    $Rights, 'ContainerInherit,ObjectInherit', 'None', $Kind)
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $Path -AclObject $acl
+PS
+}
+
+vis_store_case() {
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/storecase.ps1" \
+        -Funcs "$VIS_WIN/storefuncs.ps1" -Path "$1" -Case "$2" 2>&1 | tr -d '\r'
+}
+
+vis_store_grant() {
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/addace.ps1" \
+        -Path "$1" -Sid "$2" -Rights "${3:-Write}" -Kind "${4:-Allow}" 2>&1 | tr -d '\r'
+}
+
+# The job store holds scripts that draugr-visible runs in the operator's own
+# interactive session, so an account that can write there chooses what runs.
+# Draugr sets no permission and repairs nothing: it says who can write, and
+# the cure it names is a different location. See the reasoning in
+# tests/repo.bats, "no shell command sets a Windows permission".
+@test "install-visible.ps1: the store access report names a writer outside the expected set" {
+    vis_scripts
+    vis_store_funcs
+    local acl=$VIS_DIR/acl
+    mkdir -p "$acl"
+    local win=$VIS_WIN'\acl'
+
+    # S-1-5-32-547 is Power Users, which no default access list grants. Absent
+    # first, so the case below cannot pass on a host that is already loose.
+    run vis_store_case "$win" writers
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"S-1-5-32-547"* ]]
+    [[ "$output" != *"Power Users"* ]]
+    # And the ordinary holders are never named, or the report is noise.
+    [[ "$output" != *"BUILTIN\\Administrators"* ]]
+    [[ "$output" != *"NT AUTHORITY\\SYSTEM"* ]]
+
+    vis_store_grant "$win" 'S-1-5-32-547'
+    run vis_store_case "$win" writers
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Power Users"* ]]
+
+    # Read access does not choose what runs. Backup Operators (S-1-5-32-551),
+    # allowed to read and nothing else, is not a writer and is not named.
+    vis_store_grant "$win" 'S-1-5-32-551' 'Read'
+    run vis_store_case "$win" writers
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Backup Operators"* ]]
+
+    # A DENY entry carrying write access means the opposite of what the report
+    # says. Guests (S-1-5-32-546), denied write, is not named as a writer.
+    # Guests and not Users: this account must stay able to delete the fixture.
+    vis_store_grant "$win" 'S-1-5-32-546' 'Write' 'Deny'
+    run vis_store_case "$win" writers
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Guests"* ]]
+    # ...and the one real writer is still there, so the filters above did not
+    # take everything with them.
+    [[ "$output" == *"Power Users"* ]]
+
+    # What an operator sees: the owner, the writer, and a location as the cure.
+    run vis_store_case "$win" show
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"store owner"* ]]
+    [[ "$output" == *"Power Users"* ]]
+    [[ "$output" == *"move"* ]]
+    [[ "$output" == *"location only this account and administrators can"* ]]
+    # It says what it is not, because it is an entry listing and not an
+    # effective-permissions answer.
+    [[ "$output" == *"not an effective-permissions"* ]]
+
+    # A store whose access list cannot be read says so. Silence would read as
+    # "no account can write here".
+    run vis_store_case "$win"'\absent' writers
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not be read"* ]]
 }
 
 # --- the guest half of the deep probe ----------------------------------------

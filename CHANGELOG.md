@@ -103,6 +103,47 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- `draugr-job stop` no longer reports success while the job goes on to run. It
+  takes the visible runner's queue lock, so a stop cannot land in the window
+  between a runner claiming a job and recording the process it started. In that
+  window `stop` saw a job with no process, wrote `stopped` and returned 0, while
+  the runner started the script on the guest desktop, so an operator could not
+  rely on the result to prevent an unwanted action. The runner now starts its
+  child with that lock still held, and refuses to start a job whose record no
+  longer says `accepted`. `stop` also confirms the process has really gone
+  before writing `stopped`, because `Stop-Process` returns before a process has
+  finished dying, and it reports the task and process failures it used to drop
+  with `-ErrorAction SilentlyContinue`: a stop that cannot end the job exits 1
+  and leaves the record alone, so `status` keeps saying `started`. A stop that
+  cannot take the lock within `-LockWaitSeconds` exits 1 and changes nothing.
+  Two limits, stated rather than hidden: a scheduled interleaving of cancel and
+  start is not tested, because the window is closed by construction once both
+  sides take the lock and pausing the runner between its claim and its start
+  would mean instrumenting the shipped script; and the refused-kill branch is
+  reasoned rather than measured. Found by the security review of `dc9c01d`.
+- The Forge guest's job store now refuses a reparse point, and the scheduled
+  task that drains it is verified rather than assumed. The store holds scripts
+  that `draugr-visible` runs in the operator's own session, so whoever decides
+  what is in it decides what runs on that desktop. Three things changed.
+  `draugr-job`, the submitter and the runner all refuse a store that is a
+  junction or a symlink, or that sits under one, checked at every level of the
+  path rather than at the leaf, because a junction at `C:\Draugr` with a plain
+  `jobs` inside defeats a leaf test; the runner also skips a job directory or a
+  `script.ps1` that is a link, and the submitter exits 125 instead of
+  publishing into one. The task is now registered again when its action,
+  account or logon type does not match this install, where before a task of the
+  right name was reused with nothing looked at; an account name is translated
+  to a SID first, so one account under two spellings does not read as two and
+  cause a correct task to be replaced on every run. And the installers report
+  the store's owner and any account outside the expected set that its access
+  list lets write, naming the ones found. That third one is a report and stays
+  a report: Draugr sets no Windows permission, so the cure it names is a store
+  in a location only this account and administrators can write. It is an entry
+  listing and says so, not an effective-permissions answer: group membership
+  and deny entries are not resolved, so an entry it prints is something to look
+  at rather than a proven hole. `tests/repo.bats` now covers these two files as
+  well, which keeps a permission from being applied here later as a
+  convenience. Found by the security review of `dc9c01d`.
 - The `dr-trust` suggestion printed by `dr-name check` and `dr-dep status` now
   quotes the path, so the line works when it is pasted. An unquoted path that
   held a space reached `dr-trust` as two arguments and failed on both. This

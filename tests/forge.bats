@@ -1830,6 +1830,135 @@ snap_facts() {
     [ "$output" = "cleanup.ps1 install-exec.ps1 install-visible.ps1 " ]
 }
 
+# One lock, two sides: the runner takes it to claim and start a job, and
+# draugr-job stop takes it to cancel one. A mutex is per NAME, so two spellings
+# would be two locks that each work perfectly and guard nothing -- which is not
+# hypothetical here, because the cancellation race was open while only one side
+# took a lock at all.
+@test "lib/forge: the job queue lock is spelled the same in both files" {
+    local spellings
+    # The quotes are part of the pattern. Without the closing one, grep -o
+    # prints the same text for 'Global\draugr-visible-queue' and for
+    # ...queue2, so sort -u reports one spelling and two files disagreeing
+    # passes. Measured by mutation.
+    run bash -c "grep -rhoE \"'Global.draugr-visible-queue'\" '$DR_ROOT/lib/forge' | sort -u"
+    [ "$status" -eq 0 ]
+    [ -n "$output" ] || { printf 'the queue lock name was not found at all\n' >&2; return 1; }
+    spellings=$(printf '%s\n' "$output" | grep -c .)
+    [ "$spellings" -eq 1 ] || {
+        printf 'the queue lock is spelled %s different ways:\n%s\n' "$spellings" "$output" >&2
+        return 1
+    }
+    run bash -c "grep -rlE \"'Global.draugr-visible-queue'\" '$DR_ROOT/lib/forge' \
+        | xargs -n1 basename | sort | tr '\n' ' '"
+    [ "$output" = "install-exec.ps1 install-visible.ps1 " ]
+}
+
+# Presence was the whole test before, and presence is not the same as right.
+# The expected action has to be built in ONE place too: with two copies, verify
+# would pass a task that install would replace.
+# A report that is never printed is not a report. Both installers make the job
+# store and both verify an install, so both have to say who can write there at
+# those two moments. The functions themselves are measured in forge-ps.bats;
+# this holds the places that call them.
+#
+# Draugr applies no permission here, and these two files must not start: the
+# cure for a store the wrong accounts can write is a different location. That
+# is what the pathspec in tests/repo.bats keeps true.
+@test "lib/forge/guest: both job installers report who can write to the store" {
+    local f
+    for f in install-exec.ps1 install-visible.ps1; do
+        local p=$DR_ROOT/lib/forge/guest/$f
+        # One copy of each function, at installer scope: the generated scripts
+        # refuse a link, they do not report.
+        [ "$(grep -c '^function Get-StoreWriters' "$p")" -eq 1 ]
+        [ "$(grep -c '^function Show-StoreAccess' "$p")" -eq 1 ]
+        # Two call sites: after the store is created, and in the verification.
+        [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 2 ]
+        # It says what it is not, where a reader of the code will see it.
+        grep -q 'NOT: an effective-permissions calculation' "$p"
+    done
+    # The same words in both, so one guest cannot report what the other hides.
+    local a b
+    a=$(sed -n '/^function Get-StoreWriters/,/^}/p' \
+        "$DR_ROOT/lib/forge/guest/install-exec.ps1")
+    b=$(sed -n '/^function Get-StoreWriters/,/^}/p' \
+        "$DR_ROOT/lib/forge/guest/install-visible.ps1")
+    [ -n "$a" ]
+    [ "$a" = "$b" ]
+}
+
+@test "lib/forge/guest/install-visible.ps1: the task is registered on a mismatch, not on absence" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    # The gate is the comparison, not a presence check.
+    grep -qF 'if ($existingDiff.Count) {' "$f"
+    run bash -c "grep -c 'if (-not (Get-TaskStatus \$TaskName)) {' '$f'"
+    [ "$output" -eq 0 ]
+    # One place builds the expected action, the account and the logon type.
+    [ "$(grep -c '^\$taskArgs = ' "$f")" -eq 1 ]
+    [ "$(grep -c '^\$taskExec = ' "$f")" -eq 1 ]
+    [ "$(grep -c '^\$taskSid = ' "$f")" -eq 1 ]
+    # The verification uses the same comparison.
+    [ "$(grep -c 'Get-TaskMismatch' "$f")" -eq 3 ]
+    # A matching task is still left alone, so an unchanged run reports no change.
+    grep -qF "already registered, with this install's action and account" "$f"
+}
+
+# Five standalone scripts reach the job store, each has to run alone on the
+# guest with no imports, and so each carries its own copy of the same refusal.
+# What is checked is that it is the SAME refusal in all five: one spelling of
+# the attribute test, and a copy in every script that touches the store.
+@test "lib/forge: every guest script that reaches the job store refuses a reparse point" {
+    local e="$DR_ROOT/lib/forge/guest/install-exec.ps1"
+    local v="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    # install-exec.ps1: the installer itself and the generated draugr-job.
+    [ "$(grep -c 'function Test-ReparsePoint' "$e")" -eq 2 ]
+    # install-visible.ps1: the installer, submit.ps1 and runner.ps1.
+    [ "$(grep -c 'function Test-ReparsePoint' "$v")" -eq 3 ]
+    # The host side has the sixth copy, and it is the one the others follow:
+    # layerpath.ps1 asked this question first. One NAME for one question.
+    [ "$(grep -c 'function Test-ReparsePoint' "$DR_ROOT/lib/forge/layerpath.ps1")" -eq 1 ]
+    # One spelling of the test itself, across all six.
+    run bash -c "grep -rhoF 'Attributes -band [IO.FileAttributes]::ReparsePoint' \
+        '$DR_ROOT/lib/forge' | sort -u | grep -c ."
+    [ "$output" -eq 1 ]
+    # The store checks walk EVERY level. A junction at C:\Draugr with a plain
+    # jobs inside it defeats a check of the leaf alone.
+    [ "$(grep -c 'function Test-PathLinkFree' "$e")" -eq 2 ]
+    [ "$(grep -c 'function Test-PathLinkFree' "$v")" -eq 3 ]
+    run bash -c "grep -rhoE 'Test-PathLinkFree \\\$(jobStore|Store)' '$DR_ROOT/lib/forge' | sort -u | grep -c ."
+    [ "$output" -eq 2 ]
+    # And the four refusals, each where the store is actually used.
+    grep -qF 'the job store' "$e"
+    grep -qF 'refuses to read or prune it' "$e"
+    grep -qF 'refuses to publish into it' "$v"
+    grep -qF 'the job directory is a junction or a link' "$v"
+    grep -qF 'its script.ps1 is a junction or a link' "$v"
+}
+
+# The claim, the start and the recorded pid are ONE critical section. Release
+# the lock before the start, as the first version did, and draugr-job stop can
+# see a claimed job with no process, report it stopped, and the runner starts it
+# anyway. The wait has to be outside: a job can run for hours.
+@test "lib/forge/guest/install-visible.ps1: the runner starts a job inside the queue lock and waits outside it" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1" start release wait_at
+    start=$(grep -n 'job = Start-OneJob \$next' "$f" | head -1 | cut -d: -f1)
+    [ -n "$start" ]
+    release=$(awk -v s="$start" 'NR > s && /Exit-Queue \$m/ { print NR; exit }' "$f")
+    wait_at=$(awk -v s="$start" 'NR > s && /Wait-OneJob \$job/ { print NR; exit }' "$f")
+    [ -n "$release" ] && [ -n "$wait_at" ]
+    [ "$start" -lt "$release" ] || {
+        printf 'the lock is released at line %s, before the start at %s\n' "$release" "$start" >&2
+        return 1
+    }
+    [ "$release" -lt "$wait_at" ] || {
+        printf 'the wait at line %s is inside the lock, released at %s\n' "$wait_at" "$release" >&2
+        return 1
+    }
+    # The runner refuses a job whose record no longer says accepted.
+    grep -qF 'and will not be started' "$f"
+}
+
 # LogonType Interactive is the mechanism, as in install-shot.ps1. Every other
 # setting differs from that file, and each difference has a reason.
 @test "lib/forge/guest/install-visible.ps1: the task is interactive, visible, and measured in hours" {

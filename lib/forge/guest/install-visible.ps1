@@ -80,6 +80,66 @@ $runner = Join-Path $Dir 'runner.ps1'
 $wrap = Join-Path $Dir 'jobwrap.ps1'
 $trigger = Join-Path $Dir 'draugr-visible.cmd'
 
+# The task's action and account, worked out ONCE and used twice: the
+# verification below compares a registered task against these, and the install
+# registers them. Two copies of the expected action would drift, and then
+# verify would pass a task that install would replace.
+$taskExec = 'powershell.exe'
+$taskArgs = ("-NoProfile -ExecutionPolicy Bypass -File `"$runner`" " +
+             "-Store `"$Store`" -Wrap `"$wrap`" -QueueMutex `"$QueueMutex`" " +
+             "-LogCapBytes $LogCapBytes")
+# A SID, not a name, for the two reasons install-shot.ps1 found by testing: in
+# an ssh session on a machine with no domain $env:USERDOMAIN is "WORKGROUP", so
+# "$env:USERDOMAIN\$env:USERNAME" does not resolve and Register-ScheduledTask
+# fails with 0x80070534; and a SID survives the rename of the machine that
+# lib/forge/init.ps1 performs in the same run.
+$taskSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+
+# A task's UserId comes back as a SID or as a name, depending on who registered
+# it and how. Compare SIDs, or one account under two spellings reads as two.
+function Resolve-Sid([string]$Id) {
+    if (-not $Id) { return '' }
+    try { return (New-Object System.Security.Principal.SecurityIdentifier($Id)).Value } catch { }
+    try {
+        return (New-Object System.Security.Principal.NTAccount($Id)).Translate(
+            [System.Security.Principal.SecurityIdentifier]).Value
+    } catch { }
+    return $Id
+}
+
+# What, if anything, differs between the registered task and what this install
+# would register. An empty result means they agree.
+#
+# This exists because the task runs in this account's own interactive session.
+# Anything already registered under this name decides what appears on the
+# operator's desktop, so it is compared rather than trusted.
+function Get-TaskMismatch($Task) {
+    if ($null -eq $Task) { return @('it is not registered') }
+    $out = @()
+    $acts = @($Task.Actions)
+    if ($acts.Count -ne 1) {
+        $out += ("it has {0} actions, not one" -f $acts.Count)
+    } else {
+        $got = "$($acts[0].Execute)".Trim().Trim('"')
+        if ($got -ne $taskExec) { $out += "it runs '$got', not '$taskExec'" }
+        $gotArgs = "$($acts[0].Arguments)".Trim()
+        if ($gotArgs -ne $taskArgs.Trim()) {
+            $out += "its arguments are not this install's"
+            $out += "  registered: $gotArgs"
+            $out += "  expected:   $($taskArgs.Trim())"
+        }
+    }
+    $who = "$($Task.Principal.UserId)"
+    if ((Resolve-Sid $who) -ne $taskSid) {
+        $out += "it runs as '$who', which is not this account"
+    }
+    $lt = "$($Task.Principal.LogonType)"
+    # Interactive is the whole mechanism: a window in the signed-in session.
+    # Anything else runs somewhere the operator cannot see.
+    if ($lt -ne 'Interactive') { $out += "its logon type is '$lt', not Interactive" }
+    return $out
+}
+
 # NO `schtasks /query ... 2>$null` HERE, for the reason install-shot.ps1
 # records at length: PowerShell 5.1 wraps a REDIRECTED native stderr line as a
 # NativeCommandError, and the Stop preference above makes it terminating. For a
@@ -95,6 +155,110 @@ function Test-OnPath([string]$D) {
         Where-Object { $_.TrimEnd('\') -ieq $D.TrimEnd('\') })
 }
 
+# Is this path a junction, a symbolic link or any other reparse point?
+#
+# Draugr sets no permissions on anything, so where a file IS is the only thing
+# it can vouch for. A link here means the script that runs, or the directory a
+# script is written into, is really somewhere else -- somewhere nobody chose
+# and that another local account may be able to write. Every caller refuses
+# rather than repairs.
+#
+# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
+# Each guest script runs alone through ssh with no imports, so this is repeated
+# rather than shared, and tests/forge.bats checks every copy is the same copy.
+function Test-ReparsePoint([string]$p) {
+    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Is EVERY level of this path free of links?
+#
+# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs:
+# a junction at C:\Draugr with a plain jobs directory inside it passes a check
+# of the leaf alone and still puts every job somewhere else. layerpath.ps1
+# walks the levels the same way, in Test-UnderRoot, for the same reason.
+#
+# Below the store a leaf test is enough, because a job directory's parent is
+# the store and a script's parent is that job directory, both already checked.
+#
+# A level that exists but cannot be read answers false. "I cannot tell" is not
+# a reason to write a script somewhere and then run it.
+function Test-PathLinkFree([string]$Path) {
+    $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $walk = $full.TrimEnd('\')
+    while ($walk) {
+        if (Test-Path -LiteralPath $walk) {
+            if (-not (Get-Item -LiteralPath $walk -Force -ErrorAction SilentlyContinue)) {
+                return $false
+            }
+            if (Test-ReparsePoint $walk) { return $false }
+        }
+        $parent = Split-Path $walk -Parent
+        if ($parent -eq $walk) { break }
+        $walk = $parent
+    }
+    return $true
+}
+
+# Who can write to the job store, as its access list says.
+#
+# The store holds scripts that are RUN: draugr-visible runs them in the
+# installing account's own interactive session. An account that can write there
+# chooses what runs. Draugr sets no permissions, so this reports and repairs
+# nothing, and it does not fail an install either -- the cure is a store in a
+# location only this account and administrators can write, not an ACL applied
+# from here.
+#
+# WHAT THIS IS NOT: an effective-permissions calculation. It lists allow
+# entries carrying write access whose identity is outside the expected set. It
+# does not resolve group membership, deny entries or privileges, so an entry
+# below is something to look at and not a proven hole.
+#
+# The expected set: this account, SYSTEM, Administrators, and CREATOR OWNER.
+function Get-StoreWriters([string]$Path) {
+    $acl = $null
+    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { }
+    if ($null -eq $acl) { return @('the access list could not be read') }
+    $known = @(
+        ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value,
+        'S-1-5-18',      # SYSTEM
+        'S-1-5-32-544',  # Administrators
+        'S-1-3-0'        # CREATOR OWNER
+    )
+    $wanted = [int]([System.Security.AccessControl.FileSystemRights]::Write)
+    $out = @()
+    foreach ($ace in @($acl.Access)) {
+        if ("$($ace.AccessControlType)" -ne 'Allow') { continue }
+        if (-not ([int]$ace.FileSystemRights -band $wanted)) { continue }
+        $sid = "$($ace.IdentityReference)"
+        try {
+            $sid = $ace.IdentityReference.Translate(
+                [System.Security.Principal.SecurityIdentifier]).Value
+        } catch { }
+        if ($known -contains $sid) { continue }
+        $out += ("{0} ({1})" -f $ace.IdentityReference, $ace.FileSystemRights)
+    }
+    return $out
+}
+
+# One place that prints it, so the install and the verification say the same
+# thing in the same words.
+function Show-StoreAccess([string]$Path) {
+    $owner = '(unreadable)'
+    try { $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { }
+    Write-Host "  store owner $owner"
+    $writers = @(Get-StoreWriters $Path)
+    if ($writers.Count -eq 0) { return }
+    Write-Host '  NOTE: the job store holds scripts that this account runs. Its access'
+    Write-Host '        list also grants write to:'
+    foreach ($w in $writers) { Write-Host "          $w" }
+    Write-Host '        Draugr sets no permissions. If that is wrong for this guest, move'
+    Write-Host '        the store to a location only this account and administrators can'
+    Write-Host '        write. This is an entry listing, not an effective-permissions'
+    Write-Host '        check: group membership and deny entries are not resolved.'
+}
+
 if ($VerifyOnly) {
     Write-Host '--- verification ---'
     $bad = @()
@@ -105,9 +269,27 @@ if ($VerifyOnly) {
         else { Write-Host "  MISSING     $f"; $bad += $f }
     }
     $st = Get-TaskStatus $TaskName
-    if ($st) { Write-Host "  task        $TaskName ($st)" }
+    if ($st) {
+        # Present is not the same as right. A task registered by something else
+        # under this name would pass a presence check and run its own action in
+        # this account's session.
+        $diff = Get-TaskMismatch (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+        if ($diff.Count) {
+            Write-Host "  task        $TaskName ($st) DOES NOT MATCH THIS INSTALL"
+            foreach ($d in $diff) { Write-Host "                $d" }
+            $bad += 'task'
+        } else {
+            Write-Host "  task        $TaskName ($st)"
+        }
+    }
     else { Write-Host '  task        MISSING'; $bad += 'task' }
-    if (Test-Path $Store) { Write-Host "  job store   $Store" }
+    if (-not (Test-PathLinkFree $Store)) {
+        Write-Host "  job store   A JUNCTION OR LINK, OR UNDER ONE  $Store"
+        $bad += 'store'
+    } elseif (Test-Path $Store) {
+        Write-Host "  job store   $Store"
+        Show-StoreAccess $Store
+    }
     else { Write-Host "  job store   MISSING $Store"; $bad += 'store' }
     Write-Host ("  on PATH     {0}" -f $(if (Test-OnPath $Dir) { $Dir } else { 'NO' }))
     if (-not (Test-OnPath $Dir)) { $bad += 'PATH' }
@@ -117,10 +299,22 @@ if ($VerifyOnly) {
 }
 
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+# Refuse a store that is a junction or a link, BEFORE anything is written into
+# it. New-Item -Force on a link happily writes through it, and the task below
+# runs whatever script it finds there in the operator's own desktop session.
+if (-not (Test-PathLinkFree $Store)) {
+    Write-Host "the job store '$Store' is a junction or a link, or lies under one."
+    Write-Host '  A job published there would land wherever it points, which may be'
+    Write-Host '  writable by another account, and this task would then run it in'
+    Write-Host '  this account''s interactive session. Remove it so the store is a'
+    Write-Host '  real directory at that path, then run this again.'
+    exit 1
+}
 # Made now rather than by the first job, so draugr-job list answers before
 # anything has run. install-exec.ps1 makes it too; both are idempotent, and
 # either command may be installed first.
 New-Item -ItemType Directory -Force -Path $Store | Out-Null
+Show-StoreAccess $Store
 
 $changed = $false
 
@@ -194,6 +388,52 @@ $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Write-Err([string]$Line) { [Console]::Error.WriteLine("draugr-visible: $Line") }
+
+# Is this path a junction, a symbolic link or any other reparse point?
+#
+# Draugr sets no permissions on anything, so where a file IS is the only thing
+# it can vouch for. A link here means the script that runs, or the directory a
+# script is written into, is really somewhere else -- somewhere nobody chose
+# and that another local account may be able to write. Every caller refuses
+# rather than repairs.
+#
+# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
+# Each guest script runs alone through ssh with no imports, so this is repeated
+# rather than shared, and tests/forge.bats checks every copy is the same copy.
+function Test-ReparsePoint([string]$p) {
+    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Is EVERY level of this path free of links?
+#
+# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs:
+# a junction at C:\Draugr with a plain jobs directory inside it passes a check
+# of the leaf alone and still puts every job somewhere else. layerpath.ps1
+# walks the levels the same way, in Test-UnderRoot, for the same reason.
+#
+# Below the store a leaf test is enough, because a job directory's parent is
+# the store and a script's parent is that job directory, both already checked.
+#
+# A level that exists but cannot be read answers false. "I cannot tell" is not
+# a reason to write a script somewhere and then run it.
+function Test-PathLinkFree([string]$Path) {
+    $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $walk = $full.TrimEnd('\')
+    while ($walk) {
+        if (Test-Path -LiteralPath $walk) {
+            if (-not (Get-Item -LiteralPath $walk -Force -ErrorAction SilentlyContinue)) {
+                return $false
+            }
+            if (Test-ReparsePoint $walk) { return $false }
+        }
+        $parent = Split-Path $walk -Parent
+        if ($parent -eq $walk) { break }
+        $walk = $parent
+    }
+    return $true
+}
 
 function Show-Usage {
     Write-Err 'run a PowerShell script in the session the operator can see.'
@@ -318,6 +558,11 @@ if (-not (Test-Path $cwd)) {
 # order a listing. The suffix keeps two jobs submitted in the same second apart.
 $id = ([datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' +
     [guid]::NewGuid().ToString('N').Substring(0, 4))
+if (-not (Test-PathLinkFree $Store)) {
+    Write-Err "the job store '$Store' is a junction or a link, or lies under one, so this refuses to publish into it."
+    Write-Err '  Remove it so the store is a real directory at that path.'
+    exit 125
+}
 $dir = Join-Path $Store $id
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
@@ -606,6 +851,52 @@ function Write-Line([string]$Line) { [Console]::Out.WriteLine($Line) }
 # Wrapped, because this file also runs with no console at all: under the task
 # before the desktop is ready, and in the tests. A runner that died setting its
 # own background colour would be a window nobody sees for a different reason.
+# Is this path a junction, a symbolic link or any other reparse point?
+#
+# Draugr sets no permissions on anything, so where a file IS is the only thing
+# it can vouch for. A link here means the script that runs, or the directory a
+# script is written into, is really somewhere else -- somewhere nobody chose
+# and that another local account may be able to write. Every caller refuses
+# rather than repairs.
+#
+# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
+# Each guest script runs alone through ssh with no imports, so this is repeated
+# rather than shared, and tests/forge.bats checks every copy is the same copy.
+function Test-ReparsePoint([string]$p) {
+    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Is EVERY level of this path free of links?
+#
+# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs:
+# a junction at C:\Draugr with a plain jobs directory inside it passes a check
+# of the leaf alone and still puts every job somewhere else. layerpath.ps1
+# walks the levels the same way, in Test-UnderRoot, for the same reason.
+#
+# Below the store a leaf test is enough, because a job directory's parent is
+# the store and a script's parent is that job directory, both already checked.
+#
+# A level that exists but cannot be read answers false. "I cannot tell" is not
+# a reason to write a script somewhere and then run it.
+function Test-PathLinkFree([string]$Path) {
+    $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $walk = $full.TrimEnd('\')
+    while ($walk) {
+        if (Test-Path -LiteralPath $walk) {
+            if (-not (Get-Item -LiteralPath $walk -Force -ErrorAction SilentlyContinue)) {
+                return $false
+            }
+            if (Test-ReparsePoint $walk) { return $false }
+        }
+        $parent = Split-Path $walk -Parent
+        if ($parent -eq $walk) { break }
+        $walk = $parent
+    }
+    return $true
+}
+
 function Set-Chrome([string]$Title) {
     try { $Host.UI.RawUI.WindowTitle = $Title } catch { }
     try {
@@ -711,6 +1002,18 @@ function Find-AndClaim {
         # The record is published last, but a half-copied store is still worth
         # being careful about: no script, no claim.
         if (-not (Test-Path (Join-Path $d.FullName 'script.ps1'))) { continue }
+        # A link anywhere on the path to the script means the file that would
+        # RUN, in this account's own desktop session, is not the file that was
+        # submitted. Skipped, and said out loud: a job that silently never runs
+        # is worse than one that reports why.
+        if (Test-ReparsePoint $d.FullName) {
+            Write-Note ("skipping {0}: the job directory is a junction or a link" -f $d.Name)
+            continue
+        }
+        if (Test-ReparsePoint (Join-Path $d.FullName 'script.ps1')) {
+            Write-Note ("skipping {0}: its script.ps1 is a junction or a link" -f $d.Name)
+            continue
+        }
 
         # A live claim means another instance is on it. A dead one is taken
         # over, or a runner that was killed would hold a job for the life of
@@ -793,12 +1096,29 @@ function Limit-Log([string]$Path, [int]$Cap) {
 
 # --- running one job ----------------------------------------------------------
 
-function Invoke-OneJob([string]$Dir) {
+# Start the claimed job, with the queue lock STILL HELD by the caller.
+#
+# The record is read again here and its state checked. With draugr-job stop
+# taking the same lock, nothing can change the record between the claim and
+# this read, so the check cannot fire through stop. It is here so the rule
+# "this runner never starts a job that is not accepted" holds inside this
+# function, rather than resting on every present and future writer of a record
+# taking the lock. A job reported stopped must not run.
+#
+# Returns $null when nothing was started, and clears the claim in that case, so
+# the job does not sit in the store looking like somebody is on it.
+function Start-OneJob([string]$Dir) {
     $id = Split-Path $Dir -Leaf
     $rec = Read-Record $Dir
     if ($null -eq $rec) {
         Write-Err "job '$id' lost its record between the claim and the start."
-        return
+        Remove-Item -LiteralPath (Join-Path $Dir 'claim.json') -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    if ("$($rec.state)" -ne 'accepted') {
+        Write-Note ("job      $id is $($rec.state) and will not be started")
+        Remove-Item -LiteralPath (Join-Path $Dir 'claim.json') -Force -ErrorAction SilentlyContinue
+        return $null
     }
     $script = Join-Path $Dir 'script.ps1'
     $outLog = Join-Path $Dir 'stdout.log'
@@ -830,6 +1150,23 @@ function Invoke-OneJob([string]$Dir) {
     $rec | Add-Member -NotePropertyName taskName -NotePropertyValue 'draugr-visible' -Force
     Write-Record $Dir $rec
 
+    # The caller releases the queue lock once this has returned, so the pid is
+    # in the record before any other process can read it.
+    return [pscustomobject]@{
+        Dir = $Dir; Id = $id; Proc = $p; Rec = $rec; OutLog = $outLog; ErrLog = $errLog
+    }
+}
+
+# Wait for the job Start-OneJob started, OUTSIDE the queue lock. A job can run
+# for hours and the queue cannot be held for that, which is the whole reason
+# starting and waiting are two functions.
+function Wait-OneJob($Job) {
+    $Dir = $Job.Dir
+    $id = $Job.Id
+    $p = $Job.Proc
+    $rec = $Job.Rec
+    $outLog = $Job.OutLog
+    $errLog = $Job.ErrLog
     # The pid and the start time are the CHILD's, not this runner's. A runner
     # that drains several jobs started long before the later ones, and
     # draugr-job checks a recorded pid against the recorded start time, so the
@@ -913,9 +1250,14 @@ while ($true) {
         exit 0
     }
 
+    # Start it with the lock STILL HELD, so a cancellation cannot land between
+    # the claim and the recorded pid. Only the wait happens outside the lock.
+    $job = Start-OneJob $next
     Exit-Queue $m
-    Invoke-OneJob $next
-    $ran++
+    if ($null -ne $job) {
+        Wait-OneJob $job
+        $ran++
+    }
 }
 '@
 if (Write-IfDifferent $runner $runnerBody 'UTF8') { $changed = $true }
@@ -994,20 +1336,18 @@ if (Write-IfDifferent $trigger $triggerBody 'ASCII') { $changed = $true }
 #   ExecutionTimeLimit       hours, not two minutes. A cold Editor build took
 #                            3 h 56 min.
 #
-# REGISTERED AGAIN ONLY FOR A MISSING TASK. -Force replaces an identical task,
-# and then a run that changed nothing reports a change.
-if (-not (Get-TaskStatus $TaskName)) {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"$runner`" " +
-                   "-Store `"$Store`" -Wrap `"$wrap`" -QueueMutex `"$QueueMutex`" " +
-                   "-LogCapBytes $LogCapBytes")
-    # A SID, not a name, for the two reasons install-shot.ps1 found by testing:
-    # in an ssh session on a machine with no domain $env:USERDOMAIN is
-    # "WORKGROUP", so "$env:USERDOMAIN\$env:USERNAME" does not resolve and
-    # Register-ScheduledTask fails with 0x80070534; and a SID survives the
-    # rename of the machine that lib/forge/init.ps1 performs in the same run.
-    $sid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
-    $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive
+# REGISTERED AGAIN FOR A MISSING TASK, OR ONE THAT DOES NOT MATCH. A task that
+# matches is left alone, so a run that changed nothing still reports no change
+# -- which is what -Force on its own would have ruined.
+#
+# A mismatched task is replaced rather than refused. The name is Draugr's own,
+# an older version of this installer wrote different arguments, and refusing
+# would leave the guest with no way forward. What differed is printed, so a
+# replacement is never silent.
+$existingDiff = Get-TaskMismatch (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+if ($existingDiff.Count) {
+    $action = New-ScheduledTaskAction -Execute $taskExec -Argument $taskArgs
+    $principal = New-ScheduledTaskPrincipal -UserId $taskSid -LogonType Interactive
     # [timespan]::Zero is Task Scheduler's "no limit", which is what 0 means
     # here. A build that is allowed to take four hours must not be stopped at
     # the three-hour mark by a default nobody chose.
@@ -1015,12 +1355,16 @@ if (-not (Get-TaskStatus $TaskName)) {
     if ($TimeLimitHours -gt 0) { $limit = New-TimeSpan -Hours $TimeLimitHours }
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit $limit -MultipleInstances IgnoreNew
+    if ($existingDiff -join '' -ne 'it is not registered') {
+        Write-Host "the task '$TaskName' exists but does not match this install:"
+        foreach ($d in $existingDiff) { Write-Host "  $d" }
+    }
     Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal `
         -Settings $settings -Force | Out-Null
     Write-Host "registered the task '$TaskName'. It runs only when a caller starts it."
     $changed = $true
 } else {
-    Write-Host "task '$TaskName' already registered"
+    Write-Host "task '$TaskName' already registered, with this install's action and account"
 }
 
 if (Add-ToMachinePath $Dir) { $changed = $true }

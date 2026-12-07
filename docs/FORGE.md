@@ -2689,6 +2689,33 @@ store is the one exception, because a job log is a build log and a build log mus
 a base image that every other VM is copied from. The records go with the logs: a record naming a
 log that is gone, in a guest that never ran the job, is worse than no record at all.
 
+**What the store refuses, and the one thing it only reports.** A script in the store is a script
+that runs in the operator's own session, so whoever decides what is in the store decides what
+appears on that desktop. Three guards, and the third is deliberately weaker than the other two.
+
+`draugr-job`, the submitter and the runner all refuse a store that is a junction or a symlink, or
+that sits **under** one. Every level of the path is checked, not the leaf: a junction at `C:\Draugr`
+with an ordinary `jobs` inside passes a leaf test and still sends every job somewhere else. The
+runner also skips a job directory, or a `script.ps1`, that is a link, and the submitter exits 125
+rather than publish into a store it does not trust. `New-Item -Force` writes *through* a link and
+`Remove-Item -Recurse` follows one, so neither of those is a guard.
+
+The scheduled task that drains the store is **verified, not assumed**. A task of the right name
+used to be reused with nothing looked at, which trusts whatever that name happens to point at
+today. Now its action, its account and its logon type are compared with this install's, and it is
+registered again on a mismatch. An account name is translated to a SID before the comparison,
+because Task Scheduler returns either form and one account under two spellings would otherwise read
+as two and replace a correct task on every run.
+
+The access list is **reported and never changed**. The installer prints the store's owner and any
+account outside the expected set — this account, SYSTEM, Administrators, CREATOR OWNER — whose allow
+entries carry write access. It applies no permission, here or anywhere: the cure it names is a store
+in a location only this account and administrators can write. And it says what it is not. Listing
+entries is not computing effective permissions: group membership and deny entries are not resolved,
+so a name it prints is something to look at rather than a proven hole. `tests/repo.bats` holds both
+halves of that — these two files alongside the shell surfaces, so a permission cannot be applied
+here later as a convenience.
+
 ### A window the operator can see: `draugr-visible` *(designed and built)*
 
 `ssh <vm>.forge` lands in **session 0**, which has no desktop. The VNC viewer shows **session 1**.

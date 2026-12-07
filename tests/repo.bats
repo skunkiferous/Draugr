@@ -247,9 +247,17 @@ want_executable() {
 # of a third party and a documented trade-off (docs/FORGE.md), not a claim of
 # Draugr. Thus the rule covers every shell surface (bin/ and every .sh) and
 # the pathspec excludes tests/, which has to name the commands to keep them out.
+#
+# The two job installers are in the pathspec as well. They are PowerShell,
+# but no third party asks anything of them: the job store holds scripts that
+# run in the operator's own session, and what those files do about it is
+# REPORT who can write there, in Get-StoreWriters. The cure that report names
+# is a different location. A permission applied here instead would be a new
+# reliance, and this is what stops one being added later as a convenience.
 @test "no shell command sets a Windows permission: the cure is a location" {
     cd "$DR_ROOT" || return 1
-    run git grep -n -I -E -i -- 'icacls|Set-Acl|takeown' -- bin '*.sh' ':!tests'
+    run git grep -n -I -E -i -- 'icacls|Set-Acl|takeown' -- bin '*.sh' ':!tests' \
+        lib/forge/guest/install-exec.ps1 lib/forge/guest/install-visible.ps1
     # git grep says 1 for "no match", and that is the pass.
     [ "$status" -eq 1 ]
     [ -z "$output" ]
