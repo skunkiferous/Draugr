@@ -37,9 +37,34 @@ function Report([string]$what, [double]$mb) {
     $verb = if ($WhatIfOnly) { 'would free' } else { 'freed' }
     Write-Host ("  {0,-34} {1} {2} MB" -f $what, $verb, $mb)
 }
-function Remove-Quietly([string[]]$paths) {
-    if ($WhatIfOnly) { return }
+# How many files are still at these paths. A FILE path counts as one, which is
+# measured: Get-ChildItem -Recurse -File on a file returns that file.
+function Get-FileCount([string[]]$paths) {
+    $n = 0
+    foreach ($p in $paths) {
+        if (-not (Test-Path $p)) { continue }
+        $n += @(Get-ChildItem -LiteralPath $p -Recurse -File -Force -EA SilentlyContinue).Count
+    }
+    return $n
+}
+
+# What a removal actually freed, and what is left after it.
+#
+# Report called BEFORE a Remove-Item is a claim that the removal worked, and
+# -EA SilentlyContinue throws away the error that would say otherwise. A
+# locked log showed as reclaimed space while the file stayed where it was. The
+# cache sections further down already measured before and after; the three
+# outright deletions do it the same way now, and the count returned is what
+# lets a caller refuse instead of printing a number nobody can check.
+function Remove-Measured([string]$what, [string[]]$paths) {
+    $before = 0.0
+    foreach ($p in $paths) { $before += Get-Mb $p }
+    if ($WhatIfOnly) { Report $what $before; return 0 }
     foreach ($p in $paths) { Remove-Item $p -Recurse -Force -EA SilentlyContinue }
+    $after = 0.0
+    foreach ($p in $paths) { $after += Get-Mb $p }
+    Report $what ($before - $after)
+    return (Get-FileCount $paths)
 }
 
 Write-Host 'Image cleanup'
@@ -52,23 +77,31 @@ $staged = @(Get-ChildItem 'C:\Windows\Temp' -Filter '*.ps1' -EA SilentlyContinue
 $staged += @(Get-ChildItem 'C:\Windows\Temp' -Directory -Filter 'draugr-*' -EA SilentlyContinue |
              ForEach-Object { Get-ChildItem $_.FullName -Filter '*.ps1' -Recurse -EA SilentlyContinue } |
              Where-Object { $_.Name -match $stagedNames })
-$mb = [math]::Round((($staged | Measure-Object Length -Sum).Sum) / 1MB, 2)
-Report "staged scripts ($($staged.Count))" $mb
-Remove-Quietly @($staged.FullName)
+$stagedPaths = @($staged.FullName)
+if ($stagedPaths.Count) {
+    Remove-Measured "staged scripts ($($staged.Count))" $stagedPaths | Out-Null
+} else {
+    Report "staged scripts (0)" 0
+}
 
 # Remove the installer directory and any files left by a failed run.
 $screen = 'C:\ProgramData\draugr-screen'
-Report 'screen installer directory' (Get-Mb $screen)
-Remove-Quietly @($screen)
+Remove-Measured 'screen installer directory' @($screen) | Out-Null
 
 # Remove the job store. This script otherwise KEEPS logs under C:\Draugr, and
 # this is the exception: a job log is a build log, and a build log
 # must not travel inside a base image. The status records go with the logs,
 # because a record naming a log that is gone, in a guest that never ran the
 # job, is worse than no record at all.
+#
+# This is the one removal here that is CHECKED rather than costed. Everywhere
+# else a leftover file is wasted space in the image. Here it is another
+# machine's build log inside a base that every VM is copied from, so a store
+# that survives fails this script at the end instead of being reported as
+# freed. dr-layer provision then marks the phase FAILED and exits 1, which is
+# how an operator learns not to image this disk.
 $jobs = 'C:\Draugr\jobs'
-Report 'job store' (Get-Mb $jobs)
-Remove-Quietly @($jobs)
+$jobsLeft = Remove-Measured 'job store' @($jobs)
 
 # Remove downloaded package archives without deleting the pacman
 # databases. pacman -Sc left the cache of installed packages intact
@@ -129,4 +162,20 @@ if ($WhatIfOnly) {
 } else {
     Write-Host ("Freed about {0} MB. C: now has {1} GB free." -f [math]::Round($script:total,1), $free) -ForegroundColor Green
     Write-Host 'Run guest\write-manifest.ps1 again to record the guest after cleanup.'
+}
+
+# The refusal comes last, after the rest of the cleanup has run: a store that
+# will not go is a reason not to image the disk, not a reason to leave the
+# caches in it.
+if (-not $WhatIfOnly -and $jobsLeft -gt 0) {
+    Write-Host ''
+    Write-Host ("Image cleanup FAILED: {0} file(s) still in {1}." -f $jobsLeft, $jobs) -ForegroundColor Red
+    Write-Host '  A job log is a build log, and a build log must not travel inside a'
+    Write-Host '  base image. A live job holds its logs open, so end the jobs that are'
+    Write-Host '  still running and then run this again:'
+    Write-Host '    draugr-job list'
+    Write-Host '    draugr-job stop <id>'
+    Write-Host '  Another process can also hold a file for a moment. A second run is'
+    Write-Host '  what tells that apart from a job that is still going.'
+    exit 1
 }

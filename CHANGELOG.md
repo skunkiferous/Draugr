@@ -144,6 +144,47 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   at rather than a proven hole. `tests/repo.bats` now covers these two files as
   well, which keeps a permission from being applied here later as a
   convenience. Found by the security review of `dc9c01d`.
+- Image cleanup in the Forge guest no longer reports the job store as freed
+  while it is still on the disk, and a store it cannot remove now fails the
+  run. `cleanup.ps1` printed the store's size, then deleted it with its errors
+  suppressed, and never looked again. A log held open by a job that was still
+  running therefore counted as reclaimed space, `dr-layer provision` recorded
+  the phase as ok, and the operator went on to copy a base image with another
+  machine's build logs inside it. Every outright deletion in that script now
+  measures before and after, so the figure printed is what actually went — the
+  cache sections already worked that way — and the job store, which is the one
+  whose leftovers are a confidentiality problem rather than a cost, is counted
+  afterwards. If anything remains, the script says so, names `draugr-job list`
+  and `draugr-job stop` for the jobs that are probably holding it, and exits 1,
+  which `provision.ps1` already turns into a FAILED phase and a failed run. The
+  rest of the cleanup still runs, because a store that will not go is a reason
+  not to image the disk rather than a reason to leave the caches in it. Found
+  by the security review of `dc9c01d`.
+- A Forge job's log now says it is over its cap while the job is still
+  running, the visible runner applies the retention rule by itself, and
+  `draugr-job` says which end of a trimmed log is missing. The cap was applied
+  only after a job exited, so a long build grew its log without limit and
+  without saying so, and an interrupted job left its log untrimmed. Trimming
+  it earlier is not possible: the running job owns the file handle, and a
+  rewrite fails with a sharing violation, measured rather than assumed. So the
+  runner reports the overrun once per stream instead, saying why the trim
+  waits, and `draugr-job status` reports it too, using the cap recorded in the
+  job's own record. Retention is no longer waiting for somebody to type
+  `draugr-job prune`: the runner runs that script when its queue empties, with
+  the queue lock still held, so the documented counts now describe what
+  happens. `draugr-job` is where the rule lives and the runner has no copy of
+  it; a guest without `draugr-job` installed is told that nothing was pruned
+  rather than left to assume it was. Two messages about a trimmed log were also
+  wrong in both halves: they named the log's original size as "the per-job cap"
+  and said "the rest was not written", when the cap keeps the NEWEST bytes and
+  it is the beginning that goes. A reader deciding whether a build log is still
+  useful needs to know which end is missing. One limit, stated rather than
+  hidden: a job whose runner died while it was writing keeps its whole log
+  until pruning reclaims it, because the trim lives in the runner that is
+  gone. Automatic pruning bounds how many such logs a store can hold, which is
+  as far as this goes — trimming inside `draugr-job` would mean a second copy
+  of the trimming code in the one place that is meant to hold one copy of the
+  retention rule. Found by the security review of `dc9c01d`.
 - The `dr-trust` suggestion printed by `dr-name check` and `dr-dep status` now
   quotes the path, so the line works when it is pasted. An unquoted path that
   held a space reached `dr-trust` as two arguments and failed on both. This

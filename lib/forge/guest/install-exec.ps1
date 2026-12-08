@@ -463,9 +463,10 @@ if ((-not (Test-Path $trigger)) -or ((Get-Content $trigger -Raw) -ne ($triggerBo
 
 # --- the job inspector --------------------------------------------------------
 # Separate from run.ps1 because it is a different command with a different
-# contract, and because pruning has exactly one definition: when a launcher
-# learns --detach it will prune by running this script, rather than carrying a
-# second copy of the rule that could drift from this one.
+# contract, and because pruning has exactly one definition: a launcher prunes
+# by RUNNING this script, rather than carrying a second copy of the rule that
+# could drift from this one. The visible runner does exactly that when its
+# queue empties, with the queue lock still held.
 $jobBody = @'
 # job.ps1: inspect and stop the jobs a detached launcher leaves in the store.
 # draugr-job.cmd starts it.
@@ -483,7 +484,8 @@ $jobBody = @'
 #   draugr-job status <id> --json    the record
 #   draugr-job log <id> [--stderr] [--tail N]
 #   draugr-job stop <id>
-#   draugr-job prune [--all]         the operator's escape hatch, not the mechanism
+#   draugr-job prune [--all]         the operator's escape hatch; the visible
+#                                    runner also runs this when its queue empties
 #
 # Exit codes, because an agent reads this and a status has to be
 # distinguishable from a failure:
@@ -778,9 +780,20 @@ function Show-Status($Rec, $Dir) {
         if ($null -eq $pair.p) { continue }
         if (Test-Path $pair.p) {
             $len = (Get-Item -LiteralPath $pair.p).Length
+            # The cap is in the record, written when the job was accepted, so
+            # this can say what the trim will keep without knowing the
+            # runner's arguments.
+            $cap = 0
+            if ($null -ne $Rec.logCapBytes) { $cap = [int]$Rec.logCapBytes }
             $note = ''
             if ($null -ne $pair.t) {
-                $note = "  TRUNCATED at $($pair.t) bytes, the per-job cap. The rest was not written."
+                # $pair.t is the size the log HAD. The newest bytes are the
+                # ones kept, so it is the BEGINNING that is missing.
+                $note = "  TRUNCATED: it was $($pair.t) bytes and the beginning was dropped."
+            } elseif ($cap -gt 0 -and $len -gt $cap) {
+                # Growing past its cap, which is not trimmed until the job
+                # ends: the job holds the file open while it runs.
+                $note = "  over the $cap-byte cap; the beginning goes when the job ends."
             }
             Write-Output ("{0,-11} {1} ({2} bytes){3}" -f $pair.n, $pair.p, $len, $note)
         } else {
@@ -903,7 +916,11 @@ switch ($Verb) {
         $t = $r.stdoutTruncatedAtBytes
         if ($wantStderr) { $t = $r.stderrTruncatedAtBytes }
         if ($null -ne $t) {
-            Write-Err "this log was TRUNCATED at $t bytes, the per-job cap. The rest was not written."
+            # Which END is missing, because that is what decides whether a
+            # build log is still worth reading. The cap keeps the NEWEST
+            # bytes, so the beginning is what went -- and $t is the size the
+            # log HAD, not the cap, which this used to call it.
+            Write-Err "this log was TRUNCATED: it was $t bytes and the beginning was dropped. What is here is the newest part."
         }
     }
     exit 0

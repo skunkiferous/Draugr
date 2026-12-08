@@ -84,10 +84,17 @@ $trigger = Join-Path $Dir 'draugr-visible.cmd'
 # verification below compares a registered task against these, and the install
 # registers them. Two copies of the expected action would drift, and then
 # verify would pass a task that install would replace.
+#
+# $jobScript is where draugr-job lives, which install-exec.ps1 installs. The
+# runner runs it to apply retention when the queue empties, because pruning has
+# exactly one definition and a second copy of the rule here would drift from
+# it. The two files spell this path the same way, and tests/forge.bats checks
+# that they do.
+$jobScript = 'C:\ProgramData\draugr-exec\job.ps1'
 $taskExec = 'powershell.exe'
 $taskArgs = ("-NoProfile -ExecutionPolicy Bypass -File `"$runner`" " +
              "-Store `"$Store`" -Wrap `"$wrap`" -QueueMutex `"$QueueMutex`" " +
-             "-LogCapBytes $LogCapBytes")
+             "-LogCapBytes $LogCapBytes -JobScript `"$jobScript`"")
 # A SID, not a name, for the two reasons install-shot.ps1 found by testing: in
 # an ssh session on a machine with no domain $env:USERDOMAIN is "WORKGROUP", so
 # "$env:USERDOMAIN\$env:USERNAME" does not resolve and Register-ScheduledTask
@@ -809,6 +816,10 @@ param(
     [string]$QueueMutex = 'Global\draugr-visible-queue',
     [int]$LockWaitSeconds = 30,
     [int]$LogCapBytes = 33554432,
+    # draugr-job, which this runs to apply retention when the queue empties.
+    # Absent is not an error: install-visible.ps1 can be installed without
+    # install-exec.ps1, and then there is nothing to prune with.
+    [string]$JobScript = 'C:\ProgramData\draugr-exec\job.ps1',
     [int]$TailMs = 250
 )
 
@@ -1174,9 +1185,33 @@ function Wait-OneJob($Job) {
 
     $outTail = New-Tail $outLog
     $errTail = New-Tail $errLog
+    # A log that passes the cap while the job runs is NOT trimmed here. The
+    # child owns the handle: MEASURED, reading the file works and a rewrite
+    # fails with "because it is being used by another process", and a
+    # truncation the child knew nothing about would leave it writing at its own
+    # old offset. So the trim happens when the job ends, and this says the log
+    # is over its cap while it is still growing -- a build that fills the
+    # guest's disk used to do it in silence. Once per stream, because a note
+    # every quarter second is the same as no note at all.
+    $said = @{}
     while (-not $p.HasExited) {
         Show-Tail $outTail ''
         Show-Tail $errTail '!! '
+        if ($LogCapBytes -gt 0) {
+            foreach ($s in @(@{ n = 'stdout'; f = $outLog }, @{ n = 'stderr'; f = $errLog })) {
+                if ($said[$s.n]) { continue }
+                $now = 0
+                try { $now = (Get-Item -LiteralPath $s.f -ErrorAction Stop).Length } catch { }
+                if ($now -gt $LogCapBytes) {
+                    $said[$s.n] = $true
+                    Write-Note ("{0,-8} is over the {1}-byte cap and still growing." -f
+                                $s.n, $LogCapBytes)
+                    Write-Note ("         it is trimmed to the newest {0} bytes when the job ends," -f
+                                $LogCapBytes)
+                    Write-Note  '         not before: the job holds the file open while it runs.'
+                }
+            }
+        }
         Start-Sleep -Milliseconds $TailMs
     }
     $p.WaitForExit()
@@ -1247,6 +1282,17 @@ while ($true) {
         # job would sit in the store with nobody coming for it.
         Set-Chrome 'Draugr jobs - idle'
         Write-Note ("no more jobs. Ran $ran in this instance.")
+        # Retention, applied by RUNNING draugr-job: the rule has one
+        # definition and this is not a second copy of it. The queue lock is
+        # still held, which is what keeps a submitter out of the store while
+        # directories go. prune never touches a job that is not in a terminal
+        # state, so a job queued but unclaimed is safe either way.
+        if ($JobScript -and (Test-Path $JobScript)) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $JobScript `
+                prune -Store $Store 2>&1 | ForEach-Object { Write-Note "$_" }
+        } else {
+            Write-Note ("no draugr-job at $JobScript, so nothing was pruned.")
+        }
         exit 0
     }
 

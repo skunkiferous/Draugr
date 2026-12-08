@@ -1733,8 +1733,50 @@ snap_facts() {
 @test "lib/forge/guest/cleanup.ps1: removes the job store and says why" {
     local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
     grep -qF "\$jobs = 'C:\\Draugr\\jobs'" "$f"
-    grep -qF 'Remove-Quietly @($jobs)' "$f"
+    grep -qF 'Remove-Measured ' "$f"
     grep -qF 'must not travel inside a base image' "$f"
+}
+
+# Every deletion in this script now reports what it FREED, measured after the
+# fact. A figure printed before a Remove-Item is a claim that the removal
+# worked, and this script drops the error that would say otherwise.
+#
+# And the job store is the one path whose leftovers are checked, because a
+# leftover there is another machine's build log inside a base image. It fails
+# the script, which dr-layer provision records as FAILED and turns into exit 1.
+# The measuring itself is tested in forge-ps.bats with a locked log.
+@test "lib/forge/guest/cleanup.ps1: a job store that survives fails the run" {
+    local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
+    # Nothing reports a size it has not measured after the deletion. The
+    # figure in a Report is never a bare Get-Mb of the path it is about: the
+    # three legitimate ones are differences, 'Report x ($before - (Get-Mb y))',
+    # which is why the pattern refuses a parenthesis in between.
+    run bash -c "grep -nE \"Report [^()]*[(]Get-Mb\" '$f'"
+    [ -z "$output" ]
+    [ "$(grep -c 'Remove-Quietly' "$f")" -eq 0 ]
+    # The store's leftovers are counted and the count decides the exit.
+    grep -qF '$jobsLeft = Remove-Measured' "$f"
+    grep -qF 'if (-not $WhatIfOnly -and $jobsLeft -gt 0) {' "$f"
+    grep -qF 'Image cleanup FAILED' "$f"
+    run bash -c "awk '/jobsLeft -gt 0/,0' '$f' | grep -c 'exit 1'"
+    [ "$output" -eq 1 ]
+    # It names what the operator has to do, not just that it refused.
+    grep -qF 'draugr-job stop <id>' "$f"
+    # -WhatIfOnly reports and never fails: it deletes nothing to fail about.
+    grep -qF 'not $WhatIfOnly -and' "$f"
+}
+
+# A failed cleanup has to reach the operator. provision.ps1 needs no change for
+# that -- it already turns a non-zero phase into FAILED and a FAILED phase into
+# exit 1 -- so this holds the two lines that make the cleanup fix mean anything.
+@test "lib/forge/provision.ps1: a failed cleanup is reported and ends the run" {
+    local f="$DR_ROOT/lib/forge/provision.ps1"
+    # The cleanup phase turns a non-zero exit into a FAILED row.
+    run bash -c "grep -F \"Phase 'cleanup'\" '$f' | grep -c FAILED"
+    [ "$output" -eq 1 ]
+    # And a FAILED row ends the run, so the operator cannot miss it.
+    grep -qF "\$failed = @(\$rows | Where-Object { \$_.Value -match 'FAIL' })" "$f"
+    grep -qF 'if ($failed.Count) { exit 1 }' "$f"
 }
 
 # draugr-job NEVER launches a job. There is exactly one place per mode where a
@@ -1852,6 +1894,33 @@ snap_facts() {
     run bash -c "grep -rlE \"'Global.draugr-visible-queue'\" '$DR_ROOT/lib/forge' \
         | xargs -n1 basename | sort | tr '\n' ' '"
     [ "$output" = "install-exec.ps1 install-visible.ps1 " ]
+}
+
+# The third value the two files must agree on, after the store and the queue
+# lock. install-exec.ps1 installs draugr-job; install-visible.ps1 tells the
+# scheduled task where to find it, so the runner can apply retention by
+# RUNNING it instead of carrying a second copy of the rule. Two spellings and
+# the runner prunes nothing, quietly, on a guest where draugr-job is installed.
+@test "lib/forge: draugr-job's path is spelled the same in both files" {
+    local spellings
+    # The quotes are part of the pattern, for the reason above this.
+    run bash -c "grep -rhoE \"'C:.ProgramData.draugr-exec.job.ps1'\" '$DR_ROOT/lib/forge' | sort -u"
+    [ "$status" -eq 0 ]
+    [ -n "$output" ] || { printf 'draugr-job.ps1 path not found at all\n' >&2; return 1; }
+    spellings=$(printf '%s\n' "$output" | grep -c .)
+    [ "$spellings" -eq 1 ] || {
+        printf "draugr-job's path is spelled %s different ways:\n%s\n" "$spellings" "$output" >&2
+        return 1
+    }
+    # install-visible.ps1 twice: the runner's own default and the task's
+    # argument. The file that installs it does not need to name it.
+    run bash -c "grep -rlE \"'C:.ProgramData.draugr-exec.job.ps1'\" '$DR_ROOT/lib/forge' \
+        | xargs -n1 basename | sort -u | tr '\n' ' '"
+    [ "$output" = "install-visible.ps1 " ]
+    # And the task really carries it, or the runner uses its default and a
+    # guest with draugr-job somewhere else prunes nothing.
+    grep -qF -e '-LogCapBytes $LogCapBytes -JobScript `"$jobScript`"' \
+        "$DR_ROOT/lib/forge/guest/install-visible.ps1"
 }
 
 # Presence was the whole test before, and presence is not the same as right.

@@ -2668,14 +2668,24 @@ while the bulk is reclaimed early, and `status` says `reclaimed by pruning` rath
 empty log. The thresholds are counts and not ages because this guest is often off for days — an
 age rule either deletes a burst of history the moment the guest comes back, or keeps everything
 through a long gap. A job that is not in a terminal state is never touched, whatever the counts
-say. `draugr-job prune` is the operator's escape hatch; the launchers prune by running this script,
-so the rule has one definition.
+say. `draugr-job prune` is the operator's escape hatch; the visible runner prunes by running this
+script when its queue empties, with the queue lock still held, so the rule has one definition.
 
 **Exit codes.** 0 means the verb did what it says, 1 means the id is not in the store, and 125
 means `draugr-job` itself refused — a bad verb, a missing argument, an unknown option. 125 is the
 code `draugr-exec` uses for its own refusals, so one rule covers the family, and as there every
 diagnostic line begins `draugr-job:`. An agent that cannot tell a status from a failure retries the
 wrong one, which is why 1 and 125 are kept apart.
+
+**The cap applies when a job ENDS, and that is not a preference.** While a job runs, its own
+process owns the log's handle: the file can be read, and a rewrite of it fails with "because it is
+being used by another process" — measured, not reasoned. A truncation the job knew nothing about
+would also leave it writing at its former offset. So a log that passes its cap mid-build stays
+whole until the job ends, and the runner says so, once per stream, rather than letting a build fill
+the guest's disk in silence. `draugr-job status` says it too, from the cap recorded in the job's own
+record. What the trim then keeps is the **newest** bytes, so the part that goes is the beginning —
+which is what `draugr-job log` and `status` report about a trimmed log, because a reader who is told
+the end is missing looks for a failure that is in front of them.
 
 **Two measured details.** A truncated log says so on **stderr**, not in the log, so nothing reading
 the log can take the notice for part of it; a log that stops without saying it stopped is worse
@@ -2688,6 +2698,16 @@ there is one record and with nothing at all when there are none, while
 store is the one exception, because a job log is a build log and a build log must not be baked into
 a base image that every other VM is copied from. The records go with the logs: a record naming a
 log that is gone, in a guest that never ran the job, is worse than no record at all.
+
+**And it checks, rather than reporting the size it hoped to free.** Every deletion there measures
+the path before and after, so the figure printed is what actually went; printing the size first and
+deleting afterwards, with the errors suppressed, is a claim that the deletion worked. The job store
+is the one path whose leftovers are counted, because a leftover anywhere else is wasted space in
+the image and a leftover here is another machine's build log. A store that survives fails the
+script, which `dr-layer provision` records as a FAILED phase and turns into exit 1. The usual
+reason is a job that is still running: it holds its log open, so the refusal names `draugr-job
+list` and `draugr-job stop <id>`. Another process can hold a file for a moment too, and a second
+run is what tells the two apart.
 
 **What the store refuses, and the one thing it only reports.** A script in the store is a script
 that runs in the operator's own session, so whoever decides what is in the store decides what

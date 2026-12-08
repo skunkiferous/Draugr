@@ -1323,6 +1323,7 @@ job_rec() {
     local id=$1 state=$2 kv dir
     shift 2
     local started=null ended=null code=null pid=null task=null cut=null
+    local cap=33554432
     dir=$JOB_DIR/store/$id
     mkdir -p "$dir" || return 1
     for kv in "$@"; do
@@ -1333,6 +1334,7 @@ job_rec() {
             pid=*)     pid=${kv#*=} ;;
             task=*)    task=\"${kv#*=}\" ;;
             cut=*)     cut=${kv#*=} ;;
+            cap=*)     cap=${kv#*=} ;;
             *) printf 'job_rec: unknown field %s\n' "$kv" >&2; return 1 ;;
         esac
     done
@@ -1353,7 +1355,7 @@ job_rec() {
   "stderrPath": "$JOB_STORE/$id/stderr.log",
   "stdoutTruncatedAtBytes": $cut,
   "stderrTruncatedAtBytes": null,
-  "logCapBytes": 33554432
+  "logCapBytes": $cap
 }
 JSON
 }
@@ -1630,7 +1632,9 @@ PS
 
 @test "draugr-job: log picks the stream, obeys --tail, and reports a capped log" {
     job_script
-    job_rec 20260101T000001Z-0001 exited ended=2026-01-01T00:00:09Z code=0 cut=33554432
+    # A size that is NOT the default cap: the old message called this figure
+    # "the per-job cap", and while the two matched nothing could tell.
+    job_rec 20260101T000001Z-0001 exited ended=2026-01-01T00:00:09Z code=0 cut=99999
     job_log 20260101T000001Z-0001 'first line
 second line'
     job_log 20260101T000001Z-0001 'some noise' stderr
@@ -1647,7 +1651,11 @@ second line'
     # it for part of the log. A log that stops without saying it stopped is
     # worse than no log, because the reader concludes the build stopped there.
     run job_err log 20260101T000001Z-0001
-    [[ "$output" == *"this log was TRUNCATED at 33554432 bytes"* ]]
+    # Which end is missing, and the size the log HAD. The cap keeps the newest
+    # bytes, so a reader who is told "the rest was not written" looks for the
+    # end of a build that is right there in front of them.
+    [[ "$output" == *"it was 99999 bytes and the beginning was dropped"* ]]
+    [[ "$output" != *"the per-job cap"* ]]
     run job_out log 20260101T000001Z-0001
     [[ "$output" != *"TRUNCATED"* ]]
 
@@ -2396,6 +2404,215 @@ vis_store_grant() {
     run vis_store_case "$win"'\absent' writers
     [ "$status" -eq 0 ]
     [[ "$output" == *"could not be read"* ]]
+}
+
+# A log over its cap is reported while the job runs, and NOT trimmed then.
+#
+# Trimming it there is not a choice this makes: MEASURED, the child owns the
+# handle, reading the file works and File.WriteAllBytes fails with "because it
+# is being used by another process". A truncation the child knew nothing about
+# would also leave it writing at its own old offset. So the job's own end is
+# where the trim happens, and this is about saying so while the log grows.
+@test "draugr-visible: a log over its cap is reported while the job runs" {
+    vis_scripts
+    local id
+    # 400 lines of 20-odd bytes, then a pause long enough for the tail loop to
+    # come round at its 250 ms interval.
+    id=$(vis_publish 'for ($i = 1; $i -le 400; $i++) { Write-Output ("line {0:0000} padding" -f $i) }
+Start-Sleep -Milliseconds 1200
+Write-Output "done"')
+    run vis_runner -LogCapBytes 300
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"stdout"*"is over the 300-byte cap and still growing"* ]]
+    # It says why it waits, so the note does not read as a fault.
+    [[ "$output" == *"the job holds the file open"* ]]
+    # Once per stream, not once per quarter second.
+    [ "$(printf '%s\n' "$output" | grep -c 'is over the 300-byte cap')" -eq 1 ]
+    # And the trim did happen, at the end.
+    [ "$(wc -c < "$VIS_DIR/store/$id/stdout.log" | tr -d ' ')" -eq 300 ]
+    grep -qF 'done' "$VIS_DIR/store/$id/stdout.log"
+}
+
+# Retention used to need somebody to type draugr-job prune. The documented
+# counts described a rule nothing applied. The runner now runs draugr-job --
+# the real script, not a copy of the rule -- when its queue empties.
+@test "draugr-visible: the runner applies retention when the queue empties" {
+    vis_scripts
+    job_script
+    # 21 finished jobs with logs: one more than the log tier keeps, so a prune
+    # of THIS store has an effect that can be seen. Without the extra one,
+    # prune prints the same two lines whichever store it read -- which is how a
+    # dropped -Store went unnoticed until it was mutated.
+    local i id
+    for i in $(seq -w 1 21); do
+        id=20260101T0000${i}Z-0001
+        mkdir -p "$VIS_DIR/store/$id" || return 1
+        printf '{"schema":1,"id":"%s","mode":"visible","state":"exited","exitCode":0}\n' \
+            "$id" > "$VIS_DIR/store/$id/status.json"
+        printf 'log of %s\n' "$id" > "$VIS_DIR/store/$id/stdout.log"
+        printf '' > "$VIS_DIR/store/$id/stderr.log"
+    done
+
+    run vis_runner -JobScript "$JOB_WIN/job.ps1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no more jobs"* ]]
+    # prune's own lines, which is how we know the one definition ran and not a
+    # copy of the rule living in the runner.
+    [[ "$output" == *"pruned:"* ]]
+    [[ "$output" == *"kept: logs for the newest"* ]]
+    # And it ran against THIS store: the oldest of the 21 loses its logs...
+    [[ "$output" == *"logs reclaimed"* ]]
+    [ ! -f "$VIS_DIR/store/20260101T000001Z-0001/stdout.log" ]
+    # ...while its record stays, because the record tier outlives the log tier.
+    [ -f "$VIS_DIR/store/20260101T000001Z-0001/status.json" ]
+    # The newest keeps both.
+    [ -f "$VIS_DIR/store/20260101T000021Z-0001/stdout.log" ]
+}
+
+# install-visible.ps1 can be installed without install-exec.ps1, and then
+# there is nothing to prune with. That is not a failure, and it is not silence
+# either: a runner that says nothing would read as a runner that pruned.
+@test "draugr-visible: no draugr-job means no pruning, and it says so" {
+    vis_scripts
+    run vis_runner -JobScript 'C:\draugr-does-not-exist\job.ps1'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing was pruned"* ]]
+    [[ "$output" != *"pruned:"* ]]
+}
+
+# status knows the cap from the job's own record, so it can say that a log is
+# growing past it and when that will be dealt with.
+@test "draugr-job: status says a log is over its cap and which end will go" {
+    job_script
+    job_rec 20260101T000001Z-0001 started started=2026-01-01T00:00:01Z pid=$$ cap=40
+    job_log 20260101T000001Z-0001 'a line that is comfortably longer than forty bytes in total'
+
+    run job_out status 20260101T000001Z-0001
+    [[ "$output" == *"over the 40-byte cap; the beginning goes when the job ends"* ]]
+
+    # A log under its cap says nothing about it.
+    job_rec 20260101T000001Z-0002 started started=2026-01-01T00:00:01Z pid=$$ cap=40000
+    job_log 20260101T000001Z-0002 'short'
+    run job_out status 20260101T000001Z-0002
+    [[ "$output" != *"cap"* ]]
+}
+
+# --- image cleanup: cleanup.ps1 ----------------------------------------------
+#
+# The script itself is NEVER run here. It empties C:\Windows\Temp, the user's
+# temp directory and the recycle bin of the machine it runs on, and this suite
+# runs on the developer's own desktop. Its measuring helpers are lifted out
+# instead, which is the pattern the task and access-list tests already use.
+cln_funcs() {
+    CLN_DIR=$(dr_win_root)/draugr-test.${DR_TMP##*/}/cln
+    mkdir -p "$CLN_DIR" || return 1
+    CLN_WIN=$(ps_win_slash "$CLN_DIR")
+    awk '/^function Get-Mb/              { inside = 1 }
+         /^Write-Host .Image cleanup./   { exit }
+         inside                          { print }' \
+        "$DR_ROOT/lib/forge/guest/cleanup.ps1" > "$CLN_DIR/clnfuncs.ps1"
+    [ -s "$CLN_DIR/clnfuncs.ps1" ] || return 1
+    grep -q 'function Remove-Measured' "$CLN_DIR/clnfuncs.ps1" || return 1
+    cat > "$CLN_DIR/clncase.ps1" <<'PS'
+param([string]$Funcs, [string]$Path, [string]$Case)
+# The two values the script sets before these functions are used.
+$WhatIfOnly = ($Case -eq 'whatif')
+$total = 0.0
+. $Funcs
+$left = Remove-Measured 'job store' @($Path)
+Write-Output ("left=$left")
+Write-Output ("still-there=" + (Test-Path $Path))
+PS
+    # Hold a file open with no sharing, so a removal of it fails the way a live
+    # job's open log fails. FileShare.None and not a read lock: Windows allows
+    # a delete only when the handle was opened with FILE_SHARE_DELETE.
+    cat > "$CLN_DIR/holdfile.ps1" <<'PS'
+param([string]$Path, [string]$Ready, [string]$Release)
+$fs = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+Set-Content -Path $Ready -Value 'held' -Encoding ASCII
+$deadline = [datetime]::UtcNow.AddSeconds(60)
+while (-not (Test-Path $Release)) {
+    if ([datetime]::UtcNow -gt $deadline) { break }
+    Start-Sleep -Milliseconds 100
+}
+$fs.Close()
+PS
+}
+
+cln_case() {
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$CLN_WIN/clncase.ps1" \
+        -Funcs "$CLN_WIN/clnfuncs.ps1" -Path "$1" -Case "$2" 2>&1 | tr -d '\r'
+}
+
+# A store with one job in it, big enough that a size is printed rather than
+# rounded away: Get-Mb reports one decimal place of a megabyte.
+cln_store() {
+    local store=$CLN_DIR/$1
+    rm -rf "$store"
+    mkdir -p "$store/20260101T000001Z-0001" || return 1
+    printf '{"id":"20260101T000001Z-0001","state":"exited"}\n' \
+        > "$store/20260101T000001Z-0001/status.json"
+    head -c 400000 /dev/zero | tr '\0' 'x' > "$store/20260101T000001Z-0001/stdout.log"
+    printf '%s' "$store"
+}
+
+# The whole of finding 3 in one line of the old script: Report ran before the
+# removal, the removal dropped its errors, and nothing looked afterwards. So a
+# log that could not be deleted was announced as reclaimed space, and
+# dr-layer provision recorded the phase as ok.
+@test "cleanup.ps1: what it says it freed is what went" {
+    cln_funcs
+    local store
+    store=$(cln_store gone)
+    run cln_case "$(ps_win_slash "$store")" real
+    [ "$status" -eq 0 ]
+    # 400 KB of log plus the record went, so the line cannot say nothing was
+    # freed. Not a figure: -f formats with the current culture, and this
+    # machine writes 0,4 where another writes 0.4.
+    [[ "$output" == *"job store"* ]]
+    [[ "$output" != *"freed 0 MB"* ]]
+    [[ "$output" == *"left=0"* ]]
+    [[ "$output" == *"still-there=False"* ]]
+}
+
+@test "cleanup.ps1: a locked log is not reported as freed, and is reported as left" {
+    cln_funcs
+    local store holder
+    store=$(cln_store locked)
+    local log=$store/20260101T000001Z-0001/stdout.log
+    rm -f "$CLN_DIR/held" "$CLN_DIR/go"
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$CLN_WIN/holdfile.ps1" \
+        -Path "$(ps_win_slash "$log")" -Ready "$CLN_WIN/held" -Release "$CLN_WIN/go" \
+        >/dev/null 2>&1 &
+    holder=$!
+    ps_wait_for "$CLN_DIR/held"
+
+    run cln_case "$(ps_win_slash "$store")" real
+    [ "$status" -eq 0 ]
+    # Nothing was freed, and the report says so rather than naming the size
+    # the store had before a removal that did not happen.
+    [[ "$output" == *"job store"*"freed 0 MB"* ]]
+    # And the file that is still there is counted, which is what fails the run.
+    [[ "$output" == *"left=1"* ]]
+    [[ "$output" == *"still-there=True"* ]]
+    [ -f "$log" ]
+
+    : > "$CLN_DIR/go"
+    wait "$holder" || true
+}
+
+@test "cleanup.ps1: -WhatIfOnly estimates and deletes nothing" {
+    cln_funcs
+    local store
+    store=$(cln_store whatif)
+    run cln_case "$(ps_win_slash "$store")" whatif
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would free"* ]]
+    [[ "$output" == *"left=0"* ]]
+    # The point of the mode: the store is still there.
+    [[ "$output" == *"still-there=True"* ]]
+    [ -f "$store/20260101T000001Z-0001/stdout.log" ]
 }
 
 # --- the guest half of the deep probe ----------------------------------------
