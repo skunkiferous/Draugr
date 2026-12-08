@@ -1572,7 +1572,10 @@ PS
 
     run job list
     [ "$status" -eq 125 ]
-    [[ "$output" == *"lies under one"* ]]
+    # The same sentence as for a junction at the leaf: the message names the
+    # PATH, which is true of a link at any level of it. What makes this case
+    # its own test is the fixture, not the wording.
+    [[ "$output" == *"contains a junction or symbolic link"* ]]
 }
 
 # Put a linked job directory inside a real store. The listing must skip it.

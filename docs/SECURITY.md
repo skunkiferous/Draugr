@@ -806,7 +806,8 @@ access to the guest on one port.
   Draugr reports the owner and unexpected write entries for both
   directories. This includes rights to delete files, change permissions,
   or take ownership. The report lists access entries. Actual access also
-  depends on group membership and deny entries. If you find an unexpected
+  depends on group membership and deny entries. Draugr never changes a
+  Windows permission, here or anywhere else. If you find an unexpected
   account with write access, use a location that only your account and
   administrators can write to.
 

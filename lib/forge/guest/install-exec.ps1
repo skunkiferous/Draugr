@@ -887,7 +887,7 @@ switch ($Verb) {
     $m = Enter-Queue $QueueMutex $LockWaitSeconds
     if ($null -eq $m) {
         Write-Err "Could not acquire the queue lock '$QueueMutex' within $LockWaitSeconds seconds."
-        Write-Err '  Run draugr-job status to see the current job state.'
+        Write-Err '  Nothing was changed. Run draugr-job status to see the current job state.'
         exit 1
     }
     # Each path releases the mutex before exit. Windows also releases
