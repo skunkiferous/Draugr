@@ -207,13 +207,11 @@ Use paths without spaces for `DRAUGR_MOUNTS` and `DRAUGR_REQUIRES`. Both keys sp
 
 ## WSL paths inside a mound
 
-A mound mirrors the Windows drives. `C:\Code\MyProject` is at
-`/c/Code/MyProject` inside it. WSL, `.draugr.conf` and most documentation
-spell that same place `/mnt/c/Code/MyProject`, so a path copied from any of
-them fails inside a mound for one missing prefix.
+A mound mirrors the Windows drives at `/c`, `/d`, and `/e`.
+For example, `C:\Code\MyProject` is `/c/Code/MyProject` inside the mound.
+WSL and `.draugr.conf` use `/mnt/c/Code/MyProject` for the same place.
 
-The starter kit that `dr-init` writes links the two spellings together, so
-both work:
+The starter kit that `dr-init` writes adds these links.
 
 ```text
 /mnt/c -> /c
@@ -221,56 +219,44 @@ both work:
 /mnt/e -> /e
 ```
 
-The links are made while the kit installs, which happens before sbx puts the
-repository in the workspace. They point at nothing for that moment and start
-resolving when the mount appears.
+The kit creates the links before sbx mounts the repository. Each link
+starts to work when its drive root appears.
 
-A project that does not want them deletes the command from its own
-`.draugr/kit/spec.yaml`. An existing project does not get them by itself: its
-kit is already committed, so add the command to that kit, or keep the links
-in a separate kit and name both in `DRAUGR_KIT`.
+If you want the links in an existing project, add the install command to
+its `.draugr/kit/spec.yaml`. You can also put the command in a separate
+kit and name both kits in `DRAUGR_KIT`. If you want to omit the links,
+remove the command from the project kit.
 
-If you take the second route, look at what the other kit does to `/mnt`
-itself. A kit that carries `[ -e /mnt ] || ln -s / /mnt` makes `/mnt` a link to
-`/`, and then `/mnt/c` is `/c` — the drive mirror, not a directory to replace.
-This command refuses to run at all in that case and says so. Delete that line
-from the other kit rather than relying on the refusal.
+If you combine kits, look for `[ -e /mnt ] || ln -s / /mnt` in the
+other kit. This command can make `/mnt` a link to `/`. In that case,
+`/mnt/c` leads to the drive mirror at `/c`. The starter kit reports that
+it skipped the links. Remove the old command from the other kit.
 
-The command is longer than it looks like it needs to be. Three shorter forms
-were each tried and measured wrong:
+Three shorter commands gave these results in tests.
 
-- `[ -e /mnt ] || ln -s / /mnt` does nothing at all when `/mnt` is already
-  there, with exit status 0 and no output. Whether it is there is not
-  something a kit can assume: one codex mound here held an empty
-  `/mnt/c/Temp`, and another, built from a different codex kit digest, had no
-  `/mnt` at all. Where the guard does link, `/mnt -> /` makes `/mnt/mnt/mnt`
-  resolve without end. Twenty-five levels of it still resolve, `find -L`
-  stops with `File system loop detected` and exit status 1, and `grep -R`
-  warns `recursive directory loop`.
-- `ln -sfn /c /mnt/c` puts the link INSIDE an existing directory, giving
-  `/mnt/c/c -> /c`. It does not replace the directory, does not fail, and
-  prints nothing.
-- `rmdir /mnt/c` before linking fails, and unlike the other two it fails
-  loudly: exit status 1 and a message, `Directory not empty` when the
-  directory holds anything, `No such file or directory` when there is no
-  `/mnt/c` to remove.
+- `[ -e /mnt ] || ln -s / /mnt` returns 0 without output if `/mnt` exists.
+  One Codex mound had an empty `/mnt/c/Temp` directory. Another had no
+  `/mnt`. If the link points to `/`, paths such as `/mnt/mnt/mnt` resolve
+  through the same link repeatedly. `find -L` returned 1 and reported
+  `File system loop detected`. `grep -R` reported `recursive directory loop`.
+- `ln -sfn /c /mnt/c` creates `/mnt/c/c -> /c` if `/mnt/c` already
+  exists as a directory. It returns success and prints nothing.
+- `rmdir /mnt/c` returns 1 for a missing or nonempty directory. It prints
+  `No such file or directory` or `Directory not empty`, respectively.
 
-So each drive is handled on its own, in a loop over the three letters: an
-existing link is left alone, the empty directory TREE is removed with
-`find $m -depth -type d -exec rmdir {} +`, and then the link is made.
+The install command handles each drive separately. It keeps existing
+links, removes empty directory trees with
+`find $m -depth -type d -exec rmdir {} +`, and creates the links.
 
-Two checks come before any of that, because the command runs **as root**:
+The command runs as root. It makes sure that `/mnt` is a real directory
+before it looks at any drive path. With `/mnt -> /`, an earlier test
+removed six directories from a fixture of the drive mirror, including
+an empty mount point. The current command reports the skip before it
+changes any drive path.
 
-- `/mnt` itself has to be a real directory. If it is a symlink, or a file, the
-  command prints one line and does nothing. The removal would otherwise follow
-  the link: with `/mnt -> /`, the tree it walks is the drive mirror, and in a
-  measured stand-in root it took six directories, including an empty mount
-  point, and then reported that it had left things alone.
-- a drive that holds a file is left alone **before** anything is removed,
-  found with `find $m ! -type d -print -quit`. `rmdir` refuses a directory
-  that holds a file, so the files themselves were never at risk — but the
-  empty directories beside them were, and the command said it had left the
-  drive alone after removing them.
+The command uses `find $m ! -type d -print -quit` to look for files before
+it removes directories. If it finds a file, it leaves the whole drive
+path alone. This also keeps empty directories beside the file.
 
 ---
 

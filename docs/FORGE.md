@@ -2557,8 +2557,8 @@ In `ssh <vm>.forge <command>`, the command passes through your shell, SSH,
 Each separate call runs in a new process with its own working directory.
 Windows creates a logon for a new SSH connection. If SSH reuses the
 connection, later commands share its logon and can see its SMB mounts.
-Without that reuse, each command gets its own logon. A share that one
-command mounts is then gone by the next.
+If SSH opens a new connection for each command, each command gets its
+own logon. The next logon cannot see shares mounted by the previous one.
 
 Send a script to `draugr-exec` through standard input. It runs the whole
 script in one PowerShell process and one Windows logon. Piping avoids the
@@ -2662,14 +2662,12 @@ accepts one that started afterwards — and that is the reuse that happens, beca
 process has to die before its number is free. The limit, stated rather than hidden: a number reused
 within five minutes of the job's own start is not told apart by this means.
 
-**Two retention tiers, counted rather than aged.** Logs for the newest 20 finished jobs, records
-for the newest 200. The small record outlives the large logs on purpose: cheap history is kept
-while the bulk is reclaimed early, and `status` says `reclaimed by pruning` rather than showing an
-empty log. The thresholds are counts and not ages because this guest is often off for days — an
-age rule either deletes a burst of history the moment the guest comes back, or keeps everything
-through a long gap. A job that is not in a terminal state is never touched, whatever the counts
-say. `draugr-job prune` is the operator's escape hatch; the visible runner prunes by running this
-script when its queue empties, with the queue lock still held, so the rule has one definition.
+Draugr keeps logs for the newest 20 finished jobs and records for the
+newest 200. The guest can be off for days, so retention uses counts.
+`status` reports `reclaimed by pruning` after Draugr removes a log.
+Pruning leaves jobs that have yet to finish alone. Run `draugr-job prune`
+to apply the retention rules. The visible runner runs the same command
+under the queue lock when its queue empties.
 
 **Exit codes.** 0 means the verb did what it says, 1 means the id is not in the store, and 125
 means `draugr-job` itself refused — a bad verb, a missing argument, an unknown option. 125 is the
@@ -2677,15 +2675,15 @@ code `draugr-exec` uses for its own refusals, so one rule covers the family, and
 diagnostic line begins `draugr-job:`. An agent that cannot tell a status from a failure retries the
 wrong one, which is why 1 and 125 are kept apart.
 
-**The cap applies when a job ENDS, and that is not a preference.** While a job runs, its own
-process owns the log's handle: the file can be read, and a rewrite of it fails with "because it is
-being used by another process" — measured, not reasoned. A truncation the job knew nothing about
-would also leave it writing at its former offset. So a log that passes its cap mid-build stays
-whole until the job ends, and the runner says so, once per stream, rather than letting a build fill
-the guest's disk in silence. `draugr-job status` says it too, from the cap recorded in the job's own
-record. What the trim then keeps is the **newest** bytes, so the part that goes is the beginning —
-which is what `draugr-job log` and `status` report about a trimmed log, because a reader who is told
-the end is missing looks for a failure that is in front of them.
+Draugr trims logs when the job ends. The job holds both log files open
+while it runs. A test could read the log during a job, and a rewrite
+failed with "because it is being used by another process". Truncation
+during the job would leave the writer at its old file offset.
+
+If a stream grows past its cap, the runner reports it once.
+`draugr-job status` also reports it using the cap in the job record.
+After the job ends, Draugr keeps the newest bytes. Both `draugr-job log`
+and `status` report that the beginning was trimmed.
 
 **Two measured details.** A truncated log says so on **stderr**, not in the log, so nothing reading
 the log can take the notice for part of it; a log that stops without saying it stopped is worse
@@ -2699,63 +2697,53 @@ store is the one exception, because a job log is a build log and a build log mus
 a base image that every other VM is copied from. The records go with the logs: a record naming a
 log that is gone, in a guest that never ran the job, is worse than no record at all.
 
-**And it checks, rather than reporting the size it hoped to free.** Every deletion there measures
-the path before and after, so the figure printed is what actually went; printing the size first and
-deleting afterwards, with the errors suppressed, is a claim that the deletion worked. The job store
-is the one path whose leftovers are counted, because a leftover anywhere else is wasted space in
-the image and a leftover here is another machine's build log. A store that survives fails the
-script, which `dr-layer provision` records as a FAILED phase and turns into exit 1. The usual
-reason is a job that is still running: it holds its log open, so the refusal names `draugr-job
-list` and `draugr-job stop <id>`. Another process can hold a file for a moment too, and a second
-run is what tells the two apart.
+Cleanup measures the size before and after each deletion. If files
+remain in the job store, cleanup fails. `dr-layer provision` reports
+`FAILED` for that phase and exits with status 1. A running job usually
+holds its logs open. Run `draugr-job list` to see the jobs. Use
+`draugr-job stop <id>` to stop a job that no longer needs to run. Then
+retry cleanup. Another process can also hold a file briefly.
 
-**A store that is a link is refused there too, and nothing is removed.** This was the one script
-that reached the store with no reparse-point check, and it is the one that removes it. Measured:
-`Remove-Item -Recurse -Force` on a junction removes the **link** and leaves the target alone. So
-the removal appeared to work, `Get-Mb` reported the size of whatever the link pointed at as freed,
-and the leftover count found nothing at a path that no longer existed — the check above passed over
-a store still sitting on the disk with every build log in it. Following the link would be worse
-than refusing: where those logs went is the thing an operator has to see before imaging the disk.
-So the script prints what the path is, removes nothing, and fails at the end beside the leftover
-refusal.
+Cleanup refuses a link at any level of the job store path. In a test,
+`Remove-Item -Recurse -Force` removed a junction and left its target.
+The remaining file check then passed because the link was gone.
+The current check reports the linked path and fails before deletion.
+Inspect the link and its target before you copy the disk into an image.
 
-**What the store refuses, and the one thing it only reports.** A script in the store is a script
-that runs in the operator's own session, so whoever decides what is in the store decides what
-appears on that desktop. Three guards, and the third is deliberately weaker than the other two.
+#### Job store and task checks
 
-`draugr-job`, the submitter and the runner all refuse a store that is a junction or a symlink, or
-that sits **under** one. Every level of the path is checked, not the leaf: a junction at `C:\Draugr`
-with an ordinary `jobs` inside passes a leaf test and still sends every job somewhere else. The
-runner also skips a job directory, or a `script.ps1`, that is a link, and the submitter exits 125
-rather than publish into a store it does not trust. `New-Item -Force` writes *through* a link and
-`Remove-Item -Recurse` follows one, so neither of those is a guard.
+A script from the job store runs in the operator's guest session.
+Accounts that can write to the store control what runs in that session.
 
-The **code directory** is checked the same way, and for a plainer reason: the script the task runs
-is not in the store. It is `C:\ProgramData\draugr-exec` or `C:\ProgramData\draugr-visible`, and
-a link there writes every generated script wherever it points and the task then runs it from there.
-The installers refuse it before the first write. The runner applies the same check to the path of
-`draugr-job` that it is handed, before running it when the queue empties: `Test-Path` answers that
-a file is there, not that it is the file you meant.
+`draugr-job`, the submitter, and the runner refuse junctions and
+symbolic links at any level of the store path. A junction at
+`C:\Draugr` can redirect an ordinary `jobs` directory. The submitter
+returns 125 for a linked store. The runner also skips a job directory
+or `script.ps1` that is a link.
 
-The scheduled task that drains the store is **verified, not assumed**. A task of the right name
-used to be reused with nothing looked at, which trusts whatever that name happens to point at
-today. Now its action, its account and its logon type are compared with this install's, and it is
-registered again on a mismatch. An account name is translated to a SID before the comparison,
-because Task Scheduler returns either form and one account under two spellings would otherwise read
-as two and replace a correct task on every run.
+The installers check every level of the code directory before writing
+to `C:\ProgramData\draugr-exec` or `C:\ProgramData\draugr-visible`.
+The runner applies the same check to the path to `draugr-job` before
+it runs the pruning command. `Test-Path` alone only tells it whether
+a path exists.
 
-The access list is **reported and never changed**. The installer prints the store's owner and any
-account outside the expected set — this account, SYSTEM, Administrators, CREATOR OWNER — whose allow
-entries carry write access. It reports on the code directory as well, because that is where the
-scripts that run live, and "write" covers four rights beyond writing itself — `Delete`,
-`DeleteSubdirectoriesAndFiles`, `ChangePermissions` and `TakeOwnership` — since deleting a script
-and putting another there, granting yourself write, and taking ownership all end in a different
-script at that path. It applies no permission, here or anywhere: the cure it names is a store
-in a location only this account and administrators can write. And it says what it is not. Listing
-entries is not computing effective permissions: group membership and deny entries are not resolved,
-so a name it prints is something to look at rather than a proven hole. `tests/repo.bats` holds both
-halves of that — these two files alongside the shell surfaces, so a permission cannot be applied
-here later as a convenience.
+The installer compares an existing scheduled task's action, account,
+and logon type with the expected values. If a value differs, it
+registers the task again. It converts account names to security
+identifiers (SIDs) so both forms of the same account match.
+
+The installer reports the owner of the store and code directory. It
+lists allow entries with write access for accounts outside the expected
+set. That set includes the current account, SYSTEM, Administrators,
+and CREATOR OWNER. The report also counts `Delete`,
+`DeleteSubdirectoriesAndFiles`, `ChangePermissions`, and `TakeOwnership`.
+These rights can let an account replace a script.
+
+The report lists entries. Actual access also depends on group
+membership and deny entries. If an unexpected account can write there,
+use a directory where only the Forge account and administrators can
+write. `tests/repo.bats` checks that the installers limit their work to
+reporting permissions.
 
 ### A window the operator can see: `draugr-visible` *(designed and built)*
 
@@ -2793,18 +2781,17 @@ written **with a UTF-8 BOM**, because PowerShell 5.1 reads a BOM-less file as AN
 a non-ASCII character in it then becomes mojibake and fails to parse. `draugr-exec` compiles its
 script in memory and needs no BOM; this one has to be a file.
 
-**The window, and the one caller that asks for none.** `runner.ps1` starts each job with
-`Start-Process -WindowStyle Normal`, which is the whole reason the file exists, and the task's
-action passes no style at all. A caller may pass `-WindowStyle Hidden`, and the test suite is that
-caller: it starts real jobs on a developer's own desktop and opened a window for each one. Three
-things were measured for this. `-WindowStyle` works alongside `-RedirectStandardOutput`, although
-the redirection sets `UseShellExecute=false` and a window style normally needs the shell: the child
-reports its own console window as not visible. A `powershell.exe` that WSL starts with its output
-piped has **no console window at all**, so nothing else in the suite was ever visible. And
-`Minimized` is refused rather than offered, because that window still exists and came up as the
-**foreground** window, which interrupts more than the window it would replace. The job itself
-reports on its own console window in `tests/forge-ps.bats`, so the default is checked by asking the
-window manager rather than by grepping this file.
+The runner starts jobs with `Start-Process -WindowStyle Normal`, which
+opens a window in the guest. The test suite runs jobs on the
+developer's computer with `-WindowStyle Hidden`.
+
+A test showed that `-WindowStyle` works with
+`-RedirectStandardOutput` even though redirection sets
+`UseShellExecute=false`. The child reported that its console window
+was hidden. When WSL piped the output of `powershell.exe`, that process
+had no console window. The runner accepts `Normal` and `Hidden`.
+In the test, `Minimized` brought the window to the foreground.
+`tests/forge-ps.bats` asks the window manager whether the job is visible.
 
 **The drain loop, and the race it exists for.** The task is registered `MultipleInstances
 IgnoreNew`, so a second trigger while an instance is up is dropped without a word — a job submitted
@@ -2879,18 +2866,17 @@ in one line.
 the request the deep probe already sends for the proxy result and the computer name, so the link
 costs no extra round trip.
 
-`doctor` reports which launcher files exist and which names the guest probe
-can find on its PATH. It reports both because a PATH test on its own would
-call a correct install broken. `install-exec.ps1` adds the launcher
-directory to the machine PATH. Windows OpenSSH reads that value when it
-creates a logon for a new connection. Commands that reuse an open master
-share its original logon and can keep an older PATH.
+`doctor` reports which launcher files exist and which names the guest
+probe can find on its PATH. If a launcher file exists, it can still be
+missing from the session's PATH. `install-exec.ps1` adds the launcher
+directory to the machine PATH. Windows OpenSSH reads that value when
+it creates a logon for a new connection.
 
-In a guest test, a new connection picked up the PATH entry while the SSH
-service kept running. A second test showed that two channels over one master
-share a single Windows logon. A channel over an open master therefore keeps
-the environment that logon was given. That last step follows from the shared
-logon. It was not measured on its own.
+One guest test showed that a new connection picked up the PATH entry
+while the SSH service kept running. A second test showed that two
+channels over one master use the same Windows logon. The expected
+PATH reuse follows from that shared logon. The test only measured
+that the channels share the logon.
 
 The doctor probe measures command lookup in its own session. The state of the
 machine PATH and the SSH master is unknown when that lookup fails.

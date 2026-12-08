@@ -68,23 +68,16 @@ commands:
   # Install commands run as root when user: is absent. Startup commands run
   # as agent (UID 1000). Give the agent permission to write its files.
   install:
-    # The mound mirrors the Windows drives at /c, /d and /e. WSL and most
-    # documentation spell those same places /mnt/c, /mnt/d and /mnt/e, so a
-    # path copied from either fails for one missing prefix. These links make
-    # both spellings work.
+    # Use WSL paths for the drive roots inside the mound.
+    # /mnt/c, /mnt/d, and /mnt/e link to /c, /d, and /e.
+    # If you do not need these paths, remove this command.
     #
-    # Delete this command if you do not want them. It leaves any /mnt/<drive>
-    # that holds a file alone and says so. The long form is deliberate: three
-    # shorter ways to write it were each measured wrong, and two of them do
-    # the wrong thing with exit status 0 and no output. See docs/WORKFLOW.md.
+    # The command runs as root. It first makes sure that /mnt is
+    # a real directory. If /mnt is a link to /, /mnt/c points to
+    # the drive mirror. The command keeps that path intact.
     #
-    # It runs as root, so it checks /mnt FIRST and does nothing unless /mnt is
-    # a real directory. If another kit has made /mnt a symlink to /, then
-    # /mnt/c is /c, and removing the empty directory tree there would walk the
-    # whole drive mirror. It also looks for a file under /mnt/<drive> before
-    # removing anything, so a drive it reports as left alone really is
-    # untouched. The drive letters come from the literal list in the loop, so
-    # nothing inside it needs quoting.
+    # If a drive path holds a file, leave its whole tree alone.
+    # Use the three drive letters from the loop. See docs/WORKFLOW.md.
     - command: ["sh", "-c", "mkdir -p /mnt 2>/dev/null; if [ -L /mnt ] || [ ! -d /mnt ]; then echo 'left /mnt alone: it is not a real directory here'; exit 0; fi; for d in c d e; do m=/mnt/$d; [ -L $m ] && continue; if [ -e $m ] && find $m ! -type d -print -quit 2>/dev/null | grep -q .; then echo 'left '$m' alone: it holds files'; continue; fi; find $m -depth -type d -exec rmdir {} + 2>/dev/null; if [ -e $m ]; then echo 'left '$m' alone: it holds files'; else ln -s /$d $m; fi; done; exit 0"]
       description: Link /mnt/<drive> to the drive roots
 

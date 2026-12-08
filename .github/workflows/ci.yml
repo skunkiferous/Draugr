@@ -54,6 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install test dependencies
         # Install rsync so that the data filter tests can move files.
+        # Install PyYAML so that the kit tests can parse both templates.
         run: sudo apt-get update && sudo apt-get install -y bats jq python3 python3-yaml rsync
       - name: Configure git for the fixtures
         run: |

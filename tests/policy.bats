@@ -75,13 +75,10 @@ make_kit_deny_only() {
     [ -z "$output" ]
 }
 
-@test "dr_kit_allow_list: a later capability is not an allowed host" {
-    # A capability header is also a YAML list item, and the list-item branch
-    # is checked before the indent. Without the reset, the allow block stayed
-    # open to the end of the file and this printed a host named
-    # "type: com.docker.sandbox/lifecycle@1". Both starter kits now have a
-    # lifecycle capability after the network one, so every new project has
-    # this shape, and dr-policy and the dr-kit adopt report both read it.
+@test "dr_kit_allow_list: ends the allow list at the next capability" {
+    # End the allow block at the next capability header. The old
+    # report read that header as a host. dr-policy and dr-kit adopt
+    # both use this list.
     mkdir -p "$REPO/.draugr/kit"
     cat > "$REPO/.draugr/kit/spec.yaml" <<'SPEC'
 schemaVersion: "3"
@@ -101,9 +98,8 @@ SPEC
     run dr_kit_allow_list "$REPO/.draugr/kit"
     [ "$output" = "one.example.com" ] || { printf 'got: %s\n' "$output"; return 1; }
 
-    # The same, with the capability's type on the NEXT line. YAML allows a
-    # plain scalar to start there, and the rule has to close the allow block
-    # on the "- type:" line, which has nothing after the colon at all.
+    # Also test a type value on the next line. The header ends the
+    # allow block before the value appears.
     cat > "$REPO/.draugr/kit/spec.yaml" <<'SPEC'
 schemaVersion: "3"
 kind: mixin
@@ -124,15 +120,10 @@ SPEC
     [ "$output" = "one.example.com" ] || { printf 'got: %s\n' "$output"; return 1; }
 }
 
-@test "dr_kit_allow_list: an allowed host:port called type is still a host" {
-    # The line above this one closes an open allow block when it sees a
-    # capability header. Draugr documents host:port allow entries, so an entry
-    # for a host called "type" is "- type:8080" -- which matched while the
-    # pattern allowed no space after the colon. Measured then: this list
-    # reported only the first entry, and the two below the odd one vanished
-    # from dr-policy and from the dr-kit adopt report. Under-reporting an
-    # allowed host is the worse direction, because the report is what an
-    # operator reads to see what a mound may reach.
+@test "dr_kit_allow_list: keeps type:8080 in the allowed hosts" {
+    # Keep a host and port such as "- type:8080" in the allow list.
+    # An older pattern read it as a capability header and dropped it
+    # and the hosts below it.
     mkdir -p "$REPO/.draugr/kit"
     cat > "$REPO/.draugr/kit/spec.yaml" <<'SPEC'
 schemaVersion: "3"

@@ -174,33 +174,24 @@ want_executable() {
 }
 
 @test "both kit examples link /mnt/<drive> to the drive roots" {
-    # Only one of these two is exercised on any one machine, so the other is
-    # easy to forget. Check the pieces that carry the meaning rather than the
-    # whole line: all three drives are handled, an empty directory TREE has to
-    # go because a /mnt/<drive> can hold an empty subdirectory and a plain
-    # rmdir refuses one, and a drive that holds a file is left alone instead.
-    # What the command DOES is measured below, by running it.
+    # Check both templates for all three drive letters, removal of
+    # empty directory trees, and protection for a path with files.
+    # The tests below also run both commands.
     local spec
     for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
         grep -qF 'Link /mnt/<drive> to the drive roots' "$DR_ROOT/$spec"
         grep -qF 'for d in c d e; do' "$DR_ROOT/$spec"
         grep -qF 'ln -s /$d $m' "$DR_ROOT/$spec"
         grep -qF 'find $m -depth -type d -exec rmdir {} +' "$DR_ROOT/$spec"
-        # The two guards. The first is the High finding of the review of
-        # 4de3ac5: this runs as root, and with /mnt a symlink to / the removal
-        # walks the whole drive mirror.
+        # Require both guards. A linked /mnt can redirect the cleanup to
+        # the drive mirror.
         grep -qF 'if [ -L /mnt ] || [ ! -d /mnt ]; then' "$DR_ROOT/$spec"
         grep -qF 'find $m ! -type d -print -quit' "$DR_ROOT/$spec"
     done
 }
 
-# The shipped command, run. Its absolute paths are rebased onto a fixture,
-# because a test must not touch this machine's /mnt -- which is also the whole
-# point of the finding: the command runs as root and /mnt may not be what it
-# looks like.
-#
-# The extractor refuses a command whose shape it does not know, so this cannot
-# drift into testing a rebase of something else.
+# Run the shipped command with paths inside a fixture. The
+# extractor checks its form before rewriting the absolute paths.
 mnt_cmd() {
     python3 - "$DR_ROOT/$1" "$2" <<'PY'
 import io, re, sys
@@ -214,10 +205,9 @@ for one in io.open(spec, encoding="utf-8"):
         break
 if line is None:
     sys.exit("no /mnt command in %s" % spec)
-# The last quoted field on the line. The two templates spell the list
-# differently -- ["sh", "-c", "..."] and [sh, -c, "..."] -- and the shell
-# itself holds no double quote, because the whole command is one
-# double-quoted YAML scalar.
+# Read the final quoted YAML field. The templates quote their
+# argument lists differently, and the shell command shares the
+# same double-quoted YAML form.
 found = re.search(r'"([^"]*)"\s*\]', line)
 if not found:
     sys.exit("no quoted command on the line: %r" % line[:60])
@@ -232,9 +222,8 @@ sys.stdout.write(out)
 PY
 }
 
-# A stand-in root with the three drive mirrors in it. Its own base, because
-# repo.bats does not call dr_test_setup and so has no $DR_TMP; bats gives each
-# test its own subshell, so MNT_BASE is per test and each test removes it.
+# Make a separate root for the three test drive mirrors. repo.bats
+# does not call dr_test_setup. Each test has its own MNT_BASE.
 mnt_fixture() {
     [ -n "${MNT_BASE:-}" ] || MNT_BASE=$(mktemp -d) || return 1
     MNT_F=$MNT_BASE/$1
@@ -242,7 +231,7 @@ mnt_fixture() {
     mkdir -p "$MNT_F/c/Code" "$MNT_F/d" "$MNT_F/e" || return 1
 }
 
-@test "the kit command links the drives, and replaces an empty /mnt tree" {
+@test "the kit command replaces empty drive paths with links" {
     local spec cmd n=0
     for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
         n=$((n + 1))
@@ -255,9 +244,8 @@ mnt_fixture() {
         [ "$(readlink "$MNT_F/mnt/d")" = "$MNT_F/d" ]
         [ "$(readlink "$MNT_F/mnt/e")" = "$MNT_F/e" ]
 
-        # Again, with an empty directory tree where the link has to go. A
-        # plain rmdir refuses a directory that holds another one, which is why
-        # the command removes the tree depth first.
+        # Test an empty tree before the link. rmdir needs to remove
+        # the deepest directory first.
         mnt_fixture "tree$n"
         mkdir -p "$MNT_F/mnt/c/Temp/inner" || return 1
         cmd=$(mnt_cmd "$spec" "$MNT_F")
@@ -265,11 +253,8 @@ mnt_fixture() {
         [ "$status" -eq 0 ]
         [ "$(readlink "$MNT_F/mnt/c")" = "$MNT_F/c" ]
 
-        # And it is safe to run again: an existing link is left as it is, in
-        # silence. Not only "the link is still right" -- without the check for
-        # a link that is already there, the command would find a symlink where
-        # it looks for files and report the drive as holding them, which is a
-        # false line about a link it made itself.
+        # Run the command again. Existing links must stay intact
+        # without any warning about files.
         run sh -c "$cmd"
         [ "$status" -eq 0 ]
         [ "$(readlink "$MNT_F/mnt/c")" = "$MNT_F/c" ]
@@ -278,22 +263,15 @@ mnt_fixture() {
     rm -rf "$MNT_BASE"
 }
 
-# The High finding of the review of 4de3ac5, measured. The command runs as
-# root. With /mnt a symlink to the drive root, /mnt/c is /c, and the removal
-# of the "empty directory tree at /mnt/c" walks the drive mirror instead:
-# in the original measurement six directories went, including an empty mount
-# point, and the command then printed that it had left things alone.
-#
-# The shape is not hypothetical. `[ -e /mnt ] || ln -s / /mnt` is what an
-# earlier kit carried, and docs/WORKFLOW.md offers to keep an old kit beside
-# this one.
+# An earlier kit could link /mnt to the drive root. In a test,
+# cleanup then removed six directories from the drive mirror
+# fixture, including an empty mount point. Refuse before cleanup.
 @test "the kit command refuses a /mnt that is not a real directory" {
     local spec cmd n=0
     for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
         n=$((n + 1))
         mnt_fixture "link$n"
-        # An empty directory of the kind the removal would take: a mount point
-        # waiting for something to be mounted on it.
+        # Use an empty directory to stand in for a mount point.
         mkdir -p "$MNT_F/d/VaultHolder" || return 1
         ln -s "$MNT_F" "$MNT_F/mnt" || return 1
         cmd=$(mnt_cmd "$spec" "$MNT_F")
@@ -301,21 +279,17 @@ mnt_fixture() {
         run sh -c "$cmd"
         [ "$status" -eq 0 ]
         [[ "$output" == *"not a real directory"* ]]
-        # Nothing was removed...
+        # Keep the directory intact.
         [ -d "$MNT_F/d/VaultHolder" ]
         [ -d "$MNT_F/c/Code" ]
-        # ...and nothing was linked, including inside the drive roots, which
-        # is where ln -s puts a link when its target name is a directory.
+        # Leave each drive root without new links.
         [ ! -e "$MNT_F/c/c" ]
-        # /mnt is still the link it was, pointing where it did. Not a test for
-        # $MNT_F/mnt/mnt: with /mnt a link to the root, that path IS /mnt, so
-        # it exists whatever the command does.
+        # Check the link and its exact target. /mnt/mnt would resolve
+        # through the same link, so its existence proves little.
         [ -L "$MNT_F/mnt" ]
         [ "$(readlink "$MNT_F/mnt")" = "$MNT_F" ]
 
-        # The other half of the guard: /mnt can fail to be a directory by
-        # being a file. mkdir -p cannot make a directory over one, so without
-        # the -d half the command would carry on against paths under a file.
+        # Also refuse /mnt when a file occupies the path.
         mnt_fixture "file$n"
         printf 'not a directory\n' > "$MNT_F/mnt" || return 1
         cmd=$(mnt_cmd "$spec" "$MNT_F")
@@ -328,10 +302,8 @@ mnt_fixture() {
     rm -rf "$MNT_BASE"
 }
 
-# A drive that holds a file is left ALONE, and that now includes the empty
-# directories inside it. The withdrawn version removed those first and then
-# reported the drive as untouched, which is a false report of a destructive
-# step -- the second half of the same finding.
+# If a drive holds a file, keep its whole directory tree. An
+# earlier command removed empty directories beside the file.
 @test "the kit command leaves a drive that holds a file completely alone" {
     local spec cmd n=0
     for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
@@ -345,12 +317,12 @@ mnt_fixture() {
         [ "$status" -eq 0 ]
         [[ "$output" == *"alone: it holds files"* ]]
         [ -f "$MNT_F/mnt/c/keep.txt" ]
-        # The empty subdirectories are part of "alone".
+        # Keep empty subdirectories beside the file.
         [ -d "$MNT_F/mnt/c/Temp/inner" ]
-        # It is still a directory, not a link over the top of one.
+        # Keep the drive path as a directory.
         [ -d "$MNT_F/mnt/c" ]
         [ ! -L "$MNT_F/mnt/c" ]
-        # The other two drives are independent and still get their links.
+        # Link the other two drive paths.
         [ "$(readlink "$MNT_F/mnt/d")" = "$MNT_F/d" ]
     done
     rm -rf "$MNT_BASE"
@@ -431,19 +403,13 @@ mnt_fixture() {
 # Draugr. Thus the rule covers every shell surface (bin/ and every .sh) and
 # the pathspec excludes tests/, which has to name the commands to keep them out.
 #
-# The two job installers are in the pathspec as well. They are PowerShell,
-# but no third party asks anything of them: the job store holds scripts that
-# run in the operator's own session, and what those files do about it is
-# REPORT who can write there, in Get-StoreWriters. The cure that report names
-# is a different location. A permission applied here instead would be a new
-# reliance, and this is what stops one being added later as a convenience.
+# Include both job installers. Get-StoreWriters reports who can
+# write the scripts that run in the interactive session. The
+# installers only read permissions.
 @test "no shell command sets a Windows permission: the cure is a location" {
     cd "$DR_ROOT" || return 1
-    # `takeown` is followed by a space, a flag, a dot or the end of the line:
-    # it is a command. `TakeOwnership` is the name of a FileSystemRights
-    # member, which the access report uses to decide who counts as a writer,
-    # and that report READS an access list and sets nothing. Without the
-    # boundary the name of a right read as the command that changes one.
+    # Match takeown as a command name. TakeOwnership is a
+    # FileSystemRights member used by the access report.
     run git grep -n -I -E -i -- 'icacls|Set-Acl|takeown([^a-z]|$)' -- bin '*.sh' ':!tests' \
         lib/forge/guest/install-exec.ps1 lib/forge/guest/install-visible.ps1
     # git grep says 1 for "no match", and that is the pass.

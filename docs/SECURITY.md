@@ -797,20 +797,21 @@ access to the guest on one port.
   window asks for before you answer it, and treat a prompt for a password or a
   card the way you would treat one that arrived in a browser.
   [`draugr-visible`](FORGE.md#a-window-the-operator-can-see-draugr-visible-designed-and-built)
-- An account that can write to the guest's job store at `C:\Draugr\jobs`
-  chooses what runs in the session you see, because that is where
-  `draugr-visible` reads a script from. Draugr refuses a store that is a link
-  or sits under one, refuses the same of the directory the scripts it runs live
-  in, verifies the scheduled task that drains it, and reports the owner of both
-  and any other account their access lists let write. It sets
-  no permission: if that report names an account you do not expect, move the
-  store to a location only your account and administrators can write. The
-  report lists entries and does not resolve group membership or deny entries.
-  It counts as write the rights that amount to it — deleting the file and
-  putting another there, changing the permissions, taking ownership — but a
-  name it prints is still something to look at rather than a proven hole. On a default install other local accounts
-  can usually read `C:\Draugr`, so treat a job's script and its logs as
-  readable by anyone with an account in that guest.
+- `draugr-visible` reads scripts from `C:\Draugr\jobs` and runs them in the
+  guest session you see. An account with write access to the store can
+  change what runs there. Draugr refuses links in the paths to the job
+  store and code directory. It compares the scheduled task with the
+  expected action and account.
+
+  Draugr reports the owner and unexpected write entries for both
+  directories. This includes rights to delete files, change permissions,
+  or take ownership. The report lists access entries. Actual access also
+  depends on group membership and deny entries. If you find an unexpected
+  account with write access, use a location that only your account and
+  administrators can write to.
+
+  Other local accounts can usually read `C:\Draugr` on a default install.
+  Treat job scripts and logs as readable by anyone with an account in the guest.
   [the job store](FORGE.md#the-job-store-and-draugr-job-designed-and-built)
 
 ### One alias, every VM

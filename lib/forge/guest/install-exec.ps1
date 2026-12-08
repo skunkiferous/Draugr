@@ -60,35 +60,18 @@ function Test-OnPath([string]$D) {
         Where-Object { $_.TrimEnd('\') -ieq $D.TrimEnd('\') })
 }
 
-# Is this path a junction, a symbolic link or any other reparse point?
-#
-# Draugr sets no permissions on anything, so where a file IS is the only thing
-# it can vouch for. A link here means the script that runs, or the directory a
-# script is written into, is really somewhere else -- somewhere nobody chose
-# and that another local account may be able to write. Every caller refuses
-# rather than repairs.
-#
-# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
-# Each guest script runs alone through ssh with no imports, so this is repeated
-# rather than shared, and tests/forge.bats checks every copy is the same copy.
+# A reparse point can redirect a path. Refuse it before using
+# the path. Keep this helper in sync with lib/forge/layerpath.ps1.
+# Each guest script runs on its own. tests/forge.bats checks the copies.
 function Test-ReparsePoint([string]$p) {
     $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
     if (-not $item) { return $false }
     return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
-# Is EVERY level of this path free of links?
-#
-# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs:
-# a junction at C:\Draugr with a plain jobs directory inside it passes a check
-# of the leaf alone and still puts every job somewhere else. layerpath.ps1
-# walks the levels the same way, in Test-UnderRoot, for the same reason.
-#
-# Below the store a leaf test is enough, because a job directory's parent is
-# the store and a script's parent is that job directory, both already checked.
-#
-# A level that exists but cannot be read answers false. "I cannot tell" is not
-# a reason to write a script somewhere and then run it.
+# Check each part of the store path. A junction at C:\Draugr
+# can redirect an ordinary jobs directory. Return false if an
+# existing part of the path cannot be read.
 function Test-PathLinkFree([string]$Path) {
     $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
     $walk = $full.TrimEnd('\')
@@ -106,39 +89,24 @@ function Test-PathLinkFree([string]$Path) {
     return $true
 }
 
-# Who can write to the job store, as its access list says.
-#
-# The store holds scripts that are RUN: draugr-visible runs them in the
-# installing account's own interactive session. An account that can write there
-# chooses what runs. Draugr sets no permissions, so this reports and repairs
-# nothing, and it does not fail an install either -- the cure is a store in a
-# location only this account and administrators can write, not an ACL applied
-# from here.
-#
-# WHAT THIS IS NOT: an effective-permissions calculation. It lists allow
-# entries carrying write access, or a right that amounts to it, whose identity
-# is outside the expected set. It does not resolve group membership, deny
-# entries or privileges, so an entry below is something to look at and not a
-# proven hole.
-#
-# The expected set: this account, SYSTEM, Administrators, and CREATOR OWNER.
+# List unexpected allow entries for a directory that holds scripts.
+# The report reads the access list. Actual access also depends on
+# group membership, deny entries, and privileges.
+# The expected set is the current account, SYSTEM, Administrators,
+# and CREATOR OWNER.
 function Get-StoreWriters([string]$Path) {
     $acl = $null
     try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { }
-    if ($null -eq $acl) { return @('the access list could not be read') }
+    if ($null -eq $acl) { return @('Draugr could not read the access list.') }
     $known = @(
         ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value,
         'S-1-5-18',      # SYSTEM
         'S-1-5-32-544',  # Administrators
         'S-1-3-0'        # CREATOR OWNER
     )
-    # Write alone is WriteData|AppendData|WriteExtendedAttributes|
-    # WriteAttributes. Four rights outside it give the same power over a
-    # directory of scripts: Delete and DeleteSubdirectoriesAndFiles allow
-    # delete-and-replace, ChangePermissions allows granting yourself write,
-    # and TakeOwnership allows becoming the owner and then granting it.
-    # FullControl and Modify already carry the Write bits, so this only adds
-    # the entries that carry one of the four alone.
+    # Include rights that let an account replace scripts. Delete and
+    # DeleteSubdirectoriesAndFiles can remove them. ChangePermissions
+    # and TakeOwnership can give the account write access.
     $rights = [System.Security.AccessControl.FileSystemRights]
     $wanted = [int](
         $rights::Write -bor
@@ -161,21 +129,19 @@ function Get-StoreWriters([string]$Path) {
     return $out
 }
 
-# One place that prints it, so the install and the verification say the same
-# thing in the same words.
+# Print the same access report during installation and verification.
 function Show-StoreAccess([string]$Path, [string]$What = 'job store') {
     $owner = '(unreadable)'
     try { $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { }
     Write-Host ("  {0,-11} owner {1}" -f $What, $owner)
     $writers = @(Get-StoreWriters $Path)
     if ($writers.Count -eq 0) { return }
-    Write-Host ("  NOTE: the $What holds scripts that this account runs. Its access")
-    Write-Host '        list also grants write to:'
+    Write-Host "  The $What holds scripts that this account runs."
+    Write-Host '  Review these entries for write access or related rights.'
     foreach ($w in $writers) { Write-Host "          $w" }
-    Write-Host '        Draugr sets no permissions. If that is wrong for this guest, move'
-    Write-Host ("        the $What to a location only this account and administrators")
-    Write-Host '        can write. This is an entry listing, not an effective-permissions'
-    Write-Host '        check: group membership and deny entries are not resolved.'
+    Write-Host "  If an unexpected account can write there, move the $What."
+    Write-Host '  Use a location that only this account and administrators can write to.'
+    Write-Host '  Actual access also depends on group membership and deny entries.'
 }
 
 $runner = Join-Path $Dir 'run.ps1'
@@ -196,21 +162,18 @@ if ($VerifyOnly) {
         if (Test-Path $f) { Write-Host "  present     $f" }
         else { Write-Host "  MISSING     $f"; $bad += $f }
     }
-    # The code directory holds the scripts that run. A link there is a FAILED
-    # verification for the same reason a linked store is.
+    # Fail verification if a link redirects the code directory.
     if (-not (Test-PathLinkFree $Dir)) {
-        Write-Host "  code dir    A JUNCTION OR LINK, OR UNDER ONE  $Dir"
+        Write-Host "  code dir    path contains a junction or symbolic link  $Dir"
         $bad += 'code'
     } elseif (Test-Path $Dir) {
         Show-StoreAccess $Dir 'code dir'
     }
     Write-Host ("  on PATH     {0}" -f $(if (Test-OnPath $Dir) { $Dir } else { 'NO' }))
     if (-not (Test-OnPath $Dir)) { $bad += 'PATH' }
-    # A linked store is a FAILED verification, not a detail. dr-layer provision
-    # reads this, and an install whose store points somewhere else is not an
-    # install anybody asked for.
+    # Fail provisioning verification if a link redirects the job store.
     if (-not (Test-PathLinkFree $jobStore)) {
-        Write-Host "  job store   A JUNCTION OR LINK, OR UNDER ONE  $jobStore"
+        Write-Host "  job store   path contains a junction or symbolic link  $jobStore"
         $bad += 'store'
     } elseif (Test-Path $jobStore) {
         Show-StoreAccess $jobStore
@@ -220,27 +183,22 @@ if ($VerifyOnly) {
     exit 0
 }
 
-# Refuse a code directory that is a junction or a link, BEFORE anything is
-# written into it. This is where the scripts the task RUNS live, so a link here
-# writes every one of them wherever it points and the task then runs them from
-# there. New-Item -Force on a link happily writes through it.
+# Check the code directory before writing the launcher scripts.
+# New-Item -Force can write through a link.
 if (-not (Test-PathLinkFree $Dir)) {
-    Write-Host "the code directory '$Dir' is a junction or a link, or lies under one."
-    Write-Host '  The scripts written there are the ones this install runs, so they'
-    Write-Host '  would be written wherever it points and run from there, which may be'
-    Write-Host '  writable by another account. Remove it so the code directory is a real'
-    Write-Host '  directory at that path, then run this again.'
+    Write-Host "The code directory path contains a junction or symbolic link. $Dir"
+    Write-Host '  A link can redirect launcher scripts to a directory another account can write to.'
+    Write-Host '  Use a real directory at the code directory path, then run this installer again.'
     exit 1
 }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Show-StoreAccess $Dir 'code dir'
-# Refuse a store that is a junction or a link, BEFORE anything is written into
-# it. New-Item -Force on a link happily writes through it.
+# Check the job store before creating or writing files in it.
+# A link can redirect the scripts that the interactive task runs.
 if (-not (Test-PathLinkFree $jobStore)) {
-    Write-Host "the job store '$jobStore' is a junction or a link, or lies under one."
-    Write-Host '  Jobs published there would land wherever it points, which may be'
-    Write-Host '  writable by another account. Remove it so the store is a real'
-    Write-Host '  directory at that path, then run this again.'
+    Write-Host "The job store path contains a junction or symbolic link. $jobStore"
+    Write-Host '  A link can redirect queued scripts to a directory another account can write to.'
+    Write-Host '  Use a real directory at the job store path, then run this installer again.'
     exit 1
 }
 # Made now rather than on the first job, so `draugr-job list` answers before
@@ -497,11 +455,9 @@ if ((-not (Test-Path $trigger)) -or ((Get-Content $trigger -Raw) -ne ($triggerBo
 }
 
 # --- the job inspector --------------------------------------------------------
-# Separate from run.ps1 because it is a different command with a different
-# contract, and because pruning has exactly one definition: a launcher prunes
-# by RUNNING this script, rather than carrying a second copy of the rule that
-# could drift from this one. The visible runner does exactly that when its
-# queue empties, with the queue lock still held.
+# Keep the job inspector separate from run.ps1. The visible runner
+# calls it to prune finished jobs when the queue empties. It holds
+# the queue lock during pruning.
 $jobBody = @'
 # job.ps1: inspect and stop the jobs a detached launcher leaves in the store.
 # draugr-job.cmd starts it.
@@ -519,8 +475,7 @@ $jobBody = @'
 #   draugr-job status <id> --json    the record
 #   draugr-job log <id> [--stderr] [--tail N]
 #   draugr-job stop <id>
-#   draugr-job prune [--all]         the operator's escape hatch; the visible
-#                                    runner also runs this when its queue empties
+#   draugr-job prune [--all]         apply retention to finished jobs
 #
 # Exit codes, because an agent reads this and a status has to be
 # distinguishable from a failure:
@@ -538,18 +493,12 @@ param(
     # this; it is here so the tests can build a store of their own instead of
     # writing into the guest's. capture.ps1 takes -Out for the same reason.
     [string]$Store = 'C:\Draugr\jobs',
-    # The queue lock the visible runner takes, by the SAME name. A mutex is per
-    # name, so this is one lock shared across sessions and not a second one.
-    #
-    # stop has to take it. Without that there is a window between a runner
-    # claiming a job and recording the process it started, and in that window
-    # the stop and the start both succeed. tests/forge.bats checks that this
-    # file and install-visible.ps1 spell the name the same way.
+    # Use the same mutex name as the visible runner. Stop takes
+    # this lock so that a job cannot start while it is canceled.
+    # tests/forge.bats keeps the two names in sync.
     [string]$QueueMutex = 'Global\draugr-visible-queue',
     [int]$LockWaitSeconds = 10,
-    # How long stop waits for a process to really go before it reports a
-    # failure. A stop that cannot confirm the end of the job says so instead
-    # of writing a record that claims it.
+    # Set how long stop waits for the process to end.
     [int]$ConfirmSeconds = 10,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Argv = @()
 )
@@ -573,35 +522,18 @@ $KeepRecords = 200
 
 function Write-Err([string]$Line) { [Console]::Error.WriteLine("draugr-job: $Line") }
 
-# Is this path a junction, a symbolic link or any other reparse point?
-#
-# Draugr sets no permissions on anything, so where a file IS is the only thing
-# it can vouch for. A link here means the script that runs, or the directory a
-# script is written into, is really somewhere else -- somewhere nobody chose
-# and that another local account may be able to write. Every caller refuses
-# rather than repairs.
-#
-# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
-# Each guest script runs alone through ssh with no imports, so this is repeated
-# rather than shared, and tests/forge.bats checks every copy is the same copy.
+# A reparse point can redirect a path. Refuse it before using
+# the path. Keep this helper in sync with lib/forge/layerpath.ps1.
+# Each guest script runs on its own. tests/forge.bats checks the copies.
 function Test-ReparsePoint([string]$p) {
     $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
     if (-not $item) { return $false }
     return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
-# Is EVERY level of this path free of links?
-#
-# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs:
-# a junction at C:\Draugr with a plain jobs directory inside it passes a check
-# of the leaf alone and still puts every job somewhere else. layerpath.ps1
-# walks the levels the same way, in Test-UnderRoot, for the same reason.
-#
-# Below the store a leaf test is enough, because a job directory's parent is
-# the store and a script's parent is that job directory, both already checked.
-#
-# A level that exists but cannot be read answers false. "I cannot tell" is not
-# a reason to write a script somewhere and then run it.
+# Check each part of the store path. A junction at C:\Draugr
+# can redirect an ordinary jobs directory. Return false if an
+# existing part of the path cannot be read.
 function Test-PathLinkFree([string]$Path) {
     $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
     $walk = $full.TrimEnd('\')
@@ -619,11 +551,10 @@ function Test-PathLinkFree([string]$Path) {
     return $true
 }
 
-# Refused before any verb runs. prune REMOVES directories, and Remove-Item
-# -Recurse through a junction is the one mistake here that cannot be undone.
+# Check the store path before any verb can read or remove files.
 if (-not (Test-PathLinkFree $Store)) {
-    Write-Err "the job store '$Store' is a junction or a link, or lies under one, so this refuses to read or prune it."
-    Write-Err '  Remove it so the store is a real directory at that path.'
+    Write-Err "The job store path contains a junction or symbolic link. $Store"
+    Write-Err '  Draugr skipped the job command. Use a real directory at the job store path.'
     exit 125
 }
 
@@ -641,16 +572,12 @@ function Show-Usage {
 
 # --- the queue lock -----------------------------------------------------------
 #
-# The same kernel object install-visible.ps1 uses, with the same handling of an
-# abandoned one. A holder that dies does not normally leave an abandoned mutex:
-# the object lives as long as its handles, so when the last one closes the name
-# is simply free again. AbandonedMutexException happens only while another
-# process still holds a handle open, and then .NET hands the lock over, so the
-# catch is there to take it rather than to recover from a wedge.
+# Use the mutex from install-visible.ps1. If its holder exits,
+# .NET gives the lock to the waiter with AbandonedMutexException
+# when another handle keeps the object alive. If the last handle
+# closes, the next waiter creates a new mutex.
 #
-# The runner exits while holding this lock when it finds no work, deliberately,
-# and the operating system frees it when that process ends. So a wait here is
-# normally the length of a few file writes.
+# The runner holds the lock until it exits when the queue is empty.
 function Enter-Queue($Name, [int]$WaitSeconds) {
     $m = New-Object System.Threading.Mutex($false, $Name)
     try {
@@ -674,9 +601,7 @@ function Exit-Queue($M) {
 # sorting by name sorts by time and nothing has to be parsed to order the list.
 function Get-JobDirs {
     if (-not (Test-Path $Store)) { return @() }
-    # A job directory that is a link is left out of every verb, pruning
-    # included. It is not this command's business to follow it, and deleting
-    # through it would reach whatever it points at.
+    # Skip linked job directories in every verb, including prune.
     return @(Get-ChildItem -LiteralPath $Store -Directory -ErrorAction SilentlyContinue |
         Where-Object { -not (Test-ReparsePoint $_.FullName) } |
         Sort-Object -Property Name -Descending)
@@ -815,20 +740,16 @@ function Show-Status($Rec, $Dir) {
         if ($null -eq $pair.p) { continue }
         if (Test-Path $pair.p) {
             $len = (Get-Item -LiteralPath $pair.p).Length
-            # The cap is in the record, written when the job was accepted, so
-            # this can say what the trim will keep without knowing the
-            # runner's arguments.
+            # Use the cap saved in the job record at submission.
             $cap = 0
             if ($null -ne $Rec.logCapBytes) { $cap = [int]$Rec.logCapBytes }
             $note = ''
             if ($null -ne $pair.t) {
-                # $pair.t is the size the log HAD. The newest bytes are the
-                # ones kept, so it is the BEGINNING that is missing.
-                $note = "  TRUNCATED: it was $($pair.t) bytes and the beginning was dropped."
+                # The original size is in $pair.t. The log keeps its newest bytes.
+                $note = "  TRUNCATED. The log had $($pair.t) bytes. Draugr kept the end."
             } elseif ($cap -gt 0 -and $len -gt $cap) {
-                # Growing past its cap, which is not trimmed until the job
-                # ends: the job holds the file open while it runs.
-                $note = "  over the $cap-byte cap; the beginning goes when the job ends."
+                # Wait for the job to close the file before trimming the log.
+                $note = "  over the $cap-byte cap. Draugr trims the beginning when the job ends."
             }
             Write-Output ("{0,-11} {1} ({2} bytes){3}" -f $pair.n, $pair.p, $len, $note)
         } else {
@@ -951,11 +872,8 @@ switch ($Verb) {
         $t = $r.stdoutTruncatedAtBytes
         if ($wantStderr) { $t = $r.stderrTruncatedAtBytes }
         if ($null -ne $t) {
-            # Which END is missing, because that is what decides whether a
-            # build log is still worth reading. The cap keeps the NEWEST
-            # bytes, so the beginning is what went -- and $t is the size the
-            # log HAD, not the cap, which this used to call it.
-            Write-Err "this log was TRUNCATED: it was $t bytes and the beginning was dropped. What is here is the newest part."
+            # Report the original size and say which part remains.
+            Write-Err "Log TRUNCATED. It had $t bytes. Draugr kept the end."
         }
     }
     exit 0
@@ -963,31 +881,17 @@ switch ($Verb) {
 
 'stop' {
     $d = Find-Job $Id
-    # Take the queue lock BEFORE reading the record, and hold it until the
-    # record is written.
-    #
-    # Without it there is a window. The visible runner claims a job under this
-    # lock and releases it; between the claim and the moment it records the
-    # process it started, this verb saw a job with no pid, wrote stopped, and
-    # reported success, while the runner went on to start the script. An
-    # operator was told an unwanted job would not run, on a desktop where it
-    # then ran.
-    #
-    # The runner now starts the child with this lock still held, so one of two
-    # orders happens and both are honest:
-    #
-    #   stop first   the record says stopped, and the runner does not start it
-    #   start first  the pid is recorded before the lock goes, so the kill
-    #                below has a process to end
+    # Hold the queue lock from the status read through the final write.
+    # If stop wins the lock first, the runner sees the canceled state.
+    # If the runner wins first, it records the PID before stop reads it.
     $m = Enter-Queue $QueueMutex $LockWaitSeconds
     if ($null -eq $m) {
-        Write-Err "could not take the queue lock '$QueueMutex' within $LockWaitSeconds seconds."
-        Write-Err '  Nothing was changed. draugr-job status still reports what the job was.'
+        Write-Err "Could not acquire the queue lock '$QueueMutex' within $LockWaitSeconds seconds."
+        Write-Err '  Run draugr-job status to see the current job state.'
         exit 1
     }
-    # No finally block: every path out of here ends this process, and the
-    # operating system frees a mutex when its holder dies. Exit-Queue is called
-    # on each path anyway, so a reader does not have to know that.
+    # Each path releases the mutex before exit. Windows also releases
+    # it if this process ends while holding it.
     $r = Read-Record $d
     if ($null -eq $r) {
         Exit-Queue $m
@@ -1001,13 +905,8 @@ switch ($Verb) {
         Write-Output ("{0} is already {1}; nothing to stop" -f $r.id, (Resolve-State $r))
         exit 0
     }
-    # End the scheduled task first where there is one. For a visible job the
-    # task is what holds the single instance slot, and killing only the process
-    # can leave the slot taken.
-    #
-    # Both failures below are COLLECTED rather than suppressed. They used to go
-    # to -ErrorAction SilentlyContinue, and then the record was written as
-    # stopped whatever had happened.
+    # Stop the scheduled task first so it releases its slot.
+    # Collect errors from both the task and process stop.
     $trouble = @()
     if ($null -ne $r.taskName) {
         $t = Get-ScheduledTask -TaskName "$($r.taskName)" -ErrorAction SilentlyContinue
@@ -1019,9 +918,8 @@ switch ($Verb) {
     if ($null -ne $r.pid -and (Test-JobAlive $r)) {
         try { Stop-Process -Id $r.pid -Force -ErrorAction Stop }
         catch { $trouble += "could not stop process $($r.pid): $($_.Exception.Message)" }
-        # CONFIRM the process is gone before saying it is. Stop-Process returns
-        # before a process has finished dying, and a refused kill used to leave
-        # a record that said stopped with the job still on the desktop.
+        # Wait for the process to end. Stop-Process can return while
+        # the process is still shutting down.
         $deadline = [datetime]::UtcNow.AddSeconds($ConfirmSeconds)
         while ((Test-JobAlive $r) -and ([datetime]::UtcNow -lt $deadline)) {
             Start-Sleep -Milliseconds 200
@@ -1030,7 +928,7 @@ switch ($Verb) {
             Exit-Queue $m
             Write-Err "job '$($r.id)' is still running as process $($r.pid) after $ConfirmSeconds seconds."
             foreach ($line in $trouble) { Write-Err "  $line" }
-            Write-Err '  The record is left alone, so status still reports the job as started.'
+            Write-Err '  The job record still shows the started state.'
             exit 1
         }
     }
@@ -1047,8 +945,7 @@ switch ($Verb) {
         (New-Object System.Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tmp -Destination $sp -Force
     Exit-Queue $m
-    # Reported AFTER the record is written: the job is stopped, and something
-    # on the way there did not work. Both facts matter.
+    # Report errors from the stop attempts after saving the final state.
     foreach ($line in $trouble) { Write-Err $line }
     Write-Output ("{0} stopped" -f $r.id)
     exit 0

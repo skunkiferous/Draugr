@@ -216,8 +216,8 @@ Put network rules and setup commands in an sbx kit. `dr-init` writes
 a starter kit in the format your sbx version supports. The example uses
 the older v2 format. [Kit format](https://docs.docker.com/ai/sandboxes/customize/kits/)
 
-The starter kit links `/mnt/c`, `/mnt/d` and `/mnt/e` to the mound's drive
-roots, so a path copied from WSL resolves inside the mound.
+The starter kit links `/mnt/c`, `/mnt/d`, and `/mnt/e` to the drive roots
+inside the mound. You can use those paths as you write them in WSL.
 [WSL paths inside a mound](docs/WORKFLOW.md#wsl-paths-inside-a-mound)
 
 ```yaml

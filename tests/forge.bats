@@ -1727,59 +1727,47 @@ snap_facts() {
     [ "$status" -ne 0 ]
 }
 
-# cleanup.ps1 otherwise KEEPS logs under C:\Draugr. The job store is the one
-# exception, because a job log is a build log and a build log must not be baked
-# into a base image that every other VM is copied from.
+# Remove the job store so its build logs stay out of copies of the image.
 @test "lib/forge/guest/cleanup.ps1: removes the job store and says why" {
     local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
     grep -qF "\$jobStore = 'C:\\Draugr\\jobs'" "$f"
     grep -qF 'Remove-Measured ' "$f"
-    grep -qF 'must not travel inside a base image' "$f"
+    grep -qF 'Clear the job store before you save the base image.' "$f"
 }
 
-# Every deletion in this script now reports what it FREED, measured after the
-# fact. A figure printed before a Remove-Item is a claim that the removal
-# worked, and this script drops the error that would say otherwise.
-#
-# And the job store is the one path whose leftovers are checked, because a
-# leftover there is another machine's build log inside a base image. It fails
-# the script, which dr-layer provision records as FAILED and turns into exit 1.
-# The measuring itself is tested in forge-ps.bats with a locked log.
+# Measure reclaimed space after deletion. If the job store still
+# has files, cleanup must fail. forge-ps.bats checks the measurement
+# with a locked log.
 @test "lib/forge/guest/cleanup.ps1: a job store that survives fails the run" {
     local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
-    # Nothing reports a size it has not measured after the deletion. The
-    # figure in a Report is never a bare Get-Mb of the path it is about: the
-    # three legitimate ones are differences, 'Report x ($before - (Get-Mb y))',
-    # which is why the pattern refuses a parenthesis in between.
+    # A bare Get-Mb in a Report would count space before deletion.
+    # The allowed calls subtract the size that remains.
     run bash -c "grep -nE \"Report [^()]*[(]Get-Mb\" '$f'"
     [ -z "$output" ]
     [ "$(grep -c 'Remove-Quietly' "$f")" -eq 0 ]
-    # The store's leftovers are counted and the count decides the exit.
+    # The remaining file count decides the exit status.
     grep -qF '$jobsLeft = Remove-JobStore' "$f"
     grep -qF 'if (-not $WhatIfOnly -and $jobsLeft -gt 0) {' "$f"
     grep -qF 'Image cleanup FAILED' "$f"
     run bash -c "awk '/jobsLeft -gt 0/,0' '$f' | grep -c 'exit 1'"
     [ "$output" -eq 1 ]
-    # A linked store fails the run too, and that refusal also ends it: two
-    # exits from there on, the linked one and the leftover one below it.
+    # A linked store and a store with remaining files each cause failure.
     grep -qF 'if (-not $WhatIfOnly -and $jobStoreLinked) {' "$f"
     run bash -c "awk '/WhatIfOnly -and .jobStoreLinked/,0' '$f' | grep -c 'exit 1'"
     [ "$output" -eq 2 ]
-    # It names what the operator has to do, not just that it refused.
+    # Tell the operator how to stop a job before retrying cleanup.
     grep -qF 'draugr-job stop <id>' "$f"
-    # -WhatIfOnly reports and never fails: it deletes nothing to fail about.
+    # Leave the job store in place during an estimate.
     grep -qF 'not $WhatIfOnly -and' "$f"
 }
 
-# A failed cleanup has to reach the operator. provision.ps1 needs no change for
-# that -- it already turns a non-zero phase into FAILED and a FAILED phase into
-# exit 1 -- so this holds the two lines that make the cleanup fix mean anything.
+# Report a failed cleanup in provisioning and exit with status 1.
 @test "lib/forge/provision.ps1: a failed cleanup is reported and ends the run" {
     local f="$DR_ROOT/lib/forge/provision.ps1"
-    # The cleanup phase turns a non-zero exit into a FAILED row.
+    # Report FAILED when the cleanup phase returns a nonzero status.
     run bash -c "grep -F \"Phase 'cleanup'\" '$f' | grep -c FAILED"
     [ "$output" -eq 1 ]
-    # And a FAILED row ends the run, so the operator cannot miss it.
+    # Exit with status 1 if any phase fails.
     grep -qF "\$failed = @(\$rows | Where-Object { \$_.Value -match 'FAIL' })" "$f"
     grep -qF 'if ($failed.Count) { exit 1 }' "$f"
 }
@@ -1877,17 +1865,10 @@ snap_facts() {
     [ "$output" = "cleanup.ps1 install-exec.ps1 install-visible.ps1 " ]
 }
 
-# One lock, two sides: the runner takes it to claim and start a job, and
-# draugr-job stop takes it to cancel one. A mutex is per NAME, so two spellings
-# would be two locks that each work perfectly and guard nothing -- which is not
-# hypothetical here, because the cancellation race was open while only one side
-# took a lock at all.
+# Use the same queue lock for starting and canceling a job.
 @test "lib/forge: the job queue lock is spelled the same in both files" {
     local spellings
-    # The quotes are part of the pattern. Without the closing one, grep -o
-    # prints the same text for 'Global\draugr-visible-queue' and for
-    # ...queue2, so sort -u reports one spelling and two files disagreeing
-    # passes. Measured by mutation.
+    # Match the closing quote so grep distinguishes the full mutex name.
     run bash -c "grep -rhoE \"'Global.draugr-visible-queue'\" '$DR_ROOT/lib/forge' | sort -u"
     [ "$status" -eq 0 ]
     [ -n "$output" ] || { printf 'the queue lock name was not found at all\n' >&2; return 1; }
@@ -1901,14 +1882,11 @@ snap_facts() {
     [ "$output" = "install-exec.ps1 install-visible.ps1 " ]
 }
 
-# The third value the two files must agree on, after the store and the queue
-# lock. install-exec.ps1 installs draugr-job; install-visible.ps1 tells the
-# scheduled task where to find it, so the runner can apply retention by
-# RUNNING it instead of carrying a second copy of the rule. Two spellings and
-# the runner prunes nothing, quietly, on a guest where draugr-job is installed.
+# The scheduled task needs the path that install-exec.ps1 uses
+# for draugr-job. Check the path before retention depends on it.
 @test "lib/forge: draugr-job's path is spelled the same in both files" {
     local spellings
-    # The quotes are part of the pattern, for the reason above this.
+    # Match the full quoted path.
     run bash -c "grep -rhoE \"'C:.ProgramData.draugr-exec.job.ps1'\" '$DR_ROOT/lib/forge' | sort -u"
     [ "$status" -eq 0 ]
     [ -n "$output" ] || { printf 'draugr-job.ps1 path not found at all\n' >&2; return 1; }
@@ -1917,52 +1895,39 @@ snap_facts() {
         printf "draugr-job's path is spelled %s different ways:\n%s\n" "$spellings" "$output" >&2
         return 1
     }
-    # install-visible.ps1 twice: the runner's own default and the task's
-    # argument. The file that installs it does not need to name it.
+    # The path appears in the runner default and the task argument.
     run bash -c "grep -rlE \"'C:.ProgramData.draugr-exec.job.ps1'\" '$DR_ROOT/lib/forge' \
         | xargs -n1 basename | sort -u | tr '\n' ' '"
     [ "$output" = "install-visible.ps1 " ]
-    # And the task really carries it, or the runner uses its default and a
-    # guest with draugr-job somewhere else prunes nothing.
+    # Pass the path to the scheduled task.
     grep -qF -e '-LogCapBytes $LogCapBytes -JobScript `"$jobScript`"' \
         "$DR_ROOT/lib/forge/guest/install-visible.ps1"
 }
 
-# Presence was the whole test before, and presence is not the same as right.
-# The expected action has to be built in ONE place too: with two copies, verify
-# would pass a task that install would replace.
-# A report that is never printed is not a report. Both installers make the job
-# store and both verify an install, so both have to say who can write there at
-# those two moments. The functions themselves are measured in forge-ps.bats;
-# this holds the places that call them.
-#
-# Draugr applies no permission here, and these two files must not start: the
-# cure for a store the wrong accounts can write is a different location. That
-# is what the pathspec in tests/repo.bats keeps true.
+# Both installers must report access during setup and verification.
+# forge-ps.bats runs the access report functions. tests/repo.bats
+# makes sure that the installers only read permissions.
 @test "lib/forge/guest: both job installers report who can write to the store" {
     local f
     for f in install-exec.ps1 install-visible.ps1; do
         local p=$DR_ROOT/lib/forge/guest/$f
-        # One copy of each function, at installer scope: the generated scripts
-        # refuse a link, they do not report.
+        # Keep one copy of each report function at installer scope.
         [ "$(grep -c '^function Get-StoreWriters' "$p")" -eq 1 ]
         [ "$(grep -c '^function Show-StoreAccess' "$p")" -eq 1 ]
-        # Four call sites: the store and the code directory, each after it is
-        # created and again in the verification.
+        # Report both directories after creation and during verification.
         [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 4 ]
-        # Finding 7: the mask is not FileSystemRights::Write alone. Four
-        # rights outside it amount to write over a directory of scripts.
+        # Include rights that let another account replace a script.
         grep -qF '$rights::ChangePermissions' "$p"
         grep -qF '$rights::TakeOwnership' "$p"
         grep -qF '$rights::Delete' "$p"
         grep -qF '$rights::DeleteSubdirectoriesAndFiles' "$p"
-        # One name for one question: both files read the same way.
-        grep -qF 'or a right that amounts to it' "$p"
+        # Use the same wording in both reports.
+        grep -qF 'Review these entries for write access or related rights.' "$p"
 
-        # It says what it is not, where a reader of the code will see it.
-        grep -q 'NOT: an effective-permissions calculation' "$p"
+        # State which other factors affect access.
+        grep -qF 'Actual access also depends on group membership and deny entries.' "$p"
     done
-    # The same words in both, so one guest cannot report what the other hides.
+    # Both installers must use the same function body.
     local a b
     a=$(sed -n '/^function Get-StoreWriters/,/^}/p' \
         "$DR_ROOT/lib/forge/guest/install-exec.ps1")
@@ -1972,115 +1937,99 @@ snap_facts() {
     [ "$a" = "$b" ]
 }
 
-@test "lib/forge/guest/install-visible.ps1: the task is registered on a mismatch, not on absence" {
+@test "lib/forge/guest/install-visible.ps1: registers a task when its configuration differs" {
     local f="$DR_ROOT/lib/forge/guest/install-visible.ps1"
-    # The gate is the comparison, not a presence check.
+    # Register the task when its configuration differs.
     grep -qF 'if ($existingDiff.Count) {' "$f"
     run bash -c "grep -c 'if (-not (Get-TaskStatus \$TaskName)) {' '$f'"
     [ "$output" -eq 0 ]
-    # One place builds the expected action, the account and the logon type.
+    # Build the expected action and account once.
     [ "$(grep -c '^\$taskArgs = ' "$f")" -eq 1 ]
     [ "$(grep -c '^\$taskExec = ' "$f")" -eq 1 ]
     [ "$(grep -c '^\$taskSid = ' "$f")" -eq 1 ]
-    # The verification uses the same comparison.
+    # Compare the task during setup and verification.
     [ "$(grep -c 'Get-TaskMismatch' "$f")" -eq 3 ]
-    # A matching task is still left alone, so an unchanged run reports no change.
-    grep -qF "already registered, with this install's action and account" "$f"
+    # Report when the existing task matches.
+    grep -qF "already has the expected action, account, and logon type." "$f"
 }
 
-# Five standalone scripts reach the job store, each has to run alone on the
-# guest with no imports, and so each carries its own copy of the same refusal.
-# What is checked is that it is the SAME refusal in all five: one spelling of
-# the attribute test, and a copy in every script that touches the store.
+# Each standalone guest script checks for links. Use the same
+# attribute test in each copy.
 @test "lib/forge: every guest script that reaches the job store refuses a reparse point" {
     local e="$DR_ROOT/lib/forge/guest/install-exec.ps1"
     local v="$DR_ROOT/lib/forge/guest/install-visible.ps1"
-    # cleanup.ps1 REMOVES the store, which is why it is in this list. It was
-    # the one script here with no check at all, and a junction made its
-    # removal delete the link, report the target's size as freed, and pass the
-    # leftover check with every build log still on the disk.
+    # Cleanup checks the path before removing it. An earlier test
+    # removed a junction and left its target logs on disk.
     local c="$DR_ROOT/lib/forge/guest/cleanup.ps1"
     # install-exec.ps1: the installer itself and the generated draugr-job.
     [ "$(grep -c 'function Test-ReparsePoint(' "$e")" -eq 2 ]
     # install-visible.ps1: the installer, submit.ps1 and runner.ps1.
     [ "$(grep -c 'function Test-ReparsePoint(' "$v")" -eq 3 ]
     [ "$(grep -c 'function Test-ReparsePoint(' "$c")" -eq 1 ]
-    # The host side has the seventh copy, and it is the one the others follow:
-    # layerpath.ps1 asked this question first. One NAME for one question.
+    # The guest helpers use the same test as layerpath.ps1 on the host.
     [ "$(grep -c 'function Test-ReparsePoint(' "$DR_ROOT/lib/forge/layerpath.ps1")" -eq 1 ]
-    # One spelling of the test itself, across all six.
+    # Compare the attribute test in each copy.
     run bash -c "grep -rhoF 'Attributes -band [IO.FileAttributes]::ReparsePoint' \
         '$DR_ROOT/lib/forge' | sort -u | grep -c ."
     [ "$output" -eq 1 ]
-    # The store checks walk EVERY level. A junction at C:\Draugr with a plain
-    # jobs inside it defeats a check of the leaf alone.
+    # Walk every part of the store path, including parent directories.
     [ "$(grep -c 'function Test-PathLinkFree(' "$e")" -eq 2 ]
     [ "$(grep -c 'function Test-PathLinkFree(' "$v")" -eq 3 ]
     [ "$(grep -c 'function Test-PathLinkFree(' "$c")" -eq 1 ]
     run bash -c "grep -rhoE 'Test-PathLinkFree \\\$(jobStore|Store)' '$DR_ROOT/lib/forge' | sort -u | grep -c ."
     [ "$output" -eq 2 ]
-    # And the four refusals, each where the store is actually used.
-    grep -qF 'the job store' "$e"
-    grep -qF 'refuses to read or prune it' "$e"
-    grep -qF 'refuses to publish into it' "$v"
-    grep -qF 'the job directory is a junction or a link' "$v"
-    grep -qF 'its script.ps1 is a junction or a link' "$v"
-    grep -qF 'job store IS A JUNCTION OR LINK' "$c"
+    # Check the messages for linked stores and jobs.
+    grep -qF 'The job store path contains a junction or symbolic link' "$e"
+    grep -qF 'Draugr skipped the job command.' "$e"
+    grep -qF 'Draugr skipped submission.' "$v"
+    grep -qF 'Its directory is a junction or symbolic link.' "$v"
+    grep -qF 'Its script.ps1 is a junction or symbolic link.' "$v"
+    grep -qF 'Job store path contains a junction or symbolic link' "$c"
 
-    # And in cleanup.ps1 the check comes BEFORE the removal. The order is the
-    # whole finding: a Remove-Item that ran first took the link with it and
-    # left nothing for a check to see.
+    # Check the path before removing it so the link is still visible.
     local guard rm
     guard=$(grep -n 'Test-PathLinkFree \$Path' "$c" | head -1 | cut -d: -f1)
     rm=$(grep -n 'Remove-Measured .job store.' "$c" | head -1 | cut -d: -f1)
     [ -n "$guard" ]
     [ -n "$rm" ]
     [ "$guard" -lt "$rm" ]
-    # The store is removed in ONE place, so the guarded path is the only path.
+    # Keep a single guarded call that removes the store.
     [ "$(grep -c 'Remove-Measured .job store.' "$c")" -eq 1 ]
     [ "$(grep -c 'Remove-JobStore \$jobStore' "$c")" -eq 1 ]
-    # A linked store fails the script, beside the leftover refusal.
+    # Fail cleanup for a linked store.
     grep -qF 'if (-not $WhatIfOnly -and $jobStoreLinked) {' "$c"
 }
 
-# Finding 6. The store guard's reason is that the task runs whatever script it
-# finds, and the scripts the task runs are in the CODE directory, not the
-# store. New-Item -Force writes through a junction, so a link on $Dir writes
-# every generated script wherever it points and the task runs it from there.
+# Check the code directory before writing the files that the task runs.
 @test "lib/forge/guest: both job installers refuse a linked code directory" {
     local f p
     for f in install-exec.ps1 install-visible.ps1; do
         p=$DR_ROOT/lib/forge/guest/$f
-        grep -qF "the code directory '\$Dir' is a junction or a link" "$p"
-        # Before the first write into it, which is the whole point.
+        grep -qF "The code directory path contains a junction or symbolic link. \$Dir" "$p"
+        # Run the path check before writing.
         local guard mk
         guard=$(grep -n 'Test-PathLinkFree \$Dir' "$p" | tail -1 | cut -d: -f1)
         mk=$(grep -n '^New-Item -ItemType Directory -Force -Path \$Dir' "$p" | cut -d: -f1)
         [ -n "$guard" ]
         [ -n "$mk" ]
         [ "$guard" -lt "$mk" ]
-        # And a FAILED verification, not a detail, the same as a linked store.
-        grep -qF "code dir    A JUNCTION OR LINK, OR UNDER ONE" "$p"
-        # Four report call sites: two paths, each at the install and in the
-        # verification. The code directory is where the scripts that run live,
-        # so leaving it out reported on the less important of the two.
+        # Report a failed verification for a linked code directory.
+        grep -qF "code dir    path contains a junction or symbolic link" "$p"
+        # Report both paths during installation and verification.
         [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 4 ]
         [ "$(grep -c "Show-StoreAccess \\\$Dir 'code dir'" "$p")" -eq 2 ]
     done
-    # The runner runs draugr-job at a path it is GIVEN, so it checks that path
-    # too. Test-Path alone answers "it is there", not "it is where you think".
+    # Check the draugr-job path before the runner starts pruning.
     local v=$DR_ROOT/lib/forge/guest/install-visible.ps1
-    grep -qF 'is a junction or a link, or lies under one, so nothing was pruned' "$v"
-    # The condition, not only the message: a mutation that made the branch
-    # unreachable left the message sitting in the file below it.
+    grep -qF 'Skipped pruning because the draugr-job path contains a junction or symbolic link.' "$v"
+    # Make sure that the linked-path branch can reach the message.
     grep -qF 'elseif (-not (Test-PathLinkFree $JobScript))' "$v"
 }
 
-# The claim, the start and the recorded pid are ONE critical section. Release
-# the lock before the start, as the first version did, and draugr-job stop can
-# see a claimed job with no process, report it stopped, and the runner starts it
-# anyway. The wait has to be outside: a job can run for hours.
-@test "lib/forge/guest/install-visible.ps1: the runner starts a job inside the queue lock and waits outside it" {
+# Hold the lock during the claim, start, and PID write. A stop
+# can then see either an accepted job or the recorded process.
+# Release the lock before waiting for a long job.
+@test "lib/forge/guest/install-visible.ps1: the runner releases the queue lock after launch and before waiting" {
     local f="$DR_ROOT/lib/forge/guest/install-visible.ps1" start release wait_at
     start=$(grep -n 'job = Start-OneJob \$next' "$f" | head -1 | cut -d: -f1)
     [ -n "$start" ]
@@ -2096,7 +2045,7 @@ snap_facts() {
         return 1
     }
     # The runner refuses a job whose record no longer says accepted.
-    grep -qF 'and will not be started' "$f"
+    grep -qF 'Skipped job $id because its state is' "$f"
 }
 
 # LogonType Interactive is the mechanism, as in install-shot.ps1. Every other

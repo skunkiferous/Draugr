@@ -1290,10 +1290,8 @@ job_script() {
     JOB_RUN=$(ps_win_slash "$root")/job.ps1
     JOB_STORE=$(ps_win_slash "$root")/store
     JOB_WIN=$(ps_win_slash "$root")
-    # A queue lock of this test's own. stop takes the visible runner's lock
-    # now, and the real name begins Global\, so without this two tests running
-    # in parallel would contend on one lock -- and a test could reach the queue
-    # of a real guest.
+    # Use a separate global lock so tests cannot block each other
+    # or touch a real Forge queue.
     JOB_MUTEX='Global\draugr-test-job-'${DR_TMP##*/}
 }
 
@@ -1491,8 +1489,8 @@ job_kill_proc() {
     [ "$output" -eq 0 ]
 }
 
-# Is a process still there? A script rather than an inline -Command, so no
-# PowerShell variable has to survive Bash quoting.
+# Use a script to check the process. This keeps PowerShell
+# variables out of Bash command-line quoting.
 job_proc_state() {
     cat > "$JOB_DIR/alive.ps1" <<'PS'
 param([int]$Id)
@@ -1503,13 +1501,9 @@ PS
         -File "$JOB_WIN/alive.ps1" -Id "$1" 2>/dev/null | tr -d '\r'
 }
 
-# THE CANCELLATION RACE, from the stop side. stop takes the visible runner's
-# queue lock, so it cannot land between a runner claiming a job and recording
-# the process it started. In that window stop used to see a job with no
-# process, write stopped, and return 0, while the runner started the script.
-#
-# This is the test that tells the fix from the old code: the old stop took no
-# lock at all, so it would have written the record here and reported success.
+# Hold the queue lock for the runner. Stop must refuse before
+# it writes a stopped record. The old stop wrote the record
+# while the runner could still start the job.
 @test "draugr-job: stop refuses when it cannot take the queue lock" {
     job_script
     ps_hold_script "$JOB_DIR"
@@ -1525,9 +1519,9 @@ PS
 
     run job stop 20260101T000001Z-0001 -LockWaitSeconds 1
     [ "$status" -eq 1 ]
-    [[ "$output" == *"could not take the queue lock"* ]]
+    [[ "$output" == *"Could not acquire the queue lock"* ]]
     [[ "$output" == *"Nothing was changed"* ]]
-    # A refused stop must not look like a stop.
+    # A refused stop must keep the original job state.
     run job status 20260101T000001Z-0001
     [[ "$output" == *"state       accepted"* ]]
 
@@ -1535,10 +1529,8 @@ PS
     wait "$holder" || true
 }
 
-# The other half: a stop that CAN take the lock ends the process and waits for
-# it to really be gone before it writes the record. Stop-Process returns before
-# a process has finished dying, so the record used to be written on the
-# strength of having asked.
+# After taking the queue lock, stop must wait for the process to end
+# before it records the new state.
 @test "draugr-job: stop ends a running process and confirms it is gone" {
     job_script
     job_live_proc
@@ -1554,10 +1546,7 @@ PS
     job_kill_proc
 }
 
-# Draugr sets no Windows permissions anywhere, so WHERE the store is is the only
-# thing it can vouch for. A junction means every job lands wherever it points,
-# which may be writable by another account -- and prune deletes job directories,
-# which through a junction reaches whatever is on the other side.
+# Use a junction to check that prune leaves the linked store alone.
 @test "draugr-job: a store that is a junction is refused" {
     job_script
     mkdir -p "$JOB_DIR/elsewhere"
@@ -1566,21 +1555,19 @@ PS
 
     run job list
     [ "$status" -eq 125 ]
-    [[ "$output" == *"is a junction or a link"* ]]
-    # prune is the one that would delete through it.
+    [[ "$output" == *"contains a junction or symbolic link"* ]]
+    # Prune removes job directories. The linked target must stay intact.
     run job prune --all
     [ "$status" -eq 125 ]
-    [[ "$output" == *"is a junction or a link"* ]]
+    [[ "$output" == *"contains a junction or symbolic link"* ]]
 }
 
-# The shape a check of the leaf alone misses: the store itself is an ordinary
-# directory and its PARENT is the junction, so every job still lands somewhere
-# nobody chose. C:\Draugr\jobs with a junction at C:\Draugr is this shape.
+# Use a real store below a junction to test every part of the path.
 @test "draugr-job: a store under a junction is refused" {
     job_script
     mkdir -p "$JOB_DIR/real/store" "$JOB_DIR/elsewhere"
     ps_make_junction "$JOB_DIR" "$JOB_WIN/linkdir" "$JOB_WIN/real"
-    # job() reads this when it runs, so pointing it through the link is enough.
+    # job() reads the store path when it runs.
     JOB_STORE=$JOB_WIN/linkdir/store
 
     run job list
@@ -1588,8 +1575,7 @@ PS
     [[ "$output" == *"lies under one"* ]]
 }
 
-# One job directory inside a real store, and it is a junction. Every verb
-# leaves it out rather than following it.
+# Put a linked job directory inside a real store. The listing must skip it.
 @test "draugr-job: a job directory that is a junction is left out of the listing" {
     job_script
     job_rec 20260101T000001Z-0001 exited started=2026-01-01T00:00:02Z \
@@ -1632,8 +1618,7 @@ PS
 
 @test "draugr-job: log picks the stream, obeys --tail, and reports a capped log" {
     job_script
-    # A size that is NOT the default cap: the old message called this figure
-    # "the per-job cap", and while the two matched nothing could tell.
+    # Choose an original size that differs from the cap.
     job_rec 20260101T000001Z-0001 exited ended=2026-01-01T00:00:09Z code=0 cut=99999
     job_log 20260101T000001Z-0001 'first line
 second line'
@@ -1651,10 +1636,8 @@ second line'
     # it for part of the log. A log that stops without saying it stopped is
     # worse than no log, because the reader concludes the build stopped there.
     run job_err log 20260101T000001Z-0001
-    # Which end is missing, and the size the log HAD. The cap keeps the newest
-    # bytes, so a reader who is told "the rest was not written" looks for the
-    # end of a build that is right there in front of them.
-    [[ "$output" == *"it was 99999 bytes and the beginning was dropped"* ]]
+    # Report the original size and say that the end of the log remains.
+    [[ "$output" == *"It had 99999 bytes. Draugr kept the end."* ]]
     [[ "$output" != *"the per-job cap"* ]]
     run job_out log 20260101T000001Z-0001
     [[ "$output" != *"TRUNCATED"* ]]
@@ -1761,16 +1744,9 @@ vis_submit() {
         -QueueMutex "$VIS_MUTEX" "$@"
 }
 
-# Every job this starts is a real job in a real child process, and in a guest
-# each one comes up in a window the operator can see. On the developer's own
-# desktop, where this suite runs, that was a window per job.
-#
-# So the default here is Hidden, and a test that cares about the window says so
-# itself. The default belongs in the helper rather than in each test: a test
-# added later would otherwise open a window and nobody would find out until it
-# did. MEASURED (tmp/forge-review/probe-window-visibility.ps1): a
-# powershell.exe that WSL starts with its output piped has no console window at
-# all, so nothing else in this suite was ever visible.
+# Hide job windows by default on the development host. Tests can
+# request a visible window. In a separate test, WSL piped the
+# output of powershell.exe and gave it no console window.
 vis_runner() {
     local style=(-WindowStyle Hidden)
     case " $* " in *" -WindowStyle "*) style=() ;; esac
@@ -1833,9 +1809,7 @@ vis_field() { jq -r ".$2" < "$VIS_DIR/store/$1/status.json" | tr -d '\r'; }
 # keeps a HANDLE open without taking the lock, which is what makes "the runner
 # exited while holding it" observable at all: a mutex is destroyed when its
 # last handle closes, so without a second handle there is nothing left to see.
-# hold.ps1 keeps a named lock until told to let go, so a waiter can be known to
-# be blocked rather than merely slow. The runner tests and the draugr-job stop
-# test both need it, so it is written in one place.
+# Use hold.ps1 to keep a lock until the runner or stop test releases it.
 ps_hold_script() {
     cat > "$1/hold.ps1" <<'PS'
 param([string]$Name, [string]$Ready, [string]$Release)
@@ -1852,14 +1826,8 @@ $m.Dispose()
 PS
 }
 
-# Make a junction at a Windows path. A junction and not a symbolic link: a
-# junction needs no elevation, and this suite runs unelevated. New-Item accepts
-# any name for one, which is how the "script.ps1 is a link" branch is reachable
-# here at all.
-#
-# $1 is a fixture directory to put the helper script in, $2 and $3 are Windows
-# paths. Point $3 INSIDE the fixture: a recursive delete through a junction
-# reaches its target, which is the very hazard being tested.
+# Create a junction without elevation. $1 is the fixture directory.
+# $2 and $3 are Windows paths. Keep the target ($3) inside the fixture.
 ps_make_junction() {
     cat > "$1/junction.ps1" <<'PS'
 param([string]$Path, [string]$Target)
@@ -2039,9 +2007,8 @@ throw "deliberate"')
     grep -qF 'deliberate' "$VIS_DIR/store/$id/stderr.log"
 }
 
-# The store is where a script to be RUN in the operator's own desktop session
-# comes from. submit refuses to write into a junction rather than publish a job
-# wherever it points.
+# A linked store can redirect scripts that the interactive task runs.
+# Submission must refuse that path.
 @test "draugr-visible: submit refuses to publish into a store that is a junction" {
     vis_scripts
     mkdir -p "$VIS_DIR/elsewhere"
@@ -2050,19 +2017,14 @@ throw "deliberate"')
 
     run vis_submit_in 'Write-Output hi' --cwd "$VIS_WIN/cwd"
     [ "$status" -eq 125 ]
-    [[ "$output" == *"refuses to publish into it"* ]]
-    # Nothing reached the other side of the link.
+    [[ "$output" == *"Draugr skipped submission."* ]]
+    # The link target must stay empty.
     run bash -c "ls -1A '$VIS_DIR/elsewhere' | wc -l"
     [ "$output" -eq 0 ]
 }
 
-# The runner's own refusal, for both shapes, with a real job in the queue so a
-# pass cannot come from a runner that did nothing at all.
-#
-# The junctioned directory points at a COMPLETE job, record and script: without
-# that, Find-AndClaim stops at the unreadable record and the directory check is
-# never reached. The script.ps1 case is a junction carrying a file's name,
-# which is legal and needs no elevation.
+# Queue one ordinary job and two jobs with links. Use a complete
+# record for each so the runner reaches the path checks.
 @test "draugr-visible: the runner skips a job whose directory or script is a junction" {
     vis_scripts
 
@@ -2083,22 +2045,21 @@ throw "deliberate"')
 
     run vis_runner
     [ "$status" -eq 0 ]
-    [[ "$output" == *"the job directory is a junction or a link"* ]]
-    [[ "$output" == *"its script.ps1 is a junction or a link"* ]]
-    # The real job still ran, so these are skips and not a dead runner.
+    [[ "$output" == *"Its directory is a junction or symbolic link."* ]]
+    [[ "$output" == *"Its script.ps1 is a junction or symbolic link."* ]]
+    # Make sure that the ordinary job ran.
     [[ "$output" == *"the real job ran"* ]]
     [ "$(vis_field 20260101T000003Z-real state)" = exited ]
-    # Neither skipped job ran anything.
+    # The linked jobs must run no scripts.
     [ ! -f "$VIS_DIR/linked-job/ran.txt" ]
     [ ! -f "$VIS_DIR/store/20260101T000002Z-scriptlink/ran.txt" ]
-    # And neither was claimed, so a later runner is not blocked by them.
+    # The runner must leave no claims for the skipped jobs.
     [ ! -f "$VIS_DIR/linked-job/claim.json" ]
     [ ! -f "$VIS_DIR/store/20260101T000002Z-scriptlink/claim.json" ]
 }
 
-# Pull Resolve-Sid and Get-TaskMismatch out of the installer so they can be
-# called directly. Extracted and not copied: a copy would let these tests pass
-# while the shipped text said something else.
+# Extract Resolve-Sid and Get-TaskMismatch from the installer so
+# the test runs the shipped functions.
 vis_task_funcs() {
     awk '/^function Resolve-Sid/            { inside = 1 }
          inside                             { print }
@@ -2110,15 +2071,13 @@ vis_task_funcs() {
     cat > "$VIS_DIR/taskcase.ps1" <<'PS'
 param([string]$Funcs, [string]$Case)
 . $Funcs
-# The three values the installer works out once. The functions read them from
-# script scope, so a test supplies them the same way.
+# Set the expected task values in script scope, as the installer does.
 $taskExec = 'powershell.exe'
 $taskArgs = '-NoProfile -ExecutionPolicy Bypass -File "C:\x\runner.ps1"'
 $taskSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
 
-# $Arg and not $Args: PowerShell reserves $Args, and a parameter of that name
-# is swallowed. MEASURED -- the Arguments property then came back as an empty
-# array with no error at the call, so every case looked like a mismatch.
+# Use $Arg for this parameter. PowerShell reserves $Args. A test
+# with that name returned empty arguments and made every case differ.
 function New-Task($Exec, $Arg, $Who, $Logon) {
     return [pscustomobject]@{
         Actions = @([pscustomobject]@{ Execute = $Exec; Arguments = $Arg })
@@ -2157,9 +2116,8 @@ vis_task_case() {
         -Funcs "$VIS_WIN/taskfuncs.ps1" -Case "$1" 2>&1 | tr -d '\r'
 }
 
-# The task runs in the installing account's own interactive session, so
-# whatever is registered under this name decides what appears on the operator's
-# desktop. Before this, a task of this name was reused with nothing looked at.
+# The task runs on the installer account desktop. Make sure
+# that the installer compares the action and account before reuse.
 @test "install-visible.ps1: a task is reused only when its action and account match" {
     vis_scripts
     vis_task_funcs
@@ -2167,25 +2125,24 @@ vis_task_case() {
     [ "$(vis_task_case match)" = MATCH ]
     # Task Scheduler can hand back a quoted Execute. That is the same task.
     [ "$(vis_task_case quoted)" = MATCH ]
-    # And it returns UserId as a SID or as a name. Without the translation the
-    # same account under two spellings reads as two, and a correct task is
-    # replaced on every run.
+    # Task Scheduler can return the account by name or by SID.
+    # Both forms must match the expected account.
     [ "$(vis_task_case named)" = MATCH ]
 
-    # Each difference is reported, and reported as what it is.
+    # Check the reported cause for each difference.
     run vis_task_case args
-    [[ "$output" == *"its arguments are not this install's"* ]]
+    [[ "$output" == *"The task arguments differ from the installer arguments."* ]]
     [[ "$output" == *"C:\\evil\\other.ps1"* ]]
     run vis_task_case exec
-    [[ "$output" == *"it runs 'cmd.exe'"* ]]
+    [[ "$output" == *"The task runs 'cmd.exe'. The installer expects 'powershell.exe'."* ]]
     run vis_task_case who
-    [[ "$output" == *"which is not this account"* ]]
+    [[ "$output" == *"It must run as the installer account."* ]]
     run vis_task_case logon
-    [[ "$output" == *"its logon type is 'S4U', not Interactive"* ]]
+    [[ "$output" == *"The logon type is 'S4U'. It must be Interactive."* ]]
     run vis_task_case two
-    [[ "$output" == *"it has 2 actions, not one"* ]]
+    [[ "$output" == *"The task has 2 actions. It must have one."* ]]
     run vis_task_case none
-    [[ "$output" == *"it is not registered"* ]]
+    [[ "$output" == *"Task Scheduler has no matching task."* ]]
 }
 
 # THE FIRST OF THE TWO RACES. A job published while the runner is waiting for
@@ -2308,8 +2265,7 @@ vis_task_case() {
     [[ "$output" == *"signed in at the guest console"* ]]
 }
 
-# The two functions that read and print a store's access list, lifted out of
-# the installer and run on their own, the same way vis_task_funcs does it.
+# Extract the access report functions from the installer, as in vis_task_funcs.
 vis_store_funcs() {
     awk '/^function Get-StoreWriters/                    { inside = 1 }
          inside                                          { print }
@@ -2330,10 +2286,8 @@ switch ($Case) {
     default   { Write-Output "unknown case" }
 }
 PS
-    # Grant one well-known account write access, to a directory of this test's
-    # own. Set-Acl and not icacls: a test may name the command, but this repo
-    # keeps the string out of the shell surfaces, and .NET is what the shipped
-    # code reads with.
+    # Use Set-Acl to grant access to one account in the test fixture.
+    # The installer only reads the access list.
     cat > "$VIS_DIR/addace.ps1" <<'PS'
 param([string]$Path, [string]$Sid, [string]$Rights = 'Write', [string]$Kind = 'Allow')
 $acl = Get-Acl -LiteralPath $Path
@@ -2355,11 +2309,8 @@ vis_store_grant() {
         -Path "$1" -Sid "$2" -Rights "${3:-Write}" -Kind "${4:-Allow}" 2>&1 | tr -d '\r'
 }
 
-# The job store holds scripts that draugr-visible runs in the operator's own
-# interactive session, so an account that can write there chooses what runs.
-# Draugr sets no permission and repairs nothing: it says who can write, and
-# the cure it names is a different location. See the reasoning in
-# tests/repo.bats, "no shell command sets a Windows permission".
+# The job store holds scripts for the interactive session.
+# The installer reports which unexpected accounts can change them.
 @test "install-visible.ps1: the store access report names a writer outside the expected set" {
     vis_scripts
     vis_store_funcs
@@ -2367,13 +2318,12 @@ vis_store_grant() {
     mkdir -p "$acl"
     local win=$VIS_WIN'\acl'
 
-    # S-1-5-32-547 is Power Users, which no default access list grants. Absent
-    # first, so the case below cannot pass on a host that is already loose.
+    # Power Users (S-1-5-32-547) must appear only after the test adds access.
     run vis_store_case "$win" writers
     [ "$status" -eq 0 ]
     [[ "$output" != *"S-1-5-32-547"* ]]
     [[ "$output" != *"Power Users"* ]]
-    # And the ordinary holders are never named, or the report is noise.
+    # Omit accounts in the expected set.
     [[ "$output" != *"BUILTIN\\Administrators"* ]]
     [[ "$output" != *"NT AUTHORITY\\SYSTEM"* ]]
 
@@ -2382,43 +2332,34 @@ vis_store_grant() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"Power Users"* ]]
 
-    # Read access does not choose what runs. Backup Operators (S-1-5-32-551),
-    # allowed to read and nothing else, is not a writer and is not named.
+    # Omit Backup Operators (S-1-5-32-551) when it only has read access.
     vis_store_grant "$win" 'S-1-5-32-551' 'Read'
     run vis_store_case "$win" writers
     [ "$status" -eq 0 ]
     [[ "$output" != *"Backup Operators"* ]]
 
-    # A DENY entry carrying write access means the opposite of what the report
-    # says. Guests (S-1-5-32-546), denied write, is not named as a writer.
-    # Guests and not Users: this account must stay able to delete the fixture.
+    # Omit Guests (S-1-5-32-546) when its entry denies write.
+    # Using Guests keeps the current account able to delete the fixture.
     vis_store_grant "$win" 'S-1-5-32-546' 'Write' 'Deny'
     run vis_store_case "$win" writers
     [ "$status" -eq 0 ]
     [[ "$output" != *"Guests"* ]]
-    # ...and the one real writer is still there, so the filters above did not
-    # take everything with them.
+    # Keep the actual writer in the report.
     [[ "$output" == *"Power Users"* ]]
 
-    # What an operator sees: the owner, the writer, and a location as the cure.
+    # Report the owner and writer. Tell the operator where to move the store.
     run vis_store_case "$win" show
     [ "$status" -eq 0 ]
     [[ "$output" == *"job store"*"owner"* ]]
     [[ "$output" == *"Power Users"* ]]
     [[ "$output" == *"move"* ]]
-    [[ "$output" == *"location only this account and administrators"* ]]
-    # It says what it is not, because it is an entry listing and not an
-    # effective-permissions answer.
-    [[ "$output" == *"not an effective-permissions"* ]]
+    [[ "$output" == *"only this account and administrators can write to"* ]]
+    # Explain that group membership and deny entries also affect access.
+    [[ "$output" == *"Actual access also depends on group membership and deny entries."* ]]
 
-    # Finding 7: four rights outside FileSystemRights::Write amount to write
-    # over a directory of scripts, and a mask of Write alone named none of
-    # them. ChangePermissions grants itself write and then writes;
-    # TakeOwnership becomes the owner and then grants it; Delete and
-    # DeleteSubdirectoriesAndFiles delete the script and put another there.
-    #
-    # Performance Monitor Users (S-1-5-32-558) and Performance Log Users
-    # (S-1-5-32-559): no default list grants either on a path like this.
+    # Include Delete, DeleteSubdirectoriesAndFiles, ChangePermissions,
+    # and TakeOwnership. Each can let an account replace a script.
+    # Use groups that have no default entry on this fixture.
     run vis_store_case "$win" writers
     [[ "$output" != *"Performance"* ]]
     vis_store_grant "$win" 'S-1-5-32-558' 'ChangePermissions'
@@ -2428,50 +2369,36 @@ vis_store_grant() {
     [[ "$output" == *"Performance Monitor Users"* ]]
     [[ "$output" == *"Performance Log Users"* ]]
 
-    # A store whose access list cannot be read says so. Silence would read as
-    # "no account can write here".
+    # If the access list is unreadable, report the failure.
     run vis_store_case "$win"'\absent' writers
     [ "$status" -eq 0 ]
-    [[ "$output" == *"could not be read"* ]]
+    [[ "$output" == *"Draugr could not read the access list."* ]]
 }
 
-# A log over its cap is reported while the job runs, and NOT trimmed then.
-#
-# Trimming it there is not a choice this makes: MEASURED, the child owns the
-# handle, reading the file works and File.WriteAllBytes fails with "because it
-# is being used by another process". A truncation the child knew nothing about
-# would also leave it writing at its own old offset. So the job's own end is
-# where the trim happens, and this is about saying so while the log grows.
+# Report a log over its cap during the job. The child holds the
+# log open, so the runner trims it only after the child exits.
 @test "draugr-visible: a log over its cap is reported while the job runs" {
     vis_scripts
     local id
-    # 400 lines of 20-odd bytes, then a pause long enough for the tail loop to
-    # come round at its 250 ms interval.
+    # Write 400 lines, then pause so the runner can poll the log.
     id=$(vis_publish 'for ($i = 1; $i -le 400; $i++) { Write-Output ("line {0:0000} padding" -f $i) }
 Start-Sleep -Milliseconds 1200
 Write-Output "done"')
     run vis_runner -LogCapBytes 300
     [ "$status" -eq 0 ]
     [[ "$output" == *"stdout"*"is over the 300-byte cap and still growing"* ]]
-    # It says why it waits, so the note does not read as a fault.
-    [[ "$output" == *"the job holds the file open"* ]]
-    # Once per stream, not once per quarter second.
+    # State why trimming waits for the job to end.
+    [[ "$output" == *"The job holds the file open"* ]]
+    # Report the overage once per stream.
     [ "$(printf '%s\n' "$output" | grep -c 'is over the 300-byte cap')" -eq 1 ]
-    # And the trim did happen, at the end.
+    # After exit, the log must fit the cap and keep its last line.
     [ "$(wc -c < "$VIS_DIR/store/$id/stdout.log" | tr -d ' ')" -eq 300 ]
     grep -qF 'done' "$VIS_DIR/store/$id/stdout.log"
 }
 
-# The window is the whole reason install-visible.ps1 exists, so the default has
-# to be a window the operator can see -- and until now nothing checked that.
-# tests/forge.bats greps the file for the ABSENCE of "WindowStyle Hidden",
-# which says what the file does not contain and nothing about what a job gets.
-#
-# This test asks the job. It reports on its own console window, so the answer
-# comes from the window manager and not from the runner's description of
-# itself. The Normal case does put one window on this desktop, briefly, which
-# is the price of checking the thing that matters.
-@test "draugr-visible: a job gets a window by default, and none when hidden" {
+# Ask the job whether the window manager shows its console.
+# The default case opens one window briefly on the development host.
+@test "draugr-visible: shows the job window by default and hides it on request" {
     vis_scripts
     local js id
     js=$(cat <<'PS'
@@ -2492,10 +2419,8 @@ if ($h -eq [IntPtr]::Zero) {
 }
 PS
 )
-    # The DEFAULT, which means no -WindowStyle anywhere: vis_runner is not
-    # used here, because it fills in Hidden and the default is the thing being
-    # checked. A default of Hidden would make every job in a guest invisible,
-    # and through the helper this test would have passed.
+    # Call the runner without -WindowStyle. vis_runner defaults to
+    # Hidden, so bypass it to test the runner default.
     id=$(vis_publish "$js")
     run "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/runner.ps1" \
         -Store "$VIS_WIN/store" -Wrap "$VIS_WIN/jobwrap.ps1" -QueueMutex "$VIS_MUTEX"
@@ -2503,34 +2428,27 @@ PS
     [ -f "$VIS_DIR/store/$id/stdout.log" ]
     grep -qF 'window=visible' "$VIS_DIR/store/$id/stdout.log"
 
-    # And on request there is a console, with no window on the screen. Not
-    # 'none': the job keeps its console, so [Console] still works and the two
-    # streams still reach the logs.
+    # With Hidden, the job keeps its console and both streams. The
+    # window manager must report that its window is hidden.
     id=$(vis_publish "$js")
     run vis_runner -WindowStyle Hidden
     [ "$status" -eq 0 ]
     grep -qF 'window=hidden' "$VIS_DIR/store/$id/stdout.log"
 
-    # Minimized is refused, not offered. MEASURED: the window still exists and
-    # comes up as the FOREGROUND window, so it takes attention away from
-    # whatever the operator was doing -- worse than the window it replaces.
-    # The output and not the status: vis_runner pipes through tr, so $status is
-    # tr's and is 0 whatever PowerShell did.
+    # Refuse Minimized. In a test it moved the window to the foreground.
+    # Check output because vis_runner returns the status from tr.
     run vis_runner -WindowStyle Minimized
     [[ "$output" == *"Minimized"*"does not belong to the set"* ]]
     [[ "$output" == *"Normal,Hidden"* ]]
 }
 
-# Retention used to need somebody to type draugr-job prune. The documented
-# counts described a rule nothing applied. The runner now runs draugr-job --
-# the real script, not a copy of the rule -- when its queue empties.
+# The visible runner calls draugr-job to apply retention when the
+# queue empties. Check that the actual job store changes.
 @test "draugr-visible: the runner applies retention when the queue empties" {
     vis_scripts
     job_script
-    # 21 finished jobs with logs: one more than the log tier keeps, so a prune
-    # of THIS store has an effect that can be seen. Without the extra one,
-    # prune prints the same two lines whichever store it read -- which is how a
-    # dropped -Store went unnoticed until it was mutated.
+    # Use 21 finished jobs, one more than retention keeps logs for.
+    # This catches pruning in the wrong store.
     local i id
     for i in $(seq -w 1 21); do
         id=20260101T0000${i}Z-0001
@@ -2544,11 +2462,11 @@ PS
     run vis_runner -JobScript "$JOB_WIN/job.ps1"
     [ "$status" -eq 0 ]
     [[ "$output" == *"no more jobs"* ]]
-    # prune's own lines, which is how we know the one definition ran and not a
-    # copy of the rule living in the runner.
+    # Look for output from the pruning command.
     [[ "$output" == *"pruned:"* ]]
     [[ "$output" == *"kept: logs for the newest"* ]]
-    # And it ran against THIS store: the oldest of the 21 loses its logs...
+    # Pruning removes the oldest log in this store and keeps its
+    # record. The newest job keeps both.
     [[ "$output" == *"logs reclaimed"* ]]
     [ ! -f "$VIS_DIR/store/20260101T000001Z-0001/stdout.log" ]
     # ...while its record stays, because the record tier outlives the log tier.
@@ -2557,16 +2475,11 @@ PS
     [ -f "$VIS_DIR/store/20260101T000021Z-0001/stdout.log" ]
 }
 
-# Finding 6, the half that can be watched rather than grepped. The runner is
-# given the path of draugr-job and runs it at idle, so a link anywhere along
-# that path runs a script from wherever the link points, in this account's own
-# interactive session. Test-Path answers "it is there", not "it is where you
-# think it is".
+# Keep pruning from running a script reached through a junction.
 @test "draugr-visible: the runner refuses a draugr-job reached through a junction" {
     vis_scripts
     job_script
-    # The same 21 finished jobs as the retention test, so that "nothing was
-    # pruned" is a fact about the store and not just a line of output.
+    # Use 21 finished jobs so a prune can change the store.
     local i id
     for i in $(seq -w 1 21); do
         id=20260101T0000${i}Z-0001
@@ -2577,8 +2490,7 @@ PS
         printf '' > "$VIS_DIR/store/$id/stderr.log"
     done
 
-    # A junction at the DIRECTORY, which is the real case: the code directory
-    # is a link and every script in it, draugr-job included, is somewhere else.
+    # Use a junction on the code directory that contains draugr-job.
     rm -rf "$VIS_DIR/viajunction"
     "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
         "New-Item -ItemType Junction -Path '$VIS_WIN\\viajunction' -Target '$JOB_WIN' | Out-Null" \
@@ -2588,11 +2500,10 @@ PS
     run vis_runner -JobScript "$VIS_WIN"'\viajunction\job.ps1'
     [ "$status" -eq 0 ]
     [[ "$output" == *"no more jobs"* ]]
-    # It says which of the two things is wrong, because "not there" and
-    # "somewhere else" need different answers from an operator.
-    [[ "$output" == *"is a junction or a link"* ]]
-    [[ "$output" == *"nothing was pruned"* ]]
-    # And it did not run: prune's own lines are absent...
+    # Report the linked path so the operator knows why pruning stopped.
+    [[ "$output" == *"contains a junction or symbolic link"* ]]
+    [[ "$output" == *"Skipped pruning"* ]]
+    # There must be no prune report, and the oldest log must remain.
     [[ "$output" != *"pruned:"* ]]
     # ...and the oldest log, which a prune of this store would have reclaimed,
     # is still there.
@@ -2603,28 +2514,26 @@ PS
         >/dev/null 2>&1 || true
 }
 
-# install-visible.ps1 can be installed without install-exec.ps1, and then
-# there is nothing to prune with. That is not a failure, and it is not silence
-# either: a runner that says nothing would read as a runner that pruned.
+# The visible runner can work without draugr-job. Report that it
+# skipped pruning.
 @test "draugr-visible: no draugr-job means no pruning, and it says so" {
     vis_scripts
     run vis_runner -JobScript 'C:\draugr-does-not-exist\job.ps1'
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing was pruned"* ]]
+    [[ "$output" == *"Skipped pruning"* ]]
     [[ "$output" != *"pruned:"* ]]
 }
 
-# status knows the cap from the job's own record, so it can say that a log is
-# growing past it and when that will be dealt with.
+# Read the cap from the record and report when trimming takes place.
 @test "draugr-job: status says a log is over its cap and which end will go" {
     job_script
     job_rec 20260101T000001Z-0001 started started=2026-01-01T00:00:01Z pid=$$ cap=40
     job_log 20260101T000001Z-0001 'a line that is comfortably longer than forty bytes in total'
 
     run job_out status 20260101T000001Z-0001
-    [[ "$output" == *"over the 40-byte cap; the beginning goes when the job ends"* ]]
+    [[ "$output" == *"over the 40-byte cap. Draugr trims the beginning when the job ends"* ]]
 
-    # A log under its cap says nothing about it.
+    # Keep the report quiet for a log below the cap.
     job_rec 20260101T000001Z-0002 started started=2026-01-01T00:00:01Z pid=$$ cap=40000
     job_log 20260101T000001Z-0002 'short'
     run job_out status 20260101T000001Z-0002
@@ -2633,10 +2542,9 @@ PS
 
 # --- image cleanup: cleanup.ps1 ----------------------------------------------
 #
-# The script itself is NEVER run here. It empties C:\Windows\Temp, the user's
-# temp directory and the recycle bin of the machine it runs on, and this suite
-# runs on the developer's own desktop. Its measuring helpers are lifted out
-# instead, which is the pattern the task and access-list tests already use.
+# Run only the extracted cleanup helpers on a fixture. The full
+# script removes files from Windows temporary directories and
+# the recycle bin on the machine that runs it.
 cln_funcs() {
     CLN_DIR=$(dr_win_root)/draugr-test.${DR_TMP##*/}/cln
     mkdir -p "$CLN_DIR" || return 1
@@ -2650,21 +2558,18 @@ cln_funcs() {
     grep -q 'function Remove-JobStore' "$CLN_DIR/clnfuncs.ps1" || return 1
     cat > "$CLN_DIR/clncase.ps1" <<'PS'
 param([string]$Funcs, [string]$Path, [string]$Case)
-# The two values the script sets before these functions are used.
+# Set the two variables that the cleanup helpers use.
 $WhatIfOnly = ($Case -eq 'whatif')
 $total = 0.0
 . $Funcs
-# Remove-JobStore and not Remove-Measured: the link check is part of the
-# decision, and a test that called the measuring helper directly would pass
-# whether or not the decision was ever made.
+# Call Remove-JobStore to exercise the link check before removal.
 $left = Remove-JobStore $Path
 Write-Output ("left=$left")
 Write-Output ("linked=$jobStoreLinked")
 Write-Output ("still-there=" + (Test-Path $Path))
 PS
-    # Hold a file open with no sharing, so a removal of it fails the way a live
-    # job's open log fails. FileShare.None and not a read lock: Windows allows
-    # a delete only when the handle was opened with FILE_SHARE_DELETE.
+    # Open the log with FileShare.None so cleanup cannot delete it.
+    # Windows requires FILE_SHARE_DELETE to delete an open file.
     cat > "$CLN_DIR/holdfile.ps1" <<'PS'
 param([string]$Path, [string]$Ready, [string]$Release)
 $fs = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
@@ -2683,8 +2588,7 @@ cln_case() {
         -Funcs "$CLN_WIN/clnfuncs.ps1" -Path "$1" -Case "$2" 2>&1 | tr -d '\r'
 }
 
-# A store with one job in it, big enough that a size is printed rather than
-# rounded away: Get-Mb reports one decimal place of a megabyte.
+# Use a log large enough to show a nonzero size after rounding.
 cln_store() {
     local store=$CLN_DIR/$1
     rm -rf "$store"
@@ -2695,26 +2599,23 @@ cln_store() {
     printf '%s' "$store"
 }
 
-# The whole of finding 3 in one line of the old script: Report ran before the
-# removal, the removal dropped its errors, and nothing looked afterwards. So a
-# log that could not be deleted was announced as reclaimed space, and
-# dr-layer provision recorded the phase as ok.
-@test "cleanup.ps1: what it says it freed is what went" {
+# A prior cleanup counted the file size before deletion. A locked
+# log could stay on disk while provisioning reported success.
+@test "cleanup.ps1: reports the space reclaimed after deletion" {
     cln_funcs
     local store
     store=$(cln_store gone)
     run cln_case "$(ps_win_slash "$store")" real
     [ "$status" -eq 0 ]
-    # 400 KB of log plus the record went, so the line cannot say nothing was
-    # freed. Not a figure: -f formats with the current culture, and this
-    # machine writes 0,4 where another writes 0.4.
+    # Removing the log and record frees a nonzero size. The
+    # decimal separator in the report depends on the system locale.
     [[ "$output" == *"job store"* ]]
     [[ "$output" != *"freed 0 MB"* ]]
     [[ "$output" == *"left=0"* ]]
     [[ "$output" == *"still-there=False"* ]]
 }
 
-@test "cleanup.ps1: a locked log is not reported as freed, and is reported as left" {
+@test "cleanup.ps1: counts a locked log that cleanup cannot remove" {
     cln_funcs
     local store holder
     store=$(cln_store locked)
@@ -2729,8 +2630,7 @@ cln_store() {
 
     run cln_case "$(ps_win_slash "$store")" real
     [ "$status" -eq 0 ]
-    # Nothing was freed, and the report says so rather than naming the size
-    # the store had before a removal that did not happen.
+    # Report zero bytes freed and count the log that remains.
     [[ "$output" == *"job store"*"freed 0 MB"* ]]
     # And the file that is still there is counted, which is what fails the run.
     [[ "$output" == *"left=1"* ]]
@@ -2741,17 +2641,9 @@ cln_store() {
     wait "$holder" || true
 }
 
-# Finding 5. cleanup.ps1 was the one script that reached the job store with no
-# reparse-point check, and it is the one that removes it.
-#
-# MEASURED (tmp/forge-review/probe-cleanup-junction.ps1): Remove-Item -Recurse
-# -Force on a junction removes the LINK and leaves the target alone. So the
-# removal appeared to work, Get-Mb reported the target's size as freed, the
-# leftover count found nothing at a path that no longer existed, and the check
-# added for finding 3 passed over a store still sitting on the disk with every
-# build log in it. A base image made from that disk carries another machine's
-# logs.
-@test "cleanup.ps1: a job store that is a junction is refused, not followed" {
+# A prior test removed the junction before counting remaining files.
+# The target logs stayed on disk. Cleanup must refuse the linked path first.
+@test "cleanup.ps1: refuses a linked job store" {
     cln_funcs
     local victim=$CLN_DIR/victim
     rm -rf "$victim" "$CLN_DIR/linkedstore"
@@ -2761,8 +2653,7 @@ cln_store() {
     head -c 400000 /dev/zero | tr '\0' 'x' \
         > "$victim/20260101T000001Z-0001/stdout.log"
 
-    # A junction, which needs no elevation to make, and is what an earlier
-    # agent or a base image can leave behind.
+    # Create the fixture junction without elevation.
     "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
         "New-Item -ItemType Junction -Path '$CLN_WIN\\linkedstore' -Target '$CLN_WIN\\victim' | Out-Null" \
         >/dev/null 2>&1
@@ -2770,13 +2661,12 @@ cln_store() {
 
     run cln_case "$CLN_WIN"'\linkedstore' real
     [ "$status" -eq 0 ]
-    # It says what the path is, and it does not claim to have freed the size
-    # of whatever the link points at.
-    [[ "$output" == *"IS A JUNCTION OR LINK"* ]]
+    # Report the linked path and zero bytes freed.
+    [[ "$output" == *"Job store path contains a junction or symbolic link"* ]]
     [[ "$output" == *"job store"*"freed 0 MB"* ]]
-    # The flag the end of the script reads, which is what fails the run.
+    # The linked flag makes cleanup fail at the end.
     [[ "$output" == *"linked=True"* ]]
-    # Nothing was removed: not the link, and not one file behind it.
+    # The link and its target files must remain.
     [[ "$output" == *"still-there=True"* ]]
     [ -f "$victim/20260101T000001Z-0001/stdout.log" ]
     [ -f "$victim/20260101T000001Z-0001/status.json" ]
@@ -2786,8 +2676,7 @@ cln_store() {
         >/dev/null 2>&1 || true
 }
 
-# A real directory is still removed, and the flag stays false, or the check
-# above would fail every image cleanup instead of the ones that deserve it.
+# A real store is removed and the linked flag stays false.
 @test "cleanup.ps1: a real job store is not reported as linked" {
     cln_funcs
     local store
@@ -2795,7 +2684,7 @@ cln_store() {
     run cln_case "$(ps_win_slash "$store")" real
     [ "$status" -eq 0 ]
     [[ "$output" == *"linked=False"* ]]
-    [[ "$output" != *"IS A JUNCTION OR LINK"* ]]
+    [[ "$output" != *"Job store path contains a junction or symbolic link"* ]]
     [[ "$output" == *"still-there=False"* ]]
 }
 
@@ -2807,7 +2696,7 @@ cln_store() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"would free"* ]]
     [[ "$output" == *"left=0"* ]]
-    # The point of the mode: the store is still there.
+    # The estimate leaves the store in place.
     [[ "$output" == *"still-there=True"* ]]
     [ -f "$store/20260101T000001Z-0001/stdout.log" ]
 }

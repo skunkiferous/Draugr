@@ -690,16 +690,14 @@ build_mound() {
 }
 
 @test "dr-init: the kit it writes links /mnt/<drive> to the drive roots" {
-    # The template being right does not mean the written kit is. dr-init
-    # substitutes @NAME@ with sed, using | as the delimiter, and the command
-    # contains ||. It also chooses between two templates by sbx version.
+    # Run dr-init for each kit format. The template substitution uses
+    # a pipe delimiter, which also occurs in the install command.
     dr-init >/dev/null 2>&1
     run grep -cF 'ln -s /$d $m' "$REPO/.draugr/kit/spec.yaml"
     [ "$output" = "1" ]
     grep -qF 'for d in c d e; do' "$REPO/.draugr/kit/spec.yaml"
     grep -qF 'find $m -depth -type d -exec rmdir {} +' "$REPO/.draugr/kit/spec.yaml"
-    # The guard travels too, or a written kit is the dangerous version of the
-    # command however safe the template is.
+    # The generated kit must keep the link guard.
     grep -qF 'if [ -L /mnt ] || [ ! -d /mnt ]; then' "$REPO/.draugr/kit/spec.yaml"
     grep -qF 'description: Link /mnt/<drive> to the drive roots' \
         "$REPO/.draugr/kit/spec.yaml"
@@ -1010,17 +1008,9 @@ make_named_kit() {
     [ "$status" -eq 0 ]
     [ "$(calls kit | grep -c '^kit add ')" -eq 1 ]
 }
-# Both shipped templates have to PARSE. Every other reference to them in these
-# suites is a text grep, and a spec.yaml edited so that it no longer parses
-# passed all of them -- which is exactly the file dr-init copies into a project
-# and sbx then reads.
-#
-# A raw template does not parse: @NAME@ cannot start a YAML scalar. So the test
-# substitutes the placeholders the way dr-init does, with the same two values.
-#
-# No skip when PyYAML is absent. The workflow's skip guard allows two reasons
-# and fails the build on a third, so this is a prerequisite for running the
-# suites: python3-yaml, in the apt line beside bats and jq.
+# Replace the placeholders as dr-init does, then parse each template.
+# Raw @NAME@ is invalid YAML. The text checks once passed with invalid
+# YAML. CI requires python3-yaml for these tests.
 @test "share/kit.example, share/kit-v3.example: both templates parse as YAML" {
     local t
     for t in kit.example kit-v3.example; do
@@ -1038,10 +1028,7 @@ print("schemaVersion=%s" % doc.get("schemaVersion"))
     done
 }
 
-# And the command Draugr puts in them survives the YAML quoting: one
-# double-quoted scalar inside a flow sequence, with single quotes and
-# exclamation marks in it. A reader has to get back the shell that was written,
-# or the mound runs something else.
+# Make sure that parsing the YAML keeps the shell command intact.
 @test "share/kit.example, share/kit-v3.example: the /mnt command survives the quoting" {
     local t
     for t in kit.example kit-v3.example; do

@@ -111,8 +111,8 @@ every call. Set the environment variables that the process needs.
 
 Windows assigns a logon to a new SSH connection. If the mound reuses that
 connection, commands that run directly over SSH share its logon. An SMB
-mount can remain available while commands share the same logon. Do not
-treat a new call as a clean slate.
+mount can remain available while commands share the same logon. Assume
+that a reused connection can still reach shares mounted by earlier calls.
 
 For work with several steps, send one script on standard input. Set its
 working directory and variables in the script. Mount any SMB shares that
