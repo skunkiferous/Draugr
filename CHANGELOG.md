@@ -11,6 +11,16 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.16.0] — 2026-12-08
+
+### Added
+
 - The mound's `Host *.forge` SSH block now reuses one connection for a burst of
   commands, with `ControlMaster auto`, `ControlPath ~/.ssh/cm-%n` and
   `ControlPersist 2m`. Each command used to pay a TCP connect, a key exchange, a
@@ -137,10 +147,6 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   the drive untouched. `tests/repo.bats` measures both by extracting the
   shipped command and running it against a stand-in root, so a grep cannot be
   what stands for the guard.
-
-### Removed
-
-### Changed
 
 ### Fixed
 
@@ -2470,7 +2476,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.16.0
 [0.15.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.15.0
 [0.14.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.1
 [0.14.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.0

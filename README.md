@@ -16,7 +16,7 @@ Set `DRAUGR_FORGE` to the VM name to turn on this feature.
 
 The author built this project with Claude Code, tested it on Windows
 11 with WSL2 and sbx 0.53.0, and is its only user so far. The command
-tables below describe Draugr 0.15.0. This README describes the intended
+tables below describe Draugr 0.16.0. This README describes the intended
 behavior. [Claude Code](https://claude.ai)
 
 ## Documentation
