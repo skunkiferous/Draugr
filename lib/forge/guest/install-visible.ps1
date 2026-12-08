@@ -855,7 +855,20 @@ param(
     # Absent is not an error: install-visible.ps1 can be installed without
     # install-exec.ps1, and then there is nothing to prune with.
     [string]$JobScript = 'C:\ProgramData\draugr-exec\job.ps1',
-    [int]$TailMs = 250
+    [int]$TailMs = 250,
+    # How the window of each job this runner starts comes up. Normal, because
+    # in a guest that window is the whole reason this file exists: the task's
+    # action passes nothing and gets a window the operator can see.
+    #
+    # Hidden exists for the test suite, which starts real jobs on the
+    # developer's own desktop and opened a window for each one. MEASURED:
+    # -WindowStyle combines with -RedirectStandardOutput even though the
+    # redirection sets UseShellExecute=false, and the child then reports its
+    # own console window as not visible. Minimized is NOT a third option worth
+    # having: measured, the window still exists and comes up as the FOREGROUND
+    # window, so it interrupts more than the one it would replace.
+    [ValidateSet('Normal', 'Hidden')]
+    [string]$WindowStyle = 'Normal'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1176,10 +1189,15 @@ function Start-OneJob([string]$Dir) {
     Write-Note ("job      $id")
     Write-Note ("script   $script")
     Write-Note ("cwd      $cwd")
-    Write-Note  'This window belongs to the agent. Closing it stops the job.'
+    if ($WindowStyle -eq 'Hidden') {
+        Write-Note 'This job runs with no window of its own.'
+    } else {
+        Write-Note 'This window belongs to the agent. Closing it stops the job.'
+    }
     Write-Line ''
 
     $p = Start-Process -FilePath 'powershell.exe' -PassThru -WorkingDirectory $cwd `
+        -WindowStyle $WindowStyle `
         -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrap, '-Script', $script `
         -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     # MEASURED, and this line is the whole reason the exit code works: with

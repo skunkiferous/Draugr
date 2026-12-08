@@ -1761,10 +1761,22 @@ vis_submit() {
         -QueueMutex "$VIS_MUTEX" "$@"
 }
 
+# Every job this starts is a real job in a real child process, and in a guest
+# each one comes up in a window the operator can see. On the developer's own
+# desktop, where this suite runs, that was a window per job.
+#
+# So the default here is Hidden, and a test that cares about the window says so
+# itself. The default belongs in the helper rather than in each test: a test
+# added later would otherwise open a window and nobody would find out until it
+# did. MEASURED (tmp/forge-review/probe-window-visibility.ps1): a
+# powershell.exe that WSL starts with its output piped has no console window at
+# all, so nothing else in this suite was ever visible.
 vis_runner() {
+    local style=(-WindowStyle Hidden)
+    case " $* " in *" -WindowStyle "*) style=() ;; esac
     "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/runner.ps1" \
         -Store "$VIS_WIN/store" -Wrap "$VIS_WIN/jobwrap.ps1" \
-        -QueueMutex "$VIS_MUTEX" "$@" 2>&1 | tr -d '\r'
+        -QueueMutex "$VIS_MUTEX" "${style[@]}" "$@" 2>&1 | tr -d '\r'
 }
 
 # Feed $1 to submit.ps1 on standard input and pass the rest as arguments.
@@ -2448,6 +2460,65 @@ Write-Output "done"')
     # And the trim did happen, at the end.
     [ "$(wc -c < "$VIS_DIR/store/$id/stdout.log" | tr -d ' ')" -eq 300 ]
     grep -qF 'done' "$VIS_DIR/store/$id/stdout.log"
+}
+
+# The window is the whole reason install-visible.ps1 exists, so the default has
+# to be a window the operator can see -- and until now nothing checked that.
+# tests/forge.bats greps the file for the ABSENCE of "WindowStyle Hidden",
+# which says what the file does not contain and nothing about what a job gets.
+#
+# This test asks the job. It reports on its own console window, so the answer
+# comes from the window manager and not from the runner's description of
+# itself. The Normal case does put one window on this desktop, briefly, which
+# is the price of checking the thing that matters.
+@test "draugr-visible: a job gets a window by default, and none when hidden" {
+    vis_scripts
+    local js id
+    js=$(cat <<'PS'
+$sig = 'using System;
+using System.Runtime.InteropServices;
+public static class DraugrWin {
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+}'
+Add-Type -TypeDefinition $sig -ErrorAction Stop
+$h = [DraugrWin]::GetConsoleWindow()
+if ($h -eq [IntPtr]::Zero) {
+    Write-Output 'window=none'
+} elseif ([DraugrWin]::IsWindowVisible($h)) {
+    Write-Output 'window=visible'
+} else {
+    Write-Output 'window=hidden'
+}
+PS
+)
+    # The DEFAULT, which means no -WindowStyle anywhere: vis_runner is not
+    # used here, because it fills in Hidden and the default is the thing being
+    # checked. A default of Hidden would make every job in a guest invisible,
+    # and through the helper this test would have passed.
+    id=$(vis_publish "$js")
+    run "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$VIS_WIN/runner.ps1" \
+        -Store "$VIS_WIN/store" -Wrap "$VIS_WIN/jobwrap.ps1" -QueueMutex "$VIS_MUTEX"
+    [ "$status" -eq 0 ]
+    [ -f "$VIS_DIR/store/$id/stdout.log" ]
+    grep -qF 'window=visible' "$VIS_DIR/store/$id/stdout.log"
+
+    # And on request there is a console, with no window on the screen. Not
+    # 'none': the job keeps its console, so [Console] still works and the two
+    # streams still reach the logs.
+    id=$(vis_publish "$js")
+    run vis_runner -WindowStyle Hidden
+    [ "$status" -eq 0 ]
+    grep -qF 'window=hidden' "$VIS_DIR/store/$id/stdout.log"
+
+    # Minimized is refused, not offered. MEASURED: the window still exists and
+    # comes up as the FOREGROUND window, so it takes attention away from
+    # whatever the operator was doing -- worse than the window it replaces.
+    # The output and not the status: vis_runner pipes through tr, so $status is
+    # tr's and is 0 whatever PowerShell did.
+    run vis_runner -WindowStyle Minimized
+    [[ "$output" == *"Minimized"*"does not belong to the set"* ]]
+    [[ "$output" == *"Normal,Hidden"* ]]
 }
 
 # Retention used to need somebody to type draugr-job prune. The documented

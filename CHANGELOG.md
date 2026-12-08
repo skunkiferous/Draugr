@@ -57,7 +57,11 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   returns, `--check` answers whether anybody is signed in at the console (0, 1
   or 2), and `--cwd` and `--timeout` are there for the rest. The task's
   execution limit is eight hours by default and configurable, because a
-  measured cold Unreal Editor build took 3 h 56 min. One runner instance drains
+  measured cold Unreal Editor build took 3 h 56 min. The runner takes
+  `-WindowStyle`, `Normal` by default and `Hidden` for a caller that wants no
+  window, which is the test suite: it starts real jobs and opened one window
+  per job on the developer's desktop. `Minimized` is refused, because measured
+  it still makes a window and takes the foreground. One runner instance drains
   the whole queue, oldest first, and it exits without releasing the queue lock
   so that a job submitted as it leaves cannot be dropped as a duplicate
   trigger. `dr-forge init` installs it in every VM, including VMs built from an

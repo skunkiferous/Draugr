@@ -2793,6 +2793,19 @@ written **with a UTF-8 BOM**, because PowerShell 5.1 reads a BOM-less file as AN
 a non-ASCII character in it then becomes mojibake and fails to parse. `draugr-exec` compiles its
 script in memory and needs no BOM; this one has to be a file.
 
+**The window, and the one caller that asks for none.** `runner.ps1` starts each job with
+`Start-Process -WindowStyle Normal`, which is the whole reason the file exists, and the task's
+action passes no style at all. A caller may pass `-WindowStyle Hidden`, and the test suite is that
+caller: it starts real jobs on a developer's own desktop and opened a window for each one. Three
+things were measured for this. `-WindowStyle` works alongside `-RedirectStandardOutput`, although
+the redirection sets `UseShellExecute=false` and a window style normally needs the shell: the child
+reports its own console window as not visible. A `powershell.exe` that WSL starts with its output
+piped has **no console window at all**, so nothing else in the suite was ever visible. And
+`Minimized` is refused rather than offered, because that window still exists and came up as the
+**foreground** window, which interrupts more than the window it would replace. The job itself
+reports on its own console window in `tests/forge-ps.bats`, so the default is checked by asking the
+window manager rather than by grepping this file.
+
 **The drain loop, and the race it exists for.** The task is registered `MultipleInstances
 IgnoreNew`, so a second trigger while an instance is up is dropped without a word — a job submitted
 in that moment would never run. So the runner does not exit after one job: it looks for another
