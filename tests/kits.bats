@@ -689,6 +689,22 @@ build_mound() {
     [[ "$output" == *"TabuLua"* ]]
 }
 
+@test "dr-init: the kit it writes links /mnt/<drive> to the drive roots" {
+    # The template being right does not mean the written kit is. dr-init
+    # substitutes @NAME@ with sed, using | as the delimiter, and the command
+    # contains ||. It also chooses between two templates by sbx version.
+    dr-init >/dev/null 2>&1
+    run grep -cF 'ln -s /$d $m' "$REPO/.draugr/kit/spec.yaml"
+    [ "$output" = "1" ]
+    grep -qF 'for d in c d e; do' "$REPO/.draugr/kit/spec.yaml"
+    grep -qF 'find $m -depth -type d -exec rmdir {} +' "$REPO/.draugr/kit/spec.yaml"
+    # The guard travels too, or a written kit is the dangerous version of the
+    # command however safe the template is.
+    grep -qF 'if [ -L /mnt ] || [ ! -d /mnt ]; then' "$REPO/.draugr/kit/spec.yaml"
+    grep -qF 'description: Link /mnt/<drive> to the drive roots' \
+        "$REPO/.draugr/kit/spec.yaml"
+}
+
 @test "dr-init: with a DRAUGR_KIT list, writes only the first entry" {
     # A broken split can create a directory literally named ".draugr/kit lua".
     DRAUGR_KIT=".draugr/kit lua" dr-init >/dev/null 2>&1

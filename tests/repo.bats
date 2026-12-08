@@ -173,6 +173,189 @@ want_executable() {
     grep -q '^schemaVersion: "3"' "$DR_ROOT/share/kit-v3.example/spec.yaml"
 }
 
+@test "both kit examples link /mnt/<drive> to the drive roots" {
+    # Only one of these two is exercised on any one machine, so the other is
+    # easy to forget. Check the pieces that carry the meaning rather than the
+    # whole line: all three drives are handled, an empty directory TREE has to
+    # go because a /mnt/<drive> can hold an empty subdirectory and a plain
+    # rmdir refuses one, and a drive that holds a file is left alone instead.
+    # What the command DOES is measured below, by running it.
+    local spec
+    for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
+        grep -qF 'Link /mnt/<drive> to the drive roots' "$DR_ROOT/$spec"
+        grep -qF 'for d in c d e; do' "$DR_ROOT/$spec"
+        grep -qF 'ln -s /$d $m' "$DR_ROOT/$spec"
+        grep -qF 'find $m -depth -type d -exec rmdir {} +' "$DR_ROOT/$spec"
+        # The two guards. The first is the High finding of the review of
+        # 4de3ac5: this runs as root, and with /mnt a symlink to / the removal
+        # walks the whole drive mirror.
+        grep -qF 'if [ -L /mnt ] || [ ! -d /mnt ]; then' "$DR_ROOT/$spec"
+        grep -qF 'find $m ! -type d -print -quit' "$DR_ROOT/$spec"
+    done
+}
+
+# The shipped command, run. Its absolute paths are rebased onto a fixture,
+# because a test must not touch this machine's /mnt -- which is also the whole
+# point of the finding: the command runs as root and /mnt may not be what it
+# looks like.
+#
+# The extractor refuses a command whose shape it does not know, so this cannot
+# drift into testing a rebase of something else.
+mnt_cmd() {
+    python3 - "$DR_ROOT/$1" "$2" <<'PY'
+import io, re, sys
+spec, root = sys.argv[1], sys.argv[2]
+if "/mnt" in root:
+    sys.exit("the fixture root may not contain /mnt: %s" % root)
+line = None
+for one in io.open(spec, encoding="utf-8"):
+    if "mkdir -p /mnt" in one:
+        line = one
+        break
+if line is None:
+    sys.exit("no /mnt command in %s" % spec)
+# The last quoted field on the line. The two templates spell the list
+# differently -- ["sh", "-c", "..."] and [sh, -c, "..."] -- and the shell
+# itself holds no double quote, because the whole command is one
+# double-quoted YAML scalar.
+found = re.search(r'"([^"]*)"\s*\]', line)
+if not found:
+    sys.exit("no quoted command on the line: %r" % line[:60])
+shell = found.group(1)
+if shell.count("/mnt") < 4 or shell.count("ln -s /$d $m") != 1:
+    sys.exit("not the shape this rebase knows: %r" % shell[:60])
+out = shell.replace("ln -s /$d $m", "ln -s %s/$d $m" % root)
+out = out.replace("/mnt", root + "/mnt")
+if "/mnt" in out.replace(root + "/mnt", ""):
+    sys.exit("a bare /mnt survived the rebase")
+sys.stdout.write(out)
+PY
+}
+
+# A stand-in root with the three drive mirrors in it. Its own base, because
+# repo.bats does not call dr_test_setup and so has no $DR_TMP; bats gives each
+# test its own subshell, so MNT_BASE is per test and each test removes it.
+mnt_fixture() {
+    [ -n "${MNT_BASE:-}" ] || MNT_BASE=$(mktemp -d) || return 1
+    MNT_F=$MNT_BASE/$1
+    rm -rf "$MNT_F"
+    mkdir -p "$MNT_F/c/Code" "$MNT_F/d" "$MNT_F/e" || return 1
+}
+
+@test "the kit command links the drives, and replaces an empty /mnt tree" {
+    local spec cmd n=0
+    for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
+        n=$((n + 1))
+        mnt_fixture "clean$n"
+        cmd=$(mnt_cmd "$spec" "$MNT_F")
+        [ -n "$cmd" ]
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [ "$(readlink "$MNT_F/mnt/c")" = "$MNT_F/c" ]
+        [ "$(readlink "$MNT_F/mnt/d")" = "$MNT_F/d" ]
+        [ "$(readlink "$MNT_F/mnt/e")" = "$MNT_F/e" ]
+
+        # Again, with an empty directory tree where the link has to go. A
+        # plain rmdir refuses a directory that holds another one, which is why
+        # the command removes the tree depth first.
+        mnt_fixture "tree$n"
+        mkdir -p "$MNT_F/mnt/c/Temp/inner" || return 1
+        cmd=$(mnt_cmd "$spec" "$MNT_F")
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [ "$(readlink "$MNT_F/mnt/c")" = "$MNT_F/c" ]
+
+        # And it is safe to run again: an existing link is left as it is, in
+        # silence. Not only "the link is still right" -- without the check for
+        # a link that is already there, the command would find a symlink where
+        # it looks for files and report the drive as holding them, which is a
+        # false line about a link it made itself.
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [ "$(readlink "$MNT_F/mnt/c")" = "$MNT_F/c" ]
+        [ -z "$output" ]
+    done
+    rm -rf "$MNT_BASE"
+}
+
+# The High finding of the review of 4de3ac5, measured. The command runs as
+# root. With /mnt a symlink to the drive root, /mnt/c is /c, and the removal
+# of the "empty directory tree at /mnt/c" walks the drive mirror instead:
+# in the original measurement six directories went, including an empty mount
+# point, and the command then printed that it had left things alone.
+#
+# The shape is not hypothetical. `[ -e /mnt ] || ln -s / /mnt` is what an
+# earlier kit carried, and docs/WORKFLOW.md offers to keep an old kit beside
+# this one.
+@test "the kit command refuses a /mnt that is not a real directory" {
+    local spec cmd n=0
+    for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
+        n=$((n + 1))
+        mnt_fixture "link$n"
+        # An empty directory of the kind the removal would take: a mount point
+        # waiting for something to be mounted on it.
+        mkdir -p "$MNT_F/d/VaultHolder" || return 1
+        ln -s "$MNT_F" "$MNT_F/mnt" || return 1
+        cmd=$(mnt_cmd "$spec" "$MNT_F")
+
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"not a real directory"* ]]
+        # Nothing was removed...
+        [ -d "$MNT_F/d/VaultHolder" ]
+        [ -d "$MNT_F/c/Code" ]
+        # ...and nothing was linked, including inside the drive roots, which
+        # is where ln -s puts a link when its target name is a directory.
+        [ ! -e "$MNT_F/c/c" ]
+        # /mnt is still the link it was, pointing where it did. Not a test for
+        # $MNT_F/mnt/mnt: with /mnt a link to the root, that path IS /mnt, so
+        # it exists whatever the command does.
+        [ -L "$MNT_F/mnt" ]
+        [ "$(readlink "$MNT_F/mnt")" = "$MNT_F" ]
+
+        # The other half of the guard: /mnt can fail to be a directory by
+        # being a file. mkdir -p cannot make a directory over one, so without
+        # the -d half the command would carry on against paths under a file.
+        mnt_fixture "file$n"
+        printf 'not a directory\n' > "$MNT_F/mnt" || return 1
+        cmd=$(mnt_cmd "$spec" "$MNT_F")
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"not a real directory"* ]]
+        [ -f "$MNT_F/mnt" ]
+        [ "$(cat "$MNT_F/mnt")" = "not a directory" ]
+    done
+    rm -rf "$MNT_BASE"
+}
+
+# A drive that holds a file is left ALONE, and that now includes the empty
+# directories inside it. The withdrawn version removed those first and then
+# reported the drive as untouched, which is a false report of a destructive
+# step -- the second half of the same finding.
+@test "the kit command leaves a drive that holds a file completely alone" {
+    local spec cmd n=0
+    for spec in share/kit.example/spec.yaml share/kit-v3.example/spec.yaml; do
+        n=$((n + 1))
+        mnt_fixture "held$n"
+        mkdir -p "$MNT_F/mnt/c/Temp/inner" || return 1
+        printf 'keep me\n' > "$MNT_F/mnt/c/keep.txt" || return 1
+        cmd=$(mnt_cmd "$spec" "$MNT_F")
+
+        run sh -c "$cmd"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"alone: it holds files"* ]]
+        [ -f "$MNT_F/mnt/c/keep.txt" ]
+        # The empty subdirectories are part of "alone".
+        [ -d "$MNT_F/mnt/c/Temp/inner" ]
+        # It is still a directory, not a link over the top of one.
+        [ -d "$MNT_F/mnt/c" ]
+        [ ! -L "$MNT_F/mnt/c" ]
+        # The other two drives are independent and still get their links.
+        [ "$(readlink "$MNT_F/mnt/d")" = "$MNT_F/d" ]
+    done
+    rm -rf "$MNT_BASE"
+}
+
 @test "no script backgrounds a compound list in a command sent to a mound" {
     # `cmd1 || cmd2 &` backgrounds the LIST, so bash forks a subshell, and that
     # subshell waits for whatever cmd2 started. When the list travels through

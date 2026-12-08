@@ -3613,7 +3613,27 @@ dr_kit_allow_list() {
         }
         # v3 keeps phase rules in a capability. Only runtime rules count as
         # adopted permissions; install access does not grant session egress.
-        /^[[:space:]]*-[[:space:]]*type:/ { incap = ($0 ~ /com\.docker\.sandbox\/network-policy@1/); innet = 0 }
+        #
+        # Close any open allow block here. This line is also a list item, so
+        # without this the branch below would print it as a host called
+        # "type: com.docker.sandbox/lifecycle@1". A capability header is the
+        # one thing that certainly ends the lists of the capability before it.
+        # Keep apostrophes out of this comment: the awk program is a single-
+        # quoted shell word, so one apostrophe ends it and hands the rest of
+        # the program to bash, which then fails to parse it.
+        #
+        # What follows type: is required to be whitespace OR the end of the
+        # line, and that is what keeps an allowed host out of this branch.
+        # Draugr documents host:port entries, so a host called type reads as
+        # "- type:8080" and matched a pattern with optional space. Measured:
+        # that entry and every entry below it then vanished from the report.
+        # YAML needs a space or a line end after a mapping key, so a
+        # capability header always has one of the two and a host:port entry
+        # has neither. The line end belongs here because a capability can be
+        # written with its type on the following line.
+        /^[[:space:]]*-[[:space:]]*type:([[:space:]]|$)/ {
+            incap = ($0 ~ /com\.docker\.sandbox\/network-policy@1/); innet = 0; inallow = 0
+        }
         /^[[:space:]]*runtime:[[:space:]]*$/ && incap { innet = 1 }
         /^[[:space:]]*install:[[:space:]]*$/ && incap { innet = 0 }
         /^[[:space:]]*network:[[:space:]]*$/ { innet = 1 }

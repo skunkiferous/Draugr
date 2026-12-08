@@ -96,6 +96,43 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   visible reason. The marker is the `ControlPath` line rather than
   `ControlMaster`, so a block written before the `%n` fix is reported too. The
   Forge key check and this one are answered by one `sbx exec`.
+- The starter kit that `dr-init` writes now links `/mnt/c`, `/mnt/d` and
+  `/mnt/e` to the mound's drive roots, so a path copied from WSL, from
+  `.draugr.conf` or from the documentation resolves inside a mound. A mound
+  mirrors the Windows drives at `/c`, `/d` and `/e`, and the `/mnt` prefix was
+  the only difference between the two spellings of the same place. Both
+  templates carry the command, because `dr-init` picks one by sbx version. A
+  project that does not want the links deletes the command from its kit; an
+  existing project keeps its committed kit and does not get them by itself.
+  Three shorter ways to write it were each measured wrong. A
+  `[ -e /mnt ] || ln -s / /mnt` guard does nothing at all when `/mnt` is
+  already there, with exit status 0 and no output, and where it does link,
+  `/mnt -> /` makes `/mnt/mnt/mnt` resolve without end, which `find -L`
+  reports as a file system loop. `ln -sfn /c /mnt/c` onto a real directory
+  puts the link inside it, giving `/mnt/c/c`, also with exit status 0 and no
+  output. A plain `rmdir /mnt/c` fails loudly instead: exit status 1 with
+  `Directory not empty`. Whether a `/mnt` is there at all is not something a
+  kit can assume, and the images differ: one codex mound here held an empty
+  `/mnt/c/Temp`, another built from a different codex kit digest had no
+  `/mnt`. The command therefore loops over the three letters and removes the
+  empty directory tree for each with
+  `find $m -depth -type d -exec rmdir {} +`, which cannot lose a file, because
+  `rmdir` refuses a directory that holds one and that refusal protects its
+  parents. In a live test, sbx ran the command as root in 20 ms and the
+  workspace was then readable through both spellings.
+
+  Because it runs as root, two checks come first. `/mnt` itself has to be a
+  real directory: a kit that carries `[ -e /mnt ] || ln -s / /mnt` leaves it a
+  symlink to `/`, and then `/mnt/c` is the drive mirror rather than a
+  directory to replace, so removing the empty tree there walked the mirror —
+  six directories in a measured stand-in root, including an empty mount point
+  — and then reported that it had left things alone. A `/mnt` that is a file is
+  refused for the same reason. And a drive that holds a file is now found
+  before anything is removed, with `find $m ! -type d -print -quit`, because
+  the old order took every empty directory beside the files and still called
+  the drive untouched. `tests/repo.bats` measures both by extracting the
+  shipped command and running it against a stand-in root, so a grep cannot be
+  what stands for the guard.
 
 ### Removed
 
@@ -191,6 +228,26 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   closes the caveat recorded in the 0.15.0 notes. The defect stayed hidden in
   `dr-name` because its output also carries the trust warning from
   `lib/common.sh`, whose own suggestion was quoted already.
+- `dr_kit_allow_list` no longer reports a capability header as an allowed
+  host. A v3 capability starts with `- type: …`, which is also a YAML list
+  item, and the awk tested for a list item before it tested the indent, so an
+  open `allow:` block swallowed every following capability and printed a host
+  named `type: com.docker.sandbox/lifecycle@1`. `dr-policy` and the `dr-kit
+  adopt` report both read that list. Nothing showed it until now, because
+  every capability after the network one was commented out in both shipped
+  kit examples, and the awk skips a comment; a project that uncommented one
+  of its own would have seen it. The rule that recognises a capability header
+  now closes any open allow block, rather than the list-item branch comparing
+  indents, because YAML allows a list item at the same indent as its key and
+  comparing there would drop a real host from a kit written that way. That
+  rule now requires whitespace or a line end after `type:`, and that is what
+  keeps an allowed host out of it: Draugr documents `host:port` entries, so a
+  host called `type` reads as `- type:8080`, and while anything could follow
+  the colon that entry and every entry below it vanished from the report. YAML
+  needs a space or a line end after a mapping key, so a capability header
+  always has one of the two and a `host:port` entry has neither. The line end
+  is part of it because a capability can be written with its type on the
+  following line.
 
 ## [0.15.0] — 2026-12-05
 

@@ -205,6 +205,75 @@ Use paths without spaces for `DRAUGR_MOUNTS` and `DRAUGR_REQUIRES`. Both keys sp
 
 ---
 
+## WSL paths inside a mound
+
+A mound mirrors the Windows drives. `C:\Code\MyProject` is at
+`/c/Code/MyProject` inside it. WSL, `.draugr.conf` and most documentation
+spell that same place `/mnt/c/Code/MyProject`, so a path copied from any of
+them fails inside a mound for one missing prefix.
+
+The starter kit that `dr-init` writes links the two spellings together, so
+both work:
+
+```text
+/mnt/c -> /c
+/mnt/d -> /d
+/mnt/e -> /e
+```
+
+The links are made while the kit installs, which happens before sbx puts the
+repository in the workspace. They point at nothing for that moment and start
+resolving when the mount appears.
+
+A project that does not want them deletes the command from its own
+`.draugr/kit/spec.yaml`. An existing project does not get them by itself: its
+kit is already committed, so add the command to that kit, or keep the links
+in a separate kit and name both in `DRAUGR_KIT`.
+
+If you take the second route, look at what the other kit does to `/mnt`
+itself. A kit that carries `[ -e /mnt ] || ln -s / /mnt` makes `/mnt` a link to
+`/`, and then `/mnt/c` is `/c` — the drive mirror, not a directory to replace.
+This command refuses to run at all in that case and says so. Delete that line
+from the other kit rather than relying on the refusal.
+
+The command is longer than it looks like it needs to be. Three shorter forms
+were each tried and measured wrong:
+
+- `[ -e /mnt ] || ln -s / /mnt` does nothing at all when `/mnt` is already
+  there, with exit status 0 and no output. Whether it is there is not
+  something a kit can assume: one codex mound here held an empty
+  `/mnt/c/Temp`, and another, built from a different codex kit digest, had no
+  `/mnt` at all. Where the guard does link, `/mnt -> /` makes `/mnt/mnt/mnt`
+  resolve without end. Twenty-five levels of it still resolve, `find -L`
+  stops with `File system loop detected` and exit status 1, and `grep -R`
+  warns `recursive directory loop`.
+- `ln -sfn /c /mnt/c` puts the link INSIDE an existing directory, giving
+  `/mnt/c/c -> /c`. It does not replace the directory, does not fail, and
+  prints nothing.
+- `rmdir /mnt/c` before linking fails, and unlike the other two it fails
+  loudly: exit status 1 and a message, `Directory not empty` when the
+  directory holds anything, `No such file or directory` when there is no
+  `/mnt/c` to remove.
+
+So each drive is handled on its own, in a loop over the three letters: an
+existing link is left alone, the empty directory TREE is removed with
+`find $m -depth -type d -exec rmdir {} +`, and then the link is made.
+
+Two checks come before any of that, because the command runs **as root**:
+
+- `/mnt` itself has to be a real directory. If it is a symlink, or a file, the
+  command prints one line and does nothing. The removal would otherwise follow
+  the link: with `/mnt -> /`, the tree it walks is the drive mirror, and in a
+  measured stand-in root it took six directories, including an empty mount
+  point, and then reported that it had left things alone.
+- a drive that holds a file is left alone **before** anything is removed,
+  found with `find $m ! -type d -print -quit`. `rmdir` refuses a directory
+  that holds a file, so the files themselves were never at risk — but the
+  empty directories beside them were, and the command said it had left the
+  drive alone after removing them.
+
+---
+
 ## Memory
 
 `dr-stop` keeps the mound disk. `dr-rm` deletes it, so export memory
