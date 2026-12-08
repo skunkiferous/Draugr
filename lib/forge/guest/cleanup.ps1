@@ -11,7 +11,10 @@
 #
 # C:\Draugr\jobs is the one exception to keeping logs under C:\Draugr, and it
 # is removed below. A job log is a build log, and a build log must not be baked
-# into a base image that every other VM is copied from.
+# into a base image that every other VM is copied from. It is also the one
+# removal here that is CHECKED rather than costed, and the one that refuses a
+# path that is a junction or a link, because both of those end in logs inside
+# an image that every other VM is copied from.
 #
 #   powershell -ExecutionPolicy Bypass -File .\cleanup.ps1
 #   powershell -ExecutionPolicy Bypass -File .\cleanup.ps1 -WhatIfOnly
@@ -37,6 +40,47 @@ function Report([string]$what, [double]$mb) {
     $verb = if ($WhatIfOnly) { 'would free' } else { 'freed' }
     Write-Host ("  {0,-34} {1} {2} MB" -f $what, $verb, $mb)
 }
+
+# Is this path a junction, a symbolic link or any other reparse point?
+#
+# Draugr sets no permissions on anything, so where a file IS is the only thing
+# it can vouch for. A link here means the directory this script is about to
+# empty is really somewhere else -- somewhere nobody chose.
+#
+# The same name and the same body as lib/forge/layerpath.ps1 uses on the host.
+# Each guest script runs alone through ssh with no imports, so this is repeated
+# rather than shared, and tests/forge.bats checks every copy is the same copy.
+function Test-ReparsePoint([string]$p) {
+    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Is EVERY level of this path free of links?
+#
+# Test-ReparsePoint answers about one level, and the store is C:\Draugr\jobs: a
+# junction at C:\Draugr with a plain jobs directory inside it passes a check of
+# the leaf alone and still holds every job somewhere else.
+#
+# A level that exists but cannot be read answers false. "I cannot tell" is not
+# a reason to remove a directory tree.
+function Test-PathLinkFree([string]$Path) {
+    $full = try { [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $walk = $full.TrimEnd('\')
+    while ($walk) {
+        if (Test-Path -LiteralPath $walk) {
+            if (-not (Get-Item -LiteralPath $walk -Force -ErrorAction SilentlyContinue)) {
+                return $false
+            }
+            if (Test-ReparsePoint $walk) { return $false }
+        }
+        $parent = Split-Path $walk -Parent
+        if ($parent -eq $walk) { break }
+        $walk = $parent
+    }
+    return $true
+}
+
 # How many files are still at these paths. A FILE path counts as one, which is
 # measured: Get-ChildItem -Recurse -File on a file returns that file.
 function Get-FileCount([string[]]$paths) {
@@ -65,6 +109,30 @@ function Remove-Measured([string]$what, [string[]]$paths) {
     foreach ($p in $paths) { $after += Get-Mb $p }
     Report $what ($before - $after)
     return (Get-FileCount $paths)
+}
+
+# The job store, removed unless the path is a link.
+#
+# A link defeats the leftover check below, which is the only checked removal in
+# this script. Measured: Remove-Item -Recurse -Force on a junction removes the
+# LINK, so the logs stay at the target, Get-Mb reports the target's size as
+# freed, and Get-FileCount then finds nothing at a path that no longer exists.
+# The check would pass over a store that is still on the disk.
+#
+# So the link is refused rather than followed and nothing is removed: where the
+# logs actually went is what an operator has to see before imaging this disk.
+$jobStoreLinked = $false
+function Remove-JobStore([string]$Path) {
+    if (-not (Test-PathLinkFree $Path)) {
+        $script:jobStoreLinked = $true
+        Report 'job store' 0
+        Write-Host ("  job store IS A JUNCTION OR LINK, OR UNDER ONE  {0}" -f $Path)
+        Write-Host '  Nothing was removed from it. A removal would have deleted the link'
+        Write-Host '  and reported the size of whatever it points to as freed, while'
+        Write-Host '  every job log stayed on this disk.'
+        return 0
+    }
+    return (Remove-Measured 'job store' @($Path))
 }
 
 Write-Host 'Image cleanup'
@@ -100,8 +168,8 @@ Remove-Measured 'screen installer directory' @($screen) | Out-Null
 # that survives fails this script at the end instead of being reported as
 # freed. dr-layer provision then marks the phase FAILED and exits 1, which is
 # how an operator learns not to image this disk.
-$jobs = 'C:\Draugr\jobs'
-$jobsLeft = Remove-Measured 'job store' @($jobs)
+$jobStore = 'C:\Draugr\jobs'
+$jobsLeft = Remove-JobStore $jobStore
 
 # Remove downloaded package archives without deleting the pacman
 # databases. pacman -Sc left the cache of installed packages intact
@@ -167,9 +235,19 @@ if ($WhatIfOnly) {
 # The refusal comes last, after the rest of the cleanup has run: a store that
 # will not go is a reason not to image the disk, not a reason to leave the
 # caches in it.
+if (-not $WhatIfOnly -and $jobStoreLinked) {
+    Write-Host ''
+    Write-Host ("Image cleanup FAILED: {0} is a junction or a link, or lies under one." -f $jobStore) -ForegroundColor Red
+    Write-Host '  The job logs are at whatever it points to, so they are still on this'
+    Write-Host '  disk and would travel inside the image. Nothing was removed, because'
+    Write-Host '  removing the link would have deleted the link and reported the space'
+    Write-Host '  as freed. Find what put the link there, remove it so the store is a'
+    Write-Host '  real directory at that path, and run this again.'
+    exit 1
+}
 if (-not $WhatIfOnly -and $jobsLeft -gt 0) {
     Write-Host ''
-    Write-Host ("Image cleanup FAILED: {0} file(s) still in {1}." -f $jobsLeft, $jobs) -ForegroundColor Red
+    Write-Host ("Image cleanup FAILED: {0} file(s) still in {1}." -f $jobsLeft, $jobStore) -ForegroundColor Red
     Write-Host '  A job log is a build log, and a build log must not travel inside a'
     Write-Host '  base image. A live job holds its logs open, so end the jobs that are'
     Write-Host '  still running and then run this again:'

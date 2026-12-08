@@ -2391,13 +2391,30 @@ vis_store_grant() {
     # What an operator sees: the owner, the writer, and a location as the cure.
     run vis_store_case "$win" show
     [ "$status" -eq 0 ]
-    [[ "$output" == *"store owner"* ]]
+    [[ "$output" == *"job store"*"owner"* ]]
     [[ "$output" == *"Power Users"* ]]
     [[ "$output" == *"move"* ]]
-    [[ "$output" == *"location only this account and administrators can"* ]]
+    [[ "$output" == *"location only this account and administrators"* ]]
     # It says what it is not, because it is an entry listing and not an
     # effective-permissions answer.
     [[ "$output" == *"not an effective-permissions"* ]]
+
+    # Finding 7: four rights outside FileSystemRights::Write amount to write
+    # over a directory of scripts, and a mask of Write alone named none of
+    # them. ChangePermissions grants itself write and then writes;
+    # TakeOwnership becomes the owner and then grants it; Delete and
+    # DeleteSubdirectoriesAndFiles delete the script and put another there.
+    #
+    # Performance Monitor Users (S-1-5-32-558) and Performance Log Users
+    # (S-1-5-32-559): no default list grants either on a path like this.
+    run vis_store_case "$win" writers
+    [[ "$output" != *"Performance"* ]]
+    vis_store_grant "$win" 'S-1-5-32-558' 'ChangePermissions'
+    vis_store_grant "$win" 'S-1-5-32-559' 'Delete'
+    run vis_store_case "$win" writers
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Performance Monitor Users"* ]]
+    [[ "$output" == *"Performance Log Users"* ]]
 
     # A store whose access list cannot be read says so. Silence would read as
     # "no account can write here".
@@ -2469,6 +2486,52 @@ Write-Output "done"')
     [ -f "$VIS_DIR/store/20260101T000021Z-0001/stdout.log" ]
 }
 
+# Finding 6, the half that can be watched rather than grepped. The runner is
+# given the path of draugr-job and runs it at idle, so a link anywhere along
+# that path runs a script from wherever the link points, in this account's own
+# interactive session. Test-Path answers "it is there", not "it is where you
+# think it is".
+@test "draugr-visible: the runner refuses a draugr-job reached through a junction" {
+    vis_scripts
+    job_script
+    # The same 21 finished jobs as the retention test, so that "nothing was
+    # pruned" is a fact about the store and not just a line of output.
+    local i id
+    for i in $(seq -w 1 21); do
+        id=20260101T0000${i}Z-0001
+        mkdir -p "$VIS_DIR/store/$id" || return 1
+        printf '{"schema":1,"id":"%s","mode":"visible","state":"exited","exitCode":0}\n' \
+            "$id" > "$VIS_DIR/store/$id/status.json"
+        printf 'log of %s\n' "$id" > "$VIS_DIR/store/$id/stdout.log"
+        printf '' > "$VIS_DIR/store/$id/stderr.log"
+    done
+
+    # A junction at the DIRECTORY, which is the real case: the code directory
+    # is a link and every script in it, draugr-job included, is somewhere else.
+    rm -rf "$VIS_DIR/viajunction"
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "New-Item -ItemType Junction -Path '$VIS_WIN\\viajunction' -Target '$JOB_WIN' | Out-Null" \
+        >/dev/null 2>&1
+    [ -e "$VIS_DIR/viajunction/job.ps1" ] || skip "could not make a junction here"
+
+    run vis_runner -JobScript "$VIS_WIN"'\viajunction\job.ps1'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no more jobs"* ]]
+    # It says which of the two things is wrong, because "not there" and
+    # "somewhere else" need different answers from an operator.
+    [[ "$output" == *"is a junction or a link"* ]]
+    [[ "$output" == *"nothing was pruned"* ]]
+    # And it did not run: prune's own lines are absent...
+    [[ "$output" != *"pruned:"* ]]
+    # ...and the oldest log, which a prune of this store would have reclaimed,
+    # is still there.
+    [ -f "$VIS_DIR/store/20260101T000001Z-0001/stdout.log" ]
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "Remove-Item -LiteralPath '$VIS_WIN\\viajunction' -Force -Recurse -EA SilentlyContinue" \
+        >/dev/null 2>&1 || true
+}
+
 # install-visible.ps1 can be installed without install-exec.ps1, and then
 # there is nothing to prune with. That is not a failure, and it is not silence
 # either: a runner that says nothing would read as a runner that pruned.
@@ -2513,14 +2576,19 @@ cln_funcs() {
         "$DR_ROOT/lib/forge/guest/cleanup.ps1" > "$CLN_DIR/clnfuncs.ps1"
     [ -s "$CLN_DIR/clnfuncs.ps1" ] || return 1
     grep -q 'function Remove-Measured' "$CLN_DIR/clnfuncs.ps1" || return 1
+    grep -q 'function Remove-JobStore' "$CLN_DIR/clnfuncs.ps1" || return 1
     cat > "$CLN_DIR/clncase.ps1" <<'PS'
 param([string]$Funcs, [string]$Path, [string]$Case)
 # The two values the script sets before these functions are used.
 $WhatIfOnly = ($Case -eq 'whatif')
 $total = 0.0
 . $Funcs
-$left = Remove-Measured 'job store' @($Path)
+# Remove-JobStore and not Remove-Measured: the link check is part of the
+# decision, and a test that called the measuring helper directly would pass
+# whether or not the decision was ever made.
+$left = Remove-JobStore $Path
 Write-Output ("left=$left")
+Write-Output ("linked=$jobStoreLinked")
 Write-Output ("still-there=" + (Test-Path $Path))
 PS
     # Hold a file open with no sharing, so a removal of it fails the way a live
@@ -2600,6 +2668,64 @@ cln_store() {
 
     : > "$CLN_DIR/go"
     wait "$holder" || true
+}
+
+# Finding 5. cleanup.ps1 was the one script that reached the job store with no
+# reparse-point check, and it is the one that removes it.
+#
+# MEASURED (tmp/forge-review/probe-cleanup-junction.ps1): Remove-Item -Recurse
+# -Force on a junction removes the LINK and leaves the target alone. So the
+# removal appeared to work, Get-Mb reported the target's size as freed, the
+# leftover count found nothing at a path that no longer existed, and the check
+# added for finding 3 passed over a store still sitting on the disk with every
+# build log in it. A base image made from that disk carries another machine's
+# logs.
+@test "cleanup.ps1: a job store that is a junction is refused, not followed" {
+    cln_funcs
+    local victim=$CLN_DIR/victim
+    rm -rf "$victim" "$CLN_DIR/linkedstore"
+    mkdir -p "$victim/20260101T000001Z-0001"
+    printf '{"id":"20260101T000001Z-0001","state":"exited"}\n' \
+        > "$victim/20260101T000001Z-0001/status.json"
+    head -c 400000 /dev/zero | tr '\0' 'x' \
+        > "$victim/20260101T000001Z-0001/stdout.log"
+
+    # A junction, which needs no elevation to make, and is what an earlier
+    # agent or a base image can leave behind.
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "New-Item -ItemType Junction -Path '$CLN_WIN\\linkedstore' -Target '$CLN_WIN\\victim' | Out-Null" \
+        >/dev/null 2>&1
+    [ -e "$CLN_DIR/linkedstore" ] || skip "could not make a junction here"
+
+    run cln_case "$CLN_WIN"'\linkedstore' real
+    [ "$status" -eq 0 ]
+    # It says what the path is, and it does not claim to have freed the size
+    # of whatever the link points at.
+    [[ "$output" == *"IS A JUNCTION OR LINK"* ]]
+    [[ "$output" == *"job store"*"freed 0 MB"* ]]
+    # The flag the end of the script reads, which is what fails the run.
+    [[ "$output" == *"linked=True"* ]]
+    # Nothing was removed: not the link, and not one file behind it.
+    [[ "$output" == *"still-there=True"* ]]
+    [ -f "$victim/20260101T000001Z-0001/stdout.log" ]
+    [ -f "$victim/20260101T000001Z-0001/status.json" ]
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "Remove-Item -LiteralPath '$CLN_WIN\\linkedstore' -Force -Recurse -EA SilentlyContinue" \
+        >/dev/null 2>&1 || true
+}
+
+# A real directory is still removed, and the flag stays false, or the check
+# above would fail every image cleanup instead of the ones that deserve it.
+@test "cleanup.ps1: a real job store is not reported as linked" {
+    cln_funcs
+    local store
+    store=$(cln_store notlinked)
+    run cln_case "$(ps_win_slash "$store")" real
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"linked=False"* ]]
+    [[ "$output" != *"IS A JUNCTION OR LINK"* ]]
+    [[ "$output" == *"still-there=False"* ]]
 }
 
 @test "cleanup.ps1: -WhatIfOnly estimates and deletes nothing" {

@@ -2709,6 +2709,16 @@ reason is a job that is still running: it holds its log open, so the refusal nam
 list` and `draugr-job stop <id>`. Another process can hold a file for a moment too, and a second
 run is what tells the two apart.
 
+**A store that is a link is refused there too, and nothing is removed.** This was the one script
+that reached the store with no reparse-point check, and it is the one that removes it. Measured:
+`Remove-Item -Recurse -Force` on a junction removes the **link** and leaves the target alone. So
+the removal appeared to work, `Get-Mb` reported the size of whatever the link pointed at as freed,
+and the leftover count found nothing at a path that no longer existed — the check above passed over
+a store still sitting on the disk with every build log in it. Following the link would be worse
+than refusing: where those logs went is the thing an operator has to see before imaging the disk.
+So the script prints what the path is, removes nothing, and fails at the end beside the leftover
+refusal.
+
 **What the store refuses, and the one thing it only reports.** A script in the store is a script
 that runs in the operator's own session, so whoever decides what is in the store decides what
 appears on that desktop. Three guards, and the third is deliberately weaker than the other two.
@@ -2720,6 +2730,13 @@ runner also skips a job directory, or a `script.ps1`, that is a link, and the su
 rather than publish into a store it does not trust. `New-Item -Force` writes *through* a link and
 `Remove-Item -Recurse` follows one, so neither of those is a guard.
 
+The **code directory** is checked the same way, and for a plainer reason: the script the task runs
+is not in the store. It is `C:\ProgramData\draugr-exec` or `C:\ProgramData\draugr-visible`, and
+a link there writes every generated script wherever it points and the task then runs it from there.
+The installers refuse it before the first write. The runner applies the same check to the path of
+`draugr-job` that it is handed, before running it when the queue empties: `Test-Path` answers that
+a file is there, not that it is the file you meant.
+
 The scheduled task that drains the store is **verified, not assumed**. A task of the right name
 used to be reused with nothing looked at, which trusts whatever that name happens to point at
 today. Now its action, its account and its logon type are compared with this install's, and it is
@@ -2729,7 +2746,11 @@ as two and replace a correct task on every run.
 
 The access list is **reported and never changed**. The installer prints the store's owner and any
 account outside the expected set — this account, SYSTEM, Administrators, CREATOR OWNER — whose allow
-entries carry write access. It applies no permission, here or anywhere: the cure it names is a store
+entries carry write access. It reports on the code directory as well, because that is where the
+scripts that run live, and "write" covers four rights beyond writing itself — `Delete`,
+`DeleteSubdirectoriesAndFiles`, `ChangePermissions` and `TakeOwnership` — since deleting a script
+and putting another there, granting yourself write, and taking ownership all end in a different
+script at that path. It applies no permission, here or anywhere: the cure it names is a store
 in a location only this account and administrators can write. And it says what it is not. Listing
 entries is not computing effective permissions: group membership and deny entries are not resolved,
 so a name it prints is something to look at rather than a proven hole. `tests/repo.bats` holds both

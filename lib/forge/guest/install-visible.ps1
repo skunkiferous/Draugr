@@ -218,9 +218,10 @@ function Test-PathLinkFree([string]$Path) {
 # from here.
 #
 # WHAT THIS IS NOT: an effective-permissions calculation. It lists allow
-# entries carrying write access whose identity is outside the expected set. It
-# does not resolve group membership, deny entries or privileges, so an entry
-# below is something to look at and not a proven hole.
+# entries carrying write access, or a right that amounts to it, whose identity
+# is outside the expected set. It does not resolve group membership, deny
+# entries or privileges, so an entry below is something to look at and not a
+# proven hole.
 #
 # The expected set: this account, SYSTEM, Administrators, and CREATOR OWNER.
 function Get-StoreWriters([string]$Path) {
@@ -233,7 +234,20 @@ function Get-StoreWriters([string]$Path) {
         'S-1-5-32-544',  # Administrators
         'S-1-3-0'        # CREATOR OWNER
     )
-    $wanted = [int]([System.Security.AccessControl.FileSystemRights]::Write)
+    # Write alone is WriteData|AppendData|WriteExtendedAttributes|
+    # WriteAttributes. Four rights outside it give the same power over a
+    # directory of scripts: Delete and DeleteSubdirectoriesAndFiles allow
+    # delete-and-replace, ChangePermissions allows granting yourself write,
+    # and TakeOwnership allows becoming the owner and then granting it.
+    # FullControl and Modify already carry the Write bits, so this only adds
+    # the entries that carry one of the four alone.
+    $rights = [System.Security.AccessControl.FileSystemRights]
+    $wanted = [int](
+        $rights::Write -bor
+        $rights::Delete -bor
+        $rights::DeleteSubdirectoriesAndFiles -bor
+        $rights::ChangePermissions -bor
+        $rights::TakeOwnership)
     $out = @()
     foreach ($ace in @($acl.Access)) {
         if ("$($ace.AccessControlType)" -ne 'Allow') { continue }
@@ -251,18 +265,18 @@ function Get-StoreWriters([string]$Path) {
 
 # One place that prints it, so the install and the verification say the same
 # thing in the same words.
-function Show-StoreAccess([string]$Path) {
+function Show-StoreAccess([string]$Path, [string]$What = 'job store') {
     $owner = '(unreadable)'
     try { $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).Owner } catch { }
-    Write-Host "  store owner $owner"
+    Write-Host ("  {0,-11} owner {1}" -f $What, $owner)
     $writers = @(Get-StoreWriters $Path)
     if ($writers.Count -eq 0) { return }
-    Write-Host '  NOTE: the job store holds scripts that this account runs. Its access'
+    Write-Host ("  NOTE: the $What holds scripts that this account runs. Its access")
     Write-Host '        list also grants write to:'
     foreach ($w in $writers) { Write-Host "          $w" }
     Write-Host '        Draugr sets no permissions. If that is wrong for this guest, move'
-    Write-Host '        the store to a location only this account and administrators can'
-    Write-Host '        write. This is an entry listing, not an effective-permissions'
+    Write-Host ("        the $What to a location only this account and administrators")
+    Write-Host '        can write. This is an entry listing, not an effective-permissions'
     Write-Host '        check: group membership and deny entries are not resolved.'
 }
 
@@ -290,6 +304,14 @@ if ($VerifyOnly) {
         }
     }
     else { Write-Host '  task        MISSING'; $bad += 'task' }
+    # The code directory holds the scripts that run. A link there is a FAILED
+    # verification for the same reason a linked store is.
+    if (-not (Test-PathLinkFree $Dir)) {
+        Write-Host "  code dir    A JUNCTION OR LINK, OR UNDER ONE  $Dir"
+        $bad += 'code'
+    } elseif (Test-Path $Dir) {
+        Show-StoreAccess $Dir 'code dir'
+    }
     if (-not (Test-PathLinkFree $Store)) {
         Write-Host "  job store   A JUNCTION OR LINK, OR UNDER ONE  $Store"
         $bad += 'store'
@@ -305,7 +327,20 @@ if ($VerifyOnly) {
     exit 0
 }
 
+# Refuse a code directory that is a junction or a link, BEFORE anything is
+# written into it. This is where the scripts the task RUNS live, so a link here
+# writes every one of them wherever it points and the task then runs them from
+# there. New-Item -Force on a link happily writes through it.
+if (-not (Test-PathLinkFree $Dir)) {
+    Write-Host "the code directory '$Dir' is a junction or a link, or lies under one."
+    Write-Host '  The scripts written there are the ones this install runs, so they'
+    Write-Host '  would be written wherever it points and run from there, which may be'
+    Write-Host '  writable by another account. Remove it so the code directory is a real'
+    Write-Host '  directory at that path, then run this again.'
+    exit 1
+}
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+Show-StoreAccess $Dir 'code dir'
 # Refuse a store that is a junction or a link, BEFORE anything is written into
 # it. New-Item -Force on a link happily writes through it, and the task below
 # runs whatever script it finds there in the operator's own desktop session.
@@ -1287,11 +1322,15 @@ while ($true) {
         # still held, which is what keeps a submitter out of the store while
         # directories go. prune never touches a job that is not in a terminal
         # state, so a job queued but unclaimed is safe either way.
-        if ($JobScript -and (Test-Path $JobScript)) {
+        if (-not ($JobScript -and (Test-Path $JobScript))) {
+            Write-Note ("no draugr-job at $JobScript, so nothing was pruned.")
+        } elseif (-not (Test-PathLinkFree $JobScript)) {
+            # Not a prune that is skipped for tidiness: this would run a script
+            # from wherever the link points, in this account's own session.
+            Write-Note ("draugr-job at $JobScript is a junction or a link, or lies under one, so nothing was pruned.")
+        } else {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $JobScript `
                 prune -Store $Store 2>&1 | ForEach-Object { Write-Note "$_" }
-        } else {
-            Write-Note ("no draugr-job at $JobScript, so nothing was pruned.")
         }
         exit 0
     }

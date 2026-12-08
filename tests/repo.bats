@@ -439,7 +439,12 @@ mnt_fixture() {
 # reliance, and this is what stops one being added later as a convenience.
 @test "no shell command sets a Windows permission: the cure is a location" {
     cd "$DR_ROOT" || return 1
-    run git grep -n -I -E -i -- 'icacls|Set-Acl|takeown' -- bin '*.sh' ':!tests' \
+    # `takeown` is followed by a space, a flag, a dot or the end of the line:
+    # it is a command. `TakeOwnership` is the name of a FileSystemRights
+    # member, which the access report uses to decide who counts as a writer,
+    # and that report READS an access list and sets nothing. Without the
+    # boundary the name of a right read as the command that changes one.
+    run git grep -n -I -E -i -- 'icacls|Set-Acl|takeown([^a-z]|$)' -- bin '*.sh' ':!tests' \
         lib/forge/guest/install-exec.ps1 lib/forge/guest/install-visible.ps1
     # git grep says 1 for "no match", and that is the pass.
     [ "$status" -eq 1 ]

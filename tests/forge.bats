@@ -1732,7 +1732,7 @@ snap_facts() {
 # into a base image that every other VM is copied from.
 @test "lib/forge/guest/cleanup.ps1: removes the job store and says why" {
     local f="$DR_ROOT/lib/forge/guest/cleanup.ps1"
-    grep -qF "\$jobs = 'C:\\Draugr\\jobs'" "$f"
+    grep -qF "\$jobStore = 'C:\\Draugr\\jobs'" "$f"
     grep -qF 'Remove-Measured ' "$f"
     grep -qF 'must not travel inside a base image' "$f"
 }
@@ -1755,11 +1755,16 @@ snap_facts() {
     [ -z "$output" ]
     [ "$(grep -c 'Remove-Quietly' "$f")" -eq 0 ]
     # The store's leftovers are counted and the count decides the exit.
-    grep -qF '$jobsLeft = Remove-Measured' "$f"
+    grep -qF '$jobsLeft = Remove-JobStore' "$f"
     grep -qF 'if (-not $WhatIfOnly -and $jobsLeft -gt 0) {' "$f"
     grep -qF 'Image cleanup FAILED' "$f"
     run bash -c "awk '/jobsLeft -gt 0/,0' '$f' | grep -c 'exit 1'"
     [ "$output" -eq 1 ]
+    # A linked store fails the run too, and that refusal also ends it: two
+    # exits from there on, the linked one and the leftover one below it.
+    grep -qF 'if (-not $WhatIfOnly -and $jobStoreLinked) {' "$f"
+    run bash -c "awk '/WhatIfOnly -and .jobStoreLinked/,0' '$f' | grep -c 'exit 1'"
+    [ "$output" -eq 2 ]
     # It names what the operator has to do, not just that it refused.
     grep -qF 'draugr-job stop <id>' "$f"
     # -WhatIfOnly reports and never fails: it deletes nothing to fail about.
@@ -1942,8 +1947,18 @@ snap_facts() {
         # refuse a link, they do not report.
         [ "$(grep -c '^function Get-StoreWriters' "$p")" -eq 1 ]
         [ "$(grep -c '^function Show-StoreAccess' "$p")" -eq 1 ]
-        # Two call sites: after the store is created, and in the verification.
-        [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 2 ]
+        # Four call sites: the store and the code directory, each after it is
+        # created and again in the verification.
+        [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 4 ]
+        # Finding 7: the mask is not FileSystemRights::Write alone. Four
+        # rights outside it amount to write over a directory of scripts.
+        grep -qF '$rights::ChangePermissions' "$p"
+        grep -qF '$rights::TakeOwnership' "$p"
+        grep -qF '$rights::Delete' "$p"
+        grep -qF '$rights::DeleteSubdirectoriesAndFiles' "$p"
+        # One name for one question: both files read the same way.
+        grep -qF 'or a right that amounts to it' "$p"
+
         # It says what it is not, where a reader of the code will see it.
         grep -q 'NOT: an effective-permissions calculation' "$p"
     done
@@ -1980,21 +1995,28 @@ snap_facts() {
 @test "lib/forge: every guest script that reaches the job store refuses a reparse point" {
     local e="$DR_ROOT/lib/forge/guest/install-exec.ps1"
     local v="$DR_ROOT/lib/forge/guest/install-visible.ps1"
+    # cleanup.ps1 REMOVES the store, which is why it is in this list. It was
+    # the one script here with no check at all, and a junction made its
+    # removal delete the link, report the target's size as freed, and pass the
+    # leftover check with every build log still on the disk.
+    local c="$DR_ROOT/lib/forge/guest/cleanup.ps1"
     # install-exec.ps1: the installer itself and the generated draugr-job.
-    [ "$(grep -c 'function Test-ReparsePoint' "$e")" -eq 2 ]
+    [ "$(grep -c 'function Test-ReparsePoint(' "$e")" -eq 2 ]
     # install-visible.ps1: the installer, submit.ps1 and runner.ps1.
-    [ "$(grep -c 'function Test-ReparsePoint' "$v")" -eq 3 ]
-    # The host side has the sixth copy, and it is the one the others follow:
+    [ "$(grep -c 'function Test-ReparsePoint(' "$v")" -eq 3 ]
+    [ "$(grep -c 'function Test-ReparsePoint(' "$c")" -eq 1 ]
+    # The host side has the seventh copy, and it is the one the others follow:
     # layerpath.ps1 asked this question first. One NAME for one question.
-    [ "$(grep -c 'function Test-ReparsePoint' "$DR_ROOT/lib/forge/layerpath.ps1")" -eq 1 ]
+    [ "$(grep -c 'function Test-ReparsePoint(' "$DR_ROOT/lib/forge/layerpath.ps1")" -eq 1 ]
     # One spelling of the test itself, across all six.
     run bash -c "grep -rhoF 'Attributes -band [IO.FileAttributes]::ReparsePoint' \
         '$DR_ROOT/lib/forge' | sort -u | grep -c ."
     [ "$output" -eq 1 ]
     # The store checks walk EVERY level. A junction at C:\Draugr with a plain
     # jobs inside it defeats a check of the leaf alone.
-    [ "$(grep -c 'function Test-PathLinkFree' "$e")" -eq 2 ]
-    [ "$(grep -c 'function Test-PathLinkFree' "$v")" -eq 3 ]
+    [ "$(grep -c 'function Test-PathLinkFree(' "$e")" -eq 2 ]
+    [ "$(grep -c 'function Test-PathLinkFree(' "$v")" -eq 3 ]
+    [ "$(grep -c 'function Test-PathLinkFree(' "$c")" -eq 1 ]
     run bash -c "grep -rhoE 'Test-PathLinkFree \\\$(jobStore|Store)' '$DR_ROOT/lib/forge' | sort -u | grep -c ."
     [ "$output" -eq 2 ]
     # And the four refusals, each where the store is actually used.
@@ -2003,6 +2025,55 @@ snap_facts() {
     grep -qF 'refuses to publish into it' "$v"
     grep -qF 'the job directory is a junction or a link' "$v"
     grep -qF 'its script.ps1 is a junction or a link' "$v"
+    grep -qF 'job store IS A JUNCTION OR LINK' "$c"
+
+    # And in cleanup.ps1 the check comes BEFORE the removal. The order is the
+    # whole finding: a Remove-Item that ran first took the link with it and
+    # left nothing for a check to see.
+    local guard rm
+    guard=$(grep -n 'Test-PathLinkFree \$Path' "$c" | head -1 | cut -d: -f1)
+    rm=$(grep -n 'Remove-Measured .job store.' "$c" | head -1 | cut -d: -f1)
+    [ -n "$guard" ]
+    [ -n "$rm" ]
+    [ "$guard" -lt "$rm" ]
+    # The store is removed in ONE place, so the guarded path is the only path.
+    [ "$(grep -c 'Remove-Measured .job store.' "$c")" -eq 1 ]
+    [ "$(grep -c 'Remove-JobStore \$jobStore' "$c")" -eq 1 ]
+    # A linked store fails the script, beside the leftover refusal.
+    grep -qF 'if (-not $WhatIfOnly -and $jobStoreLinked) {' "$c"
+}
+
+# Finding 6. The store guard's reason is that the task runs whatever script it
+# finds, and the scripts the task runs are in the CODE directory, not the
+# store. New-Item -Force writes through a junction, so a link on $Dir writes
+# every generated script wherever it points and the task runs it from there.
+@test "lib/forge/guest: both job installers refuse a linked code directory" {
+    local f p
+    for f in install-exec.ps1 install-visible.ps1; do
+        p=$DR_ROOT/lib/forge/guest/$f
+        grep -qF "the code directory '\$Dir' is a junction or a link" "$p"
+        # Before the first write into it, which is the whole point.
+        local guard mk
+        guard=$(grep -n 'Test-PathLinkFree \$Dir' "$p" | tail -1 | cut -d: -f1)
+        mk=$(grep -n '^New-Item -ItemType Directory -Force -Path \$Dir' "$p" | cut -d: -f1)
+        [ -n "$guard" ]
+        [ -n "$mk" ]
+        [ "$guard" -lt "$mk" ]
+        # And a FAILED verification, not a detail, the same as a linked store.
+        grep -qF "code dir    A JUNCTION OR LINK, OR UNDER ONE" "$p"
+        # Four report call sites: two paths, each at the install and in the
+        # verification. The code directory is where the scripts that run live,
+        # so leaving it out reported on the less important of the two.
+        [ "$(grep -c '^ *Show-StoreAccess ' "$p")" -eq 4 ]
+        [ "$(grep -c "Show-StoreAccess \\\$Dir 'code dir'" "$p")" -eq 2 ]
+    done
+    # The runner runs draugr-job at a path it is GIVEN, so it checks that path
+    # too. Test-Path alone answers "it is there", not "it is where you think".
+    local v=$DR_ROOT/lib/forge/guest/install-visible.ps1
+    grep -qF 'is a junction or a link, or lies under one, so nothing was pruned' "$v"
+    # The condition, not only the message: a mutation that made the branch
+    # unreachable left the message sitting in the file below it.
+    grep -qF 'elseif (-not (Test-PathLinkFree $JobScript))' "$v"
 }
 
 # The claim, the start and the recorded pid are ONE critical section. Release

@@ -1010,3 +1010,72 @@ make_named_kit() {
     [ "$status" -eq 0 ]
     [ "$(calls kit | grep -c '^kit add ')" -eq 1 ]
 }
+# Both shipped templates have to PARSE. Every other reference to them in these
+# suites is a text grep, and a spec.yaml edited so that it no longer parses
+# passed all of them -- which is exactly the file dr-init copies into a project
+# and sbx then reads.
+#
+# A raw template does not parse: @NAME@ cannot start a YAML scalar. So the test
+# substitutes the placeholders the way dr-init does, with the same two values.
+#
+# No skip when PyYAML is absent. The workflow's skip guard allows two reasons
+# and fails the build on a third, so this is a prerequisite for running the
+# suites: python3-yaml, in the apt line beside bats and jq.
+@test "share/kit.example, share/kit-v3.example: both templates parse as YAML" {
+    local t
+    for t in kit.example kit-v3.example; do
+        run python3 -I -c '
+import io, sys, yaml
+raw = io.open(sys.argv[1], encoding="utf-8").read()
+raw = raw.replace("@SLUG@", "tabulua").replace("@NAME@", "TabuLua")
+doc = yaml.safe_load(raw)
+if not isinstance(doc, dict):
+    sys.exit("the document is not a mapping: %r" % type(doc))
+print("schemaVersion=%s" % doc.get("schemaVersion"))
+' "$DR_ROOT/share/$t/spec.yaml"
+        [ "$status" -eq 0 ] || { printf '%s: %s\n' "$t" "$output"; return 1; }
+        [[ "$output" == schemaVersion=* ]]
+    done
+}
+
+# And the command Draugr puts in them survives the YAML quoting: one
+# double-quoted scalar inside a flow sequence, with single quotes and
+# exclamation marks in it. A reader has to get back the shell that was written,
+# or the mound runs something else.
+@test "share/kit.example, share/kit-v3.example: the /mnt command survives the quoting" {
+    local t
+    for t in kit.example kit-v3.example; do
+        run python3 -I -c '
+import io, sys, yaml
+raw = io.open(sys.argv[1], encoding="utf-8").read()
+raw = raw.replace("@SLUG@", "tabulua").replace("@NAME@", "TabuLua")
+found = []
+def walk(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "command":
+                found.append(v)
+            else:
+                walk(v)
+    elif isinstance(node, list):
+        for item in node:
+            walk(item)
+walk(yaml.safe_load(raw))
+mnt = [c for c in found if "mkdir -p /mnt" in str(c)]
+if len(mnt) != 1:
+    sys.exit("expected one /mnt command, found %d" % len(mnt))
+cmd = mnt[0]
+if not isinstance(cmd, list) or len(cmd) != 3:
+    sys.exit("the command is not a three-item list: %r" % (cmd,))
+for want in ("if [ -L /mnt ] || [ ! -d /mnt ]; then",
+             "find $m ! -type d -print -quit",
+             "for d in c d e; do",
+             "ln -s /$d $m"):
+    if want not in cmd[2]:
+        sys.exit("missing after parsing: %s" % want)
+print("ok")
+' "$DR_ROOT/share/$t/spec.yaml"
+        [ "$status" -eq 0 ] || { printf '%s: %s\n' "$t" "$output"; return 1; }
+        [[ "$output" == *ok* ]]
+    done
+}

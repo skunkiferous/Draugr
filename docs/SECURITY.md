@@ -800,12 +800,15 @@ access to the guest on one port.
 - An account that can write to the guest's job store at `C:\Draugr\jobs`
   chooses what runs in the session you see, because that is where
   `draugr-visible` reads a script from. Draugr refuses a store that is a link
-  or sits under one, verifies the scheduled task that drains it, and reports
-  the store's owner and any other account its access list lets write. It sets
+  or sits under one, refuses the same of the directory the scripts it runs live
+  in, verifies the scheduled task that drains it, and reports the owner of both
+  and any other account their access lists let write. It sets
   no permission: if that report names an account you do not expect, move the
   store to a location only your account and administrators can write. The
-  report lists entries and does not resolve group membership or deny entries,
-  and it names write access only. On a default install other local accounts
+  report lists entries and does not resolve group membership or deny entries.
+  It counts as write the rights that amount to it — deleting the file and
+  putting another there, changing the permissions, taking ownership — but a
+  name it prints is still something to look at rather than a proven hole. On a default install other local accounts
   can usually read `C:\Draugr`, so treat a job's script and its logs as
   readable by anyone with an account in that guest.
   [the job store](FORGE.md#the-job-store-and-draugr-job-designed-and-built)

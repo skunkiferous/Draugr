@@ -763,6 +763,12 @@ suite on Ubuntu and allows the documented Windows PowerShell skips.
 - The tested mound had `bats`, `jq`, `shellcheck`, and `python3`. If a tool
   is missing, install it with the kit. Install commands run before the
   repository arrives in the workspace.
+- `tests/kits.bats` also needs PyYAML (`python3-yaml`), which is the one
+  Python module the suites import. It parses both shipped kit templates, and
+  it must not skip: the workflow allows two skip reasons and fails the build
+  on a third, so a missing module would fail the job rather than pass
+  quietly. Everything else in the suites reads those templates as text, and a
+  template that no longer parses passed all of it.
 - The tests need a writable Windows-style path. `dr_win_root` looks for
   `/mnt/c/Temp` and then `/mnt/c`. With `IS_SANDBOX=1`,
   `dr_win_root_make` can run `sudo -n mkdir -p /mnt/c/Temp` and

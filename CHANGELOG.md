@@ -167,13 +167,27 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   path rather than at the leaf, because a junction at `C:\Draugr` with a plain
   `jobs` inside defeats a leaf test; the runner also skips a job directory or a
   `script.ps1` that is a link, and the submitter exits 125 instead of
-  publishing into one. The task is now registered again when its action,
+  publishing into one. Image cleanup refuses one too, and removes nothing:
+  measured, `Remove-Item -Recurse -Force` on a junction removes the link and
+  leaves the target alone, so a removal that followed one looked done while
+  every build log stayed on the disk and the leftover count found nothing. The
+  installers refuse a linked code directory as well — `C:\ProgramData\draugr-exec`
+  and `C:\ProgramData\draugr-visible`, which hold the scripts the scheduled
+  task actually runs, and `New-Item -Force` writes through a link — and the
+  runner checks the path of `draugr-job` before running it at idle, because
+  `Test-Path` answers that a file is there and not that it is where you think.
+  The task is now registered again when its action,
   account or logon type does not match this install, where before a task of the
   right name was reused with nothing looked at; an account name is translated
   to a SID first, so one account under two spellings does not read as two and
   cause a correct task to be replaced on every run. And the installers report
   the store's owner and any account outside the expected set that its access
-  list lets write, naming the ones found. That third one is a report and stays
+  list lets write, naming the ones found. They report on the code directory as
+  well as the store, since that is where the scripts that run live, and they
+  count four rights beyond write itself: deleting a file, deleting
+  subdirectories and files, changing permissions and taking ownership, each of
+  which ends in a different script at that path. That third one is a report
+  and stays
   a report: Draugr sets no Windows permission, so the cure it names is a store
   in a location only this account and administrators can write. It is an entry
   listing and says so, not an effective-permissions answer: group membership
