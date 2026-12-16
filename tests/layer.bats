@@ -692,19 +692,27 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
 # The vault phase can reboot the guest. Check the port and the
 # password before it runs. The port can exist without a working share.
 @test "stage 2b: the vault phase checks for a port and a share password" {
-    grep -q 'LocalPort 18445' "$DR_ROOT/lib/forge/provision.ps1"
+    # lib/forge/ports.conf is the one definition, so the phase names the
+    # port instead of spelling it.
+    grep -q -- '-LocalPort $DrForgeVaultPort' "$DR_ROOT/lib/forge/provision.ps1"
     grep -q "Phase 'vault' 'no vault served'" "$DR_ROOT/lib/forge/provision.ps1"
     grep -q 'draugr_vault_smb.pass' "$DR_ROOT/lib/forge/provision.ps1"
     grep -q "Phase 'vault' 'no share password'" "$DR_ROOT/lib/forge/provision.ps1"
 }
 
 # A published port listens even if Samba serves no vault. Only publish
-# 18445 when the gateway has a vault to serve.
-@test "stage 2b: the gateway publishes 18445 only when it serves a vault" {
+# the vault port when the gateway has a vault to serve.
+#
+# The number comes from lib/forge/ports.conf, which is the one definition.
+# The template is read before rendering, so it must hold no number at all.
+@test "stage 2b: the gateway publishes the vault port only when it serves a vault" {
+    local vault
+    vault=$(dr_pinned_port _DR_FORGE_VAULT_PORT)
     grep -q 'DRAUGR_WIN_PUBLISH="@PORTS@"' "$DR_ROOT/share/gateway.example/draugr.conf.in"
     # The unrendered template must not publish the port unconditionally.
-    ! grep -q '18445:445' "$DR_ROOT/share/gateway.example/draugr.conf.in" || return 1
-    grep -q "ports=\"\$ports 127.0.0.1:18445:445\"" "$DR_ROOT/lib/forge/common.sh"
+    ! grep -q "$vault:445" "$DR_ROOT/share/gateway.example/draugr.conf.in" || return 1
+    grep -q 'ports="$ports 127.0.0.1:$_DR_FORGE_VAULT_PORT:445"' \
+        "$DR_ROOT/lib/forge/common.sh"
 }
 
 # Keep the installer cache outside the checkout a mound can read.
@@ -1305,4 +1313,53 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q 'recorded parent references' "$ps"
     # Both reports explain what the scan can miss if the index is deleted.
     [ "$(grep -Fc 'It can miss children outside its search paths.' "$ps")" -ge 2 ]
+}
+
+# --- one definition for the layer store default -----------------------------
+#
+# The default used to live in two files kept equal by a comment: the -Root
+# parameter of lib/forge/layer.ps1 and a copy in the DRAUGR_FORGE_LAYERS
+# comment in lib/common.sh. A comment is a remembered rule. These tests are
+# the mechanism that replaced it.
+
+@test "the layer store default has one definition, in layer.ps1" {
+    local l="$DR_ROOT/lib/forge/layer.ps1" code
+    grep -qF "[string]\$Root = 'C:\\ForgeLayers'," "$l"
+
+    # Exactly one occurrence in CODE, so a second copy cannot hide further
+    # down under another variable name. Count after stripping comments: the
+    # file explains the default and the per-drive scan in prose several
+    # times, and a reader needs that.
+    #
+    # An earlier version of this check counted assignments to $Root instead.
+    # A mutation that added the same path as the default of a DIFFERENT
+    # parameter went straight through it.
+    code=$(grep -vE '^[[:space:]]*#' "$l")
+    [ "$(printf '%s\n' "$code" | grep -cF "C:\\ForgeLayers")" -eq 1 ]
+}
+
+# bin/dr-layer must OMIT -Root when the key is empty, so PowerShell supplies
+# the default and can report it as one. Passing a Bash-side default instead
+# would make every report say the value came from the configuration.
+@test "bin/dr-layer omits -Root rather than carrying its own default" {
+    local d="$DR_ROOT/bin/dr-layer" code
+    code=$(grep -vE '^[[:space:]]*#' "$d")
+    printf '%s\n' "$code" | grep -qF '[ -n "$root" ] || root=${DRAUGR_FORGE_LAYERS:-}'
+    printf '%s\n' "$code" | grep -qF '[ -z "$root" ]            || args+=(-Root "$root")'
+}
+
+# The refusal. Nothing under bin/, and nothing in lib/common.sh, may spell
+# the default path. The three PowerShell files under lib/forge/ that scan for
+# a ForgeLayers directory on each fixed drive are using the directory-name
+# convention, which is a different thing from the default root.
+@test "no file under bin/, and not lib/common.sh, spells the layer store default" {
+    local f bad=0
+    while IFS= read -r f; do
+        if grep -qF 'C:\ForgeLayers' "$f"; then
+            printf '%s spells the layer store default. It belongs in lib/forge/layer.ps1 only.\n' \
+                "${f#"$DR_ROOT"/}"
+            bad=1
+        fi
+    done < <(find "$DR_ROOT/bin" -type f; printf '%s\n' "$DR_ROOT/lib/common.sh")
+    [ "$bad" -eq 0 ]
 }

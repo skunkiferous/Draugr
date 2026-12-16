@@ -20,7 +20,6 @@ param(
     [string]$TunnelKey    = "$env:USERPROFILE\.ssh\draugr_tunnel_ed25519",
     [string]$TunnelScript = (Join-Path $PSScriptRoot 'tunnel.ps1'),
     [string]$ScreenScript = (Join-Path $PSScriptRoot 'screen.ps1'),
-    [int]   $ForwardPort  = 18022,
     [int]   $ScreenPort   = 15900,
     [int]   $TimeoutSec   = 300,
     [int]   $GraceSec     = 120
@@ -31,6 +30,13 @@ param(
 # That made the tunnel path relative to the current directory.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+
+# The forwarded SSH port is pinned in lib/forge/ports.conf, the one
+# definition. It was a -ForwardPort parameter that no caller ever passed,
+# so its default was a second copy of the number. Load ports.ps1 here, not
+# in the param block: $PSScriptRoot is empty while defaults are evaluated.
+. (Join-Path $PSScriptRoot 'ports.ps1')
+$ForwardPort = $DrForgeSshPort
 
 # Exit codes for bin/dr-forge and provision.ps1:
 #    2  Invalid script arguments.
@@ -239,7 +245,7 @@ function Install-GuestKeys([int]$Port, [string]$User, [string]$Via) {
 # when the key authenticated. Use the account that the daemon reports.
 #
 # Each Forge VM uses the same forwarded port. In tests, switching VMs
-# returned "REMOTE HOST IDENTIFICATION HAS CHANGED" on 18022, and the
+# returned "REMOTE HOST IDENTIFICATION HAS CHANGED" on that port, and the
 # same guest worked on its own relay. Use a host key alias for the VM
 # so a second guest can keep a separate known_hosts entry.
 function Test-Forward([string]$User = 'forge') {

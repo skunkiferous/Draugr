@@ -517,3 +517,71 @@ if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
 else
     dr_hook post-up "$DR_REPO"
 fi
+
+# Re-add the Forge key when this mound was rebuilt.
+#
+# A rebuilt mound has a new home, so ~/.ssh/draugr_forge and the managed
+# Host *.forge block are gone while the guest still authorizes the old public
+# key under draugr-mound:<name>. The mound looks healthy and every forge
+# command in it fails. Before this, only dr-forge key add repaired it, and
+# only the operator knew to run it.
+#
+# Gated on this project reaching the Forge SSH port, so a project without a
+# forge pays nothing. A healthy mound pays one sbx exec: with the key in
+# place, nothing here asks Windows anything.
+#
+# Two things this must never do. It never starts the VM, because a mound start
+# must not boot a 48 GB guest. And it never performs a FIRST authorization:
+# only a mound the guest already lists is re-added.
+if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_ssh; then
+    if _key_probe=$(dr_forge_mound_key_probe "$DRAUGR_SANDBOX"); then
+        case "$_key_probe" in
+            *key=no*)
+                # The guest's record decides, and reading it needs the VM. A VM
+                # that is down is a report, not a reason to start one.
+                if dr_forge_far_end_running "$DRAUGR_FORGE"; then
+                    case "$(dr_forge_mound_key_state "$DRAUGR_FORGE" "$DRAUGR_SANDBOX")" in
+                        *state=recreated*)
+                            dr_info "This mound was rebuilt, so Draugr is re-adding its Forge key."
+                            dr_forge_mound_key_add "$DRAUGR_FORGE" "$DRAUGR_SANDBOX" ||
+                                dr_warn "could not re-add the Forge key. Run dr-forge key add in this project." ;;
+                        *state=none*)
+                            dr_info "This mound has no Forge key and the guest authorizes none for it."
+                            printf '  %sRun dr-forge key add in this project to authorize it.%s\n' \
+                                "$_DR_DIM" "$_DR_OFF" >&2 ;;
+                        *)
+                            dr_warn "could not read the Forge key state of this mound. Run dr-forge doctor." ;;
+                    esac
+                else
+                    dr_warn "this mound has no Forge key, and Draugr could not reach the forge to re-add it."
+                    printf '  %sStart it with dr-forge up, which re-adds the key of every rebuilt mound.%s\n' \
+                        "$_DR_DIM" "$_DR_OFF" >&2
+                fi ;;
+        esac
+    else
+        dr_warn "could not read the Forge SSH setup in this mound. Run dr-forge doctor."
+    fi
+fi
+
+# Report requests sbx is HOLDING for an answer in this mound.
+#
+# This is the approval queue, not the proxy log. A held request is never
+# logged as a block, so dr-policy --denied can say "no blocked hosts" while
+# requests wait. An agent that hit this told its operator to run raw sbx
+# commands, because nothing in Draugr named the queue.
+#
+# Report it at the end of dr-up, where the operator is already looking, and
+# name the verb rather than the hosts: deciding per host is dr-policy's job
+# and costs one sbx call each.
+#
+# A failed query is silent HERE and only here. dr-up has already done its
+# work by this point, and failing the command over a report the operator did
+# not ask for would be worse than the missing line. dr-doctor reports the
+# failure, because reporting is what it is for.
+_pending=$(dr_policy_pending_count 2>/dev/null) || _pending=
+if [ -n "$_pending" ] && [ "$_pending" -gt 0 ] 2>/dev/null; then
+    dr_warn "$_pending network request(s) in $DRAUGR_SANDBOX are waiting for an answer."
+    printf '  %sThese are held by sbx, so they are not in the proxy log.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %s  dr-policy --pending%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+fi

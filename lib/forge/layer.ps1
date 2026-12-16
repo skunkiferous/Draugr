@@ -64,6 +64,12 @@ param(
     #
     # bin/dr-layer passes -Root if DRAUGR_FORGE_LAYERS is set.
     # Otherwise use and report the default below.
+    #
+    # THIS LINE IS THE ONE DEFINITION of the layer store default. lib/common.sh
+    # leaves DRAUGR_FORGE_LAYERS empty rather than repeating the path, and
+    # tests/forge.bats refuses the path anywhere under bin/ or in lib/common.sh.
+    # Keeping two copies equal by a comment is a remembered rule; this is the
+    # mechanism that replaced it.
     [string]$Root = 'C:\ForgeLayers',
     [string]$From,                          # the VM block for RAM/cores/GPU/network
     [int]$DiskGb = 0,                       # 0 = the capacity of the parent

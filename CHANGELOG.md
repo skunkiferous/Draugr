@@ -11,11 +11,97 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `dr-doctor` reports a project whose git remotes all point into its own mound, and reports as an
+  error a branch whose upstream is one of them, with the two `git config --unset` lines that undo
+  it. A git client that finds no upstream can choose such a remote: one did, pushed a project into
+  its own sandbox, and left the branch tracking it for two days. Detection is by URL shape, never
+  by remote name, because `DRAUGR_REMOTE` is configurable and the remote sbx adds
+  (`sandbox-<mound>`, pointing at `git://127.0.0.1:<port>/`) is not named by Draugr at all. A
+  project with no remotes is not reported.
+- `dr-up` re-adds the Forge SSH key of a mound that was rebuilt, and `dr-forge up` does the same
+  for every running mound after its tunnel probe passes. A rebuilt mound has a new home, so its
+  key is gone while the guest still authorizes the old public key under `draugr-mound:<name>`:
+  the mound looked healthy and every forge command in it failed, and only `dr-forge key add`
+  repaired it. Neither command starts the VM for this, and neither performs a first
+  authorization: only a mound the guest already lists is re-added. The state is the pair (guest
+  entry, mound key), readable at both ends, and Draugr stores nothing else.
+- `dr-forge doctor` reports all four states of that pair — `healthy`, `recreated`, `revoked` and
+  `none` — instead of the two it reported before, each with the command that resolves it.
+- `dr-policy --pending` lists the network requests sbx is HOLDING for an answer
+  in this mound, and marks the ones a rule already covers. `dr-policy
+  --approve <host>` answers every waiting request for that host. These read the
+  approval queue, which is a different source from the proxy log that
+  `dr-policy --denied` reads: a request that is held is never logged as a
+  block, so the log can be empty while the queue is full. The two verbs differ
+  in what they open, not in how long it lasts: `--allow` writes a rule for the
+  bare host and so for every port, while answering an approval writes
+  `<host>:<port>`. Both are editable rules scoped to the mound, and `dr-kit
+  adopt` saves both. Neither replays the request that failed, so the agent has
+  to retry it.
+- `dr-doctor` reports the approval queue: the number of requests waiting for
+  this mound, or that Draugr could not ask. Those are different answers and
+  only one of them means there is nothing to do.
+- `dr-up` ends by reporting a non-empty approval queue, where the operator is
+  already looking, and names `dr-policy --pending`. A failed query is silent
+  there and only there: `dr-up` has finished its work by that point, and
+  `dr-doctor` reports the failure.
+- `lib/forge/ports.conf` is now the one definition of the five pinned Forge
+  ports: 18022 for the guest's sshd, 18765 for the UIA MCP server, 18000 for
+  the Unreal Editor MCP plugin, 18888 for the gateway proxy, and 18445 for the
+  read-only vault. Bash reads it through `lib/common.sh`, which sets
+  `_DR_FORGE_SSH_PORT` and its four siblings; PowerShell reads the same file
+  through the new `lib/forge/ports.ps1`, which sets `$DrForgeSshPort` and its
+  siblings. Neither reader has a fallback value, because a fallback is the copy
+  that silently disagrees after somebody edits the other one; a missing or
+  malformed definition stops the command instead.
+
 ### Removed
+
+- The `-ForwardPort` parameter of `lib/forge/vm.ps1` and `lib/forge/init.ps1`.
+  No caller ever passed it, so its only effect was to hold a second copy of
+  18022. Both scripts now read the pinned port from `lib/forge/ports.conf`.
 
 ### Changed
 
+- `dr-policy --denied` no longer says "no blocked hosts" while requests are
+  waiting for an answer. With an empty log it reports the size of the approval
+  queue and names `dr-policy --pending`. The old wording read as "nothing to
+  do", and an agent that hit it told its operator to run raw `sbx policy
+  approval` commands, because nothing in Draugr named the queue.
+- The Draugr skill now maps the approval queue onto the Draugr verbs and
+  refuses to relay `sbx policy approval ls`, `inspect` and `respond`.
+- The two SSH snippets and the gateway templates carry a placeholder instead of
+  a port number: `@SSH_PORT@` in both snippets, and `@SSH_PORT@`,
+  `@PROXY_PORT@` and `@VAULT_PORT@` in the gateway templates. `dr-setup`,
+  `dr-forge key add` and the gateway generator fill them from the one
+  definition and refuse to install a block that still has a placeholder in it,
+  because an unfilled `Port` line would quietly send every Forge alias to port
+  22. The written files are unchanged.
+- `lib/forge/probe.ps1` names its port facts `port_ssh`, `port_ssh_far`,
+  `port_proxy`, `port_vault`, `port_uia` and `port_ue`, replacing
+  `port_18022`, `port_18022_far`, `port_18888`, `port_18445`, `port_18765` and
+  `port_18000`. A number inside a fact name was a second definition that
+  `bin/dr-forge` had to repeat in order to read the answer, so the two would
+  have had to be renumbered together. These names are internal to the probe and
+  `dr-forge`; no command's output or exit code changes.
+- The comment that kept the layer store default equal in two files is gone. The
+  default has one definition, the `-Root` parameter of `lib/forge/layer.ps1`,
+  and `lib/common.sh` no longer repeats the path. `bin/dr-layer` still omits
+  `-Root` when `DRAUGR_FORGE_LAYERS` is empty, so reports still identify the
+  value as a default.
+- The model port keeps its two copies, `DRAUGR_MODEL_URL` in `lib/common.sh`
+  and `OLLAMA_PROXY_PORT` in `share/ollama-proxy/ollama-proxy`, and that is now
+  a recorded decision rather than an oversight. The proxy is a standalone
+  script that is useful without Draugr, so it must not have to find a Draugr
+  installation to learn which port to bind. Each side says why, and
+  `tests/model.bats` now fails if the two disagree.
+
 ### Fixed
+
+- `dr_forge_key` in `lib/forge/common.sh` returned the exit status of `tr` rather than of
+  PowerShell, so only a caller that had set `pipefail` could see that a call to the guest had
+  failed. It now captures the output and returns the real status, which is what lets Draugr tell
+  "the guest authorizes nothing" from "the guest did not answer".
 
 ## [0.16.0] — 2026-12-08
 

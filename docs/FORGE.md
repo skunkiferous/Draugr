@@ -2309,6 +2309,41 @@ VM runs and that the supervisor names it. If Draugr cannot
 read the supervisor's VM, it refuses the transfer. Link 7 of
 `doctor` can accept unknown because it only reports status.
 
+#### Where the pinned ports are defined
+
+Five Windows ports are pinned by design. They are the same on every host, and
+nothing reads an environment variable to override one.
+
+| Port | Bound by | Purpose |
+| --- | --- | --- |
+| 18022 | the supervisor's `-L` | the guest's sshd; the data path for `dr-sync`, `dr-send`, `dr-merge`, `dr-data` |
+| 18765 | the supervisor's `-L` | the UIA MCP server in the guest |
+| 18000 | the supervisor's `-L` | the UE editor MCP plugin in the guest |
+| 18888 | the gateway mound publishes it | the target of the guest proxy's `-R`, the only way out of the VM |
+| 18445 | the gateway mound publishes it, only with a vault | the read-only vault |
+
+Each number is written in exactly one place, `lib/forge/ports.conf`. Bash reads
+it through `lib/common.sh`, which sets `_DR_FORGE_SSH_PORT` and its four
+siblings; PowerShell reads the same file through `lib/forge/ports.ps1`, which
+sets `$DrForgeSshPort` and its siblings. Neither reader has a fallback value: a
+missing or malformed definition stops the command, because a fallback is the
+copy that silently disagrees after somebody edits the other one.
+
+The generated files carry a placeholder rather than a number. The two SSH
+snippets use `@SSH_PORT@`, and the gateway templates use `@SSH_PORT@`,
+`@PROXY_PORT@` and `@VAULT_PORT@`. Each writer refuses to install a block that
+still has a placeholder in it, because an unfilled `Port` line would quietly
+send every Forge alias to port 22.
+
+`tests/forge.bats` refuses any of the five numbers anywhere under `bin/` or
+`lib/`. Documentation keeps them, because a reader needs them.
+
+**Changing one is not free, and that is deliberate.** The value is copied into
+the gateway mound's published ports and into the Forge `known_hosts` file,
+neither of which passes through `dr_load_config`. After an edit the gateway
+mound has to be recreated and the stale `[host.docker.internal]:<old>` entry
+removed. One definition makes the edit findable; it does not make it cheap.
+
 ### Naming the phases you want: `provision --only` *(designed)*
 
 `cleanup` empties temporary directories. `manifest` records
@@ -2543,6 +2578,45 @@ managed entries. Use its full mound name, for example `dr-forge key rm draugr-re
 Revocation applies to new connections using the removed key. Running `dr-forge key add` again after
 a mound recreate replaces its previous managed entry. If the guest's authorized keys were reset
 by an AppSandbox boot, run `dr-forge key add` again to restore the project's authorization.
+
+#### A rebuilt mound and its key
+
+`dr-up --recreate` builds a new mound with a new home, so `~/.ssh/draugr_forge` and the managed
+`Host *.forge` block die with the old one. The guest still authorizes the old public key under
+`draugr-mound:<name>`. The mound looks healthy and every forge command in it fails.
+
+Two facts decide, and both outlive a single command: the guest's `authorized_keys` comment, which
+survives the mound and names it exactly, and the mound's own private key. Draugr stores nothing
+else. A host-side "this mound had a key" stamp would be a second source of truth that goes stale,
+and a mound-side one would have died with the mound.
+
+| guest entry | mound key | state | what Draugr does |
+|---|---|---|---|
+| yes | yes | `healthy` | nothing, beyond the `ControlPath` check below |
+| yes | no | `recreated` | re-adds the key |
+| no | yes | `revoked` | reports it; the mound cannot sign in |
+| no | no | `none` | reports it; this mound was never authorized |
+
+`dr-up` checks this after the `post-up` hook, and only for a project that reaches the pinned SSH
+port, so a project without a forge pays nothing. A healthy mound pays one `sbx exec`. When the key
+is gone and the guest still lists the mound, `dr-up` runs the equivalent of `dr-forge key add`
+itself: one write installs the new key and drops the stale entry, because the guest authorizes with
+`-ReplaceComment draugr-mound:<name>`. No revoke step, and no dead key left authorized.
+
+`dr-forge up` does the same for every running mound after its tunnel probe passes. That is the case
+`dr-up` cannot catch, where the mound was rebuilt while the forge was off. It reads the guest's
+entries once and needs no project configuration, so it also repairs mounds belonging to other
+projects.
+
+Two things neither of them does. **Neither starts the VM**: a mound start must not boot a 48 GB
+guest, so `dr-up` reports an unreachable forge and names the command. And **neither performs a
+first authorization**: only a mound the guest already lists is re-added. Replacing a key the guest
+already trusts is hygiene; authorizing a mound for the first time is a decision, and stays a
+deliberate `dr-forge key add`.
+
+One gap this does not close. A mound whose route came from `dr-reach win <port>` at runtime rather
+than from `DRAUGR_WIN_REACH` loses the route as well as the key when it is rebuilt, and `dr-up`
+reapplies only configured reaches. Declare the port in the project configuration.
 
 A plain mound comment from an earlier checkout appears as unmanaged. Verify the old entry against
 the mound's public key before removing it from the guest as an Administrator, then run `dr-forge key add`

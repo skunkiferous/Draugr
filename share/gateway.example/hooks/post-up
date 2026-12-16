@@ -20,7 +20,7 @@
 set -euo pipefail
 
 name=${DRAUGR_SANDBOX:?post-up runs from dr-up, which exports DRAUGR_SANDBOX}
-proxy=http://127.0.0.1:18888
+proxy=http://127.0.0.1:@PROXY_PORT@
 probe=${GATEWAY_PROBE_URL:-https://www.unrealengine.com/}
 
 # These are the paths inside the mound after sbx mounts the host
@@ -138,7 +138,7 @@ SH
     b64=$(printf '%s' "$vault" | base64 -w0)
     pwsh "sbx.exe exec -u root $name bash -c 'echo $b64 | base64 -d | bash'" >/dev/null \
         || { echo "post-up: could not start the vault SMB share in $name" >&2; exit 1; }
-    echo "post-up: Vault SMB is listening on 127.0.0.1:18445."
+    echo "post-up: Vault SMB is listening on 127.0.0.1:@VAULT_PORT@."
 fi
 
 # Use curl.exe to reach Windows loopback. Status 000 means no response.

@@ -104,11 +104,20 @@ snippet=$(sed \
 # Build the Forge block only if requested or already present.
 forge_snippet=
 if [ -n "$forge" ]; then
+    # @SSH_PORT@ comes from lib/forge/ports.conf, the one definition of the
+    # pinned port. The snippet must not carry a second copy of the number.
     forge_snippet=$(sed \
         -e "s|@FORGE_GATEWAY@|$forge_gw|" \
         -e "s|@FORGE_KEY@|$forge_key|" \
         -e "s|@FORGE_KNOWN_HOSTS@|$forge_known|" \
+        -e "s|@SSH_PORT@|$_DR_FORGE_SSH_PORT|" \
         "$DRAUGR_SHARE/ssh-config-forge.snippet")
+    # Refuse to write a block that still has a placeholder in it. An
+    # unfilled Port line would make every Forge alias use port 22.
+    case "$forge_snippet" in
+        *@[A-Z]*[A-Z]@*) dr_die "ssh-config-forge.snippet has an unfilled placeholder." \
+            "$(printf '%s' "$forge_snippet" | grep -o '@[A-Z_][A-Z_]*@' | sort -u | tr '\n' ' ')" ;;
+    esac
 fi
 
 # Print the proposed SSH blocks and kit library path before any writes.

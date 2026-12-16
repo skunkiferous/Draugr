@@ -259,6 +259,12 @@ Run `dr-kit validate` to check its format before applying a change.
 Use `dr-policy --allow <host>` to open a host in the running mound and
 `dr-kit adopt` to save a rule the project needs.
 
+sbx refuses a destination in one of two ways. It either blocks the
+request, which `dr-policy --denied` reads from the proxy log, or it
+holds the request for your answer, which `dr-policy --pending` reads
+from the approval queue. A held request never reaches the log, so
+check both. `dr-up` and `dr-doctor` report when anything is waiting.
+
 **A library of named kits**
 List kits in `DRAUGR_KIT`, separated by spaces. sbx merges them.
 A shared kit can add its setup commands and network rules to
@@ -596,7 +602,8 @@ Review edits to them with the rest of the agent's work.
 | `dr-scan` | Find files that look like credentials, which the agent can read |
 | `dr-kit` | `validate` and `show` the kits of this project, warn about drift, and `apply` kits added to the end of the list |
 | `dr-kit save`/`list` | keep a library of named kits, shared between repositories |
-| `dr-policy` | Show the network rules in force. `--allow <host>` for a temporary hole |
+| `dr-policy` | Show the network rules in force. `--allow <host>` opens a host for this mound |
+| `dr-policy --pending` | Requests sbx is holding for your answer. `--approve <host>` answers them |
 | `dr-ports` | Publish a mound's port so that **Windows** can reach it |
 | `dr-reach win <port>` | Let the mound reach a port on **Windows**, at its `127.0.0.1` |
 | `dr-reach wsl <port>` | Let the mound reach a port on the **WSL** machine, at its address of today |

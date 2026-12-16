@@ -9,6 +9,9 @@
 # Resolve symbolic links before finding probe.ps1 and the other helpers.
 _dr_forge_lib=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
+# The pinned Forge ports come from lib/forge/ports.conf. lib/common.sh reads
+# that file, so _DR_FORGE_SSH_PORT and its siblings are already set here.
+
 # Call this before acting on DRAUGR_FORGE. Read the value after it returns.
 # A command substitution would limit exit to the subshell and could let
 # the caller continue with an empty VM name.
@@ -92,25 +95,26 @@ dr_forge_far_end_running() {
         return 1
     fi
 
-    # Every Forge SSH alias resolves to host.docker.internal:18022. The
-    # SSH connection reaches the VM named by the tunnel supervisor. A test
-    # of a stopped VM once ran a command in the VM that held that port.
+    # Every Forge SSH alias resolves to host.docker.internal on the pinned
+    # SSH port. The SSH connection reaches the VM named by the tunnel
+    # supervisor. A test of a stopped VM once ran a command in the VM that
+    # held that port.
     # Require the VM name from the supervisor before allowing file transfers.
     # A mound alias uses sbx ssh proxy %n and passes the mound name to sbx.
     case "$pin" in
         '')
-            dr_warn "'$vm' is running, but no SSH tunnel listens on port 18022."
+            dr_warn "'$vm' is running, but no SSH tunnel listens on port $_DR_FORGE_SSH_PORT."
             dr_info "  Run dr-forge up to start the tunnel."
             return 1 ;;
         unreadable)
-            dr_warn "Draugr cannot tell which VM uses 127.0.0.1:18022."
+            dr_warn "Draugr cannot tell which VM uses 127.0.0.1:$_DR_FORGE_SSH_PORT."
             dr_info "  The transfer stopped because the tunnel could lead to another guest."
             dr_info "  Run dr-forge up to start the tunnel for the configured VM."
             return 1 ;;
     esac
     # Windows compares the VM names without regard to case.
     if [ "${pin,,}" != "${vm,,}" ]; then
-        dr_warn "'$vm' is running, but 127.0.0.1:18022 serves '$pin'."
+        dr_warn "'$vm' is running, but 127.0.0.1:$_DR_FORGE_SSH_PORT serves '$pin'."
         dr_info "  Run DRAUGR_FORGE=$vm dr-forge up to point the tunnel to '$vm'."
         return 1
     fi
@@ -228,8 +232,15 @@ dr_forge_copy() {
 
 # Manage keys through the VM's own relay. The pinned port serves the mound's
 # SSH session, while key management addresses the selected VM directly.
+#
+# Capture the output instead of piping it through tr. A pipe would hand the
+# caller tr's exit status, and only a caller that set pipefail would see that
+# PowerShell failed. dr_forge_guest_mounds reads this status to tell "the
+# guest authorizes nothing" from "the guest did not answer", and those are
+# different answers. Strip the carriage returns with a string replacement, so
+# nothing in this function depends on the caller's shell options.
 dr_forge_key() {
-    local vm=$1 verb=$2 name=$3 public_file=${4:-} ps
+    local vm=$1 verb=$2 name=$3 public_file=${4:-} ps out rc=0
     local args=()
     ps=$(dr_forge_win_path "$_dr_forge_lib/guest.ps1") || return 1
     if [ -n "$name" ]; then args+=(-KeyComment "$name"); fi
@@ -238,8 +249,10 @@ dr_forge_key() {
         win_file=$(dr_forge_win_path "$public_file") || return 1
         args+=(-Local "$win_file")
     fi
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps" \
-        -Mode "key-$verb" -Vm "$vm" "${args[@]}" | tr -d '\r'
+    out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps" \
+        -Mode "key-$verb" -Vm "$vm" "${args[@]}") || rc=$?
+    [ -z "$out" ] || printf '%s\n' "${out//$'\r'/}"
+    return "$rc"
 }
 
 # Generate the key in the mound, install its SSH alias, and authorize
@@ -260,7 +273,14 @@ dr_forge_mound_key_add() (
     [ "$(dr_sandbox_state "$mound")" = running ] || dr_die \
         "the mound '$mound' is not running. Run dr-up in this project first."
     dr_forge_far_end_running "$vm" || exit 1
-    snippet=$(cat "$DRAUGR_SHARE/ssh-config-forge-mound.snippet") || exit 1
+    # Fill the pinned port from ports.conf rather than shipping the number
+    # in the snippet, so there is one definition for the mound block too.
+    snippet=$(sed -e "s|@SSH_PORT@|$_DR_FORGE_SSH_PORT|" \
+        "$DRAUGR_SHARE/ssh-config-forge-mound.snippet") || exit 1
+    case "$snippet" in
+        *@[A-Z]*[A-Z]@*) dr_die "ssh-config-forge-mound.snippet has an unfilled placeholder." \
+            "$(printf '%s' "$snippet" | grep -o '@[A-Z_][A-Z_]*@' | sort -u | tr '\n' ' ')" ;;
+    esac
 
     # Lock key creation in the mound and read the public key over sbx exec.
     # shellcheck disable=SC2016
@@ -323,6 +343,129 @@ dr_forge_mound_key_add() (
     dr_info 'Draugr transferred only the public key.'
 )
 
+# dr_forge_project_reaches_ssh: does this project route the Forge SSH port
+# into its mound?
+#
+# A project that does not reach that port cannot talk to the forge from
+# inside its mound, so every Forge key check skips it and pays nothing.
+# DRAUGR_WIN_REACH is a space-separated list of Windows ports.
+#
+# Brace the expansion. Without it, the [[:space:]] that follows reads as an
+# array subscript and shellcheck refuses the line (SC1087).
+#
+# Known gap: a route added at runtime with `dr-reach win <port>` satisfies
+# nothing here, because dr-up reapplies only configured reaches and a
+# recreated mound loses the runtime route as well as the key. The cure is
+# declaring the port in the project configuration, which docs/FORGE.md
+# recommends.
+dr_forge_project_reaches_ssh() {
+    [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]${_DR_FORGE_SSH_PORT}[[:space:]] ]]
+}
+
+# dr_forge_mound_key_probe <mound>: read the Forge SSH setup inside a mound.
+#
+# Prints "key=yes|no" and "mux=yes|no". Returns 1 when the mound did not
+# answer. That is a third answer, not a "no": a mound Draugr cannot ask about
+# must never be reported as a mound without a key.
+#
+# Both questions in one sbx call, because the slow part is entering the mound
+# and not the test. The second question exists because a mound authorized
+# before the multiplexing options still works: every command in it pays a
+# fresh TCP connect, key exchange, host-key check, authentication and socat,
+# and nothing else reports that. Only `dr-forge key add` rewrites the block,
+# and it keeps the existing key.
+#
+# The marker is the ControlPath line rather than ControlMaster, so a block
+# that predates the %n fix is reported as well. %C is one identical hash for
+# every *.forge name, so with %C a command meant for one guest would run on
+# another and succeed.
+dr_forge_mound_key_probe() {
+    local mound=$1 out
+    # shellcheck disable=SC2016  # $HOME belongs to the mound
+    out=$(dr_sbx exec "$mound" -- sh -c '
+        if test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"; then
+            echo key=yes
+        else
+            echo key=no
+        fi
+        if grep -qF "ControlPath ~/.ssh/cm-%n" "$HOME/.ssh/config" 2>/dev/null; then
+            echo mux=yes
+        else
+            echo mux=no
+        fi
+    ' sh 2>/dev/null) || return 1
+    # An answer that is not THIS answer is not an answer. Match the fact on a
+    # line of its own rather than searching the text for it: anything that
+    # quotes the script back, as a mock or an error message does, contains the
+    # word "key=yes" without being an answer. A notice line before the facts is
+    # still accepted, because sbx prints one when it starts a mound.
+    case $'\n'"$out"$'\n' in
+        *$'\n'key=yes$'\n'*|*$'\n'key=no$'\n'*) printf '%s\n' "$out" ;;
+        *) return 1 ;;
+    esac
+}
+
+# dr_forge_guest_mounds <vm>: print the mound names the guest authorizes.
+#
+# The guest's authorized_keys comment is the durable record. It outlives the
+# mound and names it exactly, which is what makes a recreated mound
+# recognizable: the entry is still there and the private key is gone.
+#
+# One name per line, read from the "draugr-mound:<name>" comments that
+# authorize-key.ps1 -List prints. Returns 1 when the guest did not answer, so
+# an unreachable guest is never read as "this mound was never authorized".
+dr_forge_guest_mounds() {
+    local vm=$1 out
+    out=$(dr_forge_key "$vm" list '' 2>/dev/null) || return 1
+    printf '%s\n' "$out" |
+        sed -n 's/^[[:space:]]*draugr-mound:\([^[:space:]]*\)[[:space:]]*$/\1/p'
+}
+
+# dr_forge_mound_key_state <vm> <mound> [guest list]: classify one mound.
+#
+# Prints "state=<word>" and, when the mound answered, "mux=yes|no":
+#
+#   healthy     the guest authorizes this mound and the mound holds its key
+#   recreated   the guest authorizes it and the mound has no key, so dr-up
+#               built a new home and the key died with the old one
+#   revoked     the mound holds a key the guest does not authorize
+#   none        neither side has anything, so this is not a forge mound
+#   unreadable  the mound or the guest did not answer
+#
+# The pair is readable at both ends and cannot disagree with itself, so
+# Draugr keeps no "this mound had a key" stamp. A host-side stamp would be a
+# second source of truth that goes stale, and a mound-side one would have
+# died with the mound.
+#
+# The third argument is the output of dr_forge_guest_mounds, for a caller
+# that reconciles several mounds against one reading of the guest.
+dr_forge_mound_key_state() {
+    local vm=$1 mound=$2 probe key listed guests
+    if [ $# -ge 3 ]; then
+        guests=$3
+    else
+        guests=$(dr_forge_guest_mounds "$vm") || { printf 'state=unreadable\n'; return 0; }
+    fi
+    probe=$(dr_forge_mound_key_probe "$mound") || { printf 'state=unreadable\n'; return 0; }
+    case "$probe" in *key=yes*) key=yes ;; *) key=no ;; esac
+    # Compare whole lines. A mound named "web" must not match "web-api".
+    case $'\n'"$guests"$'\n' in
+        *$'\n'"$mound"$'\n'*) listed=yes ;;
+        *) listed=no ;;
+    esac
+
+    if [ "$listed" = yes ] && [ "$key" = yes ]; then
+        printf 'state=healthy\n'
+    elif [ "$listed" = yes ]; then
+        printf 'state=recreated\n'
+    elif [ "$key" = yes ]; then
+        printf 'state=revoked\n'
+    else
+        printf 'state=none\n'
+    fi
+    case "$probe" in *mux=yes*) printf 'mux=yes\n' ;; *) printf 'mux=no\n' ;; esac
+}
+
 # Forge operations run in WSL and call Windows PowerShell over interop.
 dr_forge_require_windows() {
     command -v powershell.exe >/dev/null 2>&1 || dr_die \
@@ -378,8 +521,8 @@ dr_forge_snap() {
         -Mode "$mode" -Vm "$vm" "$@" 2>&1 | tr -d '\r'
 }
 
-# tunnel.ps1 forwards guest proxy port 3128 to the gateway on this host port.
-_DR_FORGE_PROXY_PORT=18888
+# tunnel.ps1 forwards guest proxy port 3128 to _DR_FORGE_PROXY_PORT on this
+# host. That value comes from ports.conf, read at the top of this file.
 
 # Identify a gateway by the host port declared in DRAUGR_WIN_PUBLISH.
 # This works when the mound is stopped. dr-dep up starts any dependencies
@@ -469,7 +612,9 @@ dr_forge_gw_path() {
     _dr_gw_mound=$(dr_path_mound "$_dr_gw_wsl") || return 1
 }
 
-# Replace the six known placeholders with Bash string substitution.
+# Replace the known placeholders with Bash string substitution. The three
+# port placeholders come from ports.conf, so the generated kit rule and the
+# generated README never carry a second copy of a pinned number.
 dr_forge_gw_render() {
     local file=$1 sandbox=$2 mounts=$3 vault=$4 scratch=$5 ports=$6 text
     text=$(cat "$file")
@@ -479,6 +624,9 @@ dr_forge_gw_render() {
     text=${text//@VAULT_MOUND@/$vault}
     text=${text//@SCRATCH_MOUND@/$scratch}
     text=${text//@PORTS@/$ports}
+    text=${text//@SSH_PORT@/$_DR_FORGE_SSH_PORT}
+    text=${text//@PROXY_PORT@/$_DR_FORGE_PROXY_PORT}
+    text=${text//@VAULT_PORT@/$_DR_FORGE_VAULT_PORT}
     printf '%s\n' "$text"
 }
 
@@ -519,17 +667,17 @@ dr_forge_gateway_new() {
     # dr-layer provision uses the SMB port to decide whether to configure
     # credentials and restart the guest. Always publish the proxy port
     # because it identifies the gateway.
-    local ports='127.0.0.1:18888:8888'
-    [ -z "$vault_wsl" ] || ports="$ports 127.0.0.1:18445:445"
+    local ports="127.0.0.1:$_DR_FORGE_PROXY_PORT:8888"
+    [ -z "$vault_wsl" ] || ports="$ports 127.0.0.1:$_DR_FORGE_VAULT_PORT:445"
 
     # Reject a nonempty directory unless it looks like an existing gateway.
     # Checking only .draugr.conf previously let the generator write into
     # an unrelated checkout without that file.
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] \
-       && ! grep -qs '18888' "$dir/.draugr.conf"; then
+       && ! grep -qs "$_DR_FORGE_PROXY_PORT" "$dir/.draugr.conf"; then
         [ -n "$force" ] || dr_die \
             "$dir is not empty." \
-            "Draugr could not find a gateway configuration that publishes 127.0.0.1:18888." \
+            "Draugr could not find a gateway configuration that publishes 127.0.0.1:$_DR_FORGE_PROXY_PORT." \
             "If this is the intended directory, run the command with -y." \
             "  dr-forge gateway $dir -y"
     fi

@@ -234,8 +234,8 @@ if [ "$action" = up ]; then
     row daemon "$(dr_forge_fact daemon_version up)"
 
     # Check for the published gateway proxy port before starting the VM.
-    if [ "$(dr_forge_fact port_18888)" = up ]; then
-        row 'gateway mound' 'already published on 18888'
+    if [ "$(dr_forge_fact port_proxy)" = up ]; then
+        row 'gateway mound' "already published on $_DR_FORGE_PROXY_PORT"
     else
         if dr_forge_publishes_proxy; then
             # Start this repository directly if it publishes the gateway proxy port.
@@ -254,11 +254,11 @@ if [ "$action" = up ]; then
         fi
         # Probe again because a running mound can have no published port.
         dr_forge_probe "$vm" || dr_die "the Windows side stopped answering after the mound started."
-        [ "$(dr_forge_fact port_18888)" = up ] || dr_die \
-            "the mound started, but nothing is published on 127.0.0.1:18888." \
+        [ "$(dr_forge_fact port_proxy)" = up ] || dr_die \
+            "the mound started, but nothing is published on 127.0.0.1:$_DR_FORGE_PROXY_PORT." \
             "Make sure that DRAUGR_WIN_PUBLISH in the gateway publishes the proxy port." \
             "If you change the ports, run dr-up --recreate in the gateway."
-        row 'gateway mound' 'published on 18888'
+        row 'gateway mound' "published on $_DR_FORGE_PROXY_PORT"
     fi
 
     # vm.ps1 waits for a guest command because agentOnline can be true
@@ -286,6 +286,37 @@ if [ "$action" = up ]; then
     else
         dr_warn "the guest could not reach the network. Proxy status: $(dr_forge_fact guest_proxy_code none)"
         dr_info "000 means no response. 500 can mean a proxy policy or DNS failure. Run dr-forge doctor --deep."
+    fi
+
+    # Re-add the Forge key of every running mound that was rebuilt while this
+    # forge was off. That is the case dr-up cannot catch: the mound was
+    # recreated at a time when nothing could read the guest's record.
+    #
+    # Read the guest's entries once and act only on a mound the guest ALREADY
+    # authorizes. Replacing a key the guest trusts is hygiene; a FIRST
+    # authorization is a decision and stays a deliberate dr-forge key add.
+    #
+    # This pass needs no project configuration, so it also repairs mounds that
+    # belong to other projects. A failure here never fails the startup: the
+    # forge is up either way.
+    if guest_mounds=$(dr_forge_guest_mounds "$vm"); then
+        while IFS= read -r mound; do
+            [ -n "$mound" ] || continue
+            # Compare whole lines. A mound named "web" is not "web-api".
+            case $'\n'"$guest_mounds"$'\n' in
+                *$'\n'"$mound"$'\n'*) ;;
+                *) continue ;;
+            esac
+            case "$(dr_forge_mound_key_state "$vm" "$mound" "$guest_mounds")" in
+                *state=recreated*)
+                    row "mound $mound" 'was rebuilt, so its Forge key is being re-added'
+                    dr_forge_mound_key_add "$vm" "$mound" ||
+                        dr_warn "could not re-add the Forge key of '$mound'. Run dr-forge key add in that project." ;;
+            esac
+        done < <(dr_sandboxes_running)
+    else
+        dr_warn "could not read the authorized keys of the guest, so Draugr did not check the mounds."
+        dr_info '  Run dr-forge key list to see them.'
     fi
 
     # Open the optional viewer after startup. screen.ps1 keeps it open
@@ -531,8 +562,8 @@ if [ "$action" = rm ]; then
     # confirmed deletion so a replacement VM can present its own key.
     forge_kh="$HOME/.ssh/draugr_forge_known_hosts"
     if [ -f "$forge_kh" ] && command -v ssh-keygen >/dev/null 2>&1; then
-        if ssh-keygen -R '[host.docker.internal]:18022' -f "$forge_kh" >/dev/null 2>&1; then
-            row 'host key' 'removed the saved SSH key for port 18022'
+        if ssh-keygen -R "[host.docker.internal]:$_DR_FORGE_SSH_PORT" -f "$forge_kh" >/dev/null 2>&1; then
+            row 'host key' "removed the saved SSH key for port $_DR_FORGE_SSH_PORT"
         fi
     fi
 
@@ -740,7 +771,7 @@ if [ "$action" = status ]; then
     fi
     [ -n "$(dr_forge_fact vm_gpu)" ] && row 'gpu / network' "gpuMode=$(dr_forge_fact vm_gpu)  networkMode=$(dr_forge_fact vm_network)"
     [ -n "$(dr_forge_fact ssh_port)" ] && row 'ssh' "$(dr_forge_fact ssh_user forge)@127.0.0.1:$(dr_forge_fact ssh_port)  listening=$(dr_forge_fact ssh_listening '?')"
-    row 'mound ports' "18888=$(dr_forge_fact port_18888 '?')  18445=$(dr_forge_fact port_18445 '?')"
+    row 'mound ports' "$_DR_FORGE_PROXY_PORT=$(dr_forge_fact port_proxy '?')  $_DR_FORGE_VAULT_PORT=$(dr_forge_fact port_vault '?')"
 
     # Read the live tunnel assignment, the supervisor claim, and the task
     # configuration for the report.
@@ -749,16 +780,16 @@ if [ "$action" = status ]; then
     svm=$(dr_forge_fact sup_vm)
     spid=$(dr_forge_fact sup_pid)
 
-    # probe.ps1 reads the SSH version line from the forward on port 18022.
+    # probe.ps1 reads the SSH version line from the forward on the pinned SSH port.
     # The port can listen while the server behind it fails to answer.
-    p22=$(dr_forge_fact port_18022 '?')
-    case "$(dr_forge_fact port_18022_far)" in
+    p22=$(dr_forge_fact port_ssh '?')
+    case "$(dr_forge_fact port_ssh_far)" in
         '')       ;;
         silent)   p22="$p22, guest SSH did not answer" ;;
-        other:*)  p22="$p22, unexpected response from the guest: $(dr_forge_fact port_18022_far)" ;;
+        other:*)  p22="$p22, unexpected response from the guest: $(dr_forge_fact port_ssh_far)" ;;
         *)        p22="$p22 (guest sshd answered)" ;;
     esac
-    row 'tunnel ports' "18765=$(dr_forge_fact port_18765 '?')  18000=$(dr_forge_fact port_18000 '?')  18022=$p22"
+    row 'tunnel ports' "$_DR_FORGE_UIA_PORT=$(dr_forge_fact port_uia '?')  $_DR_FORGE_UE_PORT=$(dr_forge_fact port_ue '?')  $_DR_FORGE_SSH_PORT=$p22"
 
     # The optional logon task is independent of the live supervisor.
     # dr-forge up starts a supervisor directly.
@@ -849,9 +880,9 @@ else
     printf '  %s %-28s %s\n' '....' '5 sshd answers' 'not tested. Use --deep' >&2
 fi
 
-link '6 mound published' "18888=$(dr_forge_fact port_18888 '?')  18445=$(dr_forge_fact port_18445 '?')" \
-    "$([ "$(dr_forge_fact port_18888)" = up ] && echo yes || echo no)" \
-    'Run dr-up in the gateway project. Make sure that it publishes port 18888.'
+link '6 mound published' "$_DR_FORGE_PROXY_PORT=$(dr_forge_fact port_proxy '?')  $_DR_FORGE_VAULT_PORT=$(dr_forge_fact port_vault '?')" \
+    "$([ "$(dr_forge_fact port_proxy)" = up ] && echo yes || echo no)" \
+    "Run dr-up in the gateway project. Make sure that it publishes port $_DR_FORGE_PROXY_PORT."
 
 # Read the VM from the live supervisor. The logon task can still
 # name a VM that is no longer in use.
@@ -861,12 +892,12 @@ fvm=$(dr_forge_fact fwd_vm)
 # check positive if the port is up. The deeper probes test the actual
 # connection before reporting success for the guest.
 link7=no
-if [ "$(dr_forge_fact port_18765)" = up ]; then
+if [ "$(dr_forge_fact port_uia)" = up ]; then
     case "${fvm:-}" in
         "$vm"|unreadable) link7=yes ;;
     esac
 fi
-link '7 tunnel supervisor' "18765=$(dr_forge_fact port_18765 '?')${fvm:+, serving $fvm}" \
+link '7 tunnel supervisor' "$_DR_FORGE_UIA_PORT=$(dr_forge_fact port_uia '?')${fvm:+, serving $fvm}" \
     "$link7" \
     'Run dr-forge up. It starts the tunnel or reports which supervisor has the port.'
 
@@ -903,21 +934,21 @@ link '9 ssh alias for git/data' \
 # remains up. The supervisor log can identify this case.
 if [ -z "$deep" ]; then
     # Include the host-side SSH banner result even without --deep.
-    if [ "$(dr_forge_fact port_18022_far)" = silent ]; then
+    if [ "$(dr_forge_fact port_ssh_far)" = silent ]; then
         printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-            'not tested. Port 18022 listens, but the guest SSH server did not answer. Use --deep.' >&2
+            "not tested. Port $_DR_FORGE_SSH_PORT listens, but the guest SSH server did not answer. Use --deep." >&2
     else
         printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' 'not tested. Use --deep' >&2
     fi
 elif [ "$(dr_forge_fact vm_running)" != yes ]; then
     # The VM state check already reports the stop.
     printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-        "not tested. '$vm' is stopped. Port 18022 can lead to another VM." >&2
+        "not tested. '$vm' is stopped. Port $_DR_FORGE_SSH_PORT can lead to another VM." >&2
 elif [ -n "${fvm:-}" ] && [ "$fvm" != unreadable ] && [ "$fvm" != "$vm" ]; then
     printf '  %s %-28s %s\n' '....' '10 WSL reaches the VM' \
-        "not tested. The 18022 forward serves '$fvm'." >&2
+        "not tested. The $_DR_FORGE_SSH_PORT forward serves '$fvm'." >&2
 else
-    if [ "$link7" = yes ] && [ "$(dr_forge_fact port_18888)" = up ]; then
+    if [ "$link7" = yes ] && [ "$(dr_forge_fact port_proxy)" = up ]; then
         link10_fix='The tunnel listens, but the SSH command failed. Look for "administratively prohibited"
        in %LOCALAPPDATA%\Draugr\forge-tunnel.log. sshd reads permitopen when the supervisor signs in.
        If the list changed later, the supervisor must reconnect before the new permissions apply.'
@@ -1003,45 +1034,53 @@ else
     fi
 fi
 
-# Check the Forge key and the managed SSH block inside a running mound.
+# Report the Forge key of this project's mound, in all four of its states.
 # Leave stopped mounds alone.
 #
-# Both questions in one sbx call, because the slow part is entering the mound
-# and not the test. The second question exists because a mound authorized
-# before the multiplexing options still works: every command in it pays a
-# fresh TCP connect, key exchange, host-key check, authentication and socat,
-# and nothing else reports that. Only `dr-forge key add` rewrites the block,
-# and it keeps the existing key.
-#
-# The marker is the ControlPath line rather than ControlMaster, so a block
-# that predates the %n fix is reported as well. %C is one identical hash for
-# every *.forge name, so with %C a command meant for one guest would run on
-# another and succeed.
-if [ -n "$repo" ] && [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]18022[[:space:]] ]] &&
+# The probe, the guest's record and the four states they make live in
+# lib/forge/common.sh, because dr-up and `dr-forge up` answer the same
+# question and a second copy of the answer would drift from this one.
+if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
     [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
-    # shellcheck disable=SC2016  # $HOME belongs to the mound
-    mound_ssh=$(dr_mound_sh '
-        if test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"; then
-            echo key=yes
-        else
-            echo key=no
-        fi
-        if grep -qF "ControlPath ~/.ssh/cm-%n" "$HOME/.ssh/config" 2>/dev/null; then
-            echo mux=yes
-        else
-            echo mux=no
-        fi
-    ') || mound_ssh=
-    case "$mound_ssh" in
-        *key=no*)
-            dr_warn "the running mound '$DRAUGR_SANDBOX' has no Forge SSH key. Run dr-forge key add in this project." ;;
-        *mux=no*)
-            dr_warn "the running mound '$DRAUGR_SANDBOX' was authorized before SSH multiplexing."
-            dr_info '  Every command in it pays a new connection, so a burst of them is slow for no visible reason.'
-            dr_info '  Run dr-forge key add in this project to rewrite the managed block. It keeps the existing key.' ;;
-        '')
-            dr_warn "could not read the SSH setup in the running mound '$DRAUGR_SANDBOX'." ;;
+    mound_state=; mound_mux=
+    while IFS= read -r line; do
+        case "$line" in
+            state=*) mound_state=${line#*=} ;;
+            mux=*)   mound_mux=${line#*=} ;;
+        esac
+    done < <(dr_forge_mound_key_state "$vm" "$DRAUGR_SANDBOX")
+
+    # Each state gets the command that fixes it. "recreated" and "revoked" are
+    # both repaired by one dr-forge key add, and they are still different
+    # reports: one says a rebuild dropped the key, the other says the guest
+    # never trusted the key the mound holds.
+    case "$mound_state" in
+        healthy)
+            row 'mound key' "authorized in the guest as draugr-mound:$DRAUGR_SANDBOX" ;;
+        recreated)
+            dr_warn "the mound '$DRAUGR_SANDBOX' was rebuilt and lost its Forge key."
+            dr_info "  The guest still authorizes the old public key as draugr-mound:$DRAUGR_SANDBOX."
+            dr_info '  Run dr-forge key add in this project. One write installs the new key and drops the stale entry.'
+            dr_info '  dr-up re-adds it by itself while the forge is running.' ;;
+        revoked)
+            dr_warn "the mound '$DRAUGR_SANDBOX' holds a Forge key that the guest does not authorize."
+            dr_info '  Nothing in the mound can sign in to the guest.'
+            dr_info '  Run dr-forge key add in this project to authorize the key it holds.' ;;
+        none)
+            dr_info "the mound '$DRAUGR_SANDBOX' has no Forge key, and the guest authorizes none for it."
+            dr_info '  Run dr-forge key add in this project to give it one.' ;;
+        *)
+            dr_warn "could not read the Forge key state of the running mound '$DRAUGR_SANDBOX'." ;;
     esac
+
+    # A mound that holds a key can still carry a managed block from before the
+    # multiplexing options. Report that beside the state, not instead of it.
+    if [ "$mound_mux" = no ] &&
+        { [ "$mound_state" = healthy ] || [ "$mound_state" = revoked ]; }; then
+        dr_warn "the mound '$DRAUGR_SANDBOX' was authorized before SSH multiplexing."
+        dr_info '  Every command in it pays a new connection, so a burst of them is slow for no visible reason.'
+        dr_info '  Run dr-forge key add in this project to rewrite the managed block. It keeps the existing key.'
+    fi
 fi
 
 # Report what the running gateway has configured for the read-only mounts.
@@ -1123,7 +1162,7 @@ if [ -n "$tvm" ] && [ "$tvm" != "$vm" ]; then
 fi
 # Report when the stable SSH port currently leads to another VM.
 if [ -n "${fvm:-}" ] && [ "$fvm" != unreadable ] && [ "$fvm" != "$vm" ]; then
-    dr_warn "127.0.0.1:18022 now serves '$fvm'."
+    dr_warn "127.0.0.1:$_DR_FORGE_SSH_PORT now serves '$fvm'."
     dr_info "  The SSH alias for '$vm' uses that port too."
     dr_info "  Wait to use dr-sync, dr-send, dr-merge, or dr-data until the tunnel serves '$vm'."
     dr_info "  Run dr-forge up for '$vm'. It will identify any supervisor using the port."

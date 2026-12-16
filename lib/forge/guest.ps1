@@ -125,7 +125,7 @@ if (-not (Test-Path $AdminKey)) {
 # correct. But a CHANGED key on a port must still fail.
 $common = @('-i', $AdminKey, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             # HostKeyAlias. SSH RECORDS THE HOST KEY FOR THE VM, not for a port.
-            # Both ports of Draugr are shared. 18022 is pinned on purpose, and
+            # Both ports of Draugr are shared. The SSH port is pinned on purpose, and
             # the daemon can change the relay port. One address for several
             # guests is exactly what known_hosts warns about. accept-new accepts
             # an UNKNOWN host, and correctly refuses a CHANGED one. Thus ssh

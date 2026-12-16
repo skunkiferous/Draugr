@@ -7,10 +7,10 @@ DRAUGR_AGENT=shell
 DRAUGR_SANDBOX=@SANDBOX@
 DRAUGR_MEMORY=2g                          # default is 50% of host RAM, capped at 32 GiB
 DRAUGR_CPUS=2
-# Port 18888 identifies the proxy gateway even when its mound is down.
-# Add port 18445 only when the gateway serves a vault. The SSH tunnel
+# Port @PROXY_PORT@ identifies the proxy gateway even when its mound is down.
+# Add port @VAULT_PORT@ only when the gateway serves a vault. The SSH tunnel
 # forwards guest port 445 to that Windows port.
-# The provisioning script uses the listener on 18445 to decide if it
+# The provisioning script uses the listener on @VAULT_PORT@ to decide if it
 # needs to install an SMB credential and restart the guest.
 # See "2b's own five decisions" in docs/FORGE.md.
 DRAUGR_WIN_PUBLISH="@PORTS@"

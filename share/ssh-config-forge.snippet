@@ -1,6 +1,6 @@
 # >>> draugr forge (managed) >>>
 # dr-setup --forge writes this block for connections from WSL to a Forge VM.
-# SSH connects through the gateway mound and the pinned Windows port 18022.
+# SSH connects through the gateway mound and the pinned Windows SSH port.
 # dr-sync, dr-send, dr-merge, and dr-data use this route.
 #
 # Each Forge alias reaches the VM that the tunnel supervisor currently serves.
@@ -11,7 +11,7 @@
 # connection from the mound to host.docker.internal cannot reach the port.
 Host *.forge
     HostName host.docker.internal
-    Port 18022
+    Port @SSH_PORT@
     User forge
     IdentityFile "@FORGE_KEY@"
     IdentitiesOnly yes

@@ -4,7 +4,7 @@
 # Git ignores the generated copy. dr-forge leaves local edits in place and
 # reports them. To keep an edit in Git, make it in Draugr's template.
 
-# This kit allows localhost:18022 so the gateway can reach the VM over SSH.
+# This kit allows localhost:@SSH_PORT@ so the gateway can reach the VM over SSH.
 # The Windows tunnel forwards that fixed port to the VM's port 22 and refreshes the relay port on reconnect.
 # Git and data commands use this route from WSL. The guest SSH server uses
 # public-key authentication. Put internet hosts in kits/base or kits/unreal.
@@ -21,7 +21,7 @@ capabilities:
       # commands below switch the apt sources to HTTPS.
       runtime:
         allow:
-          - localhost:18022
+          - localhost:@SSH_PORT@
         #
         # This list narrows the defaults from sbx 0.37.1. Run
         # dr-policy --defaults after an upgrade to check for new rules.

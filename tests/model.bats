@@ -345,3 +345,38 @@ fake_curl() {
     [[ "$output" != *"nothing is answering"* ]]
     [[ "$output" == *"needs a terminal"* ]]
 }
+
+# --- the model port has two copies, on purpose ------------------------------
+#
+# lib/common.sh holds Draugr's definition. share/ollama-proxy/ollama-proxy
+# holds the other, because it is a standalone script that must bind the right
+# port without finding a Draugr installation first. A comment on each side
+# says so, and this test is the mechanism that keeps the two equal; a comment
+# alone is a remembered rule.
+@test "the model port: Draugr and the standalone proxy agree" {
+    local draugr proxy
+    draugr=$(sed -n 's/^[[:space:]]*DRAUGR_MODEL_URL=\([0-9][0-9]*\)$/\1/p' \
+        "$DR_ROOT/lib/common.sh")
+    proxy=$(sed -n 's/^PORT=${OLLAMA_PROXY_PORT:-\([0-9][0-9]*\)}$/\1/p' \
+        "$DR_ROOT/share/ollama-proxy/ollama-proxy")
+
+    # Both must be found. An empty match on either side would make the
+    # comparison pass while the defaults disagreed.
+    [ -n "$draugr" ]
+    [ -n "$proxy" ]
+    [ "$draugr" = "$proxy" ]
+
+    # Each side records why the copy exists, so neither is deleted as a
+    # duplicate by somebody who finds only one of them.
+    grep -qF 'share/ollama-proxy/ollama-proxy holds the ONE other copy' \
+        "$DR_ROOT/lib/common.sh"
+    grep -qF "must equal Draugr's DRAUGR_MODEL_URL default" \
+        "$DR_ROOT/share/ollama-proxy/ollama-proxy"
+}
+
+# 11434 is Ollama's own default, not a Draugr constant. It stays a literal
+# and is not covered by the check above.
+@test "the model port: the upstream stays Ollama's own default" {
+    grep -qF 'UPSTREAM=${OLLAMA_PROXY_UPSTREAM:-127.0.0.1:11434}' \
+        "$DR_ROOT/share/ollama-proxy/ollama-proxy"
+}

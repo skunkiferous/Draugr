@@ -513,3 +513,233 @@ SPEC
     run dr_policy_unadopted
     [ "$output" = "172.19.192.26:11435" ]
 }
+
+# --- the approval queue ------------------------------------------------------
+#
+# sbx refuses a destination in two ways, and they are separate sources. A
+# request it blocks outright is written to the proxy LOG, which
+# dr-policy --denied reads. A request it holds for an answer goes to the
+# approval QUEUE, and never reaches the log.
+#
+# Measured on sbx 0.53 with real requests waiting: --denied answered "The
+# proxy log shows no blocked hosts", which reads as nothing to do, while ten
+# requests sat in the queue. That is the same class of defect as a check
+# that reports success unconditionally.
+#
+# The fixture shape comes from the same measurement. One entry per PORT, so
+# the same host appears twice with two ids:
+#
+#   {"id":"network:...","sandbox_name":"draugr-x","title":"a.example.com:443",
+#    "options":[{"id":"allow",...},{"id":"dismiss",...}]}
+
+@test "dr_policy_pending: reads host, port and id for every waiting request" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
+    run dr_policy_pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$DR_MOCK_NAME"$'\t'"a.example.com"$'\t'"443"$'\t'"network:mock0"* ]]
+    [[ "$output" == *"$DR_MOCK_NAME"$'\t'"a.example.com"$'\t'"80"$'\t'"network:mock1"* ]]
+}
+
+@test "dr_policy_pending: an empty queue is success with no output" {
+    export DR_MOCK_PENDING=
+    run dr_policy_pending
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+# A failed query and an empty queue are different answers, and only one of
+# them means there is nothing to do.
+@test "dr_policy_pending: a failed query returns 2, not an empty list" {
+    export DR_MOCK_FAIL=policy
+    run dr_policy_pending
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_policy_pending_count: counts only this mound" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 other-mound/b.example.com:443"
+    run dr_policy_pending_count
+    [ "$status" -eq 0 ]
+    [ "$output" = 1 ]
+}
+
+# --- dr-policy --pending -----------------------------------------------------
+
+@test "dr-policy --pending: lists the hosts waiting for this mound" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/c.example.com:443"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *a.example.com* ]]
+    [[ "$output" == *c.example.com* ]]
+}
+
+# The same host at two ports is two queue entries. An operator decides per
+# host, so the report names it once.
+@test "dr-policy --pending: one line per host, not per port" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | grep -c '^  a\.example\.com$')" -eq 1 ]
+}
+
+# The cross-check. A rule does NOT retract a queued request: measured, after
+# `sbx policy allow`, policy check said Allowed and the approval stayed in
+# the queue. Without this, the report names hosts that need nothing.
+@test "dr-policy --pending: marks a host a rule already covers" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/c.example.com:443"
+    export DR_MOCK_ALLOWED="a.example.com:443"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Already allowed by a rule, and still queued"* ]]
+    # The covered host is not in the list of hosts waiting on the operator.
+    [[ "$output" == *"1 host(s) waiting"* ]]
+    [[ "$output" == *"Retry the operation"* ]]
+}
+
+# The cross-check must ask about the PORT that is waiting. `policy check`
+# with a bare host checks 443, and an approval-written rule covers one port.
+# Measured: with a rule for chipsandcheese.com:443 and a :80 request still
+# queued, a bare-host check answered Allowed and the report called the :80
+# request covered.
+@test "dr-policy --pending: a host allowed on one port is still waiting on another" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
+    export DR_MOCK_ALLOWED="a.example.com:443"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 host(s) waiting"* ]]
+    [[ "$output" == *a.example.com* ]]
+    [[ "$output" != *"Nothing is waiting on you"* ]]
+}
+
+# Another mound's requests are named, not hidden. A gateway mound fills its
+# queue with the guest's Windows telemetry, and an operator who sees only
+# this mound cannot tell that the rest of the queue is noise.
+@test "dr-policy --pending: names other mounds that have requests waiting" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 other-mound/b.example.com:443"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    # Assert the whole block, not just the name. A mutation that removed the
+    # heading still printed the name, and this check passed.
+    [[ "$output" == *"Other mounds with requests waiting"* ]]
+    [[ "$output" == *other-mound* ]]
+    [[ "$output" == *"1 request(s)"* ]]
+    [[ "$output" == *"from that project"* ]]
+    # The other mound's host belongs to that project's report, not this one.
+    [[ "$output" != *b.example.com* ]]
+}
+
+@test "dr-policy --pending: an empty queue says so and names the log" {
+    export DR_MOCK_PENDING=
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No requests are waiting"* ]]
+    [[ "$output" == *"--denied"* ]]
+}
+
+@test "dr-policy --pending: a failed query is an error, not an empty queue" {
+    export DR_MOCK_FAIL=policy
+    run dr-policy --pending
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"could not read the approval queue"* ]]
+}
+
+# --- dr-policy --denied, with a queue behind it ------------------------------
+#
+# This is the line that stops the false "nothing to do".
+
+@test "dr-policy --denied: an empty log with a full queue says so" {
+    export DR_MOCK_DENIED=
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    run dr-policy --denied
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"waiting for an answer"* ]]
+    [[ "$output" == *"--pending"* ]]
+}
+
+@test "dr-policy --denied: an empty log and an empty queue still points at --pending" {
+    export DR_MOCK_DENIED= DR_MOCK_PENDING=
+    run dr-policy --denied
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no blocked hosts"* ]]
+    [[ "$output" == *"--pending"* ]]
+}
+
+# --- dr-policy --approve -----------------------------------------------------
+
+@test "dr-policy --approve: answers every waiting request for the host" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --approve a.example.com -y
+    [ "$status" -eq 0 ]
+    # Both ids, because a grant covers the port it was asked for.
+    grep -qF 'approval respond network:mock0 --option allow' "$DR_MOCK_LOG"
+    grep -qF 'approval respond network:mock1 --option allow' "$DR_MOCK_LOG"
+}
+
+# An exact match. A prefix match would answer a request for another host
+# that happens to start with the same letters.
+@test "dr-policy --approve: does not answer a different host with the same prefix" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com.evil.test:443"
+    run dr-policy --approve a.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no request for 'a.example.com' is waiting"* ]]
+}
+
+@test "dr-policy --approve: refuses a host that is not waiting, and names --allow" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/other.example.com:443"
+    run dr-policy --approve a.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"dr-policy --allow a.example.com"* ]]
+}
+
+# Measured: --allow writes a rule whose resource is the bare host, so every
+# port; answering an approval writes <host>:<port>. Both are editable rules
+# scoped to the mound in the local policy, so both last until the mound is
+# removed and both are saved by dr-kit adopt. The difference is the port,
+# not the lifetime, and the text must not claim otherwise.
+@test "dr-policy --approve: says it opens one port and names the wider verb" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    run dr-policy --approve a.example.com -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"only the port that was asked for"* ]]
+    [[ "$output" == *"dr-policy --allow a.example.com covers every port"* ]]
+    [[ "$output" != *"per-request"* ]]
+    # Answering grants access; it does not replay the request that failed.
+    [[ "$output" == *"Retry the operation"* ]]
+}
+
+@test "dr-policy --approve: reports a refusal instead of claiming success" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    export DR_MOCK_RESPOND_FAIL=1
+    run dr-policy --approve a.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"could not answer the request"* ]]
+    [[ "$output" != *"Approved a.example.com"* ]]
+}
+
+# --- the configuration gate --------------------------------------------------
+#
+# --allow and --approve both write a rule into the mound's policy, so neither
+# may act on a configuration Draugr could not read. The reporting verbs must
+# still run: reading is how the operator finds out what is wrong.
+#
+# The untrusted file names a boundary key, which is what the gate reports.
+# setup() leaves .draugr.conf untrusted because nothing adds it to the trust
+# record.
+
+@test "dr-policy --approve: refuses while a project file is untrusted" {
+    printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    run dr-policy --approve a.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act on a configuration Draugr could not read"* ]]
+    [[ "$output" != *"Approved a.example.com"* ]]
+}
+
+@test "dr-policy --pending: reports while a project file is untrusted" {
+    printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    run dr-policy --pending
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"can continue without these settings"* ]]
+    [[ "$output" == *a.example.com* ]]
+}

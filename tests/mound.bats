@@ -1260,3 +1260,86 @@ go_output() {
     DRAUGR_DATA="tmp/**" DRAUGR_DATA_PUSH=off DR_MOCK_STATE=running run dr-go
     [[ "$output" != *"will not reach the mound automatically"* ]]
 }
+
+
+# --- dr-up: the Forge key of a rebuilt mound ---------------------------------
+#
+# A rebuilt mound loses ~/.ssh/draugr_forge while the guest still authorizes
+# the old public key. Before this, only dr-forge key add repaired that, and
+# only the operator knew to run it.
+#
+# DR_MOCK_MOUND="$HOME" makes the mound probe read this test's own home.
+forge_key_project() {
+    export DRAUGR_FORGE=mock-vm DR_MOCK_MOUND="$HOME"
+    # Reading the guest's record runs lib/forge/guest.ps1 through Windows, so
+    # the checkout needs a Windows spelling. There is no /mnt on the CI runner,
+    # so the \\wsl.localhost form is the only one that resolves there.
+    # tests/forge.bats sets this variable for the same reason.
+    export WSL_DISTRO_NAME=Test
+    DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)
+    export DRAUGR_WIN_REACH
+    mkdir -p "$HOME/.ssh"
+    printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
+}
+
+@test "dr-up: re-adds the Forge key when this mound was rebuilt" {
+    forge_key_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'rebuilt'* ]]
+    [ -s "$HOME/.ssh/draugr_forge" ]
+    grep -F -- "-Mode key-add -Vm mock-vm -KeyComment $SANDBOX" "$DR_MOCK_LOG"
+}
+
+@test "dr-up: never authorizes a mound the guest does not list" {
+    forge_key_project
+    export DR_MOCK_GUEST_MOUNDS=
+    DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'no Forge key'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
+}
+
+@test "dr-up: a forge that is down is reported and never started" {
+    forge_key_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    # dr_forge_far_end_running reads these two facts.
+    printf 'vm=mock-vm\nvm_running=no\nfwd_vm=mock-vm\n' > "$DR_TMP/probe.txt"
+    export DR_MOCK_PROBE="$DR_TMP/probe.txt"
+
+    DR_MOCK_STATE=running run dr-up
+    # A mound start must not boot a 48 GB guest, and it must not fail either.
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'could not reach the forge'* ]]
+    [[ "$output" == *'dr-forge up'* ]]
+    ! grep -F -- '-Mode start' "$DR_MOCK_LOG" || return 1
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
+}
+
+@test "dr-up: a mound that holds its Forge key asks Windows nothing" {
+    forge_key_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    printf 'private\n' > "$HOME/.ssh/draugr_forge"
+    printf 'ssh-ed25519 AAAATEST mound\n' > "$HOME/.ssh/draugr_forge.pub"
+    : > "$DR_MOCK_LOG"
+
+    DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    # The healthy path costs one sbx exec and no call to the guest.
+    ! grep -q 'guest.ps1' "$DR_MOCK_LOG" || return 1
+    [[ "$output" != *'rebuilt'* ]]
+}
+
+@test "dr-up: a project that does not reach the Forge SSH port pays no key check" {
+    forge_key_project
+    export DRAUGR_WIN_REACH=
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    : > "$DR_MOCK_LOG"
+
+    DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    ! grep -q 'guest.ps1' "$DR_MOCK_LOG" || return 1
+    [[ "$output" != *'Forge key'* ]]
+}

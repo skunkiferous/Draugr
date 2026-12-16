@@ -286,3 +286,15 @@ dr_make_win_repo() {
     git -C "$dir" commit -qm "first"
     printf '%s' "$dir"
 }
+
+# Print one pinned Forge port from lib/forge/ports.conf, the one definition.
+#
+# A test that needs the number READS it here rather than spelling it, except
+# where the test exists to pin the value itself. That keeps a renumbering to
+# one file and leaves the suites meaningful afterwards.
+dr_pinned_port() {
+    local name=$1 value
+    value=$(sed -n "s/^${name}=\([0-9][0-9]*\)$/\1/p" "$DR_ROOT/lib/forge/ports.conf")
+    [ -n "$value" ] || { echo "ports.conf does not define $name" >&2; return 1; }
+    printf '%s' "$value"
+}

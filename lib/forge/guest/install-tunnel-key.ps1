@@ -23,7 +23,7 @@ param([string]$PubKey,
       # Unreal Editor MCP plugin. Allow both before the tools start.
       #
       # Port 22 reaches the guest SSH server. The host forwards it
-      # through fixed port 18022 so Git and data commands can reach
+      # through its pinned SSH port so Git and data commands can reach
       # the VM even when the AppSandbox relay port changes.
       # A login through that channel still needs an authorized guest key.
       [string[]]$Open   = @('127.0.0.1:8765', '127.0.0.1:8000', '127.0.0.1:22'))

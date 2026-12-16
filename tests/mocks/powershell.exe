@@ -13,6 +13,7 @@
 #   DR_MOCK_PROBE_VM    the VM name in the default probe answer (default mock-vm)
 #   DR_MOCK_GUEST_RC    the exit code of a guest.ps1 call. It acts as the code of the GUEST.
 #                       dr-forge exec must never make up that code
+#   DR_MOCK_GUEST_MOUNDS  the mound names that guest.ps1 -Mode key-list reports
 #
 # Report a healthy Forge by default. A test can override the fields it needs.
 set -euo pipefail
@@ -60,12 +61,12 @@ vms_known=$vm
 ssh_port=57350
 ssh_user=forge
 ssh_listening=yes
-port_18888=up
-port_18445=up
-port_18765=up
-port_18000=up
-port_18022=up
-port_18022_far=SSH-2.0-OpenSSH_for_Windows_10.0
+port_proxy=up
+port_vault=up
+port_uia=up
+port_ue=up
+port_ssh=up
+port_ssh_far=SSH-2.0-OpenSSH_for_Windows_10.0
 tunnel_task=Running
 tunnel_vm=$vm
 fwd_pid=31836
@@ -83,8 +84,21 @@ EOF
         fi
         ;;
     *guest.ps1)
-        # No output of its own. The stdout of exec belongs to the guest. Output
-        # made up here hides a dr-forge that printed nothing.
+        # key-list is the one mode with output of its own: it reports the
+        # comments the guest authorizes, and Draugr reads that answer to tell a
+        # rebuilt mound from one that was never authorized.
+        #
+        #   DR_MOCK_GUEST_MOUNDS  space-separated mound names the guest authorizes
+        #
+        # Every other mode prints nothing. The stdout of exec belongs to the
+        # guest, and output made up here hides a dr-forge that printed nothing.
+        if [ "$mode" = key-list ]; then
+            printf -- '--- authorized entries, by comment ---\n'
+            printf '  draugr-forge-wsl (WSL key)\n'
+            for m in ${DR_MOCK_GUEST_MOUNDS:-}; do
+                printf '  draugr-mound:%s\n' "$m"
+            done
+        fi
         exit "${DR_MOCK_GUEST_RC:-0}"
         ;;
     *rm.ps1)

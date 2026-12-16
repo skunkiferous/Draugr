@@ -544,6 +544,11 @@ The Forge uses the fixed forward on `18022` because the AppSandbox relay
 port can change. The Windows rule uses `localhost:<port>`, so it works
 across reboots. A kit can also carry it as `runtime: allow: - localhost:18022`.
 
+That number, and the four other pinned Forge ports, are defined once in
+`lib/forge/ports.conf`. They are the same on every host and no configuration
+key overrides one. See
+[Where the pinned ports are defined](FORGE.md#where-the-pinned-ports-are-defined).
+
 ### `DRAUGR_WSL_REACH`
 > Accepts a name of type `port`, as in `DRAUGR_WSL_REACH="@db"`. See [Names for host values](#names-for-host-values).
 > This key replaces `DRAUGR_HOST_PORTS`.

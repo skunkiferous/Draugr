@@ -6,7 +6,7 @@
 #
 #   dr-reach                     what this mound can reach, on both machines
 #   dr-reach win                 ... on Windows only
-#   dr-reach win 18022           let it reach Windows 127.0.0.1:18022
+#   dr-reach win <port>          let it reach that port on Windows 127.0.0.1
 #   dr-reach wsl 11434           let it reach the WSL machine on 11434
 #   dr-reach wsl --close 11434   close that again
 #   dr-reach wsl --only 11434    open that one and close the ones Draugr opened
@@ -68,7 +68,7 @@ done
 # it is a refusal and it names both answers rather than picking one.
 if [ -z "$side" ] && { [ ${#open[@]} -gt 0 ] || [ ${#close[@]} -gt 0 ] || [ -n "$only" ]; }; then
     dr_die "dr-reach needs the machine first: win or wsl" \
-        "  dr-reach win 18022    a port on WINDOWS, at its 127.0.0.1" \
+        "  dr-reach win $_DR_FORGE_SSH_PORT    a port on WINDOWS, at its 127.0.0.1" \
         "  dr-reach wsl 11434    a port on the WSL machine, which must listen on 0.0.0.0" \
         "They are different machines, and a rule for one does not reach the other."
 fi
@@ -225,8 +225,8 @@ if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
         fi
         printf '  %sOpen one with:  dr-reach win <port>   or   dr-reach wsl <port>%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sOr declare it once:  DRAUGR_WIN_REACH="18022"  DRAUGR_WSL_REACH="11434"%s\n' \
-            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sOr declare it once:  DRAUGR_WIN_REACH="%s"  DRAUGR_WSL_REACH="11434"%s\n' \
+            "$_DR_DIM" "$_DR_FORGE_SSH_PORT" "$_DR_OFF" >&2
         exit 0
     fi
 

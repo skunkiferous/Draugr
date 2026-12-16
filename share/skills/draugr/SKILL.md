@@ -37,6 +37,7 @@ mode, your working tree is the host tree. Your edits appear there immediately.
 | Task | Command or owner |
 |---|---|
 | Identify and allow a blocked host | The operator runs `dr-policy --denied`, then `dr-policy --allow <host>` if they approve. |
+| A request is waiting for the operator's answer | The operator runs `dr-policy --pending`, then `dr-policy --allow <host>` or `dr-policy --approve <host>`. Never tell them to run `sbx policy approval`. |
 | Keep a host for future sessions | You update the kit's setup commands. The operator keeps the host with `dr-kit adopt`. |
 | Receive your commits | The operator runs `dr-sync`, then `dr-diff` and `dr-merge`. |
 | Send you commits | The operator runs `dr-send`. They arrive as `host/<branch>`. |
@@ -206,6 +207,27 @@ changes. For example:
 > This applies to the current mound. Use `dr-kit adopt` to keep it.
 
 See **draugr-recreate** before you suggest anything that replaces the mound.
+
+### Give Draugr commands, never raw `sbx` ones
+
+sbx refuses a destination in two ways, and they are separate sources. A
+request it blocks outright goes to the proxy log. A request it holds for an
+answer goes to the approval queue, and sbx tells you to run
+`sbx policy approval ls`, `inspect` and `respond`. **Do not relay those.**
+The operator works through Draugr:
+
+| What you hit | What to tell the operator |
+|---|---|
+| HTTP 403 from the proxy | `dr-policy --denied`, then `dr-policy --allow <host>` |
+| A request that hangs or is held | `dr-policy --pending`, then `dr-policy --allow <host>` |
+
+`--allow <host>` opens every port for that host, which is usually what a
+build needs. `--approve <host>` answers only the requests that are waiting
+and opens just the port each one asked for. Both last for the life of the
+mound, and `dr-kit adopt` saves either into the kit.
+
+**A rule does not retry the request that failed.** After the operator adds
+one, run the command again yourself.
 
 ## Common mound behavior
 

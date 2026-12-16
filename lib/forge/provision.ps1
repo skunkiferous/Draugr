@@ -97,7 +97,7 @@ param(
     # lib/forge/screen.ps1 can leave the forward running for a viewer
     # you already have. See docs/FORGE.md, "2b's own five decisions".
     [switch]$InstallViewer,
-    # lib/forge/tunnel.ps1 forwards host port 18765 to guest port 8765.
+    # lib/forge/tunnel.ps1 forwards the pinned host UIA port to guest 8765.
     # Keep the server on this guest port. The automation phase and the
     # manifest use the same value. dr-layer does not expose a flag for it.
     [int]$McpPort = 8765,
@@ -144,6 +144,8 @@ $ProgressPreference = 'SilentlyContinue'
 # Share the RAM and core limits with dr-layer new and dr-layer set.
 # For example, the AppSandbox API refuses an odd number of megabytes.
 . (Join-Path $PSScriptRoot 'sizing.ps1')
+# Read the pinned Forge ports from lib/forge/ports.conf, the one definition.
+. (Join-Path $PSScriptRoot 'ports.ps1')
 
 $script:done = [ordered]@{}
 function Phase($name, $state) { $script:done[$name] = $state }
@@ -569,17 +571,17 @@ if ($IsoPath) {
         # The guest uses the gateway proxy through the tunnel. This
         # host check only sees a listener on the proxy port. Phase 6
         # tests access from inside the guest after the VM exists.
-        $moundUp = [bool](Get-NetTCPConnection -LocalPort 18888 -State Listen -EA SilentlyContinue)
+        $moundUp = [bool](Get-NetTCPConnection -LocalPort $DrForgeProxyPort -State Listen -EA SilentlyContinue)
         Write-Host ''
         Warn 'The guest downloads through the gateway proxy and SSH tunnel.'
         Warn '  Both must work by phase 6. If the check fails, provisioning stops after Windows setup.'
         if ($moundUp) {
-            Note '  Gateway port 127.0.0.1:18888 is listening.'
+            Note "  Gateway port 127.0.0.1:$DrForgeProxyPort is listening."
         } elseif ($SkipGateway) {
-            Fail '  Gateway port 127.0.0.1:18888 is closed and the gateway phase is skipped.'
+            Fail "  Gateway port 127.0.0.1:$DrForgeProxyPort is closed and the gateway phase is skipped."
             Fail '  Start the gateway before continuing if this guest needs downloads.'
         } else {
-            Note '  Gateway port 127.0.0.1:18888 is closed. Phase 4 checks this port again.'
+            Note "  Gateway port 127.0.0.1:$DrForgeProxyPort is closed. Phase 4 checks this port again."
             Note '  If needed, start the gateway with dr-up in its project.'
         }
         Warn '  Draugr checks the tunnel after the VM exists. Phase 5 starts it unless you skip it.'
@@ -893,12 +895,12 @@ if ($SkipTunnelKey) { Phase 'tunnel key' 'skipped' } elseif ($VerifyOnly) {
 # the ordinary WSL shell so that shell can still use it.
 if ($SkipGateway) { Phase 'gateway' 'skipped' } else {
     Say 'the gateway mound'
-    $moundUp = [bool](Get-NetTCPConnection -LocalPort 18888 -State Listen -EA SilentlyContinue)
+    $moundUp = [bool](Get-NetTCPConnection -LocalPort $DrForgeProxyPort -State Listen -EA SilentlyContinue)
     if ($moundUp) {
-        Note 'Gateway port 127.0.0.1:18888 is listening.'
+        Note "Gateway port 127.0.0.1:$DrForgeProxyPort is listening."
         Phase 'gateway' 'ok'
     } else {
-        Warn 'Draugr found no listener on gateway port 127.0.0.1:18888.'
+        Warn "Draugr found no listener on gateway port 127.0.0.1:$DrForgeProxyPort."
         Warn '  Check DRAUGR_REQUIRES and any gateway startup errors.'
         Warn '  Run dr-forge up from the Forge project, or run dr-up from the gateway project.'
         Phase 'gateway' 'DOWN'
@@ -918,28 +920,28 @@ if ($SkipTunnel) { Phase 'tunnel' 'skipped' } else {
     # Wait up to 30 seconds for SSH to connect and bind the local forward.
     # A single check at five seconds once missed a working connection.
     foreach ($i in 1..30) {
-        if (Get-NetTCPConnection -LocalPort 18765 -State Listen -EA SilentlyContinue) { break }
+        if (Get-NetTCPConnection -LocalPort $DrForgeUiaPort -State Listen -EA SilentlyContinue) { break }
         Start-Sleep 1
     }
-    # The gateway publishes Windows ports 18888 and 18445. The SSH
-    # supervisor binds local ports 18765 and 18000. Test the reverse
+    # The gateway publishes the Windows proxy and vault ports. The SSH
+    # supervisor binds the local UIA and UE ports. Test the reverse
     # forwards from inside the guest during the egress phase.
     $ports = @{}
-    foreach ($p in 18888, 18445, 18765, 18000) {
+    foreach ($p in $DrForgeProxyPort, $DrForgeVaultPort, $DrForgeUiaPort, $DrForgeUePort) {
         $ports[$p] = [bool](Get-NetTCPConnection -LocalPort $p -State Listen -EA SilentlyContinue)
     }
-    Note ("mound ports:   18888=$(if ($ports[18888]) {'up'} else {'down'}) 18445=$(if ($ports[18445]) {'up'} else {'down'})")
-    Note ("tunnel ports:  18765=$(if ($ports[18765]) {'up'} else {'down'}) 18000=$(if ($ports[18000]) {'up'} else {'down'})")
-    if (-not ($ports[18888])) {
-        Warn 'Gateway port 18888 is closed. Run dr-up from the gateway project.'
+    Note ("mound ports:   $DrForgeProxyPort=$(if ($ports[$DrForgeProxyPort]) {'up'} else {'down'}) $DrForgeVaultPort=$(if ($ports[$DrForgeVaultPort]) {'up'} else {'down'})")
+    Note ("tunnel ports:  $DrForgeUiaPort=$(if ($ports[$DrForgeUiaPort]) {'up'} else {'down'}) $DrForgeUePort=$(if ($ports[$DrForgeUePort]) {'up'} else {'down'})")
+    if (-not ($ports[$DrForgeProxyPort])) {
+        Warn "Gateway port $DrForgeProxyPort is closed. Run dr-up from the gateway project."
     }
-    if (-not ($ports[18765])) {
-        Warn 'Draugr found no listener on tunnel port 18765.'
+    if (-not ($ports[$DrForgeUiaPort])) {
+        Warn "Draugr found no listener on tunnel port $DrForgeUiaPort."
         Warn "  Read $env:LOCALAPPDATA\Draugr\forge-tunnel.log."
         Warn '  Check the VM name in the last "supervisor started" line.'
         Warn '  A supervisor for a different VM can reserve the forwards while it waits for that VM.'
     }
-    Phase 'tunnel' $(if ($ports[18765]) { 'ok' } else { 'FAILED' })
+    Phase 'tunnel' $(if ($ports[$DrForgeUiaPort]) { 'ok' } else { 'FAILED' })
 }
 
 # ============================================================== 6. egress, or stop
@@ -1068,7 +1070,7 @@ if ($SkipScreen) { Phase 'screen' 'skipped' } else {
 # The vault supplies a host asset library. Vault setup reboots the
 # guest to release port 445. Check that the share is available first.
 #
-# A gateway with no vault directory leaves Windows port 18445 unpublished.
+# A gateway with no vault directory leaves the Windows vault port unpublished.
 # A gateway with no share password can publish that port without
 # starting Samba. Check the listener and password file separately.
 # Read the listener here because -SkipTunnel skips the earlier port table.
@@ -1077,12 +1079,12 @@ if ($SkipVault) { Phase 'vault' 'skipped' } else {
     $drives = Invoke-GuestPs '(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name + "=" + $_.DisplayRoot }) -join ";"'
     # Match the UNC path on the host so SSH does not strip its backslashes.
     $mounted = ($drives | Where-Object { $_ -match '127\.0\.0\.1' }) -join ' '
-    $smbUp = [bool](Get-NetTCPConnection -LocalPort 18445 -State Listen -EA SilentlyContinue)
+    $smbUp = [bool](Get-NetTCPConnection -LocalPort $DrForgeVaultPort -State Listen -EA SilentlyContinue)
     $smbPass = "$env:USERPROFILE\.ssh\draugr_vault_smb.pass"
     if ($mounted) { Note "mounted: $mounted"; Phase 'vault' 'ok' }
     elseif ($VerifyOnly) { Note 'not mounted (mount-vault.ps1 runs once per session)'; Phase 'vault' 'not mounted' }
     elseif (-not $smbUp) {
-        Note 'Draugr skipped the vault phase because no service listens on 127.0.0.1:18445.'
+        Note "Draugr skipped the vault phase because no service listens on 127.0.0.1:$DrForgeVaultPort."
         Note '  To add a vault, run dr-forge gateway <dir> --vault <path>.'
         Phase 'vault' 'no vault served'
     }

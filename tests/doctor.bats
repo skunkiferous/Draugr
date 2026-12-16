@@ -539,3 +539,139 @@ wedge_log() {
     # signature it is printed next to.
     [[ "$output" == *"sbx daemon stop"* ]]
 }
+
+# --- the approval queue -------------------------------------------------------
+#
+# sbx HOLDS a request that no rule covers, and a held request is never logged
+# as a block. So the proxy log that dr-policy --denied reads can be empty while
+# the queue is full, and before this line nothing in Draugr named the queue.
+#
+# "I could not ask" and "nothing is waiting" are different answers. Only one of
+# them means there is nothing to do.
+
+@test "dr-doctor: the approval queue report names the waiting requests" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/b.example.com:80"
+    run dr-doctor
+    [[ "$output" == *"2 request(s) are waiting"* ]]
+    [[ "$output" == *"not in the proxy log"* ]]
+    [[ "$output" == *"dr-policy --pending"* ]]
+    # A warning, not a note: the mound is waiting on a human.
+    [[ "$output" == *"! approval queue"* ]]
+}
+
+@test "dr-doctor: an approval queue holding nothing for this mound is success" {
+    export DR_MOCK_PENDING="other-mound/a.example.com:443"
+    run dr-doctor
+    [[ "$output" == *"approval queue"* ]]
+    [[ "$output" == *"nothing waiting"* ]]
+    [[ "$output" != *"request(s) are waiting"* ]]
+}
+
+@test "dr-doctor: a failed approval query is not an empty queue" {
+    export DR_MOCK_FAIL=policy
+    run dr-doctor
+    [[ "$output" == *"could not read the approval queue"* ]]
+    [[ "$output" == *"sbx daemon status"* ]]
+    [[ "$output" != *"nothing waiting"* ]]
+}
+
+
+# --- a project whose only remote is its mound ---------------------------------
+#
+# Draugr adds a remote that points into the mound. A git client that finds no
+# upstream can choose it: one did, pushed a project into its own sandbox, and
+# left the branch tracking it, so every later pull and push went there too.
+#
+# Detection is by URL shape, never by remote name. DRAUGR_REMOTE defaults to
+# "draugr" and is configurable, so a name match would miss a renamed remote and
+# misfire on a remote called draugr that points at GitHub.
+
+mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
+
+@test "dr-doctor: a project whose only remote is the mound is told to add a real one" {
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    run dr-doctor
+    [[ "$output" == *"the only remote(s) point into the mound"* ]]
+    [[ "$output" == *"remote add origin"* ]]
+    [[ "$output" == *"! git remotes"* ]]
+}
+
+@test "dr-doctor: a project with a remote that leaves this machine is not advised" {
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    git -C "$REPO" remote add origin https://github.com/example/x.git
+    run dr-doctor
+    [[ "$output" != *"the only remote(s) point into the mound"* ]]
+    [[ "$output" == *"1 into the mound, 1 elsewhere"* ]]
+}
+
+@test "dr-doctor: the remote sbx itself adds is recognized as a mound remote" {
+    # Measured on sbx 0.53: a project created by dr-up came out with exactly
+    # this one remote, named by sbx and not by Draugr. A name-based check would
+    # not match it, and DRAUGR_REMOTE has no say over it.
+    git -C "$REPO" remote add "sandbox-draugr-$(basename "$REPO")" \
+        "git://127.0.0.1:60003/$(basename "$REPO")"
+    run dr-doctor
+    [[ "$output" == *"the only remote(s) point into the mound"* ]]
+}
+
+@test "dr-doctor: a project with no remotes at all is not reported" {
+    run dr-doctor
+    # Nothing can be misread, so there is nothing to say.
+    [[ "$output" != *"point into the mound"* ]]
+    [[ "$output" != *"git remotes"* ]]
+}
+
+@test "dr-doctor: a branch that tracks the mound is an error with the two unset lines" {
+    local branch
+    branch=$(git -C "$REPO" symbolic-ref --short HEAD)
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    git -C "$REPO" config "branch.$branch.remote" draugr
+    git -C "$REPO" config "branch.$branch.merge" "refs/heads/$branch"
+    run dr-doctor
+    # An error, not a warning: this is not a risk, it has already happened.
+    # Assert the marker rather than the exit code. Other checks in a test
+    # fixture can fail too, so a non-zero status would pass either way.
+    [[ "$output" == *"✗ branch upstream"* ]]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"track a mound remote"* ]]
+    [[ "$output" == *"$branch -> draugr"* ]]
+    [[ "$output" == *"--unset branch.$branch.remote"* ]]
+    [[ "$output" == *"--unset branch.$branch.merge"* ]]
+    # The defect replaces the advisory: this is no longer a risk.
+    [[ "$output" != *"the only remote(s) point into the mound"* ]]
+}
+
+@test "dr-doctor: a remote named draugr that points at GitHub is a normal remote" {
+    # This is the case that pins the design. Name-based detection would call
+    # this a mound remote and tell the user to add another.
+    git -C "$REPO" remote add draugr git@github.com:example/x.git
+    run dr-doctor
+    [[ "$output" != *"point into the mound"* ]]
+    [[ "$output" != *"git remotes"* ]]
+}
+
+@test "dr_remote_is_mound_url: knows the shapes Draugr produces, and no others" {
+    dr_load_common
+    for url in \
+        "ssh://draugr-x.sbx/mnt/c/x" \
+        "ssh://agent@draugr-x.sbx:22/mnt/c/x" \
+        "draugr-x.sbx:/mnt/c/x" \
+        "ssh://mock-vm.forge/C:/x" \
+        "git://127.0.0.1:9418/x" \
+        "git://localhost:9418/x"
+    do
+        run dr_remote_is_mound_url "$url"
+        [ "$status" -eq 0 ] || { echo "not matched: $url"; return 1; }
+    done
+    for url in \
+        "https://github.com/example/x.git" \
+        "git@github.com:example/x.git" \
+        "ssh://git@gitlab.example.com/x.git" \
+        "/mnt/c/Code/other" \
+        "git://git.example.com/x" \
+        "https://example.com/sbx/x.git"
+    do
+        run dr_remote_is_mound_url "$url"
+        [ "$status" -ne 0 ] || { echo "matched by mistake: $url"; return 1; }
+    done
+}

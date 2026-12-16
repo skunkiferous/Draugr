@@ -19,7 +19,7 @@
 #
 # The gateway hook reads the same password after a rebuild. If the
 # gateway has no vault directory, it serves no shares. provision.ps1
-# checks port 18445 before setting up the guest.
+# checks the pinned vault port before setting up the guest.
 #
 #   powershell -ExecutionPolicy Bypass -File .\lib\forge\vault-access.ps1 -Vm UE5-Test -User <guest user> -AdminKey <path>
 param([Parameter(Mandatory)][string]$Vm,

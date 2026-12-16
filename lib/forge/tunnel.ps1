@@ -5,22 +5,23 @@
 # lives here so it can run with a gateway project in any location.
 # Start the AppSandbox daemon with elevation before the VM needs it.
 #
-# SSH forwards these ports.
+# SSH forwards these ports. Each host port comes from lib/forge/ports.conf,
+# the one definition; the guest ports belong to the guest's own services.
 #
-#   -R guest 3128 -> host 18888   The guest's proxy uses the gateway mound's
+#   -R guest 3128 -> host proxy   The guest's proxy uses the gateway mound's
 #                                 published port for outbound connections.
-#   -R guest 445  -> host 18445   The read-only vault. Windows SMB connects
+#   -R guest 445  -> host vault   The read-only vault. Windows SMB connects
 #                                 on port 445. LanmanServer is off in the guest.
-#   -L host 18765 -> guest 8765   The guest's UIA MCP server.
-#   -L host 18000 -> guest 8000   The Unreal Editor MCP plugin.
-#   -L host 18022 -> guest 22     The guest's SSH server for Git and data.
+#   -L host uia   -> guest 8765   The guest's UIA MCP server.
+#   -L host ue    -> guest 8000   The Unreal Editor MCP plugin.
+#   -L host ssh   -> guest 22     The guest's SSH server for Git and data.
 #
 # -L opens the target connection when a client connects to the host port.
 #
 # Read the relay port from the AppSandbox sshInfo API at each reconnect.
 # vms.cfg can report a stale port. A test found 57351 in the file while
 # the guest used 54501. In another test the API moved from 57351 to 57589.
-# The separate fixed port 18022 lets callers use one localhost:18022 rule.
+# The separate pinned SSH port lets callers use one localhost rule.
 # See the channel section in docs/FORGE.md.
 #
 # The logon task can start before AppSandbox or the VM. Wait for them and
@@ -37,6 +38,17 @@ param(
 # reads defaults. Test -Vm here. A mandatory parameter can wait for input
 # that a logon task cannot supply.
 if (-not $Vm) { [Console]::Error.WriteLine('forge-tunnel: -Vm is required'); exit 2 }
+
+# Read the pinned ports from lib/forge/ports.conf, the one definition. Load
+# it here rather than in the param block: PowerShell can leave $PSScriptRoot
+# empty while it evaluates parameter defaults.
+#
+# This script takes NO port parameter. The optional 'Draugr forge tunnel'
+# logon task is written by the operator, not by Draugr, and a task written
+# before this change passes only -Vm. A required parameter would break it,
+# and an optional one with a default would put a second copy of each number
+# back in this file.
+. (Join-Path $PSScriptRoot 'ports.ps1')
 
 $dir = Split-Path $LogFile -Parent
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -185,11 +197,11 @@ while ($true) {
             -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
             -o ExitOnForwardFailure=yes `
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 `
-            -R 127.0.0.1:3128:127.0.0.1:18888 `
-            -R 127.0.0.1:445:127.0.0.1:18445 `
-            -L 127.0.0.1:18765:127.0.0.1:8765 `
-            -L 127.0.0.1:18000:127.0.0.1:8000 `
-            -L 127.0.0.1:18022:127.0.0.1:22 "$User@127.0.0.1" 2>&1 |
+            -R "127.0.0.1:3128:127.0.0.1:$DrForgeProxyPort" `
+            -R "127.0.0.1:445:127.0.0.1:$DrForgeVaultPort" `
+            -L "127.0.0.1:${DrForgeUiaPort}:127.0.0.1:8765" `
+            -L "127.0.0.1:${DrForgeUePort}:127.0.0.1:8000" `
+            -L "127.0.0.1:${DrForgeSshPort}:127.0.0.1:22" "$User@127.0.0.1" 2>&1 |
             ForEach-Object { Write-Log "  ssh: $_" }
         Write-Log "ssh exited ($LASTEXITCODE)"
     } else {

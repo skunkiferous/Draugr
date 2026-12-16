@@ -21,13 +21,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Load banner.ps1 after param. PowerShell can leave $PSScriptRoot
-# empty while it evaluates parameters. See lib/forge/init.ps1.
+# Load banner.ps1 and ports.ps1 after param. PowerShell can leave
+# $PSScriptRoot empty while it evaluates parameters. See lib/forge/init.ps1.
 . (Join-Path $PSScriptRoot 'banner.ps1')
+. (Join-Path $PSScriptRoot 'ports.ps1')
 
 # Write each field as key=value. Bash splits at the first equals sign.
 # Format-ProbeField removes unsafe characters from every value,
-# including text from a service listening on port 18022.
+# including text from a service listening on the pinned SSH port.
 function Emit([string]$k, $v) { Write-Output ("{0}={1}" -f $k, (Format-ProbeField $v)) }
 
 Emit 'vm' $Vm
@@ -99,22 +100,32 @@ if ($daemon -and $Vm -and $st -and $st.running) {
 }
 
 # --- Ports on the Windows host --------------------------------------------------------
-# The gateway publishes 18888. It publishes 18445 only when configured
-# to share a vault. dr-forge doctor uses 18888 for its gateway verdict.
+# The gateway publishes the proxy port. It publishes the vault port only
+# when configured to share a vault. dr-forge doctor uses the proxy port
+# for its gateway verdict.
 #
-# The tunnel supervisor binds 18765, 18000, and 18022 with -L.
-# dr-sync, dr-send, dr-merge, and dr-data use 18022. Keep it fixed so
-# the mound can use one network rule.
+# The tunnel supervisor binds the UIA, UE and SSH ports with -L.
+# dr-sync, dr-send, dr-merge, and dr-data use the SSH port. It is pinned
+# so the mound can use one network rule.
 # The -R forwards listen inside the guest. The proxy request below
 # tests whether one of these forwards works.
+#
+# The fact NAMES carry no port number. A number in a fact name is a second
+# definition that bin/dr-forge would have to repeat to read the answer, and
+# the two would then have to be renumbered together.
 $portUp = @{}
-foreach ($p in 18888, 18445, 18765, 18000, 18022) {
-    $up = [bool](Get-NetTCPConnection -LocalPort $p -State Listen -EA SilentlyContinue)
-    $portUp[$p] = $up
-    Emit "port_$p" $(if ($up) { 'up' } else { 'down' })
+foreach ($f in @(
+        @{ Key = 'proxy'; Port = $DrForgeProxyPort },
+        @{ Key = 'vault'; Port = $DrForgeVaultPort },
+        @{ Key = 'uia';   Port = $DrForgeUiaPort },
+        @{ Key = 'ue';    Port = $DrForgeUePort },
+        @{ Key = 'ssh';   Port = $DrForgeSshPort })) {
+    $up = [bool](Get-NetTCPConnection -LocalPort $f.Port -State Listen -EA SilentlyContinue)
+    $portUp[$f.Key] = $up
+    Emit "port_$($f.Key)" $(if ($up) { 'up' } else { 'down' })
 }
 
-# Read the banner on port 18022. The listener on the host can stay
+# Read the banner on the pinned SSH port. The listener on the host can stay
 # open after the service at the far end goes away. An SSH server
 # sends its version before the client sends data. The probe reads
 # that line without signing in and then closes the socket.
@@ -127,13 +138,13 @@ foreach ($p in 18888, 18445, 18765, 18000, 18022) {
 # Report a complete banner that starts with SSH- as SSH. Use other:
 # for a different reply or a message that exceeds a limit.
 # If no data arrives, report silent.
-if ($portUp[18022]) {
+if ($portUp['ssh']) {
     $banner = ''
     $why = 'silent'
     $cli = $null
     try {
         $cli = New-Object Net.Sockets.TcpClient
-        $iar = $cli.BeginConnect('127.0.0.1', 18022, $null, $null)
+        $iar = $cli.BeginConnect('127.0.0.1', $DrForgeSshPort, $null, $null)
         if ($iar.AsyncWaitHandle.WaitOne(2000)) {
             $cli.EndConnect($iar)
             $cli.ReceiveTimeout = 2000
@@ -144,11 +155,11 @@ if ($portUp[18022]) {
     } catch { $banner = ''; $why = 'error' }
     if ($cli) { $cli.Close() }
     if ($why -eq 'timeout' -or $why -eq 'toolong') {
-        Emit 'port_18022_far' "other: did not receive a complete line ($why)"
+        Emit 'port_ssh_far' "other: did not receive a complete line ($why)"
     }
-    elseif ($banner -match '^SSH-') { Emit 'port_18022_far' $banner }
-    elseif ($banner) { Emit 'port_18022_far' "other: $banner" }
-    else { Emit 'port_18022_far' 'silent' }
+    elseif ($banner -match '^SSH-') { Emit 'port_ssh_far' $banner }
+    elseif ($banner) { Emit 'port_ssh_far' "other: $banner" }
+    else { Emit 'port_ssh_far' 'silent' }
 }
 
 # Report the VM name from the registered task. An old task can
@@ -187,7 +198,7 @@ if (Test-Path $supClaim) {
     }
 }
 
-$fwd = Get-NetTCPConnection -LocalPort 18765 -State Listen -EA SilentlyContinue | Select-Object -First 1
+$fwd = Get-NetTCPConnection -LocalPort $DrForgeUiaPort -State Listen -EA SilentlyContinue | Select-Object -First 1
 if ($fwd) {
     Emit 'fwd_pid' $fwd.OwningProcess
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($fwd.OwningProcess)" -EA SilentlyContinue

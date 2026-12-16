@@ -1,7 +1,7 @@
 # >>> draugr mound forge (managed) >>>
 Host *.forge
     HostName host.docker.internal
-    Port 18022
+    Port @SSH_PORT@
     User forge
     IdentityFile ~/.ssh/draugr_forge
     IdentitiesOnly yes

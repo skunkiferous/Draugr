@@ -387,3 +387,43 @@ fake_plugin_lib() {
     # Both the missing library and empty list suppress the heading.
     [[ "$output" != *"Skills in your plugin library"* ]]
 }
+
+# The agent must relay a Draugr verb, not sbx's own advice. sbx --no-input
+# is documented as "commands that need an answer fail with the command to
+# run instead", so an agent that hits the approval queue is handed
+# `sbx policy approval ls` and passes it straight to the operator. That
+# happened. The skill now names the Draugr verbs for both sources.
+@test "share/skills: the Draugr skill maps the approval queue onto dr-policy" {
+    local s="$DR_ROOT/share/skills/draugr/SKILL.md"
+    grep -qF 'dr-policy --pending' "$s"
+    grep -qF 'dr-policy --approve <host>' "$s"
+    grep -qF 'Never tell them to run `sbx policy approval`' "$s"
+
+    # The two sources, and why checking one is not enough.
+    grep -qF 'the proxy log' "$s"
+    grep -qF 'the approval queue' "$s"
+
+    # The measured facts an agent acts on.
+    grep -qF 'A rule does not retry the request that failed.' "$s"
+    grep -qF 'opens every port' "$s"
+}
+
+# The skill must not hand the operator sbx's approval commands. Naming them
+# is allowed, and necessary: the agent has to recognise the advice sbx gives
+# it in order to not pass it on. So every line that mentions them must also
+# carry the refusal, on that same line. A line that only quotes the command
+# reads as an instruction to run it.
+@test "share/skills: every mention of the sbx approval commands refuses them" {
+    local f line bad=0
+    while IFS= read -r f; do
+        while IFS= read -r line; do
+            case "$line" in
+                *"Never tell them to run"*|*"Do not relay those"*) continue ;;
+            esac
+            printf '%s quotes an sbx approval command without refusing it:\n  %s\n' \
+                "${f#"$DR_ROOT"/}" "$line"
+            bad=1
+        done < <(grep -F 'sbx policy approval' "$f" || true)
+    done < <(find "$DR_ROOT/share/skills" -type f)
+    [ "$bad" -eq 0 ]
+}

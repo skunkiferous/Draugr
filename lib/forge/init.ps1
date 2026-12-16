@@ -21,7 +21,6 @@ param(
     [string]$AdminKey    = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
     [string]$TunnelKey   = "$env:USERPROFILE\.ssh\draugr_tunnel_ed25519",
     [string]$WslPubKey   = '',
-    [int]   $ForwardPort = 18022,
     # WMI needs a pagefile minimum and maximum. In ue-427-test, Windows
     # allocated 512 MB and peak use was 71 MB. Keep that minimum and limit
     # the maximum for differencing disks. A maximum of 0 uses the RAM that
@@ -46,6 +45,12 @@ $guestDir = Join-Path $PSScriptRoot 'guest'
 # Load the shared guest script wrapper and the SSH authentication check.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
 . (Join-Path $PSScriptRoot 'sshauth.ps1')
+
+# The forwarded SSH port is pinned in lib/forge/ports.conf, the one
+# definition. It was a -ForwardPort parameter that no caller ever passed,
+# so its default was a second copy of the number.
+. (Join-Path $PSScriptRoot 'ports.ps1')
+$ForwardPort = $DrForgeSshPort
 
 function Phase([string]$n, [string]$s) { Write-Host ("  {0,-22} {1}" -f $n, $s) }
 
@@ -248,7 +253,7 @@ if (Confirm-KeysOnly 120) {
     'powershell -NoProfile -Command "Unregister-ScheduledTask -TaskName DraugrSshdRestart -Confirm:$false -ErrorAction SilentlyContinue"' 2>&1 | Out-Null
 
 # --- Tunnel key ---------------------------------------------------------------
-# The tunnel forwards host port 18022 to guest port 22 for Git and data.
+# The tunnel forwards the pinned host SSH port to guest port 22 for Git and data.
 # The key can open only the forwards listed in permitopen.
 $tunnelKeyChanged = $false
 if (-not (Test-Path "$TunnelKey.pub")) {

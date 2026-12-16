@@ -273,6 +273,61 @@ policy)
 '
         exit 0
         ;;
+    approval)
+        case "${3:-}" in
+        ls)
+            printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
+            case " $* " in *" --json "*) ;; *) exit 0 ;; esac
+            # DR_MOCK_PENDING holds space-separated <sandbox>/<host>:<port>
+            # entries, which is the shape the real queue has: one entry per
+            # PORT, so the same host can appear twice with two ids. Measured
+            # against sbx 0.53.
+            printf '['
+            sep=
+            n=0
+            for e in ${DR_MOCK_PENDING:-}; do
+                s=${e%%/*}
+                t=${e#*/}
+                printf '%s{"id":"network:mock%s","sandbox_name":"%s","title":"%s",' \
+                    "$sep" "$n" "$s" "$t"
+                printf '"detail":"no matching allow rule (default deny)",'
+                printf '"created_at":"2026-01-01T00:00:00Z",'
+                printf '"options":[{"id":"allow","label":"Allow"},{"id":"dismiss","label":"Dismiss"}]}'
+                sep=,
+                n=$((n + 1))
+            done
+            printf ']\n'
+            exit 0
+            ;;
+        respond)
+            printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
+            # DR_MOCK_RESPOND_FAIL makes every answer fail, so a test can
+            # prove that dr-policy reports a refusal instead of claiming
+            # success for a request it did not answer.
+            [ -z "${DR_MOCK_RESPOND_FAIL:-}" ] || { printf 'mock sbx: respond refused\n' >&2; exit 1; }
+            printf 'Recorded answer Allow\n'
+            exit 0
+            ;;
+        esac
+        printf 'mock sbx: %s\n' "$*"
+        exit 0
+        ;;
+    check)
+        printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
+        # DR_MOCK_ALLOWED holds space-separated <host>:<port> targets that
+        # the policy already covers. dr-policy --pending passes the PORT,
+        # because a rule written by answering an approval covers one port.
+        _target=${4:-}
+        for a in ${DR_MOCK_ALLOWED:-}; do
+            if [ "$a" = "$_target" ]; then
+                printf '  Allowed:     %s\n  Context:     sandbox:%s\n' \
+                    "$_target" "${DR_MOCK_NAME:-mock}"
+                exit 0
+            fi
+        done
+        printf '  Denied:      %s\n  Reason:      no matching allow rule (default deny)\n' "$_target"
+        exit 0
+        ;;
     esac
     printf 'mock sbx: %s
 ' "$*"

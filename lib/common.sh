@@ -88,6 +88,49 @@ dr_die() {
 
 dr_heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF" >&2; }
 
+# --- The pinned Forge ports -------------------------------------------------
+#
+# lib/forge/ports.conf is the ONE definition of each pinned Forge port.
+# lib/forge/ports.ps1 reads the same file for the PowerShell helpers.
+# This reader lives in the core library rather than in lib/forge/common.sh
+# because dr-setup and dr-reach need the values and do not load the Forge
+# library. tests/forge.bats refuses each literal everywhere else.
+#
+# PARSE the file, never source it. It is read by two languages, so it holds
+# data only, and a parser cannot run something that looks like a command.
+#
+# A missing or malformed definition exits. Do not add a fallback value here:
+# a fallback is a second definition, which is what ports.conf exists to
+# remove, and it is the copy that silently disagrees later.
+_dr_read_forge_ports() {
+    local file=$1 line name value
+    [ -f "$file" ] || dr_die "the Forge port definitions are missing at $file." \
+        "Restore lib/forge/ports.conf in this Draugr installation."
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Trim surrounding blanks, then skip blank and comment lines.
+        line=${line#"${line%%[![:space:]]*}"}
+        line=${line%"${line##*[![:space:]]}"}
+        case "$line" in ''|'#'*) continue ;; esac
+        name=${line%%=*}
+        value=${line#*=}
+        # Anchored on purpose. A line this does not match is a malformed
+        # definition, not something to skip quietly.
+        if [ "$name" = "$line" ] || ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
+           ! [[ "$value" =~ ^[0-9]+$ ]] || [ "$value" -lt 1 ] || [ "$value" -gt 65535 ]; then
+            dr_die "$file has a line that is not NAME=<port number>:" "  $line"
+        fi
+        printf -v "$name" '%s' "$value"
+    done < "$file"
+
+    # Fail now rather than paste an empty port into a command line or a rule.
+    local want
+    for want in _DR_FORGE_SSH_PORT _DR_FORGE_UIA_PORT _DR_FORGE_UE_PORT \
+                _DR_FORGE_PROXY_PORT _DR_FORGE_VAULT_PORT; do
+        [ -n "${!want:-}" ] || dr_die "$file does not define $want."
+    done
+}
+_dr_read_forge_ports "$DRAUGR_ROOT/lib/forge/ports.conf"
+
 # dr_help [file]: print the first comment block of a script as its help text.
 #
 # Use the header as the source for --help. A fixed line range can print the
@@ -847,7 +890,7 @@ _dr_defaults() {
     # Let the mound reach Windows loopback services through its proxy
     # at host.docker.internal. HTTP clients can use the proxy directly.
     # A raw TCP connection needs a different route. The Forge SSH
-    # forward uses Windows port 18022.
+    # forward uses the pinned Windows SSH port from lib/forge/ports.conf.
     DRAUGR_WIN_REACH=
 
     # List the ports the mound can reach in WSL. dr-up finds the WSL
@@ -863,6 +906,16 @@ _dr_defaults() {
     # the current address for a port. It uses a URL as written.
     # The default uses the query-only proxy under share/ollama-proxy.
     # Ollama port 11434 also accepts DELETE /api/delete.
+    #
+    # This line is Draugr's one definition of the model port. Everywhere
+    # else in Draugr that names 11435 is help text or documentation.
+    #
+    # share/ollama-proxy/ollama-proxy holds the ONE other copy, as its own
+    # OLLAMA_PROXY_PORT default. That is deliberate: the proxy is a
+    # standalone script that is useful to people who do not run Draugr, so
+    # it must not have to find Draugr to learn which port to bind. The two
+    # values have to agree, and each side says so. Changing one means
+    # changing the other.
     DRAUGR_MODEL_URL=11435
     # Set the model for background work. If empty, use DRAUGR_MODEL.
     # If two models cannot stay in memory, switching between them can
@@ -963,10 +1016,14 @@ _dr_defaults() {
     # dr-forge init reports whether the guest matches the list.
     # Draugr makes no Defender changes. See docs/CONFIG.md.
     DRAUGR_FORGE_NOSCAN=
-    # Put Forge layers here. An empty value uses C:\ForgeLayers, the
-    # default in layer.ps1. Leave the default there so reports can
-    # identify it as a default. Use fast storage for the parents.
-    # Reads can go through every level of the chain.
+    # Put Forge layers here. Empty means the default, and the default has
+    # exactly one definition: the -Root parameter of lib/forge/layer.ps1.
+    # Do not repeat the path here. bin/dr-layer omits -Root when this key
+    # is empty, so PowerShell supplies the value and reports it as a
+    # default. A copy in this file would be kept equal by a comment, which
+    # is a remembered rule rather than a mechanism; tests/forge.bats
+    # refuses one. Use fast storage for the parents, because reads go
+    # through every level of the chain.
     DRAUGR_FORGE_LAYERS=
 }
 
@@ -3336,6 +3393,85 @@ dr_policy_adhoc() {
 # the sandbox. DRAUGR_WIN_PUBLISH lets the host reach a service
 # in the mound.
 
+
+# dr_policy_pending: print the sbx approval queue, one line per request.
+#
+#   <sandbox><TAB><host><TAB><port><TAB><approval id>
+#
+# Draugr used to read only the proxy LOG. sbx has a second source, the
+# approval QUEUE, and the two never overlap: a request held for an answer is
+# never written to the log as a block. Measured with ten requests waiting,
+# dr-policy --denied said "no blocked hosts", which reads as nothing to do.
+#
+# Return 2 if the query fails, so a caller can tell a broken query from an
+# empty queue. An empty queue is success with no output.
+#
+# Measured on sbx 0.53. One entry looks like this:
+#
+#   { "id": "network:JwDlV...", "sandbox_name": "draugr-x",
+#     "title": "www.7-cpu.com:443", "detail": "...", "created_at": "...",
+#     "options": [ {"id":"allow","label":"Allow"}, {"id":"dismiss",...} ] }
+#
+# The title is <host>:<port>. The SAME host appears once per port, so
+# chipsandcheese.com at 80 and at 443 are two entries with two ids. Callers
+# that report to a person group by host; callers that answer the queue must
+# answer every id.
+#
+# The title carries no DNS search suffix. The mound's resolv.conf does set
+# `search <mound>.docker.internal`, so a suffixed name was expected here;
+# six measured approvals, including one for a name that does not resolve at
+# all, all carried the name exactly as requested. Nothing strips a suffix,
+# because nothing was seen to add one.
+dr_policy_pending() {
+    local _json
+    _json=$(dr_sbx policy approval ls --json 2>/dev/null) || return 2
+    [ -n "$_json" ] || return 0
+    printf '%s\n' "$_json" | jq -r '
+        (. // [])[]
+        | select(.sandbox_name != null and .title != null)
+        | [ .sandbox_name,
+            (.title | sub(":[0-9]+$"; "")),
+            (.title | capture(":(?<p>[0-9]+)$") | .p // ""),
+            .id ]
+        | @tsv' 2>/dev/null || return 2
+}
+
+# dr_policy_allows <host[:port]>: answer whether this mound may reach that
+# destination right now.
+#
+# Ask sbx rather than matching its rules here. A rule can carry a wildcard, a
+# port, and a scope, and reimplementing that matcher would give a second
+# answer that disagrees with the one that governs the traffic.
+#
+# This matters because a rule does NOT retract a queued approval. Measured:
+# after `sbx policy allow network www.7-cpu.com`, `policy check` reported
+# Allowed and the approval stayed in the queue. sbx expects the blocked
+# operation to be retried. Without this check, a report of what is waiting
+# would name hosts that need nothing from the operator.
+#
+# PASS THE PORT. `policy check` with a bare host checks port 443, and a rule
+# written by answering an approval covers one port only. Measured: with a
+# rule for chipsandcheese.com:443 in force and a request for :80 still in the
+# queue, a bare-host check answered Allowed, so the :80 request was reported
+# as needing nothing. The caller has the port; give it.
+dr_policy_allows() {
+    local target=$1
+    dr_sbx policy check network "$target" --sandbox "$DRAUGR_SANDBOX" 2>/dev/null |
+        grep -q '^[[:space:]]*Allowed:'
+}
+
+# dr_policy_pending_count: how many requests are waiting for this mound.
+#
+# For dr-doctor and dr-up, which report the number and name the verb. They
+# must not pay for the per-host policy cross-check that dr-policy --pending
+# does, so this counts raw entries.
+dr_policy_pending_count() {
+    local _lines
+    _lines=$(dr_policy_pending) || return 2
+    [ -n "$_lines" ] || { printf '0\n'; return 0; }
+    printf '%s\n' "$_lines" | awk -F'\t' -v s="$DRAUGR_SANDBOX" '$1 == s' | wc -l
+}
+
 # dr_host_ip: print the host address a mound can use.
 #
 # Windows can choose a new WSL NAT subnet and DHCP address at
@@ -4497,6 +4633,35 @@ dr_sandbox_ssh_host() {
         return 0
     fi
     printf '%s.sbx' "${DRAUGR_SANDBOX:-}"
+}
+
+# dr_remote_is_mound_url <url>: is this URL a destination inside a sandbox?
+#
+# Match the URL, never the remote's NAME. DRAUGR_REMOTE defaults to "draugr"
+# and is configurable, so a name match is wrong twice over: it misses a remote
+# the user renamed, and it misfires on a remote that happens to be called
+# draugr and points at GitHub.
+#
+# The shapes are the ones Draugr itself produces through dr_sandbox_ssh_host,
+# <name>.sbx and <name>.forge, in either the ssh:// or the scp-like form, plus
+# the sandbox git daemon on loopback, which sbx publishes and which a git
+# client can also pick as a push target.
+dr_remote_is_mound_url() {
+    local url=${1:-} host
+    case "$url" in
+        git://127.0.0.1:*|git://localhost:*|'git://[::1]:'*) return 0 ;;
+    esac
+    # Reduce every remaining form to its host: drop the scheme, drop any user,
+    # then keep what comes before the first slash or colon. A plain filesystem
+    # path reduces to an empty string, which matches nothing below.
+    host=${url#*://}
+    host=${host#*@}
+    host=${host%%/*}
+    host=${host%%:*}
+    case "$host" in
+        *.sbx|*.forge) return 0 ;;
+    esac
+    return 1
 }
 
 # dr_remote_ensure: create or update DRAUGR_REMOTE and print its URL.

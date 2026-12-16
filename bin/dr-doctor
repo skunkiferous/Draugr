@@ -375,6 +375,61 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             "Move the project under /mnt/c/, and work on it there."
     fi
 
+    # Draugr adds a remote that points into the mound, and a git client that
+    # finds no upstream can choose it. That happened on this machine: a client
+    # ran "git push draugr main --set-upstream" in a project with no origin,
+    # pushed the project into its own sandbox, and left the branch tracking it,
+    # so every later pull and push went there too. The only trace was one line
+    # in a log file.
+    #
+    # Two findings, because the advisory alone would not have caught that: by
+    # the time anybody looked, the upstream was already wrong.
+    #
+    # Report only. Draugr does not rewrite a user's git configuration.
+    _mound_remotes=(); _other_remotes=()
+    while IFS= read -r _r; do
+        [ -n "$_r" ] || continue
+        if dr_remote_is_mound_url "$(git -C "$repo" remote get-url "$_r" 2>/dev/null)"; then
+            _mound_remotes+=("$_r")
+        else
+            _other_remotes+=("$_r")
+        fi
+    done < <(git -C "$repo" remote 2>/dev/null)
+
+    # The defect: a branch's upstream IS a mound remote. This is not a risk,
+    # it has already happened, so it names the two lines that undo it.
+    _tracking=()
+    if [ ${#_mound_remotes[@]} -gt 0 ]; then
+        while IFS=$'\t' read -r _b _rem; do
+            # A branch with no upstream leaves the second field empty.
+            if [ -z "$_b" ] || [ -z "$_rem" ]; then continue; fi
+            for _r in "${_mound_remotes[@]}"; do
+                [ "$_rem" = "$_r" ] || continue
+                _tracking+=("$_b -> $_rem")
+            done
+        done < <(git -C "$repo" for-each-ref --format='%(refname:short)%09%(upstream:remotename)' \
+            refs/heads 2>/dev/null)
+    fi
+
+    if [ ${#_tracking[@]} -gt 0 ]; then
+        _adv=("A plain git push or git pull on that branch talks to the sandbox.")
+        for _t in "${_tracking[@]}"; do
+            _adv+=("  git -C $repo config --unset branch.${_t%% *}.remote")
+            _adv+=("  git -C $repo config --unset branch.${_t%% *}.merge")
+        done
+        bad "branch upstream" "${#_tracking[@]} branch(es) track a mound remote: ${_tracking[*]}" \
+            "${_adv[@]}"
+    elif [ ${#_mound_remotes[@]} -gt 0 ] && [ ${#_other_remotes[@]} -eq 0 ]; then
+        # The advisory: nothing here leaves this machine, so a client that
+        # needs a push target has only the sandbox to choose from.
+        soft "git remotes" "the only remote(s) point into the mound: ${_mound_remotes[*]}" \
+            "A git client that needs a push target may choose one of them." \
+            "Add a remote that leaves this machine, for example:" \
+            "  git -C $repo remote add origin <url>"
+    elif [ ${#_mound_remotes[@]} -gt 0 ]; then
+        ok "git remotes" "${#_mound_remotes[@]} into the mound, ${#_other_remotes[@]} elsewhere"
+    fi
+
     # The loader ignores a configuration that is not trusted, with no message.
     # Without this test, a person can look for an hour and not see it.
     for f in "$repo/.draugr.conf" "$repo/.draugr.local.conf"; do
@@ -580,6 +635,32 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                    "  ${_start_why:0:200}" \
                    "${_start_adv[@]}" ;;
         esac
+    fi
+
+    # Requests sbx is HOLDING for an answer. This is the approval queue, a
+    # different source from the proxy log that dr-policy --denied reads: a
+    # held request is never logged as a block, so a mound can have an empty
+    # log and a full queue. Nothing reported the queue before, and an agent
+    # that hit it told its operator to run raw sbx commands.
+    #
+    # Report the raw count and name the verb. The per-host cross-check
+    # against the policy belongs in dr-policy --pending, which can afford
+    # one sbx call per host; dr-doctor cannot.
+    #
+    # A failed query is reported, not swallowed. "No requests waiting" and
+    # "I could not ask" are different answers, and only one of them means
+    # there is nothing to do.
+    _pend=$(dr_policy_pending_count 2>/dev/null) || _pend=
+    if [ -z "$_pend" ]; then
+        soft "approval queue" "Draugr could not read the approval queue" \
+            "Check that the daemon is running:  sbx daemon status"
+    elif [ "$_pend" -gt 0 ]; then
+        soft "approval queue" "$_pend request(s) are waiting for an answer" \
+            "sbx is holding these; they are not in the proxy log." \
+            "See them, with the ones a rule already covers marked:" \
+            "  dr-policy --pending"
+    else
+        ok "approval queue" "nothing waiting for $DRAUGR_SANDBOX"
     fi
 
     # The agent needs credentials. sbx keeps them on the HOST, not in the mound.

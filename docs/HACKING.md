@@ -511,6 +511,53 @@ The streams had separate buffers, so a row could appear before its heading.
 Its local `heading()` writes to stdout. A test captures stdout and checks
 the order.
 
+## Pattern: one definition per constant
+
+A value that is the same on every host is written once. Every other place
+reads that one definition, or receives it as a parameter. A test refuses the
+literal everywhere else, which is what stops a copy creeping back.
+
+A comment saying "keep these two equal" is not enough. It is a remembered
+rule, and the project prefers a mechanism. Two of these had such a comment,
+and both had already drifted into more files than the comment named.
+
+**The five pinned Forge ports.** `lib/forge/ports.conf` holds them, as plain
+`NAME=NUMBER` lines. Two languages read that one file:
+
+| Reader | How | Sets |
+| --- | --- | --- |
+| Bash | `_dr_read_forge_ports` in `lib/common.sh`, at load | `_DR_FORGE_SSH_PORT` and four siblings |
+| PowerShell | `lib/forge/ports.ps1`, dot-sourced | `$DrForgeSshPort` and four siblings |
+
+Three rules make this work, and each is tested:
+
+- **Parse the file, never source it.** It is read by two languages, so it
+  holds data only. A parser cannot run something that looks like a command.
+- **No fallback value in either reader.** A fallback is a second definition,
+  and it is the copy that silently disagrees once somebody edits the other
+  one. A missing or malformed line stops the command.
+- **Generated files carry a placeholder,** `@SSH_PORT@` and its siblings, and
+  every writer refuses to install text that still has one in it. A partly
+  filled template is worse than a missing file, because it looks installed.
+
+Dot-source `ports.ps1` in the script **body**, not in a `param` block:
+PowerShell leaves `$PSScriptRoot` empty while it evaluates parameter defaults.
+
+**The layer store default.** One definition, the `-Root` parameter of
+`lib/forge/layer.ps1`. `bin/dr-layer` omits `-Root` when `DRAUGR_FORGE_LAYERS`
+is empty, so PowerShell supplies the value and can report it as a default.
+`lib/common.sh` does not repeat the path.
+
+**The model port is the exception, and it is recorded as one.**
+`share/ollama-proxy/ollama-proxy` keeps its own default, because it is a
+standalone script that is useful to people who do not run Draugr and must not
+have to find a Draugr installation to learn which port to bind. Each side
+carries a comment saying the other exists, and `tests/model.bats` fails if the
+two disagree. When a duplicate earns its keep, test the agreement rather than
+trusting the comment.
+
+---
+
 ## Pattern: one list, two syntaxes
 
 `dr-data` uses `DRAUGR_DATA` to select rsync files. `dr-go` uses the

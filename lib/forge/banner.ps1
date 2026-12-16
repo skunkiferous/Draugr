@@ -5,7 +5,7 @@
 # a time. A receive timeout only limits one read. dr-forge status and
 # the file transfer checks need a bound across reads and a size limit.
 #
-# Any local process could listen on Windows 127.0.0.1:18022 while the
+# Any local process could listen on the pinned Windows SSH port while the
 # Forge is down. Treat the response as data and clean it for display.
 
 # Return text without CR or LF, and a reason.

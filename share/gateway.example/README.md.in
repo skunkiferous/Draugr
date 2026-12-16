@@ -4,12 +4,12 @@
 Git ignores the generated files. Make lasting changes in the Draugr templates.
 
 The Forge VM has no network adapter. Its proxy points to `127.0.0.1:3128`.
-An SSH reverse tunnel carries requests to the Windows host, where port 18888
+An SSH reverse tunnel carries requests to the Windows host, where port @PROXY_PORT@
 forwards them to tinyproxy in this mound. The sbx policy decides which
 destinations the requests can reach. Use `dr-policy` and kits to manage it.
 
 ```text
-VM (no adapter) -> guest 127.0.0.1:3128 -> ssh -R over AppSandbox's relay -> Windows 127.0.0.1:18888
+VM (no adapter) -> guest 127.0.0.1:3128 -> ssh -R over AppSandbox's relay -> Windows 127.0.0.1:@PROXY_PORT@
   -> this mound: tinyproxy, allow-all -> sbx policy (defaults - .draugr/kit denies + the mixins' allows) -> internet
 ```
 
@@ -19,7 +19,7 @@ See `docs/FORGE.md` in Draugr for the design and acceptance tests.
 
 | Path | Purpose |
 |---|---|
-| `.draugr.conf` | Sets up a `shell` mound with 2 GiB and 2 CPUs. Publishes ports `18888` → 8888 and `18445` → 445. Lists the kits and mounts. |
+| `.draugr.conf` | Sets up a `shell` mound with 2 GiB and 2 CPUs. Publishes ports `@PROXY_PORT@` → 8888 and `@VAULT_PORT@` → 445. Lists the kits and mounts. |
 | `.draugr/kit/` | Installs tinyproxy and Samba. Narrows the sbx defaults with deny rules. Allows the VM's local SSH port. |
 | `kits/unreal/` | Allows hosts that Epic Launcher, Fab, Unreal Editor, and Visual Studio needed in tests. |
 | `kits/base/` | Allows hosts for Windows VM setup, including the pinned MSYS2 repository, PyPI, uv, AutoHotkey, VS Code, and Microsoft account sign-in. |
@@ -32,7 +32,7 @@ Run `dr-forge up` in the game project to start the gateway through
 only the gateway, for example when you change the allowlist.
 
 Run one gateway at a time. The gateway uses fixed ports, including SSH on
-18022, and the tunnel supervisor uses one mutex. Windows can let two
+@SSH_PORT@, and the tunnel supervisor uses one mutex. Windows can let two
 processes bind the same port and then answer requests from either one.
 
 ## Network rules
@@ -57,7 +57,7 @@ hosts in both mixins.
 ## Vault and scratch shares
 
 `DRAUGR_MOUNTS` brings host directories into this mound. The VM reaches
-the approved directories over SMB on `127.0.0.1:18445`.
+the approved directories over SMB on `127.0.0.1:@VAULT_PORT@`.
 
 - The **vault holder** stores the Fab cache and other files that the guest
   needs. The `:ro` mount blocks writes at the kernel.

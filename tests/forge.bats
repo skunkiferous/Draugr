@@ -43,12 +43,12 @@ vm_agent=yes
 ssh_port=57350
 ssh_user=forge
 ssh_listening=yes
-port_18888=up
-port_18445=up
-port_18765=up
-port_18000=up
-port_18022=up
-port_18022_far=SSH-2.0-OpenSSH_for_Windows_10.0
+port_proxy=up
+port_vault=up
+port_uia=up
+port_ue=up
+port_ssh=up
+port_ssh_far=SSH-2.0-OpenSSH_for_Windows_10.0
 tunnel_task=Running
 EOF
     cp "$base" "$base.keep"
@@ -59,6 +59,143 @@ EOF
     done
     { cat "$base.keep"; printf '%s\n' "$@"; } > "$DR_MOCK_PROBE"
 }
+
+# --- one definition per pinned port -----------------------------------------
+#
+# The five Forge ports used to be spelled in sixteen files. A renumbering had
+# to find every one, and the comment at lib/common.sh was the only thing
+# keeping two of them equal. They now have one definition in
+# lib/forge/ports.conf, which Bash and PowerShell both read.
+#
+# These tests are the mechanism that stops a copy creeping back. They are the
+# one place that may spell the numbers, because pinning the values is what
+# they are for.
+
+@test "lib/forge/ports.conf: defines the five pinned ports, and these values" {
+    [ "$(dr_pinned_port _DR_FORGE_SSH_PORT)"   = 18022 ]
+    [ "$(dr_pinned_port _DR_FORGE_UIA_PORT)"   = 18765 ]
+    [ "$(dr_pinned_port _DR_FORGE_UE_PORT)"    = 18000 ]
+    [ "$(dr_pinned_port _DR_FORGE_PROXY_PORT)" = 18888 ]
+    [ "$(dr_pinned_port _DR_FORGE_VAULT_PORT)" = 18445 ]
+}
+
+# The refusal. Documentation keeps the numbers, because a reader needs them;
+# bin/ and lib/ must not, because code that spells one is a second definition.
+#
+# The scope is deliberately bin/ and lib/ and nothing else. Widening it to
+# exempt lib/ would let every caller carry its own copy again, which is the
+# state this work removed.
+@test "no file under bin/ or lib/ spells a pinned Forge port" {
+    local f hit bad=0 def="$DR_ROOT/lib/forge/ports.conf"
+    local -a pinned=()
+    local n
+    for n in _DR_FORGE_SSH_PORT _DR_FORGE_UIA_PORT _DR_FORGE_UE_PORT \
+             _DR_FORGE_PROXY_PORT _DR_FORGE_VAULT_PORT; do
+        pinned+=("$(dr_pinned_port "$n")")
+    done
+
+    while IFS= read -r f; do
+        [ "$f" != "$def" ] || continue
+        while IFS= read -r hit; do
+            [ -n "$hit" ] || continue
+            for n in "${pinned[@]}"; do
+                if [ "$hit" = "$n" ]; then
+                    printf '%s spells %s. Read it from lib/forge/ports.conf instead.\n' \
+                        "${f#"$DR_ROOT"/}" "$hit"
+                    bad=1
+                fi
+            done
+        done < <(grep -oE '[0-9]{5}' "$f" || true)
+    done < <(find "$DR_ROOT/bin" "$DR_ROOT/lib" -type f)
+    [ "$bad" -eq 0 ]
+}
+
+# Both readers must agree. A PowerShell helper that fell back to its own
+# default would be the copy that silently disagrees after someone edits
+# ports.conf, so ports.ps1 names no number at all.
+@test "lib/forge/ports.ps1: reads the definition and has no fallback value" {
+    local p="$DR_ROOT/lib/forge/ports.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qF "Read-DrForgePorts (Join-Path \$PSScriptRoot 'ports.conf')"
+    # One variable per port, each from the file.
+    printf '%s\n' "$code" | grep -qF "\$DrForgeSshPort   = Get-DrForgePort \$DrForgePorts '_DR_FORGE_SSH_PORT'"
+    printf '%s\n' "$code" | grep -qF "\$DrForgeProxyPort = Get-DrForgePort \$DrForgePorts '_DR_FORGE_PROXY_PORT'"
+    # A missing name throws rather than returning something usable.
+    printf '%s\n' "$code" | grep -qF 'throw "forge-ports: ports.conf does not define $Name"'
+}
+
+# PARSE, never source. ports.conf is read by two languages, so it holds data
+# only; sourcing it would make an edited file this process's code.
+@test "lib/common.sh: parses ports.conf rather than sourcing it" {
+    local c="$DR_ROOT/lib/common.sh" code
+    code=$(grep -vE '^[[:space:]]*#' "$c")
+    printf '%s\n' "$code" | grep -qF '_dr_read_forge_ports "$DRAUGR_ROOT/lib/forge/ports.conf"'
+    ! printf '%s\n' "$code" | grep -qE '^[[:space:]]*\.[[:space:]].*ports\.conf' || return 1
+    ! printf '%s\n' "$code" | grep -qE 'source[[:space:]].*ports\.conf' || return 1
+}
+
+# A malformed definition must stop the command, not be skipped. A skipped line
+# leaves the variable unset and pastes an empty port into a rule.
+@test "lib/common.sh: refuses a ports.conf line that is not NAME=<port>" {
+    local c="$DR_ROOT/lib/common.sh" code
+    code=$(grep -vE '^[[:space:]]*#' "$c")
+    printf '%s\n' "$code" | grep -qF 'has a line that is not NAME=<port number>'
+    # The range check, so 0 and 70000 are refused as well as a word.
+    printf '%s\n' "$code" | grep -qF '[ "$value" -lt 1 ] || [ "$value" -gt 65535 ]'
+    # Every name the code later reads is required to be present.
+    printf '%s\n' "$code" | grep -qF 'does not define $want'
+}
+
+# The generated files must carry the placeholder, and every writer must fill
+# it. An unfilled Port line would silently make each Forge alias use port 22.
+@test "the ssh snippets and gateway templates carry a port placeholder" {
+    grep -Fx '    Port @SSH_PORT@' "$DR_ROOT/share/ssh-config-forge.snippet"
+    grep -Fx '    Port @SSH_PORT@' "$DR_ROOT/share/ssh-config-forge-mound.snippet"
+    grep -qF 'localhost:@SSH_PORT@' "$DR_ROOT/share/gateway.example/kit/spec.yaml"
+
+    # dr-setup fills the WSL block and refuses a leftover placeholder.
+    grep -qF 's|@SSH_PORT@|$_DR_FORGE_SSH_PORT|' "$DR_ROOT/bin/dr-setup"
+    grep -qF 'ssh-config-forge.snippet has an unfilled placeholder' "$DR_ROOT/bin/dr-setup"
+
+    # dr_forge_mound_key_add fills the mound block and refuses the same.
+    grep -qF 's|@SSH_PORT@|$_DR_FORGE_SSH_PORT|' "$DR_ROOT/lib/forge/common.sh"
+    grep -qF 'ssh-config-forge-mound.snippet has an unfilled placeholder' "$DR_ROOT/lib/forge/common.sh"
+
+    # The gateway renderer fills all three, and its existing guard already
+    # dies on any @UPPER@ left in the output.
+    grep -qF 'text=${text//@SSH_PORT@/$_DR_FORGE_SSH_PORT}' "$DR_ROOT/lib/forge/common.sh"
+    grep -qF 'text=${text//@PROXY_PORT@/$_DR_FORGE_PROXY_PORT}' "$DR_ROOT/lib/forge/common.sh"
+    grep -qF 'text=${text//@VAULT_PORT@/$_DR_FORGE_VAULT_PORT}' "$DR_ROOT/lib/forge/common.sh"
+}
+
+# dr-setup writes the real number into ~/.ssh/config. The template check above
+# cannot see that, because a renderer that dropped the line would still leave
+# the placeholder in share/.
+@test "dr-setup --forge: the written block carries the pinned port" {
+    local cfg="$DR_TMP/ssh_config"
+    run dr-setup --forge --forge-gateway draugr-gw --print
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"    Port $(dr_pinned_port _DR_FORGE_SSH_PORT)"* ]]
+    [[ "$output" != *@SSH_PORT@* ]]
+}
+
+# The probe names its facts, and dr-forge reads those names. A half-done
+# rename would leave status reporting '?' for a port that is up, which looks
+# like a down port rather than a bug.
+@test "probe and dr-forge agree on every port fact name" {
+    local p="$DR_ROOT/lib/forge/probe.ps1" f="$DR_ROOT/bin/dr-forge" key
+    for key in proxy vault uia ue ssh; do
+        grep -qF "Key = '$key'" "$p"
+        grep -qF "dr_forge_fact port_$key" "$f"
+    done
+    grep -qF "Emit 'port_ssh_far'" "$p"
+    grep -qF 'dr_forge_fact port_ssh_far' "$f"
+
+    # No fact name may carry a number again.
+    ! grep -qE "port_[0-9]" "$p" || return 1
+    ! grep -qE "port_[0-9]" "$f" || return 1
+}
+
 
 # --- the opt-in gate --------------------------------------------------------
 
@@ -89,7 +226,10 @@ EOF
     local block="$DR_ROOT/share/ssh-config-forge-mound.snippet"
     grep -Fx 'Host *.forge' "$block"
     grep -Fx '    HostName host.docker.internal' "$block"
-    grep -Fx '    Port 18022' "$block"
+    # The template carries a placeholder, not the number. lib/forge/ports.conf
+    # is the one definition, and dr_forge_mound_key_add fills it in. The test
+    # below renders the block and asks ssh what port it got.
+    grep -Fx '    Port @SSH_PORT@' "$block"
     grep -Fx '    User forge' "$block"
     grep -Fx '    IdentityFile ~/.ssh/draugr_forge' "$block"
     grep -Fx '    IdentitiesOnly yes' "$block"
@@ -117,7 +257,11 @@ EOF
 # that asserts "ssh succeeded" passes while the bug is live. `ssh -G` expands
 # ControlPath with no network and no guest.
 @test "dr-forge: each Forge VM gets its own control socket" {
-    local block="$DR_ROOT/share/ssh-config-forge-mound.snippet"
+    # Render the template first. ssh refuses the whole file over one bad
+    # option, so an unfilled @SSH_PORT@ makes every later directive invisible.
+    local block="$BATS_TEST_TMPDIR/forge-mound.conf"
+    sed "s|@SSH_PORT@|$(dr_pinned_port _DR_FORGE_SSH_PORT)|" \
+        "$DR_ROOT/share/ssh-config-forge-mound.snippet" > "$block"
 
     # tests/mocks holds an ssh stub with no -G, so ask for the real client the
     # way tests/forge-ps.bats asks for the real powershell.exe.
@@ -253,11 +397,13 @@ forge_key_mound() {
 
 @test "dr-forge doctor: points a running project mound without a key to key add" {
     forge_key_mound
-    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
-    [[ "$output" == *'has no Forge SSH key. Run dr-forge key add'* ]]
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
+    [[ "$output" == *'has no Forge key, and the guest authorizes none for it'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
 
-    run env DR_MOCK_STATE=stopped DRAUGR_WIN_REACH=18022 dr-forge doctor
-    [[ "$output" != *'has no Forge SSH key'* ]]
+    run env DR_MOCK_STATE=stopped "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" \
+        dr-forge doctor
+    [[ "$output" != *'has no Forge key'* ]]
 }
 
 # A mound authorized before Part 0 still works, which is why nothing
@@ -268,18 +414,21 @@ forge_key_mound() {
     forge_key_mound
     : > "$HOME/.ssh/draugr_forge"
     : > "$HOME/.ssh/draugr_forge.pub"
-    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
+    # The guest authorizes this mound, so the key state is healthy and the only
+    # thing left to report is the old managed block.
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
     [[ "$output" == *'was authorized before SSH multiplexing'* ]]
     [[ "$output" == *'dr-forge key add'* ]]
-    [[ "$output" != *'has no Forge SSH key'* ]]
+    [[ "$output" != *'has no Forge key'* ]]
 
     # The shipped block is the positive control. If its ControlPath line
     # changes, this fails and points at the check in dr-forge rather than
     # leaving the report quietly wrong.
     cat "$DR_ROOT/share/ssh-config-forge-mound.snippet" >> "$HOME/.ssh/config"
-    run env DRAUGR_WIN_REACH=18022 dr-forge doctor
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
     [[ "$output" != *'before SSH multiplexing'* ]]
-    [[ "$output" != *'has no Forge SSH key'* ]]
+    [[ "$output" != *'has no Forge key'* ]]
 }
 
 # --- link 11: the commands an agent in a mound types ------------------------
@@ -517,7 +666,7 @@ EOF
 }
 
 @test "dr-forge status: reports missing guest access when no supervisor holds the forwards" {
-    probe_with 'port_18765=down' 'port_18000=down'
+    probe_with 'port_uia=down' 'port_ue=down'
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing holds the tunnel forwards"* ]]
@@ -539,7 +688,7 @@ EOF
 # The supervisor can hold a local port when the guest is silent.
 # Report that state so an open port alone does not look healthy.
 @test "dr-forge status: reports silence from the guest on an open forward" {
-    probe_with 'port_18022_far=silent'
+    probe_with 'port_ssh_far=silent'
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"guest SSH did not answer"* ]]
@@ -547,7 +696,7 @@ EOF
 
 # Report a different banner separately from no response.
 @test "dr-forge status: reports a non-SSH reply on port 18022" {
-    probe_with 'port_18022_far=other: HTTP/1.1 400 Bad Request'
+    probe_with 'port_ssh_far=other: HTTP/1.1 400 Bad Request'
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"unexpected response from the guest"* ]]
@@ -556,10 +705,15 @@ EOF
 
 # Use source checks for the Windows probe. Strip comments so a
 # comment naming the port cannot pass by itself.
-@test "probe: includes the data forward on port 18022" {
+#
+# The probe no longer spells the number: it reads lib/forge/ports.conf and
+# walks a table of named ports. Check that the SSH port is one of them, and
+# that the table is driven by the variables ports.ps1 sets.
+@test "probe: includes the data forward on the pinned SSH port" {
     local p="$DR_ROOT/lib/forge/probe.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
-    printf '%s\n' "$code" | grep -qE 'foreach \(\$p in .*18022'
+    printf '%s\n' "$code" | grep -qF "Key = 'ssh';   Port = \$DrForgeSshPort"
+    printf '%s\n' "$code" | grep -qF "Emit \"port_\$(\$f.Key)\""
 }
 
 # Limit the total banner read, not only individual socket reads.
@@ -589,7 +743,7 @@ EOF
     local p="$DR_ROOT/lib/forge/probe.ps1" f="$DR_ROOT/bin/dr-forge" pc fc
     pc=$(grep -vE '^[[:space:]]*#' "$p")
     fc=$(grep -vE '^[[:space:]]*#' "$f")
-    printf '%s\n' "$pc" | grep -qF "Emit 'port_18022_far' 'silent'"
+    printf '%s\n' "$pc" | grep -qF "Emit 'port_ssh_far' 'silent'"
     printf '%s\n' "$pc" | grep -qF 'other: $banner'
     printf '%s\n' "$pc" | grep -qF "match '^SSH-'"
     printf '%s\n' "$fc" | grep -qF 'silent)'
@@ -598,7 +752,7 @@ EOF
 
 # Use the banner to show a silent far end even without --deep.
 @test "dr-forge doctor: reports a silent guest on port 18022 without --deep" {
-    probe_with 'port_18022_far=silent'
+    probe_with 'port_ssh_far=silent'
     run dr-forge doctor
     [[ "$output" == *"the guest SSH server did not answer"* ]]
 }
@@ -618,7 +772,7 @@ EOF
 
 # Report the missing port holder when the supervisor is absent.
 @test "dr-forge status: reports that no process holds the forwards" {
-    probe_with 'tunnel_task=absent' 'port_18765=down' 'port_18000=down' 'port_18022=down'
+    probe_with 'tunnel_task=absent' 'port_uia=down' 'port_ue=down' 'port_ssh=down'
     run dr-forge status
     [ "$status" -eq 0 ]
     [[ "$output" == *"No supervisor holds the tunnel"* ]]
@@ -728,7 +882,7 @@ EOF
 # If an earlier link fails, keep the general recovery advice.
 @test "dr-forge doctor --deep: with the supervisor down, link 10 keeps the general advice" {
     export DR_MOCK_SSH_CHAIN=no
-    probe_with 'port_18765=down'
+    probe_with 'port_uia=down'
     run dr-forge doctor --deep
     [ "$status" -ne 0 ]
     [[ "$output" == *"Check the gateway port and tunnel supervisor in steps 6 and 7"* ]]
@@ -922,15 +1076,17 @@ EOF
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     run dr-forge up
     [ "$status" -eq 0 ]
-    modes=$(grep -oE '\-Mode [a-z]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
-    [ "$modes" = "start tunnel " ]
+    # key-list is the reconciliation pass reading the guest's authorized
+    # comments. It runs after the tunnel probe and asks for nothing else.
+    modes=$(grep -oE '\-Mode [a-z-]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
+    [ "$modes" = "start tunnel key-list " ]
     ! grep -q -- '-TunnelScript' "$DR_MOCK_LOG"
 }
 
 # Use DRAUGR_REQUIRES for the gateway. Report that key along
 # with the missing gateway port.
 @test "dr-forge up: explains how to name a gateway when the proxy is unavailable" {
-    probe_with 'port_18888=down'
+    probe_with 'port_proxy=down'
     run dr-forge up
     [ "$status" -ne 0 ]
     [[ "$output" == *DRAUGR_REQUIRES* ]]
@@ -1009,8 +1165,10 @@ EOF
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     run dr-forge up --screen
     [ "$status" -eq 0 ]
-    modes=$(grep -oE '\-Mode [a-z]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
-    [ "$modes" = "start tunnel screen " ]
+    modes=$(grep -oE '\-Mode [a-z-]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
+    # key-list is the pass that re-adds the key of a rebuilt mound. It runs
+    # before the viewer, so a repair is not held up by an optional window.
+    [ "$modes" = "start tunnel key-list screen " ]
     [[ "$output" == *"screen"* ]]
 }
 
@@ -2797,4 +2955,219 @@ rm_facts() {
     # A bare chmod can protect an empty file before writing. Run
     # the privacy check on the finished file before reporting it.
     [ "$(grep -c 'chmod 600' "$f")" -eq 1 ]
+}
+
+
+# --- the Forge key of a rebuilt mound ----------------------------------------
+#
+# dr-up --recreate builds a new mound with a new home, so ~/.ssh/draugr_forge
+# and the managed block die with the old one while the guest still authorizes
+# the old public key. The mound looks healthy and every forge command in it
+# fails.
+#
+# The state that decides is a pair: the guest's authorized_keys comment, which
+# outlives the mound, and the mound's own private key. Nothing is stamped
+# anywhere, because a host-side stamp would go stale and a mound-side one would
+# have died with the mound.
+
+# DR_MOCK_MOUND="$HOME" makes the mound probe read this test's own home, so a
+# test creates and removes the mound's key directly.
+key_state_mound() {
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    mkdir -p "$HOME/.ssh"
+    printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
+}
+
+mound_holds_key() {
+    printf 'private\n' > "$HOME/.ssh/draugr_forge"
+    printf 'ssh-ed25519 AAAATEST mound\n' > "$HOME/.ssh/draugr_forge.pub"
+}
+
+mound_lost_key() {
+    rm -f "$HOME/.ssh/draugr_forge" "$HOME/.ssh/draugr_forge.pub"
+}
+
+@test "dr_forge_mound_key_state: the guest entry and the mound key make four answers" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+
+    # Authorized and holding its key.
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    mound_holds_key
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=healthy* ]]
+
+    # Authorized and holding nothing: the mound was rebuilt.
+    mound_lost_key
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=recreated* ]]
+
+    # Holding a key the guest does not authorize.
+    export DR_MOCK_GUEST_MOUNDS=
+    mound_holds_key
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=revoked* ]]
+
+    # Neither side has anything, so this is not a forge mound.
+    mound_lost_key
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=none* ]]
+}
+
+@test "dr_forge_mound_key_state: a guest entry for another mound is not this one" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    mound_lost_key
+    # A prefix is not a match. Otherwise "web" would be read as authorized
+    # because the guest lists "web-api".
+    export DR_MOCK_GUEST_MOUNDS='draugr-testrepo-api draugr-testrep'
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=none* ]]
+    [[ "$output" != *state=recreated* ]]
+}
+
+@test "dr_forge_mound_key_state: a guest that does not answer is unreadable, not unauthorized" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    mound_lost_key
+    export DR_MOCK_FAIL=powershell
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    # "I could not ask" and "the guest authorizes nothing" are different
+    # answers. Only one of them means there is nothing to repair.
+    [[ "$output" == *state=unreadable* ]]
+    [[ "$output" != *state=none* ]]
+    [[ "$output" != *state=recreated* ]]
+}
+
+@test "dr_forge_mound_key_probe: a mound that does not answer is a failure" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    export DR_MOCK_FAIL=exec
+    run dr_forge_mound_key_probe draugr-testrepo
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_forge_mound_key_state: a mound that does not answer is unreadable, not keyless" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    mound_holds_key
+    # The guest authorizes it, so a probe read as "no key" would say recreated
+    # and dr-up would re-add a key over a mound it could not even read.
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    export DR_MOCK_FAIL=exec
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=unreadable* ]]
+    [[ "$output" != *state=recreated* ]]
+}
+
+@test "dr_forge_mound_key_probe: an answer without the key fact is a failure" {
+    dr_load_common
+    dr_forge_available
+    # DR_MOCK_MOUND is deliberately NOT set here, so the sbx mock prints its
+    # own line instead of running the script. The mound answered; it did not
+    # answer THIS. Reading that as "no key" would make every mound in a test
+    # without a fixture look rebuilt.
+    export DR_MOCK_STATE=running
+    run dr_forge_mound_key_probe draugr-testrepo
+    [ "$status" -ne 0 ]
+    [[ "$output" != *key=* ]]
+}
+
+@test "dr_forge_mound_key_state: reports the managed block beside the key state" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    mound_holds_key
+
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *mux=no* ]]
+
+    printf '%s\n' 'ControlPath ~/.ssh/cm-%n' >> "$HOME/.ssh/config"
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *mux=yes* ]]
+    [[ "$output" == *state=healthy* ]]
+}
+
+@test "dr_forge_guest_mounds: reads the draugr-mound comments and nothing else" {
+    dr_load_common
+    dr_forge_available
+    export DR_MOCK_GUEST_MOUNDS='draugr-one draugr-two'
+    run dr_forge_guest_mounds mock-vm
+    [ "$status" -eq 0 ]
+    # Exact lines, and only those lines. Asserting that each name appears
+    # somewhere would pass while the WSL key and the comment prefix came
+    # through as extra entries.
+    [ "${#lines[@]}" -eq 2 ]
+    [ "${lines[0]}" = draugr-one ]
+    [ "${lines[1]}" = draugr-two ]
+}
+
+@test "dr-forge doctor: a rebuilt mound is reported as rebuilt, not as unauthorized" {
+    forge_key_mound
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
+    [[ "$output" == *'was rebuilt and lost its Forge key'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
+    # One write replaces the key and drops the stale entry, so no revoke step.
+    [[ "$output" == *'drops the stale entry'* ]]
+}
+
+@test "dr-forge doctor: a key the guest does not authorize is reported as revoked" {
+    forge_key_mound
+    : > "$HOME/.ssh/draugr_forge"
+    : > "$HOME/.ssh/draugr_forge.pub"
+    export DR_MOCK_GUEST_MOUNDS=
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
+    [[ "$output" == *'does not authorize'* ]]
+    [[ "$output" != *'was rebuilt'* ]]
+}
+
+@test "dr-forge up: re-adds the key of a mound rebuilt while the forge was off" {
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    export DR_MOCK_NAMES=draugr-other DR_MOCK_NAME=draugr-other
+    export DR_MOCK_GUEST_MOUNDS=draugr-other
+    mkdir -p "$HOME/.ssh"
+    printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
+    : > "$DR_MOCK_LOG"
+
+    run dr-forge up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'was rebuilt'* ]]
+    # The pass needs no project configuration, so it repairs a mound that
+    # belongs to another project.
+    grep -F -- '-Mode key-add -Vm mock-vm -KeyComment draugr-other' "$DR_MOCK_LOG"
+    [ -s "$HOME/.ssh/draugr_forge" ]
+}
+
+@test "dr-forge up: never authorizes a mound the guest does not already list" {
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    export DR_MOCK_NAMES=draugr-other DR_MOCK_NAME=draugr-other
+    export DR_MOCK_GUEST_MOUNDS=
+    mkdir -p "$HOME/.ssh"
+    : > "$DR_MOCK_LOG"
+
+    run dr-forge up
+    [ "$status" -eq 0 ]
+    # Replacing a key the guest trusts is hygiene. A first authorization is a
+    # decision, and stays a deliberate dr-forge key add.
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
+    [ ! -e "$HOME/.ssh/draugr_forge" ]
+}
+
+@test "dr-forge up: a guest that will not list its keys is reported, not assumed" {
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    export DR_MOCK_GUEST_RC=3
+    mkdir -p "$HOME/.ssh"
+    : > "$DR_MOCK_LOG"
+
+    run dr-forge up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'could not read the authorized keys of the guest'* ]]
+    ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }

@@ -34,6 +34,12 @@ set -euo pipefail
 PROG=${0##*/}
 
 # Environment variables override the defaults. Keep Ollama on loopback.
+#
+# This default must equal Draugr's DRAUGR_MODEL_URL default in
+# lib/common.sh. It is a deliberate second copy, not an oversight: this
+# script runs on its own and is useful without Draugr, so it must not have
+# to find a Draugr installation to learn which port to bind. Changing one
+# means changing the other. tests/model.bats checks that they agree.
 LISTEN=${OLLAMA_PROXY_LISTEN:-0.0.0.0}
 PORT=${OLLAMA_PROXY_PORT:-11435}
 UPSTREAM=${OLLAMA_PROXY_UPSTREAM:-127.0.0.1:11434}
