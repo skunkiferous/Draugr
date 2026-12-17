@@ -17,6 +17,13 @@
 param(
     [string]$Msys = 'C:\msys64',
     [string]$TempDir = 'C:\temp',
+    # Empty means "ask the registered task", which is the only place that
+    # knows where the runner actually keeps jobs. install-visible.ps1 takes
+    # -Store and the installer recommends relocating it, so a second copy of
+    # the default here checked a directory the jobs were not in and reported
+    # success with job files still in the image.
+    [string]$JobStore = '',
+    [string]$JobTask = 'draugr-visible',
     [switch]$SkipPacmanCache,
     [switch]$SkipUvCache,
     [switch]$WhatIfOnly
@@ -68,11 +75,22 @@ function Test-PathLinkFree([string]$Path) {
 
 # Count files that remain. Get-ChildItem -Recurse -File also
 # returns the file itself when given a file path.
+#
+# A directory this cannot read answered 0, which reads as "nothing is left"
+# and passes the cleanup. Failing to look is not the same as finding nothing,
+# so an enumeration error returns -1 and the caller treats that as a failure.
 function Get-FileCount([string[]]$paths) {
     $n = 0
     foreach ($p in $paths) {
         if (-not (Test-Path $p)) { continue }
-        $n += @(Get-ChildItem -LiteralPath $p -Recurse -File -Force -EA SilentlyContinue).Count
+        $errs = @()
+        $items = @(Get-ChildItem -LiteralPath $p -Recurse -File -Force `
+            -ErrorAction SilentlyContinue -ErrorVariable +errs)
+        if ($errs.Count -gt 0) {
+            Write-Host ("  could not read {0}: {1}" -f $p, $errs[0].Exception.Message)
+            return -1
+        }
+        $n += $items.Count
     }
     return $n
 }
@@ -107,6 +125,23 @@ function Remove-JobStore([string]$Path) {
     return (Remove-Measured 'job store' @($Path))
 }
 
+# The store the runner uses. The registered task carries it in its own
+# arguments, so it is one definition rather than a copy that can disagree.
+function Get-RegisteredJobStore([string]$Name) {
+    $t = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    if (-not $t) { return '' }
+    foreach ($a in @($t.Actions)) {
+        $argText = "$($a.Arguments)"
+        if ($argText -match '-Store\s+"([^"]+)"') { return $Matches[1] }
+        if ($argText -match '-Store\s+(\S+)') { return $Matches[1] }
+    }
+    return ''
+}
+
+# Set before use. No guest script sets StrictMode, so an unset variable would
+# read as $false here and the check would pass by accident.
+$jobRunnerUp = $false
+
 Write-Host 'Image cleanup'
 
 # Find copies of guest scripts. Current runs stage them in
@@ -131,7 +166,36 @@ Remove-Measured 'screen installer directory' @($screen) | Out-Null
 # Fail cleanup if job files remain. They can contain build data
 # from this guest. dr-layer provision reports the phase as FAILED
 # and exits with status 1.
-$jobStore = 'C:\Draugr\jobs'
+$jobStore = $JobStore
+$jobStoreFrom = 'the -JobStore argument'
+if (-not $jobStore) {
+    $jobStore = Get-RegisteredJobStore $JobTask
+    $jobStoreFrom = "the $JobTask task"
+}
+if (-not $jobStore) {
+    $jobStore = 'C:\Draugr\jobs'
+    $jobStoreFrom = 'the default, because no task is registered'
+}
+Write-Host ("  job store   {0}  (from {1})" -f $jobStore, $jobStoreFrom)
+
+# Stop the runner before deleting its store. A job that starts during cleanup
+# writes a new log into a directory this has already counted, and the image
+# then carries it.
+if (-not $WhatIfOnly) {
+    $runnerTask = Get-ScheduledTask -TaskName $JobTask -ErrorAction SilentlyContinue
+    if ($runnerTask) {
+        Stop-ScheduledTask -TaskName $JobTask -ErrorAction SilentlyContinue
+        Disable-ScheduledTask -TaskName $JobTask -ErrorAction SilentlyContinue | Out-Null
+        $after = Get-ScheduledTask -TaskName $JobTask -ErrorAction SilentlyContinue
+        if ($after -and "$($after.State)" -eq 'Running') {
+            Write-Host '  the visible job runner is still running'
+            $script:jobRunnerUp = $true
+        } else {
+            Write-Host ("  stopped and disabled the {0} task" -f $JobTask)
+        }
+    }
+}
+
 $jobsLeft = Remove-JobStore $jobStore
 
 # Remove downloaded package archives without deleting the pacman
@@ -203,6 +267,25 @@ if (-not $WhatIfOnly -and $jobStoreLinked) {
     Write-Host '  Job logs at the link target can remain in the image.'
     Write-Host '  Inspect the target and put the job store in a real directory at that path.'
     Write-Host '  Then run cleanup again.'
+    exit 1
+}
+# Count again, after every other step. The first count was taken before the
+# rest of cleanup ran, and a job that was still finishing then could have
+# written since.
+if (-not $WhatIfOnly -and $jobsLeft -eq 0) { $jobsLeft = Get-FileCount @($jobStore) }
+
+if (-not $WhatIfOnly -and $jobRunnerUp) {
+    Write-Host ''
+    Write-Host ("Image cleanup FAILED. The {0} task is still running." -f $JobTask) -ForegroundColor Red
+    Write-Host '  A job that starts during cleanup leaves its log in the image.'
+    Write-Host '  Stop it, then run cleanup again.'
+    exit 1
+}
+if (-not $WhatIfOnly -and $jobsLeft -lt 0) {
+    Write-Host ''
+    Write-Host ("Image cleanup FAILED. The job store could not be read. {0}" -f $jobStore) -ForegroundColor Red
+    Write-Host '  Cleanup cannot report an unreadable directory as empty.'
+    Write-Host '  Check who can read it, then run cleanup again.'
     exit 1
 }
 if (-not $WhatIfOnly -and $jobsLeft -gt 0) {

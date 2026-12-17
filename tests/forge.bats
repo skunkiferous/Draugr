@@ -1920,14 +1920,60 @@ snap_facts() {
     grep -qF 'Image cleanup FAILED' "$f"
     run bash -c "awk '/jobsLeft -gt 0/,0' '$f' | grep -c 'exit 1'"
     [ "$output" -eq 1 ]
-    # A linked store and a store with remaining files each cause failure.
+    # Four reasons to fail, and each one has its own exit: a linked store, a
+    # runner that is still running, a store that could not be read, and files
+    # that remain.
     grep -qF 'if (-not $WhatIfOnly -and $jobStoreLinked) {' "$f"
+    grep -qF 'if (-not $WhatIfOnly -and $jobRunnerUp) {' "$f"
+    grep -qF 'if (-not $WhatIfOnly -and $jobsLeft -lt 0) {' "$f"
     run bash -c "awk '/WhatIfOnly -and .jobStoreLinked/,0' '$f' | grep -c 'exit 1'"
-    [ "$output" -eq 2 ]
+    [ "$output" -eq 4 ]
+    # Failing to read the store is not the same as finding it empty.
+    grep -qF 'return -1' "$f"
+    grep -qF 'could not be read' "$f"
+    # Count again after the other steps, so a job that was still finishing
+    # when the first count was taken cannot leave its log in the image.
+    grep -qF 'if (-not $WhatIfOnly -and $jobsLeft -eq 0) { $jobsLeft = Get-FileCount @($jobStore) }' "$f"
     # Tell the operator how to stop a job before retrying cleanup.
     grep -qF 'draugr-job stop <id>' "$f"
     # Leave the job store in place during an estimate.
     grep -qF 'not $WhatIfOnly -and' "$f"
+}
+
+# ONE DEFINITION OF WHERE THE JOBS ARE. install-visible.ps1 takes -Store and
+# the installer recommends relocating the store, so a second copy of the
+# default here checked a directory the jobs were not in and reported success
+# with job files still in the image. The registered task carries the real path
+# in its own arguments.
+@test "lib/forge/guest/cleanup.ps1: takes the job store from the registered task" {
+    local f="$DR_ROOT/lib/forge/guest/cleanup.ps1" arg task def stop count
+    grep -qF '[string]$JobStore = ' "$f"
+    grep -qF '[string]$JobTask = ' "$f"
+    grep -qF '$jobStore = Get-RegisteredJobStore $JobTask' "$f"
+    # The order of the three answers: the argument, then the task, then the
+    # default. The default is last, so it is used only where nothing knows.
+    arg=$(grep -n '^\$jobStore = \$JobStore$' "$f" | cut -d: -f1)
+    task=$(grep -n 'Get-RegisteredJobStore \$JobTask' "$f" | head -1 | cut -d: -f1)
+    def=$(grep -nF "jobStore = 'C:\\Draugr\\jobs'" "$f" | head -1 | cut -d: -f1)
+    [ -n "$arg" ]
+    [ -n "$task" ]
+    [ -n "$def" ]
+    [ "$arg" -lt "$task" ]
+    [ "$task" -lt "$def" ]
+    # Say which of the three answered, so an operator can see that cleanup and
+    # the runner are talking about the same directory.
+    grep -qF 'job store   {0}  (from {1})' "$f"
+    grep -qF 'the default, because no task is registered' "$f"
+    # Stop the runner before the store is counted and removed. A job that
+    # starts during cleanup writes its log into a directory already counted.
+    stop=$(grep -n 'Stop-ScheduledTask -TaskName \$JobTask' "$f" | head -1 | cut -d: -f1)
+    count=$(grep -n '\$jobsLeft = Remove-JobStore' "$f" | head -1 | cut -d: -f1)
+    [ -n "$stop" ]
+    [ -n "$count" ]
+    [ "$stop" -lt "$count" ]
+    grep -qF 'Disable-ScheduledTask -TaskName $JobTask' "$f"
+    # A runner that is still running after that is a failure of its own.
+    grep -qF 'is still running' "$f"
 }
 
 # Report a failed cleanup in provisioning and exit with status 1.
@@ -2151,6 +2197,10 @@ snap_facts() {
     grep -qF 'The job store path contains a junction or symbolic link' "$e"
     grep -qF 'Draugr skipped the job command.' "$e"
     grep -qF 'Draugr skipped submission.' "$v"
+    # The runner asks about the store on EVERY scan, not only at installation:
+    # a junction at the store redirects every job under it, and each per-job
+    # check then passes because those directories are ordinary ones.
+    grep -qF 'Refusing to run jobs. The store path contains a junction or symbolic link.' "$v"
     grep -qF 'Its directory is a junction or symbolic link.' "$v"
     grep -qF 'Its script.ps1 is a junction or symbolic link.' "$v"
     grep -qF 'Job store path contains a junction or symbolic link' "$c"
@@ -2193,6 +2243,56 @@ snap_facts() {
     grep -qF 'Skipped pruning because the draugr-job path contains a junction or symbolic link.' "$v"
     # Make sure that the linked-path branch can reach the message.
     grep -qF 'elseif (-not (Test-PathLinkFree $JobScript))' "$v"
+}
+
+# Decide about a path before reading anything out of it. The record is what
+# names the script the task runs, so a redirected job directory must not get
+# as far as having its record read.
+@test "lib/forge/guest/install-visible.ps1: the runner checks the paths before it reads a record" {
+    local f="$DR_ROOT/lib/forge/guest/install-visible.ps1" claim store dir rec
+    claim=$(grep -n '^function Find-AndClaim' "$f" | head -1 | cut -d: -f1)
+    [ -n "$claim" ]
+    store=$(awk -v s="$claim" 'NR > s && /Test-PathLinkFree \$Store/ { print NR; exit }' "$f")
+    dir=$(awk -v s="$claim" 'NR > s && /Test-ReparsePoint \$d.FullName/ { print NR; exit }' "$f")
+    rec=$(awk -v s="$claim" 'NR > s && /Read-Record \$d.FullName/ { print NR; exit }' "$f")
+    [ -n "$store" ]
+    [ -n "$dir" ]
+    [ -n "$rec" ]
+    [ "$store" -lt "$dir" ]
+    [ "$dir" -lt "$rec" ]
+}
+
+# KILLING IS NOT REPORTING, and the two questions have opposite defaults.
+# Test-JobAlive answers "is this job running" and says yes where it cannot
+# tell, because calling a running job finished is its own kind of wrong.
+# A kill may not proceed on a guess, so it asks a stricter question, and a
+# refusal there must leave the record alone: stopped is terminal, so a stopped
+# record nobody stopped hides a live process from status and from pruning.
+@test "lib/forge/guest/install-exec.ps1: stop confirms the process and refuses when it cannot" {
+    local f="$DR_ROOT/lib/forge/guest/install-exec.ps1" ask refuse write
+    # The strict question is its own function, with one caller: the kill.
+    [ "$(grep -c 'function Get-VerifiedJobProcess(' "$f")" -eq 1 ]
+    [ "$(grep -c 'Get-VerifiedJobProcess \$r' "$f")" -eq 1 ]
+    # The creation time is compared at full precision, as an integer.
+    grep -qF '[int64]$Rec.startedTicksUtc -ne $began.Ticks' "$f"
+    # A record from before that field is compared to the second, not through
+    # the window the reader falls back to.
+    grep -qF "began.ToString('yyyy-MM-ddTHH:mm:ssZ') -ne" "$f"
+    grep -qF 'cannot be confirmed as this job' "$f"
+    grep -qF 'its number has been reused' "$f"
+    # The kill goes through the object whose creation time was just read.
+    grep -qF '$target = $verified.Process' "$f"
+    grep -qF '$target.Kill()' "$f"
+    [ "$(grep -c 'Stop-Process ' "$f")" -eq 0 ]
+    # The refusal comes before the record is rewritten, and ends the run.
+    ask=$(grep -n 'Get-VerifiedJobProcess \$r' "$f" | cut -d: -f1)
+    refuse=$(awk -v s="$ask" 'NR > s && /if \(\$verified.Reason\) \{/ { print NR; exit }' "$f")
+    write=$(awk -v s="$ask" "NR > s && /NotePropertyValue 'stopped'/ { print NR; exit }" "$f")
+    [ -n "$refuse" ]
+    [ -n "$write" ]
+    [ "$refuse" -lt "$write" ]
+    run bash -c "awk -v s=$refuse 'NR >= s && NR < s + 8' '$f' | grep -c 'exit 1'"
+    [ "$output" -eq 1 ]
 }
 
 # Hold the lock during the claim, start, and PID write. A stop

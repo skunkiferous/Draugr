@@ -949,11 +949,27 @@ function Read-Claim([string]$Dir) {
 # mechanism, not an oversight.
 function Find-AndClaim {
     if (-not (Test-Path $Store)) { return $null }
+    # The store path itself, every parent included. A junction at C:\Draugr
+    # redirects the whole store, and each job directory under the target is an
+    # ordinary directory, so every per-job check below passes. The submitter
+    # refuses such a path at submission time; the runner has to refuse it on
+    # each scan, because the redirect can appear after installation.
+    if (-not (Test-PathLinkFree $Store)) {
+        Write-Note ("Refusing to run jobs. The store path contains a junction or symbolic link. {0}" -f $Store)
+        return $null
+    }
     # Oldest first. The id starts with a fixed-width UTC timestamp, so sorting
     # by name sorts by age and the queue is first come, first served.
     $dirs = @(Get-ChildItem -LiteralPath $Store -Directory -ErrorAction SilentlyContinue |
         Sort-Object -Property Name)
     foreach ($d in $dirs) {
+        # Refuse the directory before reading anything out of it. The record
+        # decides which script runs, so a redirected directory must not get as
+        # far as having its record read.
+        if (Test-ReparsePoint $d.FullName) {
+            Write-Note ("Skipped job {0}. Its directory is a junction or symbolic link." -f $d.Name)
+            continue
+        }
         $rec = Read-Record $d.FullName
         if ($null -eq $rec) { continue }
         if ("$($rec.mode)" -ne 'visible') { continue }
@@ -962,10 +978,6 @@ function Find-AndClaim {
         # being careful about: no script, no claim.
         if (-not (Test-Path (Join-Path $d.FullName 'script.ps1'))) { continue }
         # Skip links that can redirect the script the task runs.
-        if (Test-ReparsePoint $d.FullName) {
-            Write-Note ("Skipped job {0}. Its directory is a junction or symbolic link." -f $d.Name)
-            continue
-        }
         if (Test-ReparsePoint (Join-Path $d.FullName 'script.ps1')) {
             Write-Note ("Skipped job {0}. Its script.ps1 is a junction or symbolic link." -f $d.Name)
             continue
@@ -1100,6 +1112,13 @@ function Start-OneJob([string]$Dir) {
     $rec | Add-Member -NotePropertyName pid -NotePropertyValue $p.Id -Force
     $rec | Add-Member -NotePropertyName startedUtc `
         -NotePropertyValue ($p.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) -Force
+    # The creation time at full precision, as ticks, which is what identifies
+    # the process. startedUtc above is truncated to whole seconds and is for
+    # reading; two processes can share it, and a reused number within the same
+    # second would then pass for the job's own. An integer also removes any
+    # question of format or culture when it is read back.
+    $rec | Add-Member -NotePropertyName startedTicksUtc `
+        -NotePropertyValue ($p.StartTime.ToUniversalTime().Ticks) -Force
     $rec | Add-Member -NotePropertyName taskName -NotePropertyValue 'draugr-visible' -Force
     Write-Record $Dir $rec
 

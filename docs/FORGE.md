@@ -2758,11 +2758,25 @@ reader and a person never disagree about whether a job is lost.
 
 **A process id alone is not enough.** Windows reuses process ids, so a record naming a number that
 has come round again would report a long-dead job as running, and an agent would wait for it
-forever. The recorded start time settles it, and the comparison is a **window**, one minute below
-and five above. A floor alone rejects a process that was already running when the job began but
-accepts one that started afterwards — and that is the reuse that happens, because a job's own
-process has to die before its number is free. The limit, stated rather than hidden: a number reused
-within five minutes of the job's own start is not told apart by this means.
+forever. The recorded creation time settles it. The record carries that time twice: `startedUtc`,
+truncated to whole seconds, which is the one for reading, and `startedTicksUtc`, the same time at
+full precision. Both sides read the same `Process.StartTime`, so the tick values are equal or this
+is a different process wearing the same number. No window is needed and none is used.
+
+A record written before `startedTicksUtc` existed still has to be read. There the comparison is a
+**window**, one minute below the recorded start and five above. A floor alone rejects a process
+that was already running when the job began but accepts one that started afterwards — and that is
+the reuse that happens, because a job's own process has to die before its number is free. The
+limit, stated rather than hidden: in such a record, a number reused within five minutes of the
+job's own start is not told apart by this means.
+
+**Reporting and killing ask different questions.** Where the reader cannot tell whether a job is
+running, it answers that it is, because calling a running job finished is its own kind of wrong.
+`stop` cannot work that way: it compares the creation time to the whole second at least, and
+refuses to kill a process it cannot confirm is the job's. A refusal exits 1 and leaves the record
+alone. Recording `stopped` there would report a live job as finished, and `stopped` is terminal, so
+pruning could then reclaim the directory of a job that is still running. The diagnostic names the
+process, so an operator can look at it and decide.
 
 Draugr keeps logs for the newest 20 finished jobs and records for the
 newest 200. The guest can be off for days, so retention uses counts.
@@ -2770,6 +2784,15 @@ newest 200. The guest can be off for days, so retention uses counts.
 Pruning leaves jobs that have yet to finish alone. Run `draugr-job prune`
 to apply the retention rules. The visible runner runs the same command
 under the queue lock when its queue empties.
+
+**Pruning deletes recursively, so it only deletes what it recognizes.** A directory is eligible
+when its name has a job id's shape: a fixed-width UTC timestamp and four hexadecimal characters.
+An operator can point `-Store` at a directory of their own, and anything else in there is not
+Draugr's to remove, so pruning lists it and leaves it where it is. A job directory whose record
+cannot be read is still reclaimed — nothing can be running under it, and a half-created job kept
+forever would fill the store — and it is counted on a line of its own. The counts report removals
+that happened: a locked log leaves its directory on disk, and that is reported rather than counted
+as reclaimed.
 
 **Exit codes.** 0 means the verb did what it says, 1 means the id is not in the store, and 125
 means `draugr-job` itself refused — a bad verb, a missing argument, an unknown option. 125 is the
@@ -2799,12 +2822,28 @@ store is the one exception, because a job log is a build log and a build log mus
 a base image that every other VM is copied from. The records go with the logs: a record naming a
 log that is gone, in a guest that never ran the job, is worse than no record at all.
 
+**Cleanup asks the runner task where the store is.** The store can be moved — `install-visible.ps1`
+takes `-Store`, and the installer recommends moving it off the system disk — so cleanup reads the
+path out of the registered task's own arguments rather than keeping a second copy of the default.
+It takes the first answer of three: the `-JobStore` argument, then the task, then
+`C:\Draugr\jobs`. It prints the store it used and which source answered, so an operator can see
+that cleanup and the runner are talking about the same directory.
+
 Cleanup measures the size before and after each deletion. If files
 remain in the job store, cleanup fails. `dr-layer provision` reports
 `FAILED` for that phase and exits with status 1. A running job usually
 holds its logs open. Run `draugr-job list` to see the jobs. Use
 `draugr-job stop <id>` to stop a job that no longer needs to run. Then
 retry cleanup. Another process can also hold a file briefly.
+
+Cleanup stops and disables the runner task before it deletes the store, and it counts what remains
+again after its other steps. A job that was still finishing when the first count was taken could
+otherwise write a log into a directory that had already been counted. A runner that is still
+running after that is reported as a failure of its own.
+
+**Failing to look is not finding nothing.** A directory cleanup cannot enumerate once answered
+zero files, which reads as "the store is empty" and passed the run. An unreadable store now fails
+cleanup and names the path.
 
 Cleanup refuses a link at any level of the job store path. In a test,
 `Remove-Item -Recurse -Force` removed a junction and left its target.
@@ -2821,7 +2860,14 @@ Accounts that can write to the store control what runs in that session.
 symbolic links at any level of the store path. A junction at
 `C:\Draugr` can redirect an ordinary `jobs` directory. The submitter
 returns 125 for a linked store. The runner also skips a job directory
-or `script.ps1` that is a link.
+or `script.ps1` that is a link, and it decides about those paths before
+it reads the job's record, because the record is what names the script.
+
+The runner asks about the store path on every scan, not only when it is
+installed. The redirect can be made after installation, and under a
+redirected store every job directory is an ordinary directory, so each
+per-job check passes and the runner would run scripts from wherever the
+link points.
 
 The installers check every level of the code directory before writing
 to `C:\ProgramData\draugr-exec` or `C:\ProgramData\draugr-visible`.
@@ -2914,8 +2960,11 @@ wait comes back *abandoned* rather than clean — a clean release is the bug.
 **A claim, and why a process id is not enough.** A runner claims a job by writing `claim.json`
 before it starts the work, so a second instance leaves it alone. A claim left by a runner that was
 killed must not hold a job for the life of the VM, so a claim whose process is gone is taken over —
-and the check is the same window `draugr-job` uses, because Windows reuses process ids and a bare
-number would make a dead runner look alive. The record stays `accepted` until the job's own process
+and the check compares the claiming process's own start time within a window, because Windows
+reuses process ids and a bare number would make a dead runner look alive. A claim is read only by
+the runner that wrote it or by one taking it over, so the window is enough here; `draugr-job`
+compares a job's creation time at full precision, because it decides what an agent is told and
+what `stop` may kill. The record stays `accepted` until the job's own process
 is running, which is what makes `accepted` and `started` separate states rather than two words for
 the same thing.
 

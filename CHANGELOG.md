@@ -89,6 +89,33 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   port it is about to open before it asks. The report grouped by host and the confirmation
   counted requests, so neither said what an answer would open — including a port that arrived
   between reading the report and answering it.
+- Image cleanup asks the registered runner task where the job store is, instead of holding a
+  second copy of the default path. `install-visible.ps1` takes `-Store` and the installer
+  recommends relocating the store, so a relocated store left cleanup checking an empty default:
+  it reported success with the jobs still in the image, and the next step is saving that image.
+  Cleanup now prints the store it used and which of the three sources answered — the `-JobStore`
+  argument, the task, or the default.
+- Image cleanup fails when it cannot read the job store, instead of counting it as empty.
+  Enumerating a directory it has no access to answered zero, and zero reads as "nothing is left".
+  It also stops and disables the runner task before deleting the store, and counts what remains
+  again after every other cleanup step: the first count was taken before those steps, and a job
+  still finishing then could write a log afterwards.
+- The visible job runner checks the whole store path for a junction on **every scan**, not only
+  at submission. A junction at the store redirects every job directory under it, and each per-job
+  check passed because those directories are ordinary ones. A job directory is also refused
+  before its record is read now, because the record is what names the script the task runs.
+- `draugr-job prune` deletes only directories whose name has a job id's shape. It deletes
+  recursively, an operator can point `-Store` at a directory of their own, and a directory whose
+  record cannot be read was treated as a finished job. Anything that is not a job is now listed
+  for the operator and left where it is. The counts only rise for removals that happened: a
+  locked log left its directory on disk while the report said the store had been reclaimed.
+- `draugr-job stop` confirms that the process it is about to kill is the job's own, and refuses
+  to kill one it cannot confirm. The record carries the process creation time as ticks, which is
+  compared exactly, and a record written before that field is compared to the whole second rather
+  than through the five-minute window the reader falls back to. Windows reuses process ids, so a
+  record naming a number that has come round again named somebody else's process. A refusal exits
+  1 and leaves the record alone: writing the stopped state would report a live job as finished,
+  and `stopped` is terminal, so pruning may then reclaim its directory.
 
 ### Removed
 

@@ -595,6 +595,50 @@ function Exit-Queue($M) {
     $M.Dispose()
 }
 
+# The process to stop, or nothing and a reason.
+#
+# Test-JobAlive above answers "is this job running", and when it cannot tell it
+# answers yes, because reporting a running job as finished is its own kind of
+# wrong. Killing is different: an unverifiable identity must stop the kill, not
+# proceed on a guess. So this is a separate, stricter question, and it returns
+# the Process object it verified rather than the number, so the caller can act
+# on the same handle instead of looking the number up again.
+function Get-VerifiedJobProcess($Rec) {
+    if ($null -eq $Rec.pid) {
+        return @{ Process = $null; Reason = '' }
+    }
+    $p = Get-Process -Id $Rec.pid -ErrorAction SilentlyContinue
+    if (-not $p) {
+        return @{ Process = $null; Reason = '' }
+    }
+    $began = $null
+    try { $began = $p.StartTime.ToUniversalTime() } catch {
+        return @{ Process = $null; Reason = ("could not read the creation time of process " +
+            "$($Rec.pid), so Draugr did not stop it") }
+    }
+    if ($null -ne $Rec.startedTicksUtc) {
+        if ([int64]$Rec.startedTicksUtc -ne $began.Ticks) {
+            return @{ Process = $null; Reason = ("process $($Rec.pid) is not this job's process any " +
+                'more; its number has been reused, and Draugr did not stop it') }
+        }
+        return @{ Process = $p; Reason = '' }
+    }
+    # A record written before startedTicksUtc existed. startedUtc comes from
+    # the same Process.StartTime, truncated to whole seconds, so comparing it
+    # is still exact to the second. That is not the window Test-JobAlive falls
+    # back to: a reused number has to have been created in the same second as
+    # the job's own process to pass here.
+    if ($null -eq $Rec.startedUtc) {
+        return @{ Process = $null; Reason = ("job record has no process creation time, so process " +
+            "$($Rec.pid) cannot be confirmed as this job's; Draugr did not stop it") }
+    }
+    if ($began.ToString('yyyy-MM-ddTHH:mm:ssZ') -ne "$($Rec.startedUtc)") {
+        return @{ Process = $null; Reason = ("process $($Rec.pid) is not this job's process any " +
+            'more; its number has been reused, and Draugr did not stop it') }
+    }
+    return @{ Process = $p; Reason = '' }
+}
+
 # --- reading the store --------------------------------------------------------
 
 # Newest first. The job id begins with a UTC timestamp in a fixed width, so
@@ -632,6 +676,17 @@ function Test-JobAlive($Rec) {
     if ($null -eq $Rec.pid) { return $false }
     $p = Get-Process -Id $Rec.pid -ErrorAction SilentlyContinue
     if (-not $p) { return $false }
+    # The creation time at full precision settles it outright: both sides read
+    # the same Process.StartTime, so the two values are equal or this is a
+    # different process wearing the same number. No window is needed and none
+    # is allowed.
+    if ($null -ne $Rec.startedTicksUtc) {
+        try {
+            return ([int64]$Rec.startedTicksUtc -eq $p.StartTime.ToUniversalTime().Ticks)
+        } catch {
+            return $false
+        }
+    }
     if ($null -eq $Rec.startedUtc) { return $true }
     try {
         $started = [datetime]::Parse($Rec.startedUtc, [cultureinfo]::InvariantCulture,
@@ -650,7 +705,11 @@ function Test-JobAlive($Rec) {
         # job is started by a task.
         #
         # The limit, stated rather than hidden: a number reused within five
-        # minutes of the job's own start is not told apart by this means.
+        # minutes of the job's own start is not told apart by this means. That
+        # is why startedTicksUtc exists and is preferred above. Only a record
+        # written before that field existed reaches this line. `stop` never
+        # uses this window: it compares the creation time to the second and
+        # refuses when that does not match. See Get-VerifiedJobProcess.
         return ($began -ge $started.AddMinutes(-1) -and $began -le $started.AddMinutes(5))
     } catch {
         return $true
@@ -915,16 +974,33 @@ switch ($Verb) {
             catch { $trouble += "could not stop the task '$($r.taskName)': $($_.Exception.Message)" }
         }
     }
-    if ($null -ne $r.pid -and (Test-JobAlive $r)) {
-        try { Stop-Process -Id $r.pid -Force -ErrorAction Stop }
+    $verified = Get-VerifiedJobProcess $r
+    # An unverifiable process ends the stop. Recording the stopped state here
+    # would say the job is finished while its process keeps running, and
+    # nothing would come back to it: stopped is terminal, so status reports it
+    # as finished and pruning may reclaim its directory.
+    if ($verified.Reason) {
+        Exit-Queue $m
+        Write-Err ("job '$($r.id)': " + $verified.Reason)
+        foreach ($line in $trouble) { Write-Err "  $line" }
+        Write-Err '  The job record is unchanged and still shows the started state.'
+        Write-Err "  Check process $($r.pid) yourself, and stop it if it is this job's."
+        exit 1
+    }
+    if ($null -ne $verified.Process) {
+        $target = $verified.Process
+        # Kill through the object whose creation time was just checked. Going
+        # back to the number would ask the operating system to resolve it a
+        # second time, and the answer can differ from the one that was verified.
+        try { $target.Kill() }
         catch { $trouble += "could not stop process $($r.pid): $($_.Exception.Message)" }
-        # Wait for the process to end. Stop-Process can return while
-        # the process is still shutting down.
+        # Wait for the process to end. A kill returns while the process is
+        # still shutting down.
         $deadline = [datetime]::UtcNow.AddSeconds($ConfirmSeconds)
-        while ((Test-JobAlive $r) -and ([datetime]::UtcNow -lt $deadline)) {
+        while ((-not $target.HasExited) -and ([datetime]::UtcNow -lt $deadline)) {
             Start-Sleep -Milliseconds 200
         }
-        if (Test-JobAlive $r) {
+        if (-not $target.HasExited) {
             Exit-Queue $m
             Write-Err "job '$($r.id)' is still running as process $($r.pid) after $ConfirmSeconds seconds."
             foreach ($line in $trouble) { Write-Err "  $line" }
@@ -952,24 +1028,44 @@ switch ($Verb) {
 }
 
 'prune' {
+    # A job directory is named for its id: a fixed-width UTC timestamp and a
+    # four-character suffix. Pruning runs by itself whenever the queue drains,
+    # and it deletes recursively, so it may only delete directories it
+    # recognizes. An operator can point -Store at a directory of their own,
+    # and anything else in there is not Draugr's to remove.
+    $jobDirName = '\A\d{8}T\d{6}Z-[0-9a-f]{4}\z'
     $dirs = Get-JobDirs
     $terminal = @()
+    $unknown = @()
+    $noRecord = 0
     $held = 0
     foreach ($d in $dirs) {
+        if ($d.Name -notmatch $jobDirName) { $unknown += $d; continue }
         $r = Read-Record $d
-        # A directory with no readable record is terminal for this purpose:
-        # nothing can be running under it, and leaving it forever would mean a
-        # half-created job never gets reclaimed.
-        if ($null -eq $r -or (Test-Terminal $r)) { $terminal += $d }
+        # A job directory with no readable record is terminal for this
+        # purpose: nothing can be running under it, and leaving it forever
+        # would mean a half-created job never gets reclaimed. The name is what
+        # says it is Draugr's to reclaim.
+        if ($null -eq $r) { $noRecord++; $terminal += $d; continue }
+        if (Test-Terminal $r) { $terminal += $d }
         else { $held++ }
     }
     $logsGone = 0
     $recsGone = 0
+    $failed = 0
     for ($i = 0; $i -lt $terminal.Count; $i++) {
         $d = $terminal[$i]
         if ($all -or $i -ge $KeepRecords) {
             Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            $recsGone++
+            # Count what went, not what was attempted. A locked log leaves the
+            # directory in place, and a count that rises anyway reports a store
+            # as reclaimed while the files are still in it.
+            if (Test-Path -LiteralPath $d.FullName) {
+                $failed++
+                Write-Err ("could not remove the job directory {0}" -f $d.Name)
+            } else {
+                $recsGone++
+            }
             continue
         }
         if ($i -ge $KeepLogs) {
@@ -977,12 +1073,29 @@ switch ($Verb) {
                 $p = Join-Path $d.FullName $leaf
                 if (Test-Path $p) {
                     Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
-                    $logsGone++
+                    if (Test-Path -LiteralPath $p) {
+                        $failed++
+                        Write-Err ("could not remove {0} of job {1}" -f $leaf, $d.Name)
+                    } else {
+                        $logsGone++
+                    }
                 }
             }
         }
     }
     Write-Output ("pruned: {0} job directories removed, {1} logs reclaimed" -f $recsGone, $logsGone)
+    if ($failed -gt 0) {
+        Write-Output ("{0} item(s) could not be removed and are still in the store" -f $failed)
+    }
+    if ($noRecord -gt 0) {
+        Write-Output ("{0} job director(ies) had no readable record" -f $noRecord)
+    }
+    if ($unknown.Count -gt 0) {
+        # Named, never deleted. Something that is not a job in the job store is
+        # worth an operator's attention, and is not Draugr's to remove.
+        Write-Output ("{0} director(ies) in the store are not jobs and were left alone:" -f $unknown.Count)
+        foreach ($d in $unknown) { Write-Output ("  " + $d.Name) }
+    }
     Write-Output ("kept: logs for the newest {0} finished jobs, records for the newest {1}" -f
         $KeepLogs, $KeepRecords)
     if ($held) { Write-Output ("left alone: {0} job(s) not in a terminal state" -f $held) }

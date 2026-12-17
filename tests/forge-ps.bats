@@ -1376,11 +1376,12 @@ job_rec() {
     local id=$1 state=$2 kv dir
     shift 2
     local started=null ended=null code=null pid=null task=null cut=null
-    local cap=33554432
+    local cap=33554432 ticks=null
     dir=$JOB_DIR/store/$id
     mkdir -p "$dir" || return 1
     for kv in "$@"; do
         case "$kv" in
+            ticks=*)   ticks=${kv#*=} ;;
             started=*) started=\"${kv#*=}\" ;;
             ended=*)   ended=\"${kv#*=}\" ;;
             code=*)    code=${kv#*=} ;;
@@ -1399,6 +1400,7 @@ job_rec() {
   "state": "$state",
   "acceptedUtc": "2026-01-01T00:00:00Z",
   "startedUtc": $started,
+  "startedTicksUtc": $ticks,
   "endedUtc": $ended,
   "exitCode": $code,
   "cwd": "C:/Users/forge",
@@ -1418,7 +1420,7 @@ job_log() { printf '%s\n' "$2" > "$JOB_DIR/store/$1/${3:-stdout}.log"; }
 
 # A process that is certainly running, with its real start time. Windows 11's
 # notepad.exe is a packaged-app stub that exits at once, so a sleep is started
-# instead. Sets JOB_PID and JOB_PID_STARTED.
+# instead. Sets JOB_PID, JOB_PID_STARTED and JOB_PID_TICKS.
 job_live_proc() {
     local out
     cat > "$JOB_DIR/live.ps1" <<'PS'
@@ -1426,13 +1428,16 @@ $p = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-
 Start-Sleep -Milliseconds 500
 $q = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
 if (-not $q) { exit 1 }
-Write-Output ("{0} {1}" -f $q.Id, $q.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
+Write-Output ("{0} {1} {2}" -f $q.Id, $q.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'),
+    $q.StartTime.ToUniversalTime().Ticks)
 PS
     out=$("$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass \
             -File "$(ps_win_slash "$JOB_DIR")/live.ps1" 2>/dev/null | tr -d '\r') || return 1
     JOB_PID=${out%% *}
-    JOB_PID_STARTED=${out##* }
+    JOB_PID_TICKS=${out##* }
+    JOB_PID_STARTED=$(printf '%s\n' "$out" | cut -d' ' -f2)
     case "$JOB_PID" in ''|*[!0-9]*) return 1 ;; esac
+    case "$JOB_PID_TICKS" in ''|*[!0-9]*) return 1 ;; esac
     [ -n "$JOB_PID_STARTED" ] || return 1
 }
 
@@ -1601,6 +1606,109 @@ PS
     job_kill_proc
 }
 
+# The creation time at full precision, which is what the record carries now.
+@test "draugr-job: stop ends a process confirmed by its recorded creation time" {
+    job_script
+    job_live_proc
+    job_rec 20260101T000001Z-0001 started pid="$JOB_PID" ticks="$JOB_PID_TICKS"
+
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"stopped"* ]]
+    [ "$(job_proc_state "$JOB_PID")" = gone ]
+
+    job_kill_proc
+}
+
+# KILLING IS NOT REPORTING. Test-JobAlive answers "is this job running", and
+# where it cannot tell it answers yes, because calling a running job finished
+# is its own kind of wrong. Stopping is the other way round: a process whose
+# identity cannot be confirmed must not be killed, and the record must not be
+# rewritten either -- stopped is terminal, so a stopped record nobody stopped
+# leaves a live process that status reports as finished and prune may reclaim.
+@test "draugr-job: stop refuses a process it cannot confirm is the job's" {
+    job_script
+    job_live_proc
+    # A record with a pid and no creation time at all. The listing calls this
+    # job started, because the pid is in use and nothing contradicts it.
+    job_rec 20260101T000001Z-0001 started pid="$JOB_PID"
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       started"* ]]
+
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no process creation time"* ]]
+    [[ "$output" == *"did not stop it"* ]]
+    # The process is still running and the record still says started.
+    [ "$(job_proc_state "$JOB_PID")" = alive ]
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       started"* ]]
+    [ "$(jq -r '.state' < "$JOB_DIR/store/20260101T000001Z-0001/status.json")" = started ]
+
+    job_kill_proc
+}
+
+# A number that came round again, told apart at full precision. The same
+# second, one tick apart: a comparison to the whole second accepts this, and
+# the process it names is somebody else's. The reader settles it first -- the
+# job is lost -- so stop has nothing to do, and the live process is left alone.
+@test "draugr-job: a reused process id is told apart at tick precision" {
+    job_script
+    job_live_proc
+    job_rec 20260101T000001Z-0001 started pid="$JOB_PID" \
+        ticks=$((JOB_PID_TICKS + 1))
+
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       lost"* ]]
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already lost; nothing to stop"* ]]
+    # The process of that number is still running: it was never this job's.
+    [ "$(job_proc_state "$JOB_PID")" = alive ]
+
+    job_kill_proc
+}
+
+# The same mismatch where the reader cannot settle it. A record that names a
+# process while it still says accepted is not reported as lost, so the kill is
+# reached -- and the kill asks its own question before it acts.
+@test "draugr-job: stop refuses a process whose recorded ticks do not match" {
+    job_script
+    job_live_proc
+    job_rec 20260101T000001Z-0001 accepted pid="$JOB_PID" \
+        ticks=$((JOB_PID_TICKS + 1))
+
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"its number has been reused"* ]]
+    [ "$(job_proc_state "$JOB_PID")" = alive ]
+    [ "$(jq -r '.state' < "$JOB_DIR/store/20260101T000001Z-0001/status.json")" = accepted ]
+
+    job_kill_proc
+}
+
+# A record from before the creation time was stored as ticks. The reader's
+# window accepts the process, so stop reaches its own check -- and that check
+# compares to the second, which this record fails.
+@test "draugr-job: stop refuses a process whose recorded start is a minute out" {
+    job_script
+    job_live_proc
+    local earlier
+    earlier=$(date -u -d "$JOB_PID_STARTED - 60 seconds" +%Y-%m-%dT%H:%M:%SZ)
+    job_rec 20260101T000001Z-0001 started started="$earlier" pid="$JOB_PID"
+    # Inside the reader's window, so the job counts as running.
+    run job status 20260101T000001Z-0001
+    [[ "$output" == *"state       started"* ]]
+
+    run job stop 20260101T000001Z-0001
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"its number has been reused"* ]]
+    [ "$(job_proc_state "$JOB_PID")" = alive ]
+    [ "$(jq -r '.state' < "$JOB_DIR/store/20260101T000001Z-0001/status.json")" = started ]
+
+    job_kill_proc
+}
+
 # Use a junction to check that prune leaves the linked store alone.
 @test "draugr-job: a store that is a junction is refused" {
     job_script
@@ -1724,14 +1832,17 @@ second line'
 @test "draugr-job: prune keeps records longer than logs, at the shipped numbers" {
     job_script
     local i id
+    # Every id has a job id's shape. Pruning only touches directories whose
+    # name says they are Draugr's, so a made-up name here would be left alone
+    # and the retention numbers would never be exercised.
     for i in $(seq -w 1 210); do
-        id=20260101T0000${i}Z-t$i
+        id=20260101T000${i}Z-a$i
         job_rec "$id" exited ended=2026-01-01T00:00:09Z code=0
         job_log "$id" "out $i"
     done
     # One job that is not terminal. accepted and started are not terminal, so
     # pruning must never touch them whatever the counts say.
-    job_rec 20260101T999999Z-live accepted
+    job_rec 20260101T999999Z-beef accepted
 
     run job prune
     [ "$status" -eq 0 ]
@@ -1744,15 +1855,96 @@ second line'
     [ "$output" -eq 20 ]
 
     # The newest 20, and not an arbitrary 20.
-    [ -f "$JOB_DIR/store/20260101T0000210Z-t210/stdout.log" ]
-    [ -f "$JOB_DIR/store/20260101T0000191Z-t191/stdout.log" ]
-    [ ! -f "$JOB_DIR/store/20260101T0000190Z-t190/stdout.log" ]
-    # The record outlives the log: t190 still has its status.
-    [ -f "$JOB_DIR/store/20260101T0000190Z-t190/status.json" ]
+    [ -f "$JOB_DIR/store/20260101T000210Z-a210/stdout.log" ]
+    [ -f "$JOB_DIR/store/20260101T000191Z-a191/stdout.log" ]
+    [ ! -f "$JOB_DIR/store/20260101T000190Z-a190/stdout.log" ]
+    # The record outlives the log: a190 still has its status.
+    [ -f "$JOB_DIR/store/20260101T000190Z-a190/status.json" ]
     # And past 200 records the directory goes.
-    [ -d "$JOB_DIR/store/20260101T0000011Z-t011" ]
-    [ ! -d "$JOB_DIR/store/20260101T0000010Z-t010" ]
-    [ -d "$JOB_DIR/store/20260101T999999Z-live" ]
+    [ -d "$JOB_DIR/store/20260101T000011Z-a011" ]
+    [ ! -d "$JOB_DIR/store/20260101T000010Z-a010" ]
+    [ -d "$JOB_DIR/store/20260101T999999Z-beef" ]
+}
+
+# PRUNING DELETES RECURSIVELY, so what it may delete has to be decided by
+# something it can check rather than by where it is pointed. An operator can
+# give -Store a directory of their own, and anything in there that is not
+# named like a job is not Draugr's to remove. The name is the whole test:
+# nothing else about a directory says whose it is.
+@test "draugr-job: prune leaves a directory that is not a job alone" {
+    job_script
+    local i id
+    # Enough finished jobs that pruning really has work to do in this store.
+    for i in $(seq -w 1 21); do
+        id=20260101T0000${i}Z-a001
+        job_rec "$id" exited ended=2026-01-01T00:00:09Z code=0
+        job_log "$id" "out $i"
+    done
+    # Three directories that are not jobs: a backup an operator made, a name
+    # that is nearly an id, and one whose suffix is not hexadecimal.
+    mkdir -p "$JOB_DIR/store/my-notes"
+    printf 'keep me\n' > "$JOB_DIR/store/my-notes/notes.txt"
+    mkdir -p "$JOB_DIR/store/20260101T00001Z-a001"
+    printf 'keep me\n' > "$JOB_DIR/store/20260101T00001Z-a001/notes.txt"
+    mkdir -p "$JOB_DIR/store/20260101T000001Z-zzzz"
+    printf 'keep me\n' > "$JOB_DIR/store/20260101T000001Z-zzzz/notes.txt"
+
+    run job prune --all
+    [ "$status" -eq 0 ]
+    # Named, so an operator sees what is in the store, and left where it is.
+    [[ "$output" == *"3 director(ies) in the store are not jobs and were left alone"* ]]
+    [[ "$output" == *"my-notes"* ]]
+    [ -f "$JOB_DIR/store/my-notes/notes.txt" ]
+    [ -f "$JOB_DIR/store/20260101T00001Z-a001/notes.txt" ]
+    [ -f "$JOB_DIR/store/20260101T000001Z-zzzz/notes.txt" ]
+    # The jobs themselves still go: refusing the rest is not refusing the work.
+    [ ! -d "$JOB_DIR/store/20260101T000001Z-a001" ]
+    [[ "$output" == *"21 job directories removed"* ]]
+}
+
+# A job directory whose record cannot be read is still Draugr's, and still
+# reclaimed: nothing can be running under it, and a half-created job that is
+# kept forever would fill the store. It is counted on its own line, because
+# "removed" and "could not be read" are different things to tell an operator.
+@test "draugr-job: prune reclaims a job directory with no readable record" {
+    job_script
+    mkdir -p "$JOB_DIR/store/20260101T000001Z-0001"
+    printf 'not json\n' > "$JOB_DIR/store/20260101T000001Z-0001/status.json"
+    mkdir -p "$JOB_DIR/store/20260101T000002Z-0002"
+
+    run job prune --all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 job directories removed"* ]]
+    [[ "$output" == *"2 job director(ies) had no readable record"* ]]
+    [ ! -d "$JOB_DIR/store/20260101T000001Z-0001" ]
+    [ ! -d "$JOB_DIR/store/20260101T000002Z-0002" ]
+}
+
+# Count what went, not what was attempted. A locked log leaves its directory
+# in place, and a count that rises anyway reports a store as reclaimed while
+# the files are still in it -- and the next step is saving the image.
+@test "draugr-job: prune reports a job directory it could not remove" {
+    job_script
+    local holder
+    job_rec 20260101T000001Z-0001 exited ended=2026-01-01T00:00:09Z code=0
+    job_log 20260101T000001Z-0001 'out 1'
+    ps_hold_file_script "$JOB_DIR"
+    rm -f "$JOB_DIR/held" "$JOB_DIR/go"
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$JOB_WIN/holdfile.ps1" \
+        -Path "$JOB_WIN/store/20260101T000001Z-0001/stdout.log" \
+        -Ready "$JOB_WIN/held" -Release "$JOB_WIN/go" >/dev/null 2>&1 &
+    holder=$!
+    ps_wait_for "$JOB_DIR/held"
+
+    run job prune --all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 job directories removed"* ]]
+    [[ "$output" == *"could not be removed and are still in the store"* ]]
+    [ -d "$JOB_DIR/store/20260101T000001Z-0001" ]
+
+    : > "$JOB_DIR/go"
+    wait "$holder" || true
 }
 
 # --- the visible runner: draugr-visible --------------------------------------
@@ -1884,6 +2076,23 @@ $m.Dispose()
 PS
 }
 
+# Hold a file open so nothing can delete it. $1 is the fixture directory.
+# Open it with FileShare.None: Windows requires FILE_SHARE_DELETE to delete
+# an open file, so this is what a job holding its own log looks like.
+ps_hold_file_script() {
+    cat > "$1/holdfile.ps1" <<'PS'
+param([string]$Path, [string]$Ready, [string]$Release)
+$fs = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+Set-Content -Path $Ready -Value 'held' -Encoding ASCII
+$deadline = [datetime]::UtcNow.AddSeconds(60)
+while (-not (Test-Path $Release)) {
+    if ([datetime]::UtcNow -gt $deadline) { break }
+    Start-Sleep -Milliseconds 100
+}
+$fs.Close()
+PS
+}
+
 # Create a junction without elevation. $1 is the fixture directory.
 # $2 and $3 are Windows paths. Keep the target ($3) inside the fixture.
 ps_make_junction() {
@@ -1930,6 +2139,10 @@ exit 7')
 
     [ "$(vis_field "$id" state)" = exited ]
     [ "$(vis_field "$id" exitCode)" = 7 ]
+    # The record carries the process's creation time at full precision, as
+    # ticks. draugr-job stop will not kill a process without it, so a job
+    # started here and stopped later depends on this field being written.
+    [ "$(vis_field "$id" startedTicksUtc)" -gt 0 ]
     grep -qF 'hello from the job' "$VIS_DIR/store/$id/stdout.log"
     grep -qF 'a warning' "$VIS_DIR/store/$id/stderr.log"
     # Kept apart, not merged: an agent reading stdout must not have to filter
@@ -2079,6 +2292,34 @@ throw "deliberate"')
     # The link target must stay empty.
     run bash -c "ls -1A '$VIS_DIR/elsewhere' | wc -l"
     [ "$output" -eq 0 ]
+}
+
+# THE RUNNER CHECKS THE STORE PATH ON EVERY SCAN, not only at installation.
+# A junction at the store redirects the whole store, and every job directory
+# under the target is then an ordinary directory, so each per-job check below
+# passes and the runner would run scripts from wherever the link points.
+# Submission refuses such a path, but the redirect can be made afterwards.
+@test "draugr-visible: the runner refuses a store that is a junction" {
+    vis_scripts
+    # A real job in the directory the link points at, so a runner that does
+    # not check the store path would have something to run.
+    mkdir -p "$VIS_DIR/elsewhere"
+    vis_handmade 20260101T000001Z-real 'Set-Content -Path "$PSScriptRoot/ran.txt" -Value ran'
+    mv "$VIS_DIR/store/20260101T000001Z-real" "$VIS_DIR/elsewhere/"
+    rmdir "$VIS_DIR/store"
+    ps_make_junction "$VIS_DIR" "$VIS_WIN/store" "$VIS_WIN/elsewhere"
+
+    run vis_runner
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"The store path contains a junction or symbolic link."* ]]
+    # Nothing ran: no log, no claim, and the record still says accepted.
+    [ ! -f "$VIS_DIR/elsewhere/20260101T000001Z-real/ran.txt" ]
+    [ ! -f "$VIS_DIR/elsewhere/20260101T000001Z-real/claim.json" ]
+    [ "$(jq -r '.state' < "$VIS_DIR/elsewhere/20260101T000001Z-real/status.json")" = accepted ]
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "Remove-Item -LiteralPath '$VIS_WIN\\store' -Force -Recurse -EA SilentlyContinue" \
+        >/dev/null 2>&1 || true
 }
 
 # Queue one ordinary job and two jobs with links. Use a complete
@@ -2614,6 +2855,8 @@ cln_funcs() {
     [ -s "$CLN_DIR/clnfuncs.ps1" ] || return 1
     grep -q 'function Remove-Measured' "$CLN_DIR/clnfuncs.ps1" || return 1
     grep -q 'function Remove-JobStore' "$CLN_DIR/clnfuncs.ps1" || return 1
+    grep -q 'function Get-FileCount' "$CLN_DIR/clnfuncs.ps1" || return 1
+    grep -q 'function Get-RegisteredJobStore' "$CLN_DIR/clnfuncs.ps1" || return 1
     cat > "$CLN_DIR/clncase.ps1" <<'PS'
 param([string]$Funcs, [string]$Path, [string]$Case)
 # Set the two variables that the cleanup helpers use.
@@ -2626,19 +2869,32 @@ Write-Output ("left=$left")
 Write-Output ("linked=$jobStoreLinked")
 Write-Output ("still-there=" + (Test-Path $Path))
 PS
-    # Open the log with FileShare.None so cleanup cannot delete it.
-    # Windows requires FILE_SHARE_DELETE to delete an open file.
-    cat > "$CLN_DIR/holdfile.ps1" <<'PS'
-param([string]$Path, [string]$Ready, [string]$Release)
-$fs = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
-Set-Content -Path $Ready -Value 'held' -Encoding ASCII
-$deadline = [datetime]::UtcNow.AddSeconds(60)
-while (-not (Test-Path $Release)) {
-    if ([datetime]::UtcNow -gt $deadline) { break }
-    Start-Sleep -Milliseconds 100
-}
-$fs.Close()
+    # Count the files under one path, which is the answer that decides whether
+    # the run fails. -1 means the directory could not be read at all.
+    cat > "$CLN_DIR/clncount.ps1" <<'PS'
+param([string]$Funcs, [string]$Path)
+$WhatIfOnly = $false
+$total = 0.0
+. $Funcs
+Write-Output ("count=" + (Get-FileCount @($Path)))
 PS
+    # Ask the registered task where the store is. Get-ScheduledTask is stubbed
+    # here: registering a real task would change this host, and the question
+    # being tested is how the task's own arguments are read.
+    cat > "$CLN_DIR/clnstore.ps1" <<'PS'
+param([string]$Funcs, [string]$TaskArgs = '', [switch]$NoTask)
+$WhatIfOnly = $false
+$total = 0.0
+. $Funcs
+function Get-ScheduledTask {
+    [CmdletBinding()]
+    param([string]$TaskName)
+    if ($NoTask) { return $null }
+    return [pscustomobject]@{ Actions = @([pscustomobject]@{ Arguments = $TaskArgs }) }
+}
+Write-Output ("store=[" + (Get-RegisteredJobStore 'draugr-visible') + "]")
+PS
+    ps_hold_file_script "$CLN_DIR"
 }
 
 cln_case() {
@@ -2744,6 +3000,63 @@ cln_store() {
     [[ "$output" == *"linked=False"* ]]
     [[ "$output" != *"Job store path contains a junction or symbolic link"* ]]
     [[ "$output" == *"still-there=False"* ]]
+}
+
+# FAILING TO LOOK IS NOT FINDING NOTHING. A directory cleanup cannot
+# enumerate answered zero, which reads as "the store is empty" and passes the
+# run -- and the next step is saving an image that still carries job files.
+@test "cleanup.ps1: an unreadable job store is not counted as empty" {
+    cln_funcs
+    local store=$CLN_DIR/unreadable
+    rm -rf "$store" "$CLN_DIR/countme" "$CLN_DIR/countgone"
+    # A junction whose target has been removed: the path is still there, so
+    # the count is still asked for, and the enumeration fails.
+    mkdir -p "$CLN_DIR/countgone"
+    ps_make_junction "$CLN_DIR" "$(ps_win_slash "$store")" "$CLN_WIN/countgone"
+    [ -e "$store" ] || skip "could not make a junction here"
+    rmdir "$CLN_DIR/countgone"
+
+    run "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$CLN_WIN/clncount.ps1" \
+        -Funcs "$CLN_WIN/clnfuncs.ps1" -Path "$(ps_win_slash "$store")"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"count=-1"* ]]
+    [[ "$output" == *"could not read"* ]]
+
+    # The positive control: a directory that can be read answers with a count.
+    mkdir -p "$CLN_DIR/countme/20260101T000001Z-0001"
+    printf 'x\n' > "$CLN_DIR/countme/20260101T000001Z-0001/stdout.log"
+    run "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$CLN_WIN/clncount.ps1" \
+        -Funcs "$CLN_WIN/clnfuncs.ps1" -Path "$CLN_WIN/countme"
+    [[ "$output" == *"count=1"* ]]
+
+    "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -Command \
+        "Remove-Item -LiteralPath '$(ps_win_slash "$store")' -Force -Recurse -EA SilentlyContinue" \
+        >/dev/null 2>&1 || true
+}
+
+# ONE DEFINITION OF WHERE THE JOBS ARE. install-visible.ps1 takes -Store and
+# the installer recommends relocating the store, so a second copy of the
+# default here checked a directory the jobs were not in and reported success
+# with job files still in the image. The registered task carries the real
+# path in its own arguments, which is what this reads.
+@test "cleanup.ps1: reads the job store from the registered task" {
+    cln_funcs
+    cln_store_answer() {
+        "$DR_REAL_PS" -NoProfile -ExecutionPolicy Bypass -File "$CLN_WIN/clnstore.ps1" \
+            -Funcs "$CLN_WIN/clnfuncs.ps1" "$@" 2>&1 | tr -d '\r'
+    }
+    # A quoted path, which is how the installer writes a path with a space.
+    run cln_store_answer -TaskArgs '-NoProfile -File "C:\Draugr\bin\runner.ps1" -Store "D:\forge jobs" -WindowStyle Hidden'
+    [[ "$output" == *'store=[D:\forge jobs]'* ]]
+    # And an unquoted one.
+    run cln_store_answer -TaskArgs '-File C:\Draugr\bin\runner.ps1 -Store D:\jobs'
+    [[ "$output" == *'store=[D:\jobs]'* ]]
+    # A task that names no store, and no task at all, are both "no answer".
+    # The caller then falls back, and says which source it used.
+    run cln_store_answer -TaskArgs '-File C:\Draugr\bin\runner.ps1'
+    [[ "$output" == *'store=[]'* ]]
+    run cln_store_answer -NoTask
+    [[ "$output" == *'store=[]'* ]]
 }
 
 @test "cleanup.ps1: -WhatIfOnly estimates and deletes nothing" {
