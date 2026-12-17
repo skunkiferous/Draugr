@@ -15,6 +15,16 @@ Draugr publishes plugin package files. Each mound keeps its own plugin runtime
 data and hook approvals. Review imported instructions and third-party plugins
 before you use them.
 
+In a Codex project, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/codex` read-only and
+installs the enabled plugins with a kit it generates, without the project
+asking for either. A plugin ships instructions that the agent reads, so what
+goes into a mound is decided by `dr-plugin`, which builds the library in its
+own mound, and by the enable state in the library's receipt. Nothing there
+reaches a mound writable, and `codex plugin add` was measured to write nothing
+back into the marketplace. `dr-status` names the plugin count for the mound
+and `dr-plugin status` names the mount and the kit, so the mount is reported
+rather than silent. `DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
+
 ## The short version
 
 This table reports the tests on sbx `v0.37.1` in clone mode.

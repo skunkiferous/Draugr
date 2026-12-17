@@ -492,3 +492,63 @@ YAML
     [ "$(printf '%s\n' "$body" | grep -cE '^[[:space:]]*rm -rf ')" -eq 1 ]
     printf '%s\n' "$body" | grep -q 'dr_incoming_publish'
 }
+
+# --- the library reaches a Codex mound without the project naming it ----------
+#
+# dr-plugin status used to print the two config lines to add by hand. Those
+# two keys replace their earlier value rather than adding to it, so a project
+# that set either one deleted the machine-wide library. The report now answers
+# the question Draugr can answer: is the feature on, and is the kit written.
+
+@test "dr-plugin status: names the mount and the kit Draugr adds" {
+    codex_library
+    run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"library in this project"* ]]
+    [[ "$output" == *"added by dr-up"* ]]
+    [[ "$output" == *"codex-plugins"* ]]
+    # The two hand-written lines are gone from the advice.
+    [[ "$output" != *'DRAUGR_MOUNTS="'* ]]
+    [[ "$output" != *"add them to DRAUGR_KIT"* ]]
+}
+
+@test "dr-plugin status: reports a configured mount instead of adding a second" {
+    codex_library
+    DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:ro" run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already in DRAUGR_MOUNTS"* ]]
+    [[ "$output" != *"added by dr-up"* ]]
+}
+
+@test "dr-plugin status: says when the feature is off and plugins are enabled" {
+    codex_library
+    DRAUGR_PLUGIN_AUTO=false run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DRAUGR_PLUGIN_AUTO is 'false'"* ]]
+    [[ "$output" == *"get no plugin from the library"* ]]
+}
+
+@test "dr-plugin status: says when nothing is enabled" {
+    codex_library
+    dr-plugin disable marker@parity
+    run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No enabled plugin"* ]]
+}
+
+# dr-status is where a person looks before starting work. A mount that no
+# configuration key records is one that nobody would otherwise see.
+@test "dr-status: names the plugins Draugr puts in the mound" {
+    codex_library
+    run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 enabled from the Codex library"* ]]
+}
+
+@test "dr-status: says nothing when the library has no enabled plugin" {
+    codex_library
+    dr-plugin disable marker@parity
+    run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"from the Codex library"* ]]
+}

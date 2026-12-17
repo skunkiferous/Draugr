@@ -165,6 +165,49 @@ _dr_cp_register() {
     _cp_market=$m
 }
 
+# Report how this project reaches the library, and name the one key that
+# changes the answer. Draugr adds the mount and the kit itself, so the
+# question is no longer "did you write the two lines" but "is the feature
+# on, and did the kit get written".
+_dr_cp_wiring() {
+    local root=$1 mount kit item path covered=''
+    dr_heading "library in this project"
+    if [ "$DRAUGR_AGENT" != codex ]; then
+        printf '  %s\n' "This project runs $DRAUGR_AGENT, so the Codex library is not used here." >&2
+        return 0
+    fi
+    if ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
+        printf '  %s\n' "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." >&2
+        printf '  %s\n' "Mounds of this project get no plugin from the library." >&2
+        return 0
+    fi
+    if ! dr_codex_library_dir >/dev/null; then
+        printf '  %s\n' "No enabled plugin, so a mound of this project gets nothing to install." >&2
+        return 0
+    fi
+
+    # Name the mount that dr-up adds, or the configured mount that covers it.
+    if mount=$(dr_codex_auto_mount); then
+        printf '  %-14s %s\n' "mount" "$mount  (added by dr-up)" >&2
+    else
+        for item in ${DRAUGR_MOUNTS:-}; do
+            path=${item%:ro}; path=${path%:rw}; path=${path%/}
+            if [ "$path" = "$root" ] || dr_path_contained "$path" "$root"; then covered=$item; break; fi
+        done
+        printf '  %-14s %s\n' "mount" "$covered  (already in DRAUGR_MOUNTS)" >&2
+    fi
+
+    # The kit is written by dr-up and dr-kit, not by this command.
+    kit=$(dr_codex_kit_dir)
+    if [ -f "$kit/spec.yaml" ]; then
+        printf '  %-14s %s\n' "kit" "$kit  (written by Draugr)" >&2
+    else
+        printf '  %-14s %s\n' "kit" "$kit  (not written yet; dr-up writes it)" >&2
+    fi
+    printf '  %s\n' "dr-go applies enable and disable changes at every launch." >&2
+    printf '  %s\n' "A change to the library changes the kit, which dr-up reports as drift." >&2
+}
+
 # Use the codex subdirectory of DRAUGR_PLUGIN_STORE. The Claude library
 # uses the root of that store.
 dr_codex_plugins() {
@@ -184,8 +227,7 @@ dr_codex_plugins() {
         fi
         if [ "$action" = status ]; then
             dr_info "Codex library: $_cp_seed"
-            dr_info "Mount it read-only: DRAUGR_MOUNTS=\"$_cp_root:ro\""
-            dr_info "Use dr-plugin kit to install plugins in each mound. dr-go applies enable and disable changes."
+            _dr_cp_wiring "$_cp_root"
         fi
         ;;
     skills) dr_codex_plugin_skills "$DRAUGR_PLUGIN_STORE" ;;
@@ -265,6 +307,11 @@ dr_codex_plugins() {
         ;;
     kit)
         [ -f "$_cp_json" ] || dr_die "the Codex library is empty"
+        # Draugr writes its own kit for the enabled plugins and mounts the
+        # library. These kits are for the cases that one does not cover: a
+        # disabled plugin you want in one project, or DRAUGR_PLUGIN_AUTO=false.
+        dr_info "Draugr already installs the enabled plugins in each Codex mound."
+        dr_info "Use these kits only with DRAUGR_PLUGIN_AUTO=false, or for a disabled plugin."
         if [ $# -gt 0 ]; then ids=("$@"); else mapfile -t ids < <(jq -r '.plugins[].id' "$_cp_json"); fi
         for id in "${ids[@]}"; do
             row=$(jq -er --arg id "$id" '.plugins[] | select(.id==$id) | [.name,.marketplace] | @tsv' "$_cp_json") || dr_die "not installed: $id"
@@ -284,7 +331,8 @@ dr_codex_plugins() {
             } > "$dir/spec.yaml"
             dr_ok "wrote $dir/spec.yaml"
         done
-        dr_info "Mount $_cp_root read-only, validate the kits, then add them to DRAUGR_KIT."
+        dr_info "Validate the kits, then add them to DRAUGR_KIT. With DRAUGR_PLUGIN_AUTO=false,"
+        dr_info "also mount the library yourself: DRAUGR_MOUNTS=\"$_cp_root:ro\""
         ;;
     *) dr_die "unsupported Codex plugin action: $action" ;;
     esac

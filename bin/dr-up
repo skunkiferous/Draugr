@@ -44,6 +44,19 @@ done
 # The default is to stop. dr-go relies on dr-up for a new directory.
 dr_context_create
 
+# Write Draugr's own kit for the Codex plugin library before anything
+# reads the kit list. dr_kit_refs appends the kit once it exists, so the
+# sbx arguments, the kit stamp and the drift report all see the same list.
+# A kit that cannot be written is a stop: without it the mound would come
+# up with the library mounted and no plugin installed, which is the silent
+# half-wired state this feature exists to remove.
+if ! dr_codex_kit_sync; then
+    dr_die "could not write the Codex plugin kit in $(dr_codex_kit_dir)" \
+        "Draugr installs the enabled plugins of your Codex library in each mound." \
+        "The warning above names what failed." \
+        "To build this mound without the library, set DRAUGR_PLUGIN_AUTO=false."
+fi
+
 # --- Build the sbx command --------------------------------------------------
 #
 # Use an array so a path with spaces stays one argument. Put the agent
@@ -68,16 +81,26 @@ fi
 #
 # Convert local directory paths for sbx.exe. Pass other kit
 # references through unchanged.
-if [ -n "$DRAUGR_KIT" ]; then
+if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
     while IFS= read -r _ref; do
         if [ -d "$_ref" ]; then
             # The default kit store can be on the WSL filesystem.
             # sbx reads the kit on the host without mounting it, so
             # dr_path_win_kit can supply a UNC path without a drive letter.
-            create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
-                "cannot convert $_ref to a path that sbx.exe can read" \
-                "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
-                "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
+            if [ "$_ref" = "$(dr_codex_kit_dir)" ]; then
+                # Draugr wrote this kit. The two cures below do not apply
+                # to it, so name the one that does.
+                create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
+                    "cannot convert Draugr's Codex plugin kit to a path that sbx.exe can read" \
+                    "The kit is at $_ref." \
+                    "A path outside /mnt/<drive> needs \$WSL_DISTRO_NAME, which WSL sets." \
+                    "Put DRAUGR_CONFIG_HOME on a Windows drive, or set DRAUGR_PLUGIN_AUTO=false."
+            else
+                create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
+                    "cannot convert $_ref to a path that sbx.exe can read" \
+                    "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
+                    "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
+            fi
         else
             create_args+=(--kit "$_ref")
         fi
@@ -135,6 +158,16 @@ if [ -n "$DRAUGR_MOUNTS" ]; then
             "sbx can only mount Windows paths. See DRAUGR_MOUNTS in your configuration."
         create_args+=("$_win$_mode")
     done
+fi
+
+# Mount the Codex plugin library read-only, for the same reason dr-up
+# already passes the repository: the project does not name it. dr-up adds
+# nothing when the project already mounts that tree or a directory above it.
+if _auto_mount=$(dr_codex_auto_mount); then
+    _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
+        "the Codex plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
+        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+    create_args+=("$_win:ro")
 fi
 
 # Print the full sbx.exe path because it can be absent from the WSL PATH.

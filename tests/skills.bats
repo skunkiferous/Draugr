@@ -340,17 +340,55 @@ fake_plugin_lib() {
         > "$DRAUGR_PLUGIN_STORE/seed/installed_plugins.json"
 }
 
+# The Codex library is the codex/ subdirectory of the same store, with its
+# own receipt and its own package layout.
+fake_codex_plugin_lib() {
+    local dir
+    export DRAUGR_PLUGIN_STORE="$DR_TMP/plugins"
+    dir="$DRAUGR_PLUGIN_STORE/codex/seed/marketplaces/mkt-c/packages/plug-c/2.1.2/skills/simple-english"
+    mkdir -p "$dir"
+    printf -- '---\nname: simple-english\n---\n' > "$dir/SKILL.md"
+    printf '{"format":1,"marketplaces":{"mkt-c":"local"},"plugins":[{"id":"plug-c@mkt-c","name":"plug-c","marketplace":"mkt-c","version":"2.1.2","enabled":true}]}\n' \
+        > "$DRAUGR_PLUGIN_STORE/codex/seed/library.json"
+}
+
 @test "dr-skills list: names the skills your plugins ship, under their own heading" {
     fake_plugin_lib
     run dr-skills list
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Skills in your plugin library"* ]]
+    [[ "$output" == *"Skills in your claude plugin library"* ]]
     [[ "$output" == *"writing-plans"* ]]
     # The plugin also, because its install makes the skill available.
     [[ "$output" == *"plug-a@mkt-a"* ]]
 
-    # Agents get plugin skills only after installing the plugin.
-    [[ "$output" == *"after you install the plugin there"* ]]
+    # The heading names the agent. This command reads machine settings, so
+    # it cannot know the project's agent, and a heading that does not say
+    # which library it read sent one investigation to the wrong library.
+    [[ "$output" != *"Skills in your plugin library"* ]]
+}
+
+# A Codex library is a different tree with a different receipt. Before the
+# heading named the agent, this listing answered with the Claude library in
+# a Codex project: 22 skills, none of them installable there.
+@test "dr-skills list: lists the Codex library under its own heading" {
+    fake_codex_plugin_lib
+    run dr-skills list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Skills in your codex plugin library"* ]]
+    [[ "$output" == *"simple-english"* ]]
+    [[ "$output" != *"Skills in your claude plugin library"* ]]
+}
+
+# Both libraries live under one store. The listing must not pick one.
+@test "dr-skills list: lists both libraries when both hold skills" {
+    fake_plugin_lib
+    fake_codex_plugin_lib
+    run dr-skills list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Skills in your claude plugin library"* ]]
+    [[ "$output" == *"Skills in your codex plugin library"* ]]
+    [[ "$output" == *"writing-plans"* ]]
+    [[ "$output" == *"simple-english"* ]]
 }
 
 @test "dr-skills list: a plugin's skill is not counted as being in the store" {
@@ -373,7 +411,7 @@ fake_plugin_lib() {
 
     run dr-skills list
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Skills in your plugin library"* ]]
+    [[ "$output" == *"Skills in your claude plugin library"* ]]
     [[ "$output" == *"writing-plans"* ]]
 }
 
@@ -385,7 +423,7 @@ fake_plugin_lib() {
     [[ "$output" == *"deploy"* ]]
 
     # Both the missing library and empty list suppress the heading.
-    [[ "$output" != *"Skills in your plugin library"* ]]
+    [[ "$output" != *"plugin library"* ]]
 }
 
 # The agent must relay a Draugr verb, not sbx's own advice. sbx --no-input

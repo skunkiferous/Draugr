@@ -11,6 +11,35 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- A Codex project gets the enabled plugins of its Codex library with nothing in
+  `.draugr.conf` about plugins or mounts. `dr-up` adds a read-only mount of
+  `$DRAUGR_PLUGIN_STORE/codex` and one generated kit that registers each
+  marketplace and installs its plugins, for the same reason it already passes
+  the repository: neither is the project's business. Claude Code needed none of
+  this, because it reads its library when a session starts; Codex has no
+  session-time path, so the package has to be installed in the mound and the
+  kit needs the library mounted while it runs. Both values used to be written
+  by hand in `DRAUGR_MOUNTS` and `DRAUGR_KIT`, and both of those keys replace
+  their earlier value instead of adding to it: a project that named its own
+  reference material deleted the machine-wide library in the same line, and
+  nothing reported the loss. A researcher project did exactly that, and its
+  Codex mound could not see a skill whose plugin was built, published and
+  enabled the whole time. The generated kit registers each marketplace once
+  however many of its plugins are enabled, is written only when its bytes
+  change, and is removed when the last plugin is disabled.
+- `DRAUGR_PLUGIN_AUTO`, default `true`, turns that off for one project or for
+  the host. With it false, `dr-plugin kit` still writes one kit per plugin and
+  you mount the library yourself.
+- `dr-up` skips its own mount when the project already mounts the library or a
+  directory above it, so a machine-wide
+  `DRAUGR_MOUNTS="/mnt/c/Code/agent-plugins:ro"` is not joined by a second,
+  nested mount of its `codex` subdirectory.
+- `dr-status` names how many plugins Draugr puts in the mound, `dr-plugin
+  status` names the mount and the generated kit, and `dr-doctor` reports the
+  state of the pair, warning when plugins are enabled while
+  `DRAUGR_PLUGIN_AUTO` is false. A mount that no configuration key records is
+  one that nobody would otherwise see.
+
 - `dr-doctor` reports a project whose git remotes all point into its own mound, and reports as an
   error a branch whose upstream is one of them, with the two `git config --unset` lines that undo
   it. A git client that finds no upstream can choose such a remote: one did, pushed a project into
@@ -124,6 +153,19 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   18022. Both scripts now read the pinned port from `lib/forge/ports.conf`.
 
 ### Changed
+
+- `dr-skills list` names the agent of each plugin library it lists, and lists
+  both. It reads machine settings only, so it cannot know a project's agent: in
+  a Codex project it used to print the Claude library's 22 skills under "Skills
+  in your plugin library", none of them installable there. That answer is what
+  sent one investigation to the wrong library first.
+- `dr-plugin kit` for Codex says that Draugr already installs the enabled
+  plugins, and that these kits are for a disabled plugin or for
+  `DRAUGR_PLUGIN_AUTO=false`.
+- `dr_create_drift` compares the line `dr_create_facts` printed instead of
+  reading the key's variable again. A fact that is computed rather than stored
+  in a configuration key could not otherwise be compared, and the Codex plugin
+  mount is such a fact.
 
 - `dr-policy --denied` no longer says "no blocked hosts" while requests are
   waiting for an answer. With an empty log it reports the size of the approval

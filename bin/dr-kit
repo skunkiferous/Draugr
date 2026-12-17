@@ -135,7 +135,14 @@ esac
 
 # --- the kit list of this project --------------------------------------------
 
-[ -n "$DRAUGR_KIT" ] || dr_die \
+# Rebuild Draugr's own kit for the Codex plugin library first, as dr-up
+# does, so drift and apply work on the kit the next dr-up would use.
+dr_codex_kit_sync || dr_die \
+    "could not write the Codex plugin kit in $(dr_codex_kit_dir)" \
+    "The warning above names what failed." \
+    "To work without the library, set DRAUGR_PLUGIN_AUTO=false."
+
+[ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null || dr_die \
     "DRAUGR_KIT is empty, so this project has no kit" \
     "Make a starter kit with:  dr-init"
 

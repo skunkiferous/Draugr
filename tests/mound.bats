@@ -389,6 +389,154 @@ stale_tracking_ref() {
 
 # --- dr-up: build the command from configuration -----------------------------
 
+# --- dr-up: the Codex plugin library travels by itself ------------------------
+#
+# A Codex mound needs the library mounted and the package installed by a kit.
+# Both used to be written by hand in DRAUGR_MOUNTS and DRAUGR_KIT, which
+# replace their earlier value instead of adding to it. A project that named
+# its own reference material deleted the machine-wide library in the same
+# line, and nothing reported the loss. These tests pin the rule that Draugr
+# adds both itself, and that nothing arrives when there is nothing to add.
+
+# Build a Codex library with one enabled plugin under the repository.
+# Set LIB_ROOT to the codex/ half of the store. Do not print it: a command
+# substitution would run this in a subshell and lose the exports, which is
+# how the first version of these tests built a Claude mound by mistake.
+codex_lib() {
+    local seed enabled=${1:-true}
+    # Draugr writes the generated kit beside the default kit store, on the
+    # WSL filesystem, so sbx reads it as a \\wsl.localhost path. WSL always
+    # sets this; the CI runner is not WSL and sets nothing.
+    export WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-Ubuntu}"
+    export DRAUGR_AGENT=codex
+    export DRAUGR_PLUGIN_STORE="$REPO/plugins"
+    LIB_ROOT="$DRAUGR_PLUGIN_STORE/codex"
+    seed="$DRAUGR_PLUGIN_STORE/codex/seed"
+    mkdir -p "$seed/marketplaces/mkt-a/packages/plug-a/1.0.0"
+    printf '{"format":1,"marketplaces":{"mkt-a":"x"},"plugins":[{"id":"plug-a@mkt-a","name":"plug-a","marketplace":"mkt-a","version":"1.0.0","enabled":%s}]}\n' \
+        "$enabled" > "$seed/library.json"
+}
+
+@test "dr-up: mounts the Codex library and installs its plugins, unasked" {
+    codex_lib
+    DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    # The library mount, converted to the Windows path sbx takes.
+    # dr-up --print escapes each backslash, so match the tail alone.
+    [[ "$output" == *"codex:ro"* ]]
+    # The generated kit, as one more --kit argument.
+    [[ "$output" == *"--kit"* ]]
+    [[ "$output" == *"codex-plugins"* ]]
+}
+
+@test "dr-up: the generated kit installs each enabled plugin" {
+    codex_lib
+    DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    spec="$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins/spec.yaml"
+    [ -f "$spec" ]
+    grep -q 'codex plugin marketplace add' "$spec"
+    grep -q 'codex plugin add .*plug-a@mkt-a' "$spec"
+    # The mound path, not the WSL path. The kit runs inside the mound.
+    grep -q '/c/' "$spec"
+    ! grep -q '/mnt/c/' "$spec"
+}
+
+@test "dr-up: a disabled plugin is not installed and mounts nothing" {
+    codex_lib false >/dev/null
+    DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"codex:ro"* ]]
+    [ ! -f "$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins/spec.yaml" ]
+}
+
+@test "dr-up: DRAUGR_PLUGIN_AUTO=false leaves the library out" {
+    codex_lib
+    DRAUGR_PLUGIN_AUTO=false DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"codex:ro"* ]]
+    [[ "$output" != *"codex-plugins"* ]]
+}
+
+@test "dr-up: a Claude project gets no Codex library" {
+    codex_lib
+    DRAUGR_AGENT=claude DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"codex:ro"* ]]
+    [[ "$output" != *"codex-plugins"* ]]
+}
+
+# sbx is given one mount for one tree. A machine-wide
+# DRAUGR_MOUNTS="/mnt/c/Code/claude-plugins:ro" already covers the codex
+# subdirectory, and adding a second, nested mount is not an improvement.
+@test "dr-up: a configured mount above the library replaces Draugr's own" {
+    codex_lib
+    DRAUGR_MOUNTS="${LIB_ROOT%/codex}:ro" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'plugins:ro'* ]]
+    [[ "$output" != *"codex:ro"* ]]
+    # The kit still applies: the mount is there either way.
+    [[ "$output" == *"codex-plugins"* ]]
+}
+
+@test "dr-up: a configured mount of the library itself replaces Draugr's own" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT:ro" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    # Count occurrences, not lines: dr-up --print writes one line, so two
+    # identical mounts on it would pass a line count.
+    [ "$(printf '%s' "$output" | grep -o 'codex:ro' | wc -l)" -eq 1 ]
+}
+
+# The generated kit is not in the kit store and not in the project, so the
+# general advice for an unconvertible kit path names two cures that cannot
+# apply to it.
+@test "dr-up: names the right cure when the generated kit has no Windows path" {
+    codex_lib
+    DR_MOCK_STATE=absent run env -u WSL_DISTRO_NAME dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Codex plugin kit"* ]]
+    [[ "$output" == *"DRAUGR_PLUGIN_AUTO=false"* ]]
+    [[ "$output" != *"DRAUGR_KIT_STORE"* ]]
+}
+
+# DRAUGR_KIT has a built-in default, so the kit loop runs in almost every
+# project whatever this feature does. An explicitly empty DRAUGR_KIT is the
+# one case where the generated kit is the only kit there is.
+@test "dr-up: an empty DRAUGR_KIT still gets the generated kit" {
+    codex_lib
+    DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--kit"* ]]
+    [[ "$output" == *"codex-plugins"* ]]
+}
+
+# The library is a mount that no configuration key records, so DRAUGR_MOUNTS
+# cannot report a change to it. Without its own fact, enabling a plugin
+# would rebuild nothing and report nothing.
+@test "dr-up: the library is recorded as a creation fact" {
+    codex_lib
+    DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    grep -q '^codex-plugin-library=.*codex:ro$' "$REPO/.draugr/create.applied"
+
+    # Turning the feature off is a change to what sbx was given.
+    DRAUGR_PLUGIN_AUTO=false DR_MOCK_STATE=running run dr-up
+    [[ "$output" == *"codex-plugin-library"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "dr-up: an unchanged library reports no drift" {
+    codex_lib
+    DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    DR_MOCK_STATE=running run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"codex-plugin-library"* ]]
+    [[ "$output" != *"changed after"* ]]
+}
+
+
 @test "dr-up: DRAUGR_CLONE=false drops --clone" {
     DRAUGR_CLONE=false DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]

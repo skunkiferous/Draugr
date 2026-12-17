@@ -521,6 +521,45 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         ok "names" "$_shown"
     fi
 
+    # The Codex plugin library. Claude Code reads its library at session
+    # start, so a Claude mound cannot be half-wired. Codex needs a mount
+    # and an installed package, and the mound is built once: a project
+    # whose library arrived after the mound did has the library on disk
+    # and no plugin in the agent. Report the state rather than the keys.
+    if [ "$DRAUGR_AGENT" = codex ]; then
+        _plug_root=${DRAUGR_PLUGIN_STORE%/}/codex
+        if [ -z "${DRAUGR_PLUGIN_STORE:-}" ]; then
+            note "codex plugins" "no DRAUGR_PLUGIN_STORE, so there is no library"
+        elif [ ! -f "$_plug_root/seed/library.json" ]; then
+            note "codex plugins" "no library at $_plug_root" \
+                "To build one, run dr-plugin add <owner>/<repo>"
+        elif ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
+            _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
+            if [ "$_plug_n" -gt 0 ]; then
+                soft "codex plugins" "$_plug_n enabled, and DRAUGR_PLUGIN_AUTO is off" \
+                    "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." \
+                    "A mound of this project gets no plugin from the library." \
+                    "To see what it would get, run dr-plugin status"
+            else
+                note "codex plugins" "turned off by DRAUGR_PLUGIN_AUTO"
+            fi
+        elif ! dr_codex_library_dir >/dev/null; then
+            note "codex plugins" "the library has no enabled plugin" \
+                "To see the library, run dr-plugin list"
+        elif ! dr_path_win "$_plug_root" >/dev/null 2>&1; then
+            bad "codex plugins" "the library is not on a Windows drive: $_plug_root" \
+                "sbx can only mount Windows paths. Set DRAUGR_PLUGIN_STORE to one."
+        else
+            _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
+            if [ -f "$(dr_codex_kit_dir)/spec.yaml" ]; then
+                ok "codex plugins" "$_plug_n enabled, mounted and installed by Draugr"
+            else
+                note "codex plugins" "$_plug_n enabled, kit not written yet" \
+                    "dr-up writes the kit and builds the mound with it."
+            fi
+        fi
+    fi
+
     # A key for one agent REPLACES the general DRAUGR_AGENT_ARGS. The swap
     # comes after Draugr reads ALL the layers, when it knows DRAUGR_AGENT. Thus
     # a DRAUGR_AGENT_ARGS_CLAUDE of the user replaces a DRAUGR_AGENT_ARGS of the

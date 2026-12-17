@@ -1034,7 +1034,8 @@ Default empty. Set this key to the host directory that `dr-plugin` manages.
 Put it on a Windows drive so sbx can mount it. Mount the library read-only.
 
 Codex uses `codex/seed` with its own build lock, receipt, and rollback copy.
-Mount the `codex` parent read-only. Install plugins with generated kits.
+Draugr mounts that directory and installs the enabled plugins itself. See
+`DRAUGR_PLUGIN_AUTO` below.
 [Codex plugin setup](AGENT-SUPPORT.md#codex-plugins)
 
 Claude Code uses this layout.
@@ -1049,6 +1050,42 @@ Claude Code uses this layout.
 For Claude Code, set the mount, seed path, and settings file as well.
 Run `dr-plugin` with no arguments to see the lines to add.
 [Claude Code plugin setup](CLAUDE_PLUGINS.md)
+
+### `DRAUGR_PLUGIN_AUTO`
+
+Default `true`. It applies to Codex only.
+
+Claude Code reads its plugin library when a session starts, so one
+machine-wide `DRAUGR_ENV` line gives every Claude mound its plugins and a
+project takes no part in it. Codex has no session-time path: the package has
+to be installed in the mound by a kit, and the kit needs the library mounted
+while it runs.
+
+With this key true, `dr-up` adds both itself, for the same reason it already
+passes the repository:
+
+* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex`, unless the project
+  already mounts that directory or one above it, and
+* one generated kit that registers each marketplace and installs the enabled
+  plugins. Draugr writes it in `~/.config/draugr/generated-kits/codex-plugins`
+  and rewrites it whenever the library changes.
+
+Neither value passes through `DRAUGR_MOUNTS` or `DRAUGR_KIT`. Those two keys
+replace their earlier value instead of adding to it, so a project that named
+its own reference material used to delete the machine-wide library in the same
+line, with nothing reporting the loss.
+
+`dr-up` records the mount as a creation fact, so enabling a plugin reports
+drift and names `dr-up --recreate`. `dr-status` names the plugin count, and
+`dr-plugin status` names the mount and the kit.
+
+Set it to `false` to build a mound without the library. `dr-doctor` then warns
+while plugins are enabled, because the library is on disk and no plugin is in
+the agent. With it false, `dr-plugin kit` still writes a kit per plugin for
+`DRAUGR_KIT`, and you mount the library yourself.
+
+A disabled plugin is not installed. With no enabled plugin, nothing is
+mounted and no kit is written.
 
 ---
 

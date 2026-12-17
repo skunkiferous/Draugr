@@ -196,6 +196,14 @@ else
     esac
 fi
 row kit "${DRAUGR_KIT:-${_DR_DIM}none${_DR_OFF}}"
+
+# Draugr adds the Codex plugin library to the mound without the project
+# naming it. Say so here: a mount nobody wrote down is one nobody checks.
+if _plug_root=$(dr_codex_library_dir); then
+    _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
+    row plugins "$_plug_n enabled from the Codex library, mounted and installed by Draugr"
+fi
+
 row remote "$DRAUGR_REMOTE"
 
 # Show the model endpoint and whether it answers when a model is set.

@@ -14,9 +14,10 @@
 #   dr-skills import     copy skills from the host's skill directories
 #   dr-skills install    copy the skills that ship with Draugr
 #
-# list also shows skills from your plugin library. An agent loads those
-# skills only after you install the plugin in its mound. See dr-plugin kit
-# and docs/CLAUDE_PLUGINS.md.
+# list also shows skills from your plugin libraries. Each agent has its
+# own library, and dr-skills reads machine settings only, so it cannot
+# know which agent a project uses. It lists both and names each one.
+# See docs/CLAUDE_PLUGINS.md.
 #
 # diff exits with status 1 when it finds changes.
 set -euo pipefail
@@ -130,20 +131,30 @@ list)
     printf '  The store stays after dr-rm.\n'
     report_optout
 
-    # Show a plugin section only if the library contains plugin skills.
+    # Each agent keeps its own plugin library, and its skills reach a mound
+    # by a different route. This command reads machine settings, so it has
+    # no project agent to answer for. Name the agent on every line instead
+    # of answering for one of them and leaving the reader to guess.
     if [ -n "${DRAUGR_PLUGIN_STORE:-}" ]; then
-        plug_rows=$(dr_plugin_skills "$DRAUGR_PLUGIN_STORE")
-        if [ -n "$plug_rows" ]; then
-            heading "Skills in your plugin library"
+        for agent in claude codex; do
+            plug_rows=$(dr_plugin_skills "$DRAUGR_PLUGIN_STORE" "$agent")
+            [ -n "$plug_rows" ] || continue
+            heading "Skills in your $agent plugin library"
             printf '%s\n' "$plug_rows" | while read -r name id _; do
                 printf '    %-30s %s\n' "$name" "$id"
             done
-            # Installing a plugin makes its skills available in that mound.
-            printf '  %sA mound can load these skills after you install the plugin there.%s\n' \
-                "$_DR_DIM" "$_DR_OFF"
-            printf '  %sSee dr-plugin kit.%s\n' \
-                "$_DR_DIM" "$_DR_OFF"
-        fi
+            if [ "$agent" = codex ]; then
+                printf '  %sDraugr installs the enabled plugins of this library in each%s\n' \
+                    "$_DR_DIM" "$_DR_OFF"
+                printf '  %sCodex mound. Run dr-plugin status in the project to check it.%s\n' \
+                    "$_DR_DIM" "$_DR_OFF"
+            else
+                printf '  %sA Claude mound loads these skills when the library is in%s\n' \
+                    "$_DR_DIM" "$_DR_OFF"
+                printf '  %sDRAUGR_ENV. Run dr-plugin status in the project to check it.%s\n' \
+                    "$_DR_DIM" "$_DR_OFF"
+            fi
+        done
     fi
     ;;
 

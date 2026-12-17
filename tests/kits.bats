@@ -1066,3 +1066,130 @@ print("ok")
         [[ "$output" == *ok* ]]
     done
 }
+
+# --- the generated kit for the Codex plugin library ---------------------------
+#
+# Draugr writes one kit from library.json and appends it to the kit list.
+# Appending it in dr_kit_refs is what gives the sbx arguments, the kit stamp,
+# the drift report and dr-kit apply the same list. Naming it in each of those
+# places instead would be four chances to disagree.
+
+codex_lib() {
+    local seed enabled=${1:-true}
+    export DRAUGR_AGENT=codex
+    export DRAUGR_PLUGIN_STORE="$REPO/plugins"
+    # These tests call the functions directly, so no command has run
+    # _dr_defaults for them. Set the default this feature ships with.
+    export DRAUGR_PLUGIN_AUTO=true
+    LIB_ROOT="$DRAUGR_PLUGIN_STORE/codex"
+    seed="$LIB_ROOT/seed"
+    mkdir -p "$seed/marketplaces/mkt-a/packages/plug-a/1.0.0"
+    printf '{"format":1,"marketplaces":{"mkt-a":"x"},"plugins":[{"id":"plug-a@mkt-a","name":"plug-a","marketplace":"mkt-a","version":"1.0.0","enabled":%s}]}\n' \
+        "$enabled" > "$seed/library.json"
+}
+
+@test "dr_kit_refs: the generated Codex kit is in the list, after the project's" {
+    codex_lib
+    make_kit "$REPO/.draugr/kit"
+    dr_codex_kit_sync
+    DRAUGR_KIT=".draugr/kit" run dr_kit_refs
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$REPO/.draugr/kit" ]
+    [ "${lines[1]}" = "$(dr_codex_kit_dir)" ]
+}
+
+@test "dr_kit_refs: the generated kit alone is a kit list" {
+    codex_lib
+    dr_codex_kit_sync
+    DRAUGR_KIT= run dr_kit_refs
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(dr_codex_kit_dir)" ]
+}
+
+@test "dr_kit_refs: no generated kit, and no DRAUGR_KIT, is still an empty list" {
+    DRAUGR_KIT= run dr_kit_refs
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "dr_codex_kit_sync: writes nothing a second time when the library is unchanged" {
+    codex_lib
+    dr_codex_kit_sync
+    spec="$(dr_codex_kit_dir)/spec.yaml"
+    [ -f "$spec" ]
+    before=$(dr_dir_hash "$(dr_codex_kit_dir)")
+    # A rewrite would move the file's timestamp and change the kit's hash,
+    # which dr-up would then report as drift the user did not cause.
+    touch -d '2020-01-01 00:00:00' "$spec"
+    stamp=$(stat -c %Y "$spec")
+    dr_codex_kit_sync
+    [ "$(stat -c %Y "$spec")" -eq "$stamp" ]
+    [ "$(dr_dir_hash "$(dr_codex_kit_dir)")" = "$before" ]
+}
+
+@test "dr_codex_kit_sync: a changed library changes the kit" {
+    codex_lib
+    dr_codex_kit_sync
+    before=$(dr_dir_hash "$(dr_codex_kit_dir)")
+    # Add a second enabled plugin, as dr-plugin add would.
+    jq '.plugins += [{"id":"plug-b@mkt-a","name":"plug-b","marketplace":"mkt-a","version":"2","enabled":true}]' \
+        "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    dr_codex_kit_sync
+    [ "$(dr_dir_hash "$(dr_codex_kit_dir)")" != "$before" ]
+    grep -q 'plug-b@mkt-a' "$(dr_codex_kit_dir)/spec.yaml"
+}
+
+# Leaving the last kit behind would keep installing plugins from a library
+# the project has stopped using.
+@test "dr_codex_kit_sync: removes the kit when the feature is turned off" {
+    codex_lib
+    dr_codex_kit_sync
+    [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
+    DRAUGR_PLUGIN_AUTO=false dr_codex_kit_sync
+    [ ! -e "$(dr_codex_kit_dir)" ]
+    run dr_codex_kit_ref
+    [ "$status" -eq 1 ]
+}
+
+@test "dr_codex_kit_sync: removes the kit when the last plugin is disabled" {
+    codex_lib
+    dr_codex_kit_sync
+    [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
+    codex_lib false
+    dr_codex_kit_sync
+    [ ! -e "$(dr_codex_kit_dir)" ]
+}
+
+# One marketplace is registered once, however many of its plugins are
+# enabled. One kit per plugin used to register the same marketplace twice.
+@test "dr_codex_kit_spec: one marketplace registration for two plugins" {
+    codex_lib
+    jq '.plugins += [{"id":"plug-b@mkt-a","name":"plug-b","marketplace":"mkt-a","version":"2","enabled":true}]' \
+        "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    run dr_codex_kit_spec "$LIB_ROOT"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | grep -c 'marketplace add')" -eq 1 ]
+    [ "$(printf '%s\n' "$output" | grep -c 'plugin add')" -eq 1 ]
+    [[ "$output" == *'plug-a@mkt-a'* ]]
+    [[ "$output" == *'plug-b@mkt-a'* ]]
+}
+
+# The kit must be byte-identical for the same library whatever order
+# library.json lists its plugins in, or every dr-plugin command would
+# report kit drift.
+@test "dr_codex_kit_spec: the same library gives the same bytes" {
+    codex_lib
+    jq '.plugins += [{"id":"plug-b@mkt-a","name":"plug-b","marketplace":"mkt-a","version":"2","enabled":true}]' \
+        "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    first=$(dr_codex_kit_spec "$LIB_ROOT")
+    jq '.plugins |= reverse' "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" \
+        && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    [ "$(dr_codex_kit_spec "$LIB_ROOT")" = "$first" ]
+}
+
+# The generated kit must not be able to take the starter kit's name. A v3
+# kit carries no name of its own, so sbx has only the directory to go by.
+@test "dr_codex_kit_dir: does not use the starter kit's directory name" {
+    [ "$(basename "$(dr_codex_kit_dir)")" != kit ]
+    case "$(dr_codex_kit_dir)" in "$(dr_kit_store)"/*) false ;; esac
+}

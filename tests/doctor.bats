@@ -742,3 +742,55 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
         [ "$status" -ne 0 ] || { echo "matched by mistake: $url"; return 1; }
     done
 }
+
+# --- the Codex plugin library -------------------------------------------------
+#
+# Claude Code reads its library at session start, so a Claude mound cannot be
+# half-wired. A Codex mound is built once, with the library mounted and the
+# packages installed by a kit. A project whose library arrived after the mound
+# has the library on disk and no plugin in the agent, and nothing used to say
+# so: the one command that answers "which skills do I have" answered for the
+# wrong agent instead.
+
+codex_lib() {
+    local seed enabled=${1:-true}
+    export DRAUGR_AGENT=codex
+    export DRAUGR_PLUGIN_STORE="$REPO/plugins"
+    seed="$DRAUGR_PLUGIN_STORE/codex/seed"
+    mkdir -p "$seed/marketplaces/mkt-a/packages/plug-a/1.0.0"
+    printf '{"format":1,"marketplaces":{"mkt-a":"x"},"plugins":[{"id":"plug-a@mkt-a","name":"plug-a","marketplace":"mkt-a","version":"1.0.0","enabled":%s}]}\n' \
+        "$enabled" > "$seed/library.json"
+}
+
+@test "dr-doctor: reports an enabled Codex library as wired by Draugr" {
+    codex_lib
+    # dr-up writes the kit. Without it, doctor says so instead of ok.
+    run dr-doctor
+    [[ "$output" == *"codex plugins"* ]]
+    [[ "$output" == *"kit not written yet"* ]]
+
+    dr_load_common
+    DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    run dr-doctor
+    [[ "$output" == *"1 enabled, mounted and installed by Draugr"* ]]
+}
+
+@test "dr-doctor: an enabled library with the feature off is a warning" {
+    codex_lib
+    DRAUGR_PLUGIN_AUTO=false run dr-doctor
+    [[ "$output" == *"DRAUGR_PLUGIN_AUTO is off"* ]]
+    [[ "$output" == *"gets no plugin from the library"* ]]
+}
+
+@test "dr-doctor: no enabled plugin is a note, not a warning" {
+    codex_lib false
+    run dr-doctor
+    [[ "$output" == *"the library has no enabled plugin"* ]]
+    [[ "$output" != *"DRAUGR_PLUGIN_AUTO is off"* ]]
+}
+
+@test "dr-doctor: a Claude project says nothing about the Codex library" {
+    codex_lib
+    DRAUGR_AGENT=claude run dr-doctor
+    [[ "$output" != *"codex plugins"* ]]
+}

@@ -744,7 +744,7 @@ DR_KEYS=(
     DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_ON_MISSING_REPO
     DRAUGR_STOP_ON_EXIT
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
-    DRAUGR_PLUGIN_STORE
+    DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO
     DRAUGR_INCOMING_MAX_FILES DRAUGR_INCOMING_MAX_SIZE
     DRAUGR_ARCHIVE_MAX
     DRAUGR_REQUIRES DRAUGR_EXCLUSIVE DRAUGR_LINGER
@@ -984,6 +984,12 @@ _dr_defaults() {
     # The mound needs to mount it. An empty value turns the feature
     # off. See docs/CLAUDE_PLUGINS.md.
     DRAUGR_PLUGIN_STORE=
+
+    # Let Draugr mount the Codex plugin library and install the enabled
+    # plugins in each Codex mound, without the project naming either.
+    # Claude Code needs no equivalent: it reads the library at session
+    # start. Set false to leave a mound without the library.
+    DRAUGR_PLUGIN_AUTO=true
 
     # List repositories whose mounds must run before this one.
     # Empty means no dependencies or claims. See docs/DEPENDENCIES.md.
@@ -3201,18 +3207,28 @@ dr_kit_name_conflicts() {
 # dr_kit_refs: print each resolved DRAUGR_KIT item in configuration order.
 # sbx applies later items over earlier ones. Return 1 when no item resolves.
 dr_kit_refs() {
-    local entry resolved rc=1
+    local entry resolved auto rc=1
     local -a entries=()
-    [ -n "${DRAUGR_KIT:-}" ] || return 1
 
-    # Split without expanding any wildcard characters.
-    read -ra entries <<< "$DRAUGR_KIT"
-    for entry in "${entries[@]}"; do
-        if resolved=$(dr_kit_resolve "$entry"); then
-            printf '%s\n' "$resolved"
-            rc=0
-        fi
-    done
+    if [ -n "${DRAUGR_KIT:-}" ]; then
+        # Split without expanding any wildcard characters.
+        read -ra entries <<< "$DRAUGR_KIT"
+        for entry in "${entries[@]}"; do
+            if resolved=$(dr_kit_resolve "$entry"); then
+                printf '%s\n' "$resolved"
+                rc=0
+            fi
+        done
+    fi
+
+    # Draugr's own kit for the Codex plugin library applies last, after
+    # the kits the project asked for. Printing it here is what gives the
+    # kit stamp, the drift report and dr-kit apply the same list that
+    # dr-up passes to sbx.
+    if auto=$(dr_codex_kit_ref); then
+        printf '%s\n' "$auto"
+        rc=0
+    fi
     return "$rc"
 }
 
@@ -3856,6 +3872,10 @@ $(dr_kit_allow_list "$kit")"
 #
 # DRAUGR_SANDBOX selects a different mound. DRAUGR_KIT has
 # its own record for kit changes.
+#
+# The last line is not a configuration key. dr-up adds the Codex plugin
+# library as a mount of its own, so DRAUGR_MOUNTS cannot report a change
+# to it. Record what dr-up would add, or nothing when the feature is off.
 dr_create_facts() {
     local k
     for k in DRAUGR_AGENT DRAUGR_CLONE DRAUGR_TEMPLATE DRAUGR_MEMORY DRAUGR_CPUS \
@@ -3863,6 +3883,7 @@ dr_create_facts() {
     do
         printf '%s=%s\n' "$k" "${!k}"
     done
+    printf 'codex-plugin-library=%s\n' "$(dr_codex_auto_mount || true)"
 }
 
 # Keep this file beside the kit stamp. Both describe the local
@@ -3914,9 +3935,12 @@ dr_create_drift() {
     local stamp k
     stamp=$(dr_create_stamp)
     [ -f "$stamp" ] || return 0
-    while IFS='=' read -r k _; do
+    # Compare the line that dr_create_facts printed. Reading the variable
+    # again would miss any fact that is computed rather than stored in a key.
+    local v
+    while IFS='=' read -r k v; do
         grep -q "^$k=" "$stamp" || continue
-        grep -qxF "$k=${!k}" "$stamp" || printf '%s\n' "$k"
+        grep -qxF "$k=$v" "$stamp" || printf '%s\n' "$k"
     done < <(dr_create_facts)
     return 0
 }
@@ -3950,7 +3974,9 @@ dr_skills_dir() {
 # Read only that scalar. A multiline description needs a
 # different parser. Sort the results for stable output.
 dr_plugin_skills() {
-    if [ "${DRAUGR_AGENT:-claude}" = codex ]; then dr_codex_plugin_skills "$1"; return; fi
+    # The caller can name the agent. dr-skills reads machine settings
+    # only, so it cannot know the project's agent and asks for both.
+    if [ "${2:-${DRAUGR_AGENT:-claude}}" = codex ]; then dr_codex_plugin_skills "$1"; return; fi
     local seed=$1/seed
     [ -f "$seed/installed_plugins.json" ] || return 0
     {
@@ -4007,6 +4033,147 @@ dr_codex_plugin_skills() {
             printf '%s %s %s\n' "$skill" "$id" "$ver"
         done
     done < <(jq -r '.plugins[] | [.id,.name,.marketplace,.version] | @tsv' "$seed/library.json")
+}
+
+# ---------------------------------------------------------------------------
+# The Codex plugin library travels by itself
+#
+# Claude Code reads the library when a session starts. One machine-wide
+# DRAUGR_ENV line gives every Claude mound its plugins, and a project
+# takes no part in it.
+#
+# Codex has no session-time path. The package has to be installed in the
+# mound by a kit, and the kit needs the library mounted while it runs. Both
+# of those used to be written by hand in DRAUGR_MOUNTS and DRAUGR_KIT. Those
+# two keys replace their earlier value instead of adding to it, so a project
+# that named its own reference material deleted the machine-wide library in
+# the same line, and nothing reported the loss.
+#
+# Draugr now adds the mount and the kit itself, for the same reason it
+# already adds the repository: they are not the project's business. The
+# library stops travelling through a key the project can overwrite.
+#
+# DRAUGR_PLUGIN_AUTO=false turns this off for one project or for the host.
+# ---------------------------------------------------------------------------
+
+# dr_codex_library_dir: print the Codex half of the plugin store.
+#
+# Print it only when this project runs Codex, the library holds at least
+# one enabled plugin, and DRAUGR_PLUGIN_AUTO is true. Return 1 otherwise,
+# which is the whole feature switched off.
+dr_codex_library_dir() {
+    local root
+    [ "${DRAUGR_AGENT:-claude}" = codex ] || return 1
+    dr_is_true "${DRAUGR_PLUGIN_AUTO:-}" || return 1
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    root=${DRAUGR_PLUGIN_STORE%/}/codex
+    [ -f "$root/seed/library.json" ] || return 1
+    # An empty or all-disabled library mounts nothing and installs nothing.
+    [ -n "$(dr_codex_enabled_rows "$root")" ] || return 1
+    printf '%s' "$root"
+}
+
+# dr_codex_enabled_rows <library root>: print "<marketplace> <id>" for each
+# enabled plugin, sorted. Sorting keeps the generated kit byte-identical
+# between runs, so an unchanged library reports no kit drift.
+dr_codex_enabled_rows() {
+    jq -r '.plugins[] | select(.enabled) | [.marketplace, .id] | @tsv' \
+        "$1/seed/library.json" 2>/dev/null | sort
+}
+
+# dr_codex_auto_mount: print the mount that dr-up adds for the library.
+#
+# Print nothing and return 1 when the project already mounts the library
+# or a directory above it. sbx is given one mount for that tree, not two.
+dr_codex_auto_mount() {
+    local root item path
+    root=$(dr_codex_library_dir) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        path=${item%:ro}; path=${path%:rw}; path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$path" != "$root" ] || return 1
+        dr_path_contained "$path" "$root" && return 1
+    done
+    printf '%s:ro' "$root"
+}
+
+# dr_codex_kit_dir: where Draugr writes the kit it generates.
+#
+# Keep it out of the kit store. That store holds kits the user writes and
+# edits; this one is rewritten from library.json without being asked.
+#
+# A v3 kit carries no name of its own, so sbx has only the directory to
+# tell two kits apart. "codex-plugins" cannot collide with the starter
+# kit, whose directory is .draugr/kit in every project.
+dr_codex_kit_dir() {
+    printf '%s/generated-kits/codex-plugins' "$DR_CONFIG_USER"
+}
+
+# dr_codex_kit_spec: print the generated kit for the current library.
+#
+# One install command per marketplace. Registering a marketplace once and
+# then adding each of its plugins avoids asking Codex to register the same
+# marketplace twice, which is what one kit per plugin used to do.
+dr_codex_kit_spec() {
+    local root=$1 mkt id last='' cmd='' mount
+    printf '# syntax=docker/sandbox-kit:3\nschemaVersion: "3"\nkind: mixin\n'
+    printf '# Draugr generates this kit from the Codex plugin library.\n'
+    printf '# Edits are lost. Set DRAUGR_PLUGIN_AUTO=false to stop using it.\n'
+    printf 'capabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config:\n      install:\n'
+    while IFS=$'\t' read -r mkt id; do
+        if [ -z "$mkt" ] || [ -z "$id" ]; then continue; fi
+        if [ "$mkt" != "$last" ]; then
+            if [ -n "$cmd" ]; then
+                printf '        - command: %s\n          user: "1000"\n' "$(jq -Rn --arg v "$cmd" '$v')"
+                printf '          description: Install the enabled Codex plugins of %s\n' "$last"
+            fi
+            mount=$(dr_path_mound "$root/seed/marketplaces/$mkt") || return 1
+            cmd="env HOME=/home/agent codex plugin marketplace add $(dr_shquote "$mount")"
+            last=$mkt
+        fi
+        cmd+=" && env HOME=/home/agent codex plugin add $(dr_shquote "$id")"
+    done < <(dr_codex_enabled_rows "$root")
+    [ -n "$cmd" ] || return 1
+    printf '        - command: %s\n          user: "1000"\n' "$(jq -Rn --arg v "$cmd" '$v')"
+    printf '          description: Install the enabled Codex plugins of %s\n' "$last"
+}
+
+# dr_codex_kit_sync: write the generated kit when the library asks for one.
+#
+# Write only when the bytes differ, so an unchanged library leaves the kit's
+# timestamp and hash alone. Remove the kit when the feature is off, so a
+# disabled library stops installing plugins instead of leaving the last one
+# in place. Return 1 and warn if the kit cannot be written: the caller
+# decides whether that stops the command.
+dr_codex_kit_sync() {
+    local root dir spec
+    dir=$(dr_codex_kit_dir)
+    if ! root=$(dr_codex_library_dir); then
+        rm -rf "$dir"
+        return 0
+    fi
+    spec=$(dr_codex_kit_spec "$root") || {
+        dr_warn "could not build the Codex plugin kit from $root/seed/library.json"
+        return 1
+    }
+    if [ -f "$dir/spec.yaml" ] && [ "$spec" = "$(cat "$dir/spec.yaml")" ]; then
+        return 0
+    fi
+    mkdir -p "$dir" || { dr_warn "could not create $dir"; return 1; }
+    printf '%s\n' "$spec" > "$dir/spec.yaml" || { dr_warn "could not write $dir/spec.yaml"; return 1; }
+    dr_debug "wrote the generated Codex plugin kit at $dir/spec.yaml"
+}
+
+# dr_codex_kit_ref: print the generated kit when it exists and applies.
+#
+# dr_kit_refs appends this, so the kit stamp, the drift report, dr-kit
+# apply and the sbx arguments all see it without naming it again.
+dr_codex_kit_ref() {
+    local dir
+    dr_codex_library_dir >/dev/null || return 1
+    dir=$(dr_codex_kit_dir)
+    [ -f "$dir/spec.yaml" ] || return 1
+    printf '%s' "$dir"
 }
 
 # dr_mem_key <absolute-path>: make the key for a Claude Code project.
