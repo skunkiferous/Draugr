@@ -833,6 +833,8 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_AGENT_ARGS                    # what the agent is told it may do
     DRAUGR_AGENT_CONTINUE                # resume, rather than start fresh
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
+    DRAUGR_AGENT                         # which adapter runs, and so which library
+    DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
 )
 
 # Allow commands that report the configuration or remove a mound.
@@ -3232,6 +3234,31 @@ dr_kit_refs() {
     return "$rc"
 }
 
+# dr_kit_gone <path>...: print each argument that was a kit directory and
+# is not one now.
+#
+# dr-up resolves the kit list, puts a fixed path in the sbx arguments, then
+# starts the required mounds, then can remove the existing mound. Starting a
+# dependency runs dr-up in another repository, which writes kits of its own.
+# A path that disappears in between used to reach sbx after there was
+# nothing to go back to.
+#
+# Take the paths as arguments rather than reading the list again.
+# dr_kit_refs resolves each entry and drops the ones that no longer exist,
+# so asking it a second time answers that nothing is missing. The paths the
+# command is about to use are the only ones worth checking.
+#
+# A remote reference is not an absolute path and has no directory, so it is
+# skipped rather than reported.
+dr_kit_gone() {
+    local ref
+    for ref in "$@"; do
+        case "$ref" in /*) ;; *) continue ;; esac
+        [ -d "$ref" ] || printf '%s\n' "$ref"
+    done
+    return 0
+}
+
 # dr_kit_missing: print each kit item that did not resolve.
 # Use the requested name because multiple locations can be missing.
 dr_kit_missing() {
@@ -4058,6 +4085,10 @@ dr_codex_plugin_skills() {
 
 # dr_codex_library_dir: print the Codex half of the plugin store.
 #
+# This is the LAYOUT root. It holds the published library in seed/, the
+# previous one in seed.old/, and the build and staging trees. A mound
+# never sees it: see dr_codex_mount_dir.
+#
 # Print it only when this project runs Codex, the library holds at least
 # one enabled plugin, and DRAUGR_PLUGIN_AUTO is true. Return 1 otherwise,
 # which is the whole feature switched off.
@@ -4073,28 +4104,122 @@ dr_codex_library_dir() {
     printf '%s' "$root"
 }
 
-# dr_codex_enabled_rows <library root>: print "<marketplace> <id>" for each
-# enabled plugin, sorted. Sorting keeps the generated kit byte-identical
-# between runs, so an unchanged library reports no kit drift.
+# dr_codex_mount_dir: the one directory a mound is given.
+#
+# Only the current publication. The layout root also holds .build, which
+# is the build mound's own writable workspace, .stage, which can hold a
+# package that failed validation, and seed.old, which holds packages that
+# were removed from the catalog. None of those is part of what a mound
+# installs, so none of them is mounted.
+#
+# dr-plugin replaces seed by renaming a new directory over it, so a mound
+# that is already running keeps the publication it was built from. That is
+# the right answer rather than a limitation: the kit reads this mount only
+# while it installs, each mound copies the package into its own cache, and
+# a library change is reported as kit drift that names dr-up --recreate.
+dr_codex_mount_dir() {
+    local root
+    root=$(dr_codex_library_dir) || return 1
+    printf '%s/seed' "$root"
+}
+
+# dr_codex_enabled_rows <library root>: one row per enabled plugin, as
+# "<marketplace> <id> <name> <version>", sorted.
+#
+# Sorting keeps the generated kit byte-identical between runs, so an
+# unchanged library reports no kit drift.
 dr_codex_enabled_rows() {
-    jq -r '.plugins[] | select(.enabled) | [.marketplace, .id] | @tsv' \
+    jq -r '.plugins[] | select(.enabled) | [.marketplace, .id, .name, .version] | @tsv' \
         "$1/seed/library.json" 2>/dev/null | sort
+}
+
+# dr_codex_library_digest <library root>: what the mound would install.
+#
+# The install commands name the marketplace and the plugin id, and nothing
+# else. A dr-plugin update that replaces a plugin with a fixed version
+# keeps both, so without this digest the generated kit was byte-identical
+# before and after, dr-kit drift reported a match, and every mound kept
+# the old package in its private cache.
+#
+# The digest covers the enabled rows, which carry the version and the
+# enable state, and the bytes of each enabled package, which catch a
+# change under one version number. A disabled plugin is left out, because
+# nothing installs it.
+dr_codex_library_digest() {
+    local root=$1 mkt id name ver dir
+    {
+        dr_codex_enabled_rows "$root"
+        while IFS=$'\t' read -r mkt id name ver; do
+            if [ -z "$mkt" ] || [ -z "$id" ]; then continue; fi
+            # Check each path component before joining them, as the skills
+            # listing does. One bad entry must not reach a path.
+            dr_simple_name "$mkt" || continue
+            dr_simple_name "$name" || continue
+            dr_simple_name "$ver" || continue
+            dir="$root/seed/marketplaces/$mkt/packages/$name/$ver"
+            printf '%s %s\n' "$(dr_dir_hash "$dir")" "$id"
+        done < <(dr_codex_enabled_rows "$root")
+    } | sha256sum | cut -d' ' -f1
+}
+
+# dr_codex_mount_conflict: print a DRAUGR_MOUNTS item that would give a
+# mound write access to the library. Return 1 when there is none.
+#
+# docs/SECURITY.md promises that the library is read-only in a mound, and
+# every other Codex project on the machine now installs from it without
+# naming it. One writable mount would let a single mound change the
+# packages and the enable state that all of them read. The mode is part
+# of the question, so an item is compared with its suffix in place: a
+# missing suffix leaves the mode to sbx and is not a promise of
+# read-only, so it counts as a conflict too.
+#
+# Any overlap counts, in either direction. A writable mount of a
+# directory inside the library reaches staging, which is published.
+dr_codex_mount_conflict() {
+    local root item path mode
+    root=$(dr_codex_library_dir) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        mode=
+        case "$item" in
+            *:ro) mode=ro; path=${item%:ro} ;;
+            *:rw) mode=rw; path=${item%:rw} ;;
+            *)    path=$item ;;
+        esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$mode" != ro ] || continue
+        if [ "$path" = "$root" ] \
+            || dr_path_contained "$path" "$root" \
+            || dr_path_contained "$root" "$path"; then
+            printf '%s' "$item"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # dr_codex_auto_mount: print the mount that dr-up adds for the library.
 #
-# Print nothing and return 1 when the project already mounts the library
-# or a directory above it. sbx is given one mount for that tree, not two.
+# Print nothing and return 1 when a read-only mount already covers the
+# publication: sbx is given one mount for that tree, not two.
+#
+# A writable overlap is NOT this function's question. Ask
+# dr_codex_mount_conflict first: a conflict has to be reported, because
+# turning it into "Draugr adds no mount" is how it would stay invisible.
+# dr-up refuses on it, and dr-status and dr-plugin status each name it.
+# A guard here as well was unreachable, and a mutation proved it by
+# changing no output anywhere when it was removed.
 dr_codex_auto_mount() {
-    local root item path
-    root=$(dr_codex_library_dir) || return 1
+    local dir item path
+    dir=$(dr_codex_mount_dir) || return 1
     for item in ${DRAUGR_MOUNTS:-}; do
-        path=${item%:ro}; path=${path%:rw}; path=${path%/}
+        case "$item" in *:ro) path=${item%:ro} ;; *) continue ;; esac
+        path=${path%/}
         [ -n "$path" ] || continue
-        [ "$path" != "$root" ] || return 1
-        dr_path_contained "$path" "$root" && return 1
+        [ "$path" != "$dir" ] || return 1
+        dr_path_contained "$path" "$dir" && return 1
     done
-    printf '%s:ro' "$root"
+    printf '%s:ro' "$dir"
 }
 
 # dr_codex_kit_dir: where Draugr writes the kit it generates.
@@ -4102,25 +4227,37 @@ dr_codex_auto_mount() {
 # Keep it out of the kit store. That store holds kits the user writes and
 # edits; this one is rewritten from library.json without being asked.
 #
+# The name carries a digest of the library path, so two libraries get two
+# directories. Every project under one DRAUGR_CONFIG_HOME used to share
+# one path: a project with a second library replaced the specification of
+# the first, and any project with the feature off deleted it, which
+# included a Claude project running nothing but dr-up --print.
+#
 # A v3 kit carries no name of its own, so sbx has only the directory to
-# tell two kits apart. "codex-plugins" cannot collide with the starter
+# tell two kits apart. "codex-plugins-*" cannot collide with the starter
 # kit, whose directory is .draugr/kit in every project.
 dr_codex_kit_dir() {
-    printf '%s/generated-kits/codex-plugins' "$DR_CONFIG_USER"
+    local root key
+    root=$(dr_codex_library_dir) || root=${DRAUGR_PLUGIN_STORE%/}/codex
+    key=$(printf '%s' "$root" | sha256sum | cut -c1-16)
+    printf '%s/generated-kits/codex-plugins-%s' "$DR_CONFIG_USER" "$key"
 }
 
-# dr_codex_kit_spec: print the generated kit for the current library.
+# dr_codex_kit_spec <library root>: print the generated kit.
 #
 # One install command per marketplace. Registering a marketplace once and
 # then adding each of its plugins avoids asking Codex to register the same
 # marketplace twice, which is what one kit per plugin used to do.
 dr_codex_kit_spec() {
-    local root=$1 mkt id last='' cmd='' mount
+    local root=$1 mkt id name ver last='' cmd='' mount
     printf '# syntax=docker/sandbox-kit:3\nschemaVersion: "3"\nkind: mixin\n'
     printf '# Draugr generates this kit from the Codex plugin library.\n'
     printf '# Edits are lost. Set DRAUGR_PLUGIN_AUTO=false to stop using it.\n'
+    # The digest is what makes a plugin update a change to this file.
+    printf '# library: %s\n' "$root"
+    printf '# library digest: %s\n' "$(dr_codex_library_digest "$root")"
     printf 'capabilities:\n  - type: com.docker.sandbox/lifecycle@1\n    config:\n      install:\n'
-    while IFS=$'\t' read -r mkt id; do
+    while IFS=$'\t' read -r mkt id name ver; do
         if [ -z "$mkt" ] || [ -z "$id" ]; then continue; fi
         if [ "$mkt" != "$last" ]; then
             if [ -n "$cmd" ]; then
@@ -4140,18 +4277,21 @@ dr_codex_kit_spec() {
 
 # dr_codex_kit_sync: write the generated kit when the library asks for one.
 #
-# Write only when the bytes differ, so an unchanged library leaves the kit's
-# timestamp and hash alone. Remove the kit when the feature is off, so a
-# disabled library stops installing plugins instead of leaving the last one
-# in place. Return 1 and warn if the kit cannot be written: the caller
-# decides whether that stops the command.
+# Write only when the bytes differ, so an unchanged library leaves the
+# kit's timestamp and hash alone. Write through a temporary file in the
+# same directory and rename it, so a reader sees either the old
+# specification or the new one and never half of either.
+#
+# Delete nothing. The kit belongs to a library, not to this project, and
+# another project can be using it. A project with the feature off simply
+# does not reference it: dr_codex_kit_ref returns 1.
+#
+# Return 1 and warn if the kit cannot be written: the caller decides
+# whether that stops the command.
 dr_codex_kit_sync() {
-    local root dir spec
+    local root dir spec tmp
+    root=$(dr_codex_library_dir) || return 0
     dir=$(dr_codex_kit_dir)
-    if ! root=$(dr_codex_library_dir); then
-        rm -rf "$dir"
-        return 0
-    fi
     spec=$(dr_codex_kit_spec "$root") || {
         dr_warn "could not build the Codex plugin kit from $root/seed/library.json"
         return 1
@@ -4160,7 +4300,9 @@ dr_codex_kit_sync() {
         return 0
     fi
     mkdir -p "$dir" || { dr_warn "could not create $dir"; return 1; }
-    printf '%s\n' "$spec" > "$dir/spec.yaml" || { dr_warn "could not write $dir/spec.yaml"; return 1; }
+    tmp="$dir/.spec.yaml.next"
+    printf '%s\n' "$spec" > "$tmp" || { dr_warn "could not write $tmp"; return 1; }
+    mv -f "$tmp" "$dir/spec.yaml" || { dr_warn "could not publish $dir/spec.yaml"; return 1; }
     dr_debug "wrote the generated Codex plugin kit at $dir/spec.yaml"
 }
 
@@ -4174,6 +4316,60 @@ dr_codex_kit_ref() {
     dir=$(dr_codex_kit_dir)
     [ -f "$dir/spec.yaml" ] || return 1
     printf '%s' "$dir"
+}
+
+# dr_codex_recorded_library: what the existing mound was BUILT with.
+#
+# Print the recorded mount, which is empty when the mound was built without
+# the library. Return 1 when there is no record at all: no stamp, or a
+# stamp written by a Draugr that did not record this. The three states are
+# different answers and the reports must not merge them, because a mount
+# only creation adds cannot be inferred from the current configuration.
+dr_codex_recorded_library() {
+    local stamp line
+    stamp=$(dr_create_stamp)
+    [ -f "$stamp" ] || return 1
+    # The record can be present and empty, which is its own answer.
+    grep -q '^codex-plugin-library=' "$stamp" || return 1
+    line=$(sed -n 's/^codex-plugin-library=//p' "$stamp" | head -1)
+    printf '%s' "$line"
+}
+
+# dr_codex_mound_library_state <sandbox> <mount dir>: readonly | writable |
+# absent | unknown.
+#
+# Only creation adds the library mount. dr-kit apply can add the generated
+# kit to a mound that was built without it, and the install would then run
+# against a path that holds nothing, or something else. Ask sandboxd what
+# the mound actually has, as dr_mound_tree_state does for the checkout.
+dr_codex_mound_library_state() {
+    local name=$1 dir=$2 win out json state
+    win=$(dr_path_win "$dir") || { printf 'unknown\n'; return 0; }
+    out=$(dr_sbx inspect "$name" --json 2>/dev/null) || { printf 'unknown\n'; return 0; }
+    json=$(dr_sbx_json "$out" 2>/dev/null) || { printf 'unknown\n'; return 0; }
+    [ -n "$json" ] || { printf 'unknown\n'; return 0; }
+
+    # A mount of the directory itself or of any parent of it serves the
+    # publication. Compare Windows paths without regard to letter case.
+    # Bind the host path to a variable before comparing it. Inside
+    # startswith(...) the input is the string being tested, so reading
+    # .host_path there indexes a string and jq fails the whole filter.
+    state=$(printf '%s' "$json" | jq -r --arg w "$win" '
+        ($w | ascii_downcase) as $want
+        | [ (.host_mounts // [])[]
+            | select((.host_path // "") != "")
+            | . as $m
+            | ($m.host_path | ascii_downcase) as $hp
+            | select($want == $hp or ($want | startswith($hp + "\\"))) ] as $mine
+        | if ($mine | length) == 0 then "absent"
+          elif ([ $mine[] | select(.read_only != true) ] | length) > 0 then "writable"
+          else "readonly"
+          end' 2>/dev/null) || { printf 'unknown\n'; return 0; }
+
+    case "$state" in
+        readonly|writable|absent) printf '%s\n' "$state" ;;
+        *)                        printf 'unknown\n' ;;
+    esac
 }
 
 # dr_mem_key <absolute-path>: make the key for a Claude Code project.

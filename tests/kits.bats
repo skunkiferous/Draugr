@@ -1139,25 +1139,117 @@ codex_lib() {
     grep -q 'plug-b@mkt-a' "$(dr_codex_kit_dir)/spec.yaml"
 }
 
-# Leaving the last kit behind would keep installing plugins from a library
-# the project has stopped using.
-@test "dr_codex_kit_sync: removes the kit when the feature is turned off" {
+# The kit belongs to a library, not to this project. Deleting it on an
+# opt-out deleted shared state: every project under one configuration home
+# used one path, so a Claude project running dr-up --print removed the kit
+# that Codex projects were about to be built with. Not referencing it is
+# the whole of what an opt-out means.
+@test "dr_codex_kit_sync: an opt-out stops referencing the kit, and deletes nothing" {
     codex_lib
     dr_codex_kit_sync
     [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
     DRAUGR_PLUGIN_AUTO=false dr_codex_kit_sync
-    [ ! -e "$(dr_codex_kit_dir)" ]
-    run dr_codex_kit_ref
+    [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
+    DRAUGR_PLUGIN_AUTO=false run dr_codex_kit_ref
     [ "$status" -eq 1 ]
 }
 
-@test "dr_codex_kit_sync: removes the kit when the last plugin is disabled" {
+@test "dr_codex_kit_sync: a Claude project does not touch the Codex kit" {
+    codex_lib
+    dr_codex_kit_sync
+    before=$(dr_dir_hash "$(dr_codex_kit_dir)")
+    DRAUGR_AGENT=claude dr_codex_kit_sync
+    [ "$(dr_dir_hash "$(dr_codex_kit_dir)")" = "$before" ]
+}
+
+@test "dr_codex_kit_sync: a disabled library stops referencing the kit" {
     codex_lib
     dr_codex_kit_sync
     [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
     codex_lib false
+    run dr_codex_kit_ref
+    [ "$status" -eq 1 ]
+}
+
+# Two libraries under one configuration home are two kits. One used to
+# overwrite the other's specification.
+@test "dr_codex_kit_dir: two libraries get two directories" {
+    codex_lib
+    first=$(dr_codex_kit_dir)
     dr_codex_kit_sync
-    [ ! -e "$(dr_codex_kit_dir)" ]
+    DRAUGR_PLUGIN_STORE="$REPO/plugins2"
+    mkdir -p "$DRAUGR_PLUGIN_STORE/codex/seed/marketplaces/mkt-b/packages/plug-b/1"
+    printf '{"format":1,"marketplaces":{"mkt-b":"y"},"plugins":[{"id":"plug-b@mkt-b","name":"plug-b","marketplace":"mkt-b","version":"1","enabled":true}]}\n' \
+        > "$DRAUGR_PLUGIN_STORE/codex/seed/library.json"
+    second=$(dr_codex_kit_dir)
+    [ "$first" != "$second" ]
+    dr_codex_kit_sync
+    [ -f "$first/spec.yaml" ]
+    [ -f "$second/spec.yaml" ]
+    grep -q 'plug-a@mkt-a' "$first/spec.yaml"
+    grep -q 'plug-b@mkt-b' "$second/spec.yaml"
+}
+
+# A reader must see the old specification or the new one, never half of
+# either. The temporary file is in the same directory, so the rename is
+# on one filesystem.
+@test "dr_codex_kit_sync: leaves no temporary file behind" {
+    codex_lib
+    dr_codex_kit_sync
+    [ "$(ls -A "$(dr_codex_kit_dir)")" = spec.yaml ]
+}
+
+# Writing through a temporary file and renaming it is observable: the old
+# specification is replaced rather than opened and truncated. Writing in
+# place would fail here and leave the previous bytes, which is the half
+# state the rename exists to avoid.
+@test "dr_codex_kit_sync: replaces the specification rather than rewriting it" {
+    codex_lib
+    dr_codex_kit_sync
+    spec="$(dr_codex_kit_dir)/spec.yaml"
+    chmod a-w "$spec"
+    jq '.plugins[0].version="2"' "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" \
+        && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    mkdir -p "$LIB_ROOT/seed/marketplaces/mkt-a/packages/plug-a/2"
+    run dr_codex_kit_sync
+    [ "$status" -eq 0 ]
+    grep -q 'library digest' "$spec"
+    [ "$(ls -A "$(dr_codex_kit_dir)")" = spec.yaml ]
+    # The new specification is in place, so the digest moved with it.
+    [ "$(cat "$spec")" = "$(dr_codex_kit_spec "$LIB_ROOT")" ]
+}
+
+# The install commands name the marketplace and the plugin id and nothing
+# else, so a dr-plugin update that fixes a plugin kept them identical: the
+# kit hash matched, dr-kit drift reported no change, and every mound kept
+# the old package in its private cache.
+@test "dr_codex_kit_spec: a new version of the same plugin changes the kit" {
+    codex_lib
+    before=$(dr_codex_kit_spec "$LIB_ROOT")
+    jq '.plugins[0].version="2"' "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" \
+        && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    mkdir -p "$LIB_ROOT/seed/marketplaces/mkt-a/packages/plug-a/2"
+    [ "$(dr_codex_kit_spec "$LIB_ROOT")" != "$before" ]
+}
+
+@test "dr_codex_kit_spec: changed package bytes under one version change the kit" {
+    codex_lib
+    printf 'one\n' > "$LIB_ROOT/seed/marketplaces/mkt-a/packages/plug-a/1.0.0/SKILL.md"
+    before=$(dr_codex_kit_spec "$LIB_ROOT")
+    printf 'two\n' > "$LIB_ROOT/seed/marketplaces/mkt-a/packages/plug-a/1.0.0/SKILL.md"
+    [ "$(dr_codex_kit_spec "$LIB_ROOT")" != "$before" ]
+}
+
+# A plugin nothing installs must not report drift.
+@test "dr_codex_kit_spec: a disabled plugin's bytes do not change the kit" {
+    codex_lib
+    jq '.plugins += [{"id":"off@mkt-a","name":"off","marketplace":"mkt-a","version":"1","enabled":false}]' \
+        "$LIB_ROOT/seed/library.json" > "$LIB_ROOT/seed/x" \
+        && mv "$LIB_ROOT/seed/x" "$LIB_ROOT/seed/library.json"
+    mkdir -p "$LIB_ROOT/seed/marketplaces/mkt-a/packages/off/1"
+    before=$(dr_codex_kit_spec "$LIB_ROOT")
+    printf 'changed\n' > "$LIB_ROOT/seed/marketplaces/mkt-a/packages/off/1/SKILL.md"
+    [ "$(dr_codex_kit_spec "$LIB_ROOT")" = "$before" ]
 }
 
 # One marketplace is registered once, however many of its plugins are
@@ -1190,6 +1282,167 @@ codex_lib() {
 # The generated kit must not be able to take the starter kit's name. A v3
 # kit carries no name of its own, so sbx has only the directory to go by.
 @test "dr_codex_kit_dir: does not use the starter kit's directory name" {
+    codex_lib
     [ "$(basename "$(dr_codex_kit_dir)")" != kit ]
     case "$(dr_codex_kit_dir)" in "$(dr_kit_store)"/*) false ;; esac
+}
+
+# --- dr-kit apply must not install from a mount the mound does not have -----
+#
+# Only creation adds the library mount. dr-kit apply can add the generated
+# kit to a mound built without it, and the install would then run against a
+# path that holds nothing, or something else, and record success.
+
+# Give the mound a project kit it already has and the generated kit to add.
+# dr-kit apply appends only kits that follow the recorded ones, so record
+# the stamp with the feature off: that writes the project kit alone.
+apply_fixture() {
+    make_kit "$REPO/.draugr/kit"
+    export DRAUGR_KIT=".draugr/kit"
+    export DR_MOCK_STATE=running
+    codex_lib
+    dr_codex_kit_sync
+    mkdir -p "$REPO/.draugr"
+    DRAUGR_PLUGIN_AUTO=false dr_kit_stamp_write
+    LIB_WIN=$(dr_path_win "$(dr_codex_mount_dir)")
+}
+
+@test "dr-kit apply: refuses when the mound has no library mount" {
+    apply_fixture
+    # The fixture keeps the library inside the repository, whose own
+    # read-only mount would then cover it, which is a correct answer. Put
+    # the mound's workspace elsewhere so the library really is absent.
+    export DR_MOCK_WS_WIN='C:\elsewhere\repo'
+    run dr-kit apply --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no mount of the Codex plugin library"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+    [ -z "$(calls kit)" ]
+}
+
+@test "dr-kit apply: refuses when the library mount is writable" {
+    apply_fixture
+    DR_MOCK_LIB_WIN="$LIB_WIN" DR_MOCK_LIB_RO=false run dr-kit apply --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"mounted read-write"* ]]
+    [ -z "$(calls kit)" ]
+}
+
+@test "dr-kit apply: refuses when it cannot tell what the mound has" {
+    apply_fixture
+    DR_MOCK_TREE=fail run dr-kit apply --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot tell whether"* ]]
+    [ -z "$(calls kit)" ]
+}
+
+@test "dr-kit apply: adds the kit when the mount is there and read-only" {
+    apply_fixture
+    DR_MOCK_LIB_WIN="$LIB_WIN" run dr-kit apply --yes
+    [ "$status" -eq 0 ]
+    [[ "$(calls kit)" == *"kit add"* ]]
+}
+
+# A mount of a parent of the publication serves it too.
+@test "dr-kit apply: accepts a read-only mount above the publication" {
+    apply_fixture
+    DR_MOCK_LIB_WIN="$(dr_path_win "$LIB_ROOT")" run dr-kit apply --yes
+    [ "$status" -eq 0 ]
+    [[ "$(calls kit)" == *"kit add"* ]]
+}
+
+# The check is about the generated kit. A project kit must not be held up
+# by a library this project does not use.
+@test "dr-kit apply: a project kit alone is not checked against the library" {
+    make_kit "$REPO/.draugr/kit"
+    make_kit "$DRAUGR_KIT_STORE/extra"
+    export DR_MOCK_STATE=running
+    mkdir -p "$REPO/.draugr"
+    DRAUGR_KIT=".draugr/kit" dr_kit_stamp_write
+    DRAUGR_KIT=".draugr/kit extra" run dr-kit apply --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Codex plugin library"* ]]
+    [[ "$(calls kit)" == *"kit add"* ]]
+}
+
+# --- a kit that disappears while the required mounds start -------------------
+#
+# dr-up fixes a path for each local kit, then starts the required mounds,
+# then can remove the existing mound. Starting a dependency runs dr-up in
+# another repository, which writes kits of its own.
+
+@test "dr_kit_gone: names a path that is no longer a directory" {
+    make_kit "$REPO/.draugr/kit"
+    run dr_kit_gone "$REPO/.draugr/kit"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+
+    rm -rf "$REPO/.draugr/kit"
+    run dr_kit_gone "$REPO/.draugr/kit"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$REPO/.draugr/kit" ]
+}
+
+# Asking dr_kit_refs again cannot answer this question: it resolves each
+# entry and drops the ones that no longer exist, so a missing kit becomes
+# an absent entry rather than a missing path. The first version of this
+# guard did exactly that and could never fire.
+@test "dr_kit_gone: reports what dr_kit_refs would silently drop" {
+    make_kit "$REPO/.draugr/kit"
+    export DRAUGR_KIT=".draugr/kit"
+    mapfile -t _was < <(dr_kit_refs)
+    [ "${#_was[@]}" -eq 1 ]
+    rm -rf "$REPO/.draugr/kit"
+    mapfile -t _now < <(dr_kit_refs)
+    [ "${#_now[@]}" -eq 0 ]
+    run dr_kit_gone "${_was[@]}"
+    [ "$output" = "$REPO/.draugr/kit" ]
+}
+
+@test "dr_kit_gone: names the generated kit when its directory has gone" {
+    codex_lib
+    dr_codex_kit_sync
+    kit=$(dr_codex_kit_dir)
+    run dr_kit_gone "$kit"
+    [ -z "$output" ]
+    rm -rf "$kit"
+    run dr_kit_gone "$kit"
+    [ "$output" = "$kit" ]
+}
+
+# A remote reference is not an absolute path and has no directory.
+@test "dr_kit_gone: says nothing about a remote reference" {
+    run dr_kit_gone "ghcr.io/org/kit:1"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_kit_gone: names each missing path, and keeps the ones that are there" {
+    make_kit "$REPO/.draugr/kit"
+    run dr_kit_gone "$REPO/.draugr/kit" "$REPO/gone-a" "ghcr.io/org/kit:1" "$REPO/gone-b"
+    [ "${lines[0]}" = "$REPO/gone-a" ]
+    [ "${lines[1]}" = "$REPO/gone-b" ]
+    [ "${#lines[@]}" -eq 2 ]
+}
+
+# The order is the whole point: the check has to run after the dependencies
+# have started and before the old mound is removed. Reading the source is
+# how this repository pins an order no fixture can produce.
+@test "dr-up: checks the kit paths between dependency startup and removal" {
+    deps=$(grep -n 'dr-dep" up' "$DR_ROOT/bin/dr-up" | head -1 | cut -d: -f1)
+    check=$(grep -n '_gone=$(dr_kit_gone' "$DR_ROOT/bin/dr-up" | head -1 | cut -d: -f1)
+    remove=$(grep -n 'dr_sbx rm --force' "$DR_ROOT/bin/dr-up" | head -1 | cut -d: -f1)
+    [ -n "$deps" ] && [ -n "$check" ] && [ -n "$remove" ]
+    [ "$deps" -lt "$check" ]
+    [ "$check" -lt "$remove" ]
+
+    # It has to ask about the paths already in the sbx arguments. Resolving
+    # the list again answers that nothing is missing, because dr_kit_refs
+    # drops an entry whose directory has gone. No fixture can produce a
+    # dependency that deletes this project's kit, so the call is read here.
+    [ "$(sed -n "${check}p" "$DR_ROOT/bin/dr-up")" = \
+      '    _gone=$(dr_kit_gone ${_kit_dirs[0]+"${_kit_dirs[@]}"})' ]
+    # The array is filled beside the arguments it describes.
+    fill=$(grep -c '_kit_dirs+=("$_ref")' "$DR_ROOT/bin/dr-up")
+    [ "$fill" -eq 1 ]
 }

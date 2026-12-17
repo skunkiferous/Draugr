@@ -81,6 +81,7 @@ fi
 #
 # Convert local directory paths for sbx.exe. Pass other kit
 # references through unchanged.
+_kit_dirs=()
 if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
     while IFS= read -r _ref; do
         if [ -d "$_ref" ]; then
@@ -101,6 +102,10 @@ if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
                     "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
                     "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
             fi
+            # Remember the directory this argument came from. After the
+            # required mounds start, these paths are checked again, and
+            # resolving the list a second time would not find a gap.
+            _kit_dirs+=("$_ref")
         else
             create_args+=(--kit "$_ref")
         fi
@@ -158,6 +163,20 @@ if [ -n "$DRAUGR_MOUNTS" ]; then
             "sbx can only mount Windows paths. See DRAUGR_MOUNTS in your configuration."
         create_args+=("$_win$_mode")
     done
+fi
+
+# The library is read-only in a mound, and every Codex project on this
+# machine installs from it without naming it. One writable mount would let
+# a single mound change the packages and the enable state that all of them
+# read, so stop rather than pass the mode through to sbx.
+if _bad_mount=$(dr_codex_mount_conflict); then
+    dr_die "a configured mount would give this mound write access to the Codex plugin library" \
+        "the mount:   $_bad_mount" \
+        "the library: $(dr_codex_library_dir)" \
+        "Draugr installs the enabled plugins of that library in every Codex mound," \
+        "so a writable mount here changes what every other project installs." \
+        "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false." \
+        "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
 fi
 
 # Mount the Codex plugin library read-only, for the same reason dr-up
@@ -293,6 +312,19 @@ fi
 # --print exits before reaching this step.
 if [ -z "$skip_deps" ] && [ -n "${DRAUGR_REQUIRES:-}" ]; then
     "$_dr_bin/dr-dep" up || exit 1
+
+    # Starting a dependency runs dr-up in another repository, which can
+    # write kits of its own. The arguments above already hold a fixed path
+    # for each local kit, and the next step can remove the existing mound,
+    # so check the paths again here rather than letting sbx find one
+    # missing after there is nothing to go back to.
+    _gone=$(dr_kit_gone ${_kit_dirs[0]+"${_kit_dirs[@]}"})
+    [ -z "$_gone" ] || dr_die \
+        "a kit is gone after starting the required mounds" \
+        "$(printf '%s' "$_gone" | tr '\n' ' ')" \
+        "Draugr read the kit list before starting them, and that path no longer exists." \
+        "The mound was not touched. Run dr-up again." \
+        "DRAUGR_REQUIRES came from ${DR_ORIGIN[DRAUGR_REQUIRES]}."
 fi
 
 # sbx sets creation options, such as port mappings and memory,

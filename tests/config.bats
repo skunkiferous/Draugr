@@ -413,14 +413,48 @@ DRAUGR_EXCLUSIVE=true
 }
 
 @test "untrusted config: a key outside the guarded list allows the command to run" {
-    # Use a key outside the list of settings that control access.
-    h6_repo 'DRAUGR_AGENT=gemini
+    # Use a key outside the list of settings that control access. Not
+    # DRAUGR_AGENT: that key selects the adapter, and so which plugin
+    # library a mound is given, which put it on the guarded list.
+    h6_repo 'DRAUGR_MEMORY=8g
 ' || skip "no writable Windows drive path"
 
     run dr-scan
     [[ "$output" != *"refusing to act"* ]]
     # Check that the general skipped-file warning still appears.
     [[ "$output" == *"not trusted"* ]]
+}
+
+# Each of these three decides whether a host directory of instructions is
+# mounted and which packages a mound installs. A skipped file that sets one
+# left automatic installation at its default of true, so an opt-out that
+# Draugr could not read was silently undone.
+@test "untrusted config: an untrusted plugin opt-out stops a command that acts" {
+    h6_repo 'DRAUGR_PLUGIN_AUTO=false
+' || skip "no writable Windows drive path"
+
+    run dr-scan
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act"* ]]
+    [[ "$output" == *"DRAUGR_PLUGIN_AUTO"* ]]
+}
+
+@test "untrusted config: an untrusted plugin store stops a command that acts" {
+    h6_repo 'DRAUGR_PLUGIN_STORE=/mnt/c/elsewhere
+' || skip "no writable Windows drive path"
+
+    run dr-scan
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act"* ]]
+}
+
+@test "untrusted config: an untrusted agent change stops a command that acts" {
+    h6_repo 'DRAUGR_AGENT=codex
+' || skip "no writable Windows drive path"
+
+    run dr-scan
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act"* ]]
 }
 
 @test "untrusted config: an untrusted continue key stops a command that acts" {

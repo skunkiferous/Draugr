@@ -199,9 +199,33 @@ row kit "${DRAUGR_KIT:-${_DR_DIM}none${_DR_OFF}}"
 
 # Draugr adds the Codex plugin library to the mound without the project
 # naming it. Say so here: a mount nobody wrote down is one nobody checks.
+#
+# Report the configuration and the existing mound separately, as the clone
+# row above does. Only creation adds the mount, so what this project is
+# configured for says nothing about what the mound in front of you has.
+# Saying "mounted and installed" for a mound that does not exist was wrong.
 if _plug_root=$(dr_codex_library_dir); then
     _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
-    row plugins "$_plug_n enabled from the Codex library, mounted and installed by Draugr"
+    if [ "$state" = absent ]; then
+        row plugins "$_plug_n enabled in the Codex library. A new mound installs them."
+    elif _plug_was=$(dr_codex_recorded_library); then
+        if [ -n "$_plug_was" ]; then
+            row plugins "$_plug_n enabled in the Codex library, and this mound was built with it."
+        else
+            row plugins "$_plug_n enabled in the Codex library, but this mound was built without it.  dr-up --recreate"
+        fi
+    else
+        row plugins "$_plug_n enabled in the Codex library. ${_DR_DIM}No record of what this mound was built with.${_DR_OFF}"
+    fi
+elif [ "$state" != absent ] && _plug_was=$(dr_codex_recorded_library) && [ -n "$_plug_was" ]; then
+    # The feature is off now, but this mound still has the mount and the
+    # packages its kit installed. Turning it off removes neither.
+    row plugins "${_DR_DIM}off for the next build. This mound was built with the library and keeps it.${_DR_OFF}"
+fi
+
+# A writable overlap stops dr-up. Name it here rather than at the refusal.
+if _plug_bad=$(dr_codex_mount_conflict); then
+    row plugins "${_DR_RED}a configured mount would make the Codex library writable${_DR_OFF}: $_plug_bad"
 fi
 
 row remote "$DRAUGR_REMOTE"

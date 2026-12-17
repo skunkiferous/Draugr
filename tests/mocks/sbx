@@ -342,6 +342,9 @@ policy)
 #   DR_MOCK_TREE=fail       Return an error.
 #   DR_MOCK_WS_WIN          Windows path of the repo. Default to the current
 #                           directory because fixtures use different paths.
+#   DR_MOCK_LIB_WIN         Windows path of a second mount, such as the Codex
+#                           plugin library. Omitted when empty.
+#   DR_MOCK_LIB_RO          read_only of that mount. Default true.
 inspect)
     # Convert the workspace path without calling the function under test.
     # For example, /mnt/<d>/x becomes <D>:\x.
@@ -364,6 +367,19 @@ inspect)
     # Double each backslash for JSON. Otherwise jq reads the \T in C:\Temp
     # as an invalid escape.
     _hp_json=${_hp//\\/\\\\}
+
+    # A second mount, for a test about a directory other than the checkout.
+    # Leave it out entirely when unset: an absent mount is its own answer.
+    _lib_entry=
+    if [ -n "${DR_MOCK_LIB_WIN:-}" ]; then
+        _lib_json=${DR_MOCK_LIB_WIN//\\/\\\\}
+        _lib_entry=",
+    {
+      \"container_target\": \"/mnt/library\",
+      \"host_path\": \"$_lib_json\",
+      \"read_only\": ${DR_MOCK_LIB_RO:-true}
+    }"
+    fi
     cat <<EOF
 {
   "name": "${2:-draugr-testrepo}",
@@ -376,7 +392,7 @@ inspect)
       "container_target": "$(if [ "$_ro" = true ]; then printf '/run/sandbox/source'; else printf '/c/Code/testrepo'; fi)",
       "host_path": "$_hp_json",
       "read_only": $_ro
-    }
+    }$_lib_entry
   ]
 }
 EOF

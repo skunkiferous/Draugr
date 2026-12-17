@@ -569,8 +569,10 @@ Plugins can run hooks, MCP servers, and commands. `dr-plugin` builds
 the library in a temporary mound. The host stores it and mounds mount
 it read-only. Set `DRAUGR_PLUGIN_STORE` and run `dr-plugin` for the
 setup steps. A Codex project needs nothing further: `dr-up` mounts the
-Codex library and installs its enabled plugins with a kit it writes
-itself, because Codex has no way to read a library at session start.
+current publication of the Codex library and installs its enabled plugins
+with a kit it writes itself, because Codex has no way to read a library at
+session start. Draugr refuses to build while a configured mount would make
+that library writable, because every Codex project installs from it.
 `DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
 [Claude plugins](docs/CLAUDE_PLUGINS.md) · [Codex plugins](docs/AGENT-SUPPORT.md#codex-plugins)
 

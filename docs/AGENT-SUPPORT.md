@@ -125,10 +125,16 @@ needs the library mounted while it runs.
 plugins or mounts gets the enabled plugins of the Codex library at its first
 `dr-go`:
 
-* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex`, unless the project
-  already mounts that directory or one above it, and
-* one generated kit in `~/.config/draugr/generated-kits/codex-plugins`, which
-  registers each marketplace once and then installs its enabled plugins.
+* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex/seed`, the current
+  publication, unless the project already mounts that directory or one above
+  it, and
+* one generated kit in
+  `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`,
+  which registers each marketplace once and then installs its enabled plugins.
+
+A mound sees the publication and nothing else. The directory above it holds
+the build mound's own writable workspace, a staging tree that can hold a
+package that failed validation, and the previous publication in `seed.old`.
 
 Neither value goes through `DRAUGR_MOUNTS` or `DRAUGR_KIT`. Both of those
 keys replace their earlier value instead of adding to it, so a project that
@@ -140,8 +146,19 @@ count. `dr-doctor` reports the state, and warns when plugins are enabled and
 `DRAUGR_PLUGIN_AUTO` is false.
 
 A change to the library rewrites the kit, which `dr-up` reports as kit drift.
-A change to the mount is recorded as a creation fact, so it reports drift too
-and names `dr-up --recreate`.
+The kit carries a digest of the enabled rows and of each enabled package's
+bytes, so replacing a plugin with a fixed version is a change even though the
+marketplace and the plugin id stay the same. A change to the mount is recorded
+as a creation fact, so it reports drift too and names `dr-up --recreate`.
+
+Only creation adds the mount. `dr-kit apply` asks sandboxd what the mound has
+and refuses to add the generated kit to a mound whose library mount is
+absent, writable, or cannot be read, because the install would otherwise run
+against a path holding nothing and then record success.
+
+`dr-up` refuses to build at all while `DRAUGR_MOUNTS` overlaps the library
+with anything other than `:ro`. Every Codex project installs from that one
+library, so a single writable mount changes what all of them install.
 
 To build a mound without the library, set `DRAUGR_PLUGIN_AUTO=false`. Then
 `dr-plugin kit` writes one kit per plugin for `DRAUGR_KIT`, and you mount the
@@ -149,7 +166,7 @@ library yourself:
 
 ```bash
 DRAUGR_PLUGIN_AUTO=false
-DRAUGR_MOUNTS='/mnt/c/Code/agent-plugins/codex:ro'
+DRAUGR_MOUNTS='/mnt/c/Code/agent-plugins/codex/seed:ro'
 DRAUGR_KIT='.draugr/kit plugin-codex-my-marketplace-my-plugin'
 ```
 

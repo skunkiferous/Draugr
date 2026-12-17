@@ -771,8 +771,51 @@ codex_lib() {
 
     dr_load_common
     DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=%s/codex/seed:ro\n' "$DRAUGR_PLUGIN_STORE" \
+        > "$REPO/.draugr/create.applied"
     run dr-doctor
-    [[ "$output" == *"1 enabled, mounted and installed by Draugr"* ]]
+    [[ "$output" == *"1 enabled, and this mound was built with the library"* ]]
+}
+
+# The kit exists and the mound does not, so there is nothing to be wrong
+# with yet. Reporting that as a success answered about a mound that was
+# never built.
+@test "dr-doctor: no mound yet is a note, not a success" {
+    codex_lib
+    dr_load_common
+    DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    DR_MOCK_STATE=absent run dr-doctor
+    [[ "$output" == *"for the next mound"* ]]
+    [[ "$output" != *"built with the library"* ]]
+}
+
+@test "dr-doctor: a mound built without the library is a warning" {
+    codex_lib
+    dr_load_common
+    DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=\n' > "$REPO/.draugr/create.applied"
+    run dr-doctor
+    [[ "$output" == *"built without the library"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "dr-doctor: a mound with no build record is a warning" {
+    codex_lib
+    dr_load_common
+    DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    run dr-doctor
+    [[ "$output" == *"no record of this mound's build"* ]]
+}
+
+@test "dr-doctor: a writable mount of the library is an error" {
+    codex_lib
+    dr_load_common
+    DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
+    DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-doctor
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"would make the library writable"* ]]
 }
 
 @test "dr-doctor: an enabled library with the feature off is a warning" {

@@ -15,15 +15,38 @@ Draugr publishes plugin package files. Each mound keeps its own plugin runtime
 data and hook approvals. Review imported instructions and third-party plugins
 before you use them.
 
-In a Codex project, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/codex` read-only and
-installs the enabled plugins with a kit it generates, without the project
-asking for either. A plugin ships instructions that the agent reads, so what
-goes into a mound is decided by `dr-plugin`, which builds the library in its
-own mound, and by the enable state in the library's receipt. Nothing there
-reaches a mound writable, and `codex plugin add` was measured to write nothing
-back into the marketplace. `dr-status` names the plugin count for the mound
-and `dr-plugin status` names the mount and the kit, so the mount is reported
-rather than silent. `DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
+In a Codex project, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/codex/seed`
+read-only and installs the enabled plugins with a kit it generates, without
+the project asking for either. A plugin ships instructions that the agent
+reads, so what goes into a mound is decided by `dr-plugin`, which builds the
+library in its own mound, and by the enable state in the library's receipt.
+`codex plugin add` was measured to write nothing back into the marketplace.
+`dr-status` names the plugin count for the mound and `dr-plugin status` names
+the mount and the kit, so the mount is reported rather than silent.
+`DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
+
+Only the current publication is mounted. The directory above it holds the
+build mound's own writable workspace, a staging tree that can hold a package
+that failed validation, and the packages that were removed from the catalog
+in `seed.old`. None of those is part of what a mound installs, so a mound
+cannot read any of them.
+
+Every Codex project on the machine installs from that one library, so write
+access to it reaches all of them. `dr-up` refuses to build a mound while
+`DRAUGR_MOUNTS` overlaps the library with anything other than `:ro`, in
+either direction and including an item with no access suffix, because a
+missing suffix leaves the mode to sbx. `DRAUGR_PLUGIN_AUTO`,
+`DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` each decide whether that library is
+mounted and which packages are installed, so a command that acts stops when
+an untrusted file sets one of them.
+
+The generated kit names the marketplace and the plugin id, which a plugin
+update does not change. It also carries a digest of the enabled rows and of
+each enabled package's bytes, so an update is reported as kit drift instead
+of leaving every mound with the version in its private cache. Only creation
+adds the library mount, so `dr-kit apply` asks sandboxd what the mound has
+and refuses to install from a mount that is absent, writable, or
+unverifiable.
 
 ## The short version
 

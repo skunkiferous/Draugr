@@ -170,29 +170,60 @@ _dr_cp_register() {
 # question is no longer "did you write the two lines" but "is the feature
 # on, and did the kit get written".
 _dr_cp_wiring() {
-    local root=$1 mount kit item path covered=''
+    local mount kit item path dir was bad covered=''
     dr_heading "library in this project"
     if [ "$DRAUGR_AGENT" != codex ]; then
         printf '  %s\n' "This project runs $DRAUGR_AGENT, so the Codex library is not used here." >&2
         return 0
     fi
+
+    # What the next build does, and what the existing mound was built with,
+    # are two answers. Turning the feature off changes the first and neither
+    # removes the mount of a mound that exists nor its installed packages.
+    _dr_cp_recorded() {
+        if was=$(dr_codex_recorded_library); then
+            if [ -n "$was" ]; then
+                printf '  %-14s %s\n' "this mound" "built with $was" >&2
+            else
+                printf '  %-14s %s\n' "this mound" "built WITHOUT the library.  dr-up --recreate" >&2
+            fi
+        else
+            printf '  %-14s %s\n' "this mound" "no record of what it was built with" >&2
+        fi
+    }
+
+    # Two ways the next build gets nothing: the feature is off, or the
+    # library has no enabled plugin. Each still reports the existing mound.
     if ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
         printf '  %s\n' "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." >&2
-        printf '  %s\n' "Mounds of this project get no plugin from the library." >&2
+        printf '  %s\n' "The NEXT build of this project gets no plugin from the library." >&2
+        _dr_cp_recorded
         return 0
     fi
     if ! dr_codex_library_dir >/dev/null; then
-        printf '  %s\n' "No enabled plugin, so a mound of this project gets nothing to install." >&2
+        printf '  %s\n' "No enabled plugin, so the next build gets nothing to install." >&2
+        _dr_cp_recorded
+        return 0
+    fi
+
+    # A writable overlap stops dr-up, so say that before anything else.
+    if bad=$(dr_codex_mount_conflict); then
+        printf '  %-14s %s\n' "REFUSED" "$bad would make the library writable" >&2
+        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
         return 0
     fi
 
     # Name the mount that dr-up adds, or the configured mount that covers it.
+    dir=$(dr_codex_mount_dir)
     if mount=$(dr_codex_auto_mount); then
         printf '  %-14s %s\n' "mount" "$mount  (added by dr-up)" >&2
     else
+        # dr-up adds nothing because a read-only mount already covers the
+        # publication. Find which one, so the reader can check its mode.
         for item in ${DRAUGR_MOUNTS:-}; do
-            path=${item%:ro}; path=${path%:rw}; path=${path%/}
-            if [ "$path" = "$root" ] || dr_path_contained "$path" "$root"; then covered=$item; break; fi
+            case "$item" in *:ro) path=${item%:ro} ;; *) continue ;; esac
+            path=${path%/}
+            if [ "$path" = "$dir" ] || dr_path_contained "$path" "$dir"; then covered=$item; break; fi
         done
         printf '  %-14s %s\n' "mount" "$covered  (already in DRAUGR_MOUNTS)" >&2
     fi
@@ -204,8 +235,9 @@ _dr_cp_wiring() {
     else
         printf '  %-14s %s\n' "kit" "$kit  (not written yet; dr-up writes it)" >&2
     fi
+    _dr_cp_recorded
     printf '  %s\n' "dr-go applies enable and disable changes at every launch." >&2
-    printf '  %s\n' "A change to the library changes the kit, which dr-up reports as drift." >&2
+    printf '  %s\n' "A plugin update changes the kit digest, which dr-up reports as drift." >&2
 }
 
 # Use the codex subdirectory of DRAUGR_PLUGIN_STORE. The Claude library
@@ -227,7 +259,7 @@ dr_codex_plugins() {
         fi
         if [ "$action" = status ]; then
             dr_info "Codex library: $_cp_seed"
-            _dr_cp_wiring "$_cp_root"
+            _dr_cp_wiring
         fi
         ;;
     skills) dr_codex_plugin_skills "$DRAUGR_PLUGIN_STORE" ;;
@@ -332,7 +364,7 @@ dr_codex_plugins() {
             dr_ok "wrote $dir/spec.yaml"
         done
         dr_info "Validate the kits, then add them to DRAUGR_KIT. With DRAUGR_PLUGIN_AUTO=false,"
-        dr_info "also mount the library yourself: DRAUGR_MOUNTS=\"$_cp_root:ro\""
+        dr_info "also mount the publication yourself: DRAUGR_MOUNTS=\"$_cp_seed:ro\""
         ;;
     *) dr_die "unsupported Codex plugin action: $action" ;;
     esac

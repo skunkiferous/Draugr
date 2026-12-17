@@ -520,12 +520,47 @@ YAML
     [[ "$output" != *"added by dr-up"* ]]
 }
 
+# Turning the feature off changes the NEXT build. It removes neither the
+# mount of a mound that exists nor the packages its kit installed, so the
+# report has to answer about both and used to answer only about the first.
 @test "dr-plugin status: says when the feature is off and plugins are enabled" {
     codex_library
     DRAUGR_PLUGIN_AUTO=false run dr-plugin status
     [ "$status" -eq 0 ]
     [[ "$output" == *"DRAUGR_PLUGIN_AUTO is 'false'"* ]]
-    [[ "$output" == *"get no plugin from the library"* ]]
+    [[ "$output" == *"NEXT build"* ]]
+    [[ "$output" == *"this mound"* ]]
+}
+
+@test "dr-plugin status: names what the existing mound was built with" {
+    codex_library
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=%s/codex/seed:ro\n' "$DRAUGR_PLUGIN_STORE" \
+        > "$REPO/.draugr/create.applied"
+    run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"built with"* ]]
+    [[ "$output" == *"seed:ro"* ]]
+}
+
+# A mound built before the library existed has the record, and it is empty.
+# That is a different answer from having no record at all.
+@test "dr-plugin status: names a mound built without the library" {
+    codex_library
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=\n' > "$REPO/.draugr/create.applied"
+    run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"built WITHOUT the library"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "dr-plugin status: refuses to describe a writable overlap as a mount" {
+    codex_library
+    DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-plugin status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would make the library writable"* ]]
+    [[ "$output" != *"added by dr-up"* ]]
 }
 
 @test "dr-plugin status: says when nothing is enabled" {
@@ -540,9 +575,53 @@ YAML
 # configuration key records is one that nobody would otherwise see.
 @test "dr-status: names the plugins Draugr puts in the mound" {
     codex_library
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=%s/codex/seed:ro\n' "$DRAUGR_PLUGIN_STORE" \
+        > "$REPO/.draugr/create.applied"
     run dr-status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"1 enabled from the Codex library"* ]]
+    [[ "$output" == *"1 enabled in the Codex library"* ]]
+    [[ "$output" == *"this mound was built with it"* ]]
+}
+
+# Saying "mounted and installed" for a mound that does not exist answered
+# a question nobody asked. Only creation adds the mount.
+@test "dr-status: a mound built without the library says so" {
+    codex_library
+    mkdir -p "$REPO/.draugr"
+    printf 'codex-plugin-library=\n' > "$REPO/.draugr/create.applied"
+    run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"built without it"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "dr-status: no build record is its own answer" {
+    codex_library
+    run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No record of what this mound was built with"* ]]
+}
+
+# A stamp written by a Draugr that did not record this has every other
+# key and not this one. Reading the missing line as an empty value would
+# report the mound as built without the library, which is a claim about
+# a build this record cannot describe.
+@test "dr-status: a stamp without the line is no record, not an empty one" {
+    codex_library
+    mkdir -p "$REPO/.draugr"
+    printf 'DRAUGR_AGENT=codex\nDRAUGR_MOUNTS=\n' > "$REPO/.draugr/create.applied"
+    run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No record of what this mound was built with"* ]]
+    [[ "$output" != *"built without it"* ]]
+}
+
+@test "dr-status: names a writable overlap" {
+    codex_library
+    DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would make the Codex library writable"* ]]
 }
 
 @test "dr-status: says nothing when the library has no enabled plugin" {

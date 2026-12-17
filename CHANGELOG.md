@@ -87,6 +87,48 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Security
 
+- `dr-up` refuses to build a Codex mound while `DRAUGR_MOUNTS` overlaps the plugin library with
+  anything other than `:ro`. The mount's access suffix was stripped before Draugr decided whether
+  its own read-only mount was needed, so a `:rw` item on the library or on a directory above it
+  suppressed that mount and went to sbx with its mode intact. Every Codex project on the machine
+  now installs from that one library, so a single writable mound could change the packages and the
+  enable state that all of them read, which `docs/SECURITY.md` promises cannot happen. Any overlap
+  counts, in either direction, because a writable mount of a directory inside the library reaches
+  the staging tree that gets published; an item with no access suffix counts too, because a missing
+  suffix leaves the mode to sbx rather than promising read-only.
+- `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` are guarded settings. Each decides
+  whether a host directory of instructions is mounted and which packages are installed, and a
+  command that acts now stops when an untrusted file sets one. A project file holding only
+  `DRAUGR_PLUGIN_AUTO=false` used to leave automatic installation at its default of true when
+  Draugr skipped the file, so an opt-out Draugr could not read was silently undone.
+- The mount is `$DRAUGR_PLUGIN_STORE/codex/seed`, the current publication, instead of the directory
+  above it. That directory also holds the build mound's own writable workspace, a staging tree that
+  can hold a package which failed validation, and the packages removed from the catalog in
+  `seed.old`. None of those is part of what a mound installs, and a mound can no longer read any of
+  them. `dr-plugin` replaces `seed` by renaming a new directory over it, so a running mound keeps
+  the publication it was built from: the kit reads the mount only while it installs, each mound
+  copies the package into its own cache, and a library change is reported as kit drift.
+- The generated kit carries a digest of the enabled rows and of each enabled package's bytes. Its
+  install commands name only the marketplace and the plugin id, so replacing a plugin with a fixed
+  version left the kit byte-identical: `dr-kit drift` reported a match, `dr-kit apply` reported
+  nothing to apply, and every mound kept the old package in its private cache. A disabled plugin is
+  left out of the digest, because nothing installs it.
+- `dr-kit apply` asks sandboxd what the mound actually has before adding the generated kit, and
+  refuses when the library mount is absent, writable, or cannot be read. Only creation adds that
+  mount, so the install could run against a path holding nothing, or something else, and then
+  record success.
+- Each project gets its own generated kit, at a path carrying a digest of the library it was built
+  from. Every project under one `DRAUGR_CONFIG_HOME` shared a single path: a project with a second
+  library replaced the first's specification, and any project with the feature off deleted the
+  directory outright, which included a Claude project running nothing but `dr-up --print`. An
+  opt-out now stops referencing the kit and deletes nothing, because the kit belongs to a library
+  rather than to a project. The specification is written through a temporary file in the same
+  directory and renamed into place.
+- `dr-up` checks the kit paths again after starting the mounds this project requires, and stops
+  before removing an existing mound if one has gone. Starting a dependency runs `dr-up` in another
+  repository, which writes kits of its own, and the sbx arguments already held a fixed path for
+  each local kit.
+
 - The Forge key state compares the **key body** at both ends, not just whether each side has a
   key. A mound holding a key the guest does not authorize was reported as `healthy` while nothing
   in it could sign in to the guest: both sides had an entry under the same name, and only their
@@ -153,6 +195,12 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   18022. Both scripts now read the pinned port from `lib/forge/ports.conf`.
 
 ### Changed
+- `dr-status`, `dr-doctor` and `dr-plugin status` report the next build, the recorded build and an
+  unverified state as three different answers about the Codex plugin library. With no mound at all,
+  the first two said "mounted and installed", and `dr-plugin status` said a project got no plugins
+  as soon as automatic installation was off, although turning it off removes neither an existing
+  mount nor the packages already installed. A record that is absent is now distinguished from one
+  that is present and empty.
 
 - `dr-skills list` names the agent of each plugin library it lists, and lists
   both. It reads machine settings only, so it cannot know a project's agent: in

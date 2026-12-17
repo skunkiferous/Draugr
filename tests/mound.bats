@@ -423,38 +423,60 @@ codex_lib() {
     [ "$status" -eq 0 ]
     # The library mount, converted to the Windows path sbx takes.
     # dr-up --print escapes each backslash, so match the tail alone.
-    [[ "$output" == *"codex:ro"* ]]
+    # It is the publication, not the layout root: .build, .stage and
+    # seed.old are not part of what a mound installs.
+    [[ "$output" == *"seed:ro"* ]]
     # The generated kit, as one more --kit argument.
     [[ "$output" == *"--kit"* ]]
     [[ "$output" == *"codex-plugins"* ]]
+}
+
+# The layout root holds the build mound's own writable workspace, a staging
+# tree that can hold a package that failed validation, and the packages
+# removed from the catalog. None of those is mounted.
+@test "dr-up: the mount leaves the build, staging and previous trees out" {
+    codex_lib
+    mkdir -p "$LIB_ROOT/.build/x" "$LIB_ROOT/.stage/seed" "$LIB_ROOT/seed.old/marketplaces"
+    DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"codex"*"seed:ro"* ]]
+    # The layout root itself is never an argument.
+    [[ "$output" != *"plugins\\\\codex "* ]]
+    [[ "$output" != *"codex:ro"* ]]
 }
 
 @test "dr-up: the generated kit installs each enabled plugin" {
     codex_lib
     DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
-    spec="$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins/spec.yaml"
-    [ -f "$spec" ]
+    mapfile -t _specs < <(compgen -G "$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins-*/spec.yaml" || true)
+    [ "${#_specs[@]}" -eq 1 ]
+    spec=${_specs[0]}
+    # The name carries a digest of the library path, so two libraries
+    # cannot share one kit.
+    [[ "$spec" == *"/codex-plugins-"* ]]
     grep -q 'codex plugin marketplace add' "$spec"
     grep -q 'codex plugin add .*plug-a@mkt-a' "$spec"
-    # The mound path, not the WSL path. The kit runs inside the mound.
-    grep -q '/c/' "$spec"
-    ! grep -q '/mnt/c/' "$spec"
+    # The mound path, not the WSL path, in the command the mound runs.
+    # The comments name the host library on purpose: sbx reads this kit on
+    # the host, and the mound never sees the file.
+    grep -q 'command:.*/c/' "$spec"
+    ! grep -q 'command:.*/mnt/c/' "$spec"
 }
 
 @test "dr-up: a disabled plugin is not installed and mounts nothing" {
     codex_lib false >/dev/null
     DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
-    [[ "$output" != *"codex:ro"* ]]
-    [ ! -f "$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins/spec.yaml" ]
+    [[ "$output" != *"seed:ro"* ]]
+    [ -z "$(compgen -G "$DRAUGR_CONFIG_HOME/generated-kits/codex-plugins-*/spec.yaml" || true)" ]
 }
 
 @test "dr-up: DRAUGR_PLUGIN_AUTO=false leaves the library out" {
     codex_lib
     DRAUGR_PLUGIN_AUTO=false DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
-    [[ "$output" != *"codex:ro"* ]]
+    [[ "$output" != *"seed:ro"* ]]
     [[ "$output" != *"codex-plugins"* ]]
 }
 
@@ -462,8 +484,61 @@ codex_lib() {
     codex_lib
     DRAUGR_AGENT=claude DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
-    [[ "$output" != *"codex:ro"* ]]
+    [[ "$output" != *"seed:ro"* ]]
     [[ "$output" != *"codex-plugins"* ]]
+}
+
+# docs/SECURITY.md promises the library is read-only in a mound, and every
+# Codex project on the machine installs from it without naming it. Draugr
+# used to strip the suffix before deciding, so a :rw mount suppressed its
+# own read-only one and the writable mode went to sbx unchanged.
+@test "dr-up: refuses a writable mount of the library" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT:rw" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"DRAUGR_PLUGIN_AUTO=false"* ]]
+}
+
+@test "dr-up: refuses a writable mount above the library" {
+    codex_lib
+    DRAUGR_MOUNTS="${LIB_ROOT%/codex}:rw" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"write access to the Codex plugin library"* ]]
+}
+
+# A writable mount of a directory INSIDE the library reaches staging, which
+# dr-plugin publishes.
+@test "dr-up: refuses a writable mount inside the library" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT/seed:rw" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"write access to the Codex plugin library"* ]]
+}
+
+# No suffix leaves the mode to sbx, which is not a promise of read-only.
+@test "dr-up: refuses a mount of the library with no access suffix" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"write access to the Codex plugin library"* ]]
+}
+
+# The control: read-only is the promise, so it is accepted.
+@test "dr-up: accepts a read-only mount of the library" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT:ro" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"write access"* ]]
+}
+
+# One writable item among several read-only ones is still writable. Draugr
+# used to stop looking at the first mount that covered the library.
+@test "dr-up: refuses a writable overlap listed after a read-only one" {
+    codex_lib
+    DRAUGR_MOUNTS="$LIB_ROOT:ro $LIB_ROOT/seed:rw" DR_MOCK_STATE=absent run dr-up --print
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"write access to the Codex plugin library"* ]]
 }
 
 # sbx is given one mount for one tree. A machine-wide
@@ -474,18 +549,22 @@ codex_lib() {
     DRAUGR_MOUNTS="${LIB_ROOT%/codex}:ro" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
     [[ "$output" == *'plugins:ro'* ]]
-    [[ "$output" != *"codex:ro"* ]]
+    # Draugr's own mount is of the seed directory, so that is what a second
+    # mount would look like.
+    [[ "$output" != *'seed:ro'* ]]
     # The kit still applies: the mount is there either way.
     [[ "$output" == *"codex-plugins"* ]]
 }
 
 @test "dr-up: a configured mount of the library itself replaces Draugr's own" {
     codex_lib
-    DRAUGR_MOUNTS="$LIB_ROOT:ro" DR_MOCK_STATE=absent run dr-up --print
+    # The very directory Draugr would mount. Containment excludes an exact
+    # match, so only the equality check can notice this one.
+    DRAUGR_MOUNTS="$LIB_ROOT/seed:ro" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
     # Count occurrences, not lines: dr-up --print writes one line, so two
     # identical mounts on it would pass a line count.
-    [ "$(printf '%s' "$output" | grep -o 'codex:ro' | wc -l)" -eq 1 ]
+    [ "$(printf '%s' "$output" | grep -o 'seed:ro' | wc -l)" -eq 1 ]
 }
 
 # The generated kit is not in the kit store and not in the project, so the
@@ -518,7 +597,7 @@ codex_lib() {
     codex_lib
     DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    grep -q '^codex-plugin-library=.*codex:ro$' "$REPO/.draugr/create.applied"
+    grep -q '^codex-plugin-library=.*seed:ro$' "$REPO/.draugr/create.applied"
 
     # Turning the feature off is a change to what sbx was given.
     DRAUGR_PLUGIN_AUTO=false DR_MOCK_STATE=running run dr-up

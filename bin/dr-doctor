@@ -551,12 +551,44 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                 "sbx can only mount Windows paths. Set DRAUGR_PLUGIN_STORE to one."
         else
             _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
-            if [ -f "$(dr_codex_kit_dir)/spec.yaml" ]; then
-                ok "codex plugins" "$_plug_n enabled, mounted and installed by Draugr"
-            else
+            # Three different questions, and only the first can be answered
+            # from the configuration. Reporting "mounted and installed" for a
+            # mound that does not exist was an answer to none of them.
+            #
+            # dr_sandbox_state DIES when sandboxd cannot be reached, and
+            # dr-doctor is the command you run when that happens. The
+            # assignment is what keeps it alive: a dr_die inside $( ) exits
+            # the subshell, so the assignment fails and this catches it. An
+            # empty answer falls through to the record, which needs no daemon.
+            _plug_state=$(dr_sandbox_state "$DRAUGR_SANDBOX" 2>/dev/null) || _plug_state=
+            if ! [ -f "$(dr_codex_kit_dir)/spec.yaml" ]; then
                 note "codex plugins" "$_plug_n enabled, kit not written yet" \
                     "dr-up writes the kit and builds the mound with it."
+            elif [ "$_plug_state" = absent ]; then
+                note "codex plugins" "$_plug_n enabled, for the next mound" \
+                    "There is no mound yet. dr-up builds one with the library."
+            elif ! _plug_was=$(dr_codex_recorded_library); then
+                soft "codex plugins" "$_plug_n enabled, and no record of this mound's build" \
+                    "The mound predates the record, so Draugr cannot say whether it has the" \
+                    "library. Look at it with:  sbx inspect $DRAUGR_SANDBOX" \
+                    "To build it with the library, run dr-up --recreate"
+            elif [ -z "$_plug_was" ]; then
+                soft "codex plugins" "$_plug_n enabled, and this mound was built without the library" \
+                    "Only creation adds the mount, so the agent in it has no plugin from" \
+                    "this library. To give it them, run dr-up --recreate"
+            else
+                # The record says the mount was requested. Whether the agent
+                # loaded each plugin is a question only the agent answers.
+                ok "codex plugins" "$_plug_n enabled, and this mound was built with the library"
             fi
+        fi
+
+        # A writable overlap stops dr-up. Report it as the fault it is.
+        if _plug_bad=$(dr_codex_mount_conflict); then
+            bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
+                "Draugr installs that library in every Codex mound, so one writable mount" \
+                "changes what every other project installs. dr-up stops while this is set." \
+                "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false."
         fi
     fi
 

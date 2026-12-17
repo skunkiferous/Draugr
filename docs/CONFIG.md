@@ -1064,11 +1064,20 @@ while it runs.
 With this key true, `dr-up` adds both itself, for the same reason it already
 passes the repository:
 
-* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex`, unless the project
-  already mounts that directory or one above it, and
+* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex/seed`, the current
+  publication, unless the project already mounts that directory or one above
+  it. The directory above holds the build and staging trees and the previous
+  publication, and a mound sees none of them.
 * one generated kit that registers each marketplace and installs the enabled
-  plugins. Draugr writes it in `~/.config/draugr/generated-kits/codex-plugins`
-  and rewrites it whenever the library changes.
+  plugins. Draugr writes it in
+  `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`
+  and rewrites it whenever the library changes. The name carries that digest
+  so two libraries get two kits, and so no project deletes another's.
+
+`dr-up` refuses to build a mound while `DRAUGR_MOUNTS` overlaps the library
+with anything but `:ro`. Every Codex project installs from that one library,
+so one writable mount reaches all of them. An item with no access suffix
+leaves the mode to sbx and is refused for the same reason.
 
 Neither value passes through `DRAUGR_MOUNTS` or `DRAUGR_KIT`. Those two keys
 replace their earlier value instead of adding to it, so a project that named

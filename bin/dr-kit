@@ -374,6 +374,36 @@ apply)
     for k in "${new_args[@]}"; do
         printf '    %s\n' "$k" >&2
     done
+    # The generated Codex kit installs from a mount that only creation
+    # adds. Adding it to a mound built without that mount would run the
+    # install against a path holding nothing, or something else, and then
+    # record success. Ask sandboxd what this mound actually has.
+    if _gen=$(dr_codex_kit_ref); then
+        for k in "${new_refs[@]}"; do
+            [ "$k" = "$_gen" ] || continue
+            _libdir=$(dr_codex_mount_dir) || break
+            case "$(dr_codex_mound_library_state "$DRAUGR_SANDBOX" "$_libdir")" in
+                readonly) ;;
+                writable)
+                    dr_die "$DRAUGR_SANDBOX has the Codex plugin library mounted read-write" \
+                        "the library: $_libdir" \
+                        "Draugr will not install plugins from a library this mound can change." \
+                        "Check DRAUGR_MOUNTS, then run dr-up --recreate." ;;
+                absent)
+                    dr_die "$DRAUGR_SANDBOX has no mount of the Codex plugin library" \
+                        "the library: $_libdir" \
+                        "Only creation adds that mount, and this mound was built without it." \
+                        "The install would find nothing at that path. Run dr-up --recreate." ;;
+                *)
+                    dr_die "cannot tell whether $DRAUGR_SANDBOX has the Codex plugin library" \
+                        "the library: $_libdir" \
+                        "sbx named no mount for it, so the install cannot be shown to work." \
+                        "Look at it with:  sbx inspect $DRAUGR_SANDBOX" \
+                        "To build the mound with the mount, run dr-up --recreate." ;;
+            esac
+        done
+    fi
+
     dr_confirm "Add ${#new_refs[@]} kit(s) to $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
     # Add each kit in order so that a failure names the kit. sbx kit add
