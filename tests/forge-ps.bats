@@ -88,6 +88,61 @@ EOF
     [[ "$output" == *'DRAUGR_CHANGED=0'* ]]
 }
 
+# An automatic repair may replace an entry and may not create one. dr-forge up
+# reads the guest's entries once and then writes, so a revocation that lands in
+# that window used to be undone: the write path adds an entry when the comment
+# it was asked to replace is absent. The check runs under the same mutex as the
+# read, which is where it has to be.
+@test "authorize-key: -ReplaceOnly refuses to create an entry that is not there" {
+    forge_keys_ps ''
+    printf 'ssh-ed25519 Z2hp draugr-forge-wsl\n' > "$FORGE_KEYS"
+    local add="& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' -ReplaceComment 'draugr-mound:draugr-testrepo' -ReplaceOnly"
+
+    run forge_keys_ps "$add"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'nothing to replace'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
+    # Nothing was written, so a revoked mound stays revoked.
+    ! grep -q 'draugr-mound:draugr-testrepo' "$FORGE_KEYS" || return 1
+    grep -F 'ssh-ed25519 Z2hp draugr-forge-wsl' "$FORGE_KEYS"
+
+    # The positive control: with the entry present, the same call replaces it.
+    printf 'ssh-ed25519 YWJj draugr-mound:draugr-testrepo\n' >> "$FORGE_KEYS"
+    run forge_keys_ps "$add"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'DRAUGR_CHANGED=1'* ]]
+    grep -F 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' "$FORGE_KEYS"
+
+    # Without the switch, an absent entry is created. That is dr-forge key add,
+    # which is a decision an operator made.
+    printf 'ssh-ed25519 Z2hp draugr-forge-wsl\n' > "$FORGE_KEYS"
+    run forge_keys_ps "& '$PS_FORGE/guest/authorize-key.ps1' -PubKey 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' -ReplaceComment 'draugr-mound:draugr-testrepo'"
+    [ "$status" -eq 0 ]
+    grep -F 'ssh-ed25519 bW5v draugr-mound:draugr-testrepo' "$FORGE_KEYS"
+}
+
+# The listing that code compares, as opposed to the one an operator reads.
+@test "authorize-key: -ListMoundKeys prints each mound with its key body" {
+    forge_keys_ps ''
+    cat > "$FORGE_KEYS" <<'EOF'
+# a note
+ssh-ed25519 YWJj draugr-mound:draugr-one
+ssh-ed25519 ZGVm draugr-mound:draugr-two
+ssh-ed25519 Z2hp draugr-forge-wsl
+ssh-ed25519 amts somebody else
+EOF
+    run forge_keys_ps "& '$PS_FORGE/guest/authorize-key.ps1' -ListMoundKeys"
+    [ "$status" -eq 0 ]
+    # The managed mound entries, with their bodies, and nothing else: no
+    # header, no WSL key, no unmanaged entry, no comment prefix.
+    [[ "$output" == *"draugr-one"*"YWJj"* ]]
+    [[ "$output" == *"draugr-two"*"ZGVm"* ]]
+    [[ "$output" != *'Z2hp'* ]]
+    [[ "$output" != *'amts'* ]]
+    [[ "$output" != *'draugr-mound:'* ]]
+    [[ "$output" != *'authorized entries'* ]]
+}
+
 @test "authorize-key: legacy add deduplicates the key and list labels the WSL key" {
     forge_keys_ps ''
     printf 'ssh-ed25519 YWJj draugr_forge_wsl\nssh-ed25519 ZGVm Draugr mound\n' > "$FORGE_KEYS"

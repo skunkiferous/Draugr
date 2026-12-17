@@ -25,7 +25,9 @@ param(
     [string]$PubKey = '',
     [string]$PubKeyFile = '',
     [string]$ReplaceComment = '',
+    [switch]$ReplaceOnly,
     [switch]$List,
+    [switch]$ListMoundKeys,
     [string]$RemoveComment = '',
     [string]$RemovePubKeyFile = '',
     [string]$TunnelOptions = ''
@@ -43,7 +45,7 @@ $moundCommentPattern = '\Adraugr-mound:([A-Za-z0-9_.+][A-Za-z0-9_.+\-]*)\z'
 $infrastructureComments = 'appsandbox', 'draugr_admin_ed25519', 'draugr-tunnel', 'draugr_tunnel_ed25519'
 $removing = $RemoveComment -or $RemovePubKeyFile
 
-if (-not $List -and -not $RemoveComment) {
+if (-not $List -and -not $ListMoundKeys -and -not $RemoveComment) {
     if ($RemovePubKeyFile) { $PubKeyFile = $RemovePubKeyFile }
     if ($PubKeyFile) { $PubKey = Get-Content -LiteralPath $PubKeyFile -Raw -Encoding UTF8 }
     if (-not $PubKey) { throw 'authorize-key.ps1: -PubKey or -PubKeyFile is required' }
@@ -85,6 +87,26 @@ function Show-KeyComments([string[]]$Lines) {
         }
     }
     if ($count -eq 0) { Write-Output '  (none)' }
+}
+
+# The same entries as Show-KeyComments, for a caller that has to COMPARE
+# them rather than read them. One line per managed mound entry, as
+# `<mound><tab><key body>`, and nothing else: no header, no count, no
+# unmanaged entries. A name is not an identity, so the body travels with it.
+# Without the body, a mound holding a key the guest does not authorize cannot
+# be told from one holding the right key, and the first reports as healthy.
+#
+# Both fields come from anchored patterns over a restricted character set, so
+# neither can carry a tab, a newline or a control character into the output.
+function Show-MoundKeys([string[]]$Lines) {
+    foreach ($line in $Lines) {
+        $entry = $entryPattern.Match($line.Trim())
+        if (-not $entry.Success) { continue }
+        $comment = $entry.Groups['comment'].Value
+        if ($comment -cmatch $moundCommentPattern) {
+            Write-Output ("{0}`t{1}" -f $Matches[1], $entry.Groups['body'].Value)
+        }
+    }
 }
 
 function Set-KeyFileAcl([string]$Path) {
@@ -131,6 +153,7 @@ try {
     $lines = @()
     if ($exists) { $lines = @(Get-Content -LiteralPath $file -Encoding UTF8) }
     if ($List) { Show-KeyComments $lines; return }
+    if ($ListMoundKeys) { Show-MoundKeys $lines; return }
 
     $kept = [Collections.Generic.List[string]]::new()
     $matched = [Collections.Generic.List[string]]::new()
@@ -155,6 +178,16 @@ try {
         # Save the comment so the error can name the conflicting entry.
         if ($bodyMatches) { $sameBody = $true; $sameBodyComment = $comment }
         $kept.Add($line)
+    }
+
+    # Refuse to CREATE an entry when the caller asked only to replace one.
+    # This runs under the same mutex as the read above, so an entry removed
+    # between an automatic repair's reading of the list and its write is
+    # noticed here instead of being silently restored.
+    if ($ReplaceOnly -and -not $removing -and $matched.Count -eq 0) {
+        throw ("nothing to replace: the guest authorizes no entry with the comment " +
+               "'$(Format-KeyComment $ReplaceComment)'. An automatic repair never creates an " +
+               "authorization. Run dr-forge key add in that project to authorize it.")
     }
 
     if ($removing) {

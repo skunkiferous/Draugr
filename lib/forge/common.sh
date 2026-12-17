@@ -235,15 +235,17 @@ dr_forge_copy() {
 #
 # Capture the output instead of piping it through tr. A pipe would hand the
 # caller tr's exit status, and only a caller that set pipefail would see that
-# PowerShell failed. dr_forge_guest_mounds reads this status to tell "the
+# PowerShell failed. dr_forge_guest_mound_keys reads this status to tell "the
 # guest authorizes nothing" from "the guest did not answer", and those are
 # different answers. Strip the carriage returns with a string replacement, so
 # nothing in this function depends on the caller's shell options.
 dr_forge_key() {
-    local vm=$1 verb=$2 name=$3 public_file=${4:-} ps out rc=0
+    local vm=$1 verb=$2 name=$3 public_file=${4:-} flag=${5:-} ps out rc=0
     local args=()
     ps=$(dr_forge_win_path "$_dr_forge_lib/guest.ps1") || return 1
     if [ -n "$name" ]; then args+=(-KeyComment "$name"); fi
+    # One optional switch, such as -ReplaceOnly. Empty adds no argument.
+    if [ -n "$flag" ]; then args+=("$flag"); fi
     if [ -n "$public_file" ]; then
         local win_file
         win_file=$(dr_forge_win_path "$public_file") || return 1
@@ -263,6 +265,12 @@ dr_forge_key() {
 # snippets, as the mound does. If you add command checks, test each tool
 # separately. dash can report only the first name in a multi-name query.
 dr_forge_mound_key_add() (
+    # --replace-only is for the automatic repairs in dr-up and dr-forge up:
+    # they may replace the entry the guest already holds for this mound, and
+    # they may not create one. An operator running dr-forge key add is making
+    # the decision, so that path creates.
+    local replace_only=
+    if [ "${1:-}" = --replace-only ]; then replace_only=-ReplaceOnly; shift; fi
     local vm=$1 mound=$2 public_line public_file public_body snippet
     dr_simple_name "$mound" || dr_die "invalid mound name: '$mound'"
     # Keep the WSL command aliases unambiguous.
@@ -338,7 +346,7 @@ dr_forge_mound_key_add() (
     ' sh "$snippet" "$(dr_forge_alias_host "$vm")" || dr_die \
         "could not install SSH config in '$mound'. Draugr stopped before authorizing a key."
 
-    dr_forge_key "$vm" add "$mound" "$public_file" || exit "$?"
+    dr_forge_key "$vm" add "$mound" "$public_file" "$replace_only" || exit "$?"
     dr_ok "In '$mound', connect with: ssh $(dr_forge_alias_host "$vm")"
     dr_info 'Draugr transferred only the public key.'
 )
@@ -385,6 +393,17 @@ dr_forge_mound_key_probe() {
     out=$(dr_sbx exec "$mound" -- sh -c '
         if test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"; then
             echo key=yes
+            # The second field of the public key file is the key body, which
+            # is what the guest stores too. A name says which mound asked; the
+            # body says whether this is the key the guest authorized.
+            #
+            # `read`, not awk or sed: this whole script is a single-quoted
+            # bash string, so a single quote anywhere in it ends the string
+            # and the rest arrives as host shell. An empty body is reported as
+            # an empty value, and the caller reads that as "could not be read"
+            # rather than as a key that does not match.
+            read -r _kt _kb _krest < "$HOME/.ssh/draugr_forge.pub" || true
+            echo "body=$_kb"
         else
             echo key=no
         fi
@@ -405,57 +424,102 @@ dr_forge_mound_key_probe() {
     esac
 }
 
-# dr_forge_guest_mounds <vm>: print the mound names the guest authorizes.
+# dr_forge_guest_mound_keys <vm>: print what the guest authorizes, per mound.
 #
-# The guest's authorized_keys comment is the durable record. It outlives the
-# mound and names it exactly, which is what makes a recreated mound
-# recognizable: the entry is still there and the private key is gone.
+# One line per managed entry, as "<mound><tab><key body>". The guest's
+# authorized_keys entry is the durable record. It outlives the mound and names
+# it exactly, which is what makes a recreated mound recognizable: the entry is
+# still there and the private key is gone.
 #
-# One name per line, read from the "draugr-mound:<name>" comments that
-# authorize-key.ps1 -List prints. Returns 1 when the guest did not answer, so
-# an unreachable guest is never read as "this mound was never authorized".
-dr_forge_guest_mounds() {
+# The body travels with the name because a name is not an identity. Comparing
+# only names cannot tell a mound holding the authorized key from one holding a
+# different key under the same name, and the second reported as healthy while
+# every forge command in that mound failed.
+#
+# Returns 1 when the guest did not answer, so an unreachable guest is never
+# read as "this mound was never authorized".
+dr_forge_guest_mound_keys() {
     local vm=$1 out
-    out=$(dr_forge_key "$vm" list '' 2>/dev/null) || return 1
+    # key-mounds, not key-list: the operator's listing is prose and the body
+    # is not in it. This one is `<mound><tab><body>`, one line per managed
+    # entry, which is what a comparison needs.
+    out=$(dr_forge_key "$vm" mounds '' 2>/dev/null) || return 1
+    # Keep only well-formed lines. A guest that answers something else must
+    # not have its text read as an authorization.
     printf '%s\n' "$out" |
-        sed -n 's/^[[:space:]]*draugr-mound:\([^[:space:]]*\)[[:space:]]*$/\1/p'
+        sed -n '/^[A-Za-z0-9_.+][A-Za-z0-9_.+-]*\t[A-Za-z0-9+/=]\{1,\}$/p'
 }
 
 # dr_forge_mound_key_state <vm> <mound> [guest list]: classify one mound.
 #
 # Prints "state=<word>" and, when the mound answered, "mux=yes|no":
 #
-#   healthy     the guest authorizes this mound and the mound holds its key
+#   healthy     the guest authorizes this mound and the mound holds THAT key
+#   mismatched  both sides have a key under this name and they differ, so the
+#               mound cannot sign in and no re-add may be done for it
 #   recreated   the guest authorizes it and the mound has no key, so dr-up
 #               built a new home and the key died with the old one
 #   revoked     the mound holds a key the guest does not authorize
 #   none        neither side has anything, so this is not a forge mound
-#   unreadable  the mound or the guest did not answer
+#   unreadable  the mound or the guest did not answer, or the mound holds a
+#               key whose body could not be read
 #
 # The pair is readable at both ends and cannot disagree with itself, so
 # Draugr keeps no "this mound had a key" stamp. A host-side stamp would be a
 # second source of truth that goes stale, and a mound-side one would have
 # died with the mound.
 #
-# The third argument is the output of dr_forge_guest_mounds, for a caller
+# The third argument is the output of dr_forge_guest_mound_keys, for a caller
 # that reconciles several mounds against one reading of the guest.
 dr_forge_mound_key_state() {
-    local vm=$1 mound=$2 probe key listed guests
+    local vm=$1 mound=$2 probe key listed guests line held authorized
     if [ $# -ge 3 ]; then
         guests=$3
     else
-        guests=$(dr_forge_guest_mounds "$vm") || { printf 'state=unreadable\n'; return 0; }
+        guests=$(dr_forge_guest_mound_keys "$vm") || { printf 'state=unreadable\n'; return 0; }
     fi
     probe=$(dr_forge_mound_key_probe "$mound") || { printf 'state=unreadable\n'; return 0; }
     case "$probe" in *key=yes*) key=yes ;; *) key=no ;; esac
-    # Compare whole lines. A mound named "web" must not match "web-api".
-    case $'\n'"$guests"$'\n' in
-        *$'\n'"$mound"$'\n'*) listed=yes ;;
-        *) listed=no ;;
-    esac
+
+    # The body of the key the mound holds, if it holds one. Read with a loop
+    # rather than a pipe: `sed ... | head -1` makes the writer die of SIGPIPE
+    # under `set -o pipefail`, which would turn a readable key into a failure.
+    held=
+    while IFS= read -r line; do
+        case "$line" in body=*) held=${line#body=}; break ;; esac
+    done <<EOF
+$probe
+EOF
+
+    # The body the guest authorizes under this mound's name. Match the name
+    # as a whole field: a mound named "web" must not match "web-api".
+    authorized=
+    listed=no
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in
+            "$mound"$'\t'*) listed=yes; authorized=${line#*$'\t'}; break ;;
+        esac
+    done <<EOF
+$guests
+EOF
 
     if [ "$listed" = yes ] && [ "$key" = yes ]; then
-        printf 'state=healthy\n'
+        # The pair is what makes a key work. Two keys under one name is the
+        # case that used to report healthy while every forge command in the
+        # mound failed, because only their existence was compared.
+        #
+        # An unreadable body blocks only this comparison. It says nothing
+        # about a mound the guest does not list, so it must not reach the
+        # verdicts below: whatever an empty public key file means, it is not
+        # "the guest authorizes this".
+        if [ -z "$held" ]; then
+            printf 'state=unreadable\n'
+        elif [ "$held" = "$authorized" ]; then
+            printf 'state=healthy\n'
+        else
+            printf 'state=mismatched\n'
+        fi
     elif [ "$listed" = yes ]; then
         printf 'state=recreated\n'
     elif [ "$key" = yes ]; then

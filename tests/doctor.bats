@@ -614,6 +614,73 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" == *"the only remote(s) point into the mound"* ]]
 }
 
+# Git pushes to remote.<name>.pushurl when that is set, so a remote can fetch
+# from a server and push into the mound. Reading only the fetch URL called this
+# remote safe, and the advisory stayed quiet because the fetch URL counted as a
+# route off this machine.
+@test "dr-doctor: a remote that only PUSHES into the mound is still a mound remote" {
+    git -C "$REPO" remote add origin https://github.com/example/x.git
+    git -C "$REPO" config --add remote.origin.pushurl "$(mound_url)"
+    run dr-doctor
+    [[ "$output" == *"point into the mound"* ]]
+    [[ "$output" == *"origin"* ]]
+}
+
+# A branch pushes to branch.<name>.pushRemote, or remote.pushDefault, before it
+# falls back to its upstream. Neither override was read.
+@test "dr-doctor: a branch that PUSHES to a mound remote is an error" {
+    local branch
+    branch=$(git -C "$REPO" symbolic-ref --short HEAD)
+    git -C "$REPO" remote add origin https://github.com/example/x.git
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    git -C "$REPO" config "branch.$branch.remote" origin
+    git -C "$REPO" config "branch.$branch.merge" "refs/heads/$branch"
+    git -C "$REPO" config "branch.$branch.pushRemote" draugr
+    run dr-doctor
+    [[ "$output" == *"✗ branch upstream"* ]]
+    [[ "$output" == *"$branch pushes"* ]]
+    # The cure has to undo the override that actually sends the work there.
+    [[ "$output" == *"--unset branch.$branch.pushRemote"* ]]
+}
+
+@test "dr-doctor: remote.pushDefault into the mound is an error" {
+    local branch
+    branch=$(git -C "$REPO" symbolic-ref --short HEAD)
+    git -C "$REPO" remote add origin https://github.com/example/x.git
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    git -C "$REPO" config "branch.$branch.remote" origin
+    git -C "$REPO" config "branch.$branch.merge" "refs/heads/$branch"
+    git -C "$REPO" config remote.pushDefault draugr
+    run dr-doctor
+    [[ "$output" == *"✗ branch upstream"* ]]
+    [[ "$output" == *"$branch pushes"* ]]
+}
+
+# These lines are printed to be pasted into a shell. A valid branch name can
+# hold characters the shell reads as syntax: `release&docs` ran the command up
+# to `branch.release` in the background and then `docs.remote` as a command.
+@test "dr-doctor: the repair commands survive a branch name with shell syntax" {
+    git -C "$REPO" checkout -q -b 'release&docs'
+    git -C "$REPO" remote add draugr "$(mound_url)"
+    git -C "$REPO" config 'branch.release&docs.remote' draugr
+    git -C "$REPO" config 'branch.release&docs.merge' 'refs/heads/release&docs'
+    run dr-doctor
+    [[ "$output" == *"✗ branch upstream"* ]]
+    # The ampersand must not reach the shell unquoted. Either a backslash or
+    # quotes around the whole argument is fine; a bare & is not.
+    [[ "$output" != *"--unset branch.release&docs.remote"* ]]
+    [[ "$output" == *'release'*'docs.remote'* ]]
+
+    # The strong form: take the printed line and run it. If it is quoted
+    # correctly the branch stops tracking the mound; if not, the shell
+    # mis-parses it and the configuration survives.
+    local line
+    line=$(printf '%s\n' "$output" | grep -m1 -- '--unset.*remote')
+    bash -c "$line"
+    run git -C "$REPO" config --get 'branch.release&docs.remote'
+    [ "$status" -ne 0 ]
+}
+
 @test "dr-doctor: a project with no remotes at all is not reported" {
     run dr-doctor
     # Nothing can be misread, so there is nothing to say.
@@ -633,8 +700,8 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     # fixture can fail too, so a non-zero status would pass either way.
     [[ "$output" == *"✗ branch upstream"* ]]
     [ "$status" -ne 0 ]
-    [[ "$output" == *"track a mound remote"* ]]
-    [[ "$output" == *"$branch -> draugr"* ]]
+    [[ "$output" == *"reach a mound remote"* ]]
+    [[ "$output" == *"$branch pulls"* ]]
     [[ "$output" == *"--unset branch.$branch.remote"* ]]
     [[ "$output" == *"--unset branch.$branch.merge"* ]]
     # The defect replaces the advisory: this is no longer a risk.

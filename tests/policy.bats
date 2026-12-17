@@ -578,7 +578,23 @@ SPEC
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
     run dr-policy --pending
     [ "$status" -eq 0 ]
-    [ "$(printf '%s\n' "$output" | grep -c '^  a\.example\.com$')" -eq 1 ]
+    # One line, with the host first so a list can still be cut from it.
+    [ "$(printf '%s\n' "$output" | grep -c '^  a\.example\.com  *port')" -eq 1 ]
+    # Both ports named on it. Without them the operator cannot see what an
+    # answer opens, and a port that arrived since they read this is answered
+    # with the rest.
+    [[ "$output" == *'443'* ]]
+    [[ "$output" == *'80'* ]]
+}
+
+# The confirmation counted requests and named no port, so the operator could
+# not see what they were about to open. The ports come from the list that is
+# about to be answered, so a request that arrived since the report is in it.
+@test "dr-policy --approve: names each port it is about to open" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
+    run dr-policy --approve a.example.com -y
+    [[ "$output" == *'allows a.example.com:443'* ]]
+    [[ "$output" == *'allows a.example.com:80'* ]]
 }
 
 # The cross-check. A rule does NOT retract a queued request: measured, after

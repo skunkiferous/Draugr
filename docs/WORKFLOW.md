@@ -443,6 +443,13 @@ The proxy recorded the same refusal for all three.
 
 ### A remote that points into the mound
 
+`dr-doctor` reads every URL a remote can use, not only the one it fetches from. Git takes its push
+destination from `remote.<name>.pushurl` when that is set, and a branch pushes to
+`branch.<name>.pushRemote`, or `remote.pushDefault`, before falling back to its upstream. A remote
+that fetches over HTTPS from a server and pushes into the mound is therefore a remote that leaves
+work in a sandbox, and reading only the fetch URL called it safe.
+
+
 A project that Draugr has started has at least one git remote that goes nowhere outside this
 machine. sbx adds its own, named `sandbox-<mound>`, pointing at the sandbox git daemon on
 loopback, and `dr-sync` adds `draugr`, pointing at `<mound>.sbx`. On a project with no `origin`

@@ -307,6 +307,14 @@ EOF
     grep -F -- '-ReplaceComment draugr-mound:$KeyComment' "$DR_ROOT/lib/forge/guest.ps1"
 }
 
+# The switch has to survive the hop through guest.ps1, and every other test of
+# it calls authorize-key.ps1 directly. Read the command guest.ps1 composes.
+@test "dr-forge key add: guest.ps1 forwards -ReplaceOnly to the guest script" {
+    local ps="$DR_ROOT/lib/forge/guest.ps1"
+    grep -F -- "if (\$ReplaceOnly) { ' -ReplaceOnly' }" "$ps"
+    grep -F -- '-ReplaceComment draugr-mound:$KeyComment$replaceOnly' "$ps"
+}
+
 # Start from the mock's own healthy answer and override only the named
 # facts. probe_with starts from a sparse base that fails several links on
 # purpose, which is wrong for a test about one deep link. Reading the
@@ -413,7 +421,9 @@ forge_key_mound() {
 @test "dr-forge doctor: a mound authorized before multiplexing is told to run key add again" {
     forge_key_mound
     : > "$HOME/.ssh/draugr_forge"
-    : > "$HOME/.ssh/draugr_forge.pub"
+    # A real public key line, because the state compares the key body and not
+    # only the file. An empty file is a mound whose key cannot be read.
+    printf 'ssh-ed25519 AAAATEST mound\n' > "$HOME/.ssh/draugr_forge.pub"
     # The guest authorizes this mound, so the key state is healthy and the only
     # thing left to report is the old managed block.
     export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
@@ -1076,10 +1086,11 @@ EOF
     export DR_MOCK_LOG="$DR_TMP/calls.log"
     run dr-forge up
     [ "$status" -eq 0 ]
-    # key-list is the reconciliation pass reading the guest's authorized
-    # comments. It runs after the tunnel probe and asks for nothing else.
+    # key-mounds is the reconciliation pass reading what the guest authorizes,
+    # per mound and with the key body. It runs after the tunnel probe and asks
+    # for nothing else.
     modes=$(grep -oE '\-Mode [a-z-]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
-    [ "$modes" = "start tunnel key-list " ]
+    [ "$modes" = "start tunnel key-mounds " ]
     ! grep -q -- '-TunnelScript' "$DR_MOCK_LOG"
 }
 
@@ -1168,7 +1179,7 @@ EOF
     modes=$(grep -oE '\-Mode [a-z-]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
     # key-list is the pass that re-adds the key of a rebuilt mound. It runs
     # before the viewer, so a repair is not held up by an optional window.
-    [ "$modes" = "start tunnel key-list screen " ]
+    [ "$modes" = "start tunnel key-mounds screen " ]
     [[ "$output" == *"screen"* ]]
 }
 
@@ -2987,7 +2998,7 @@ mound_lost_key() {
     rm -f "$HOME/.ssh/draugr_forge" "$HOME/.ssh/draugr_forge.pub"
 }
 
-@test "dr_forge_mound_key_state: the guest entry and the mound key make four answers" {
+@test "dr_forge_mound_key_state: the guest entry and the mound key make five answers" {
     dr_load_common
     dr_forge_available
     key_state_mound
@@ -3013,6 +3024,48 @@ mound_lost_key() {
     mound_lost_key
     run dr_forge_mound_key_state mock-vm draugr-testrepo
     [[ "$output" == *state=none* ]]
+}
+
+# The case that used to report healthy. Both sides hold a key under this
+# name, and they are not the same key, so nothing in the mound can sign in.
+# Comparing only their existence called that healthy.
+@test "dr_forge_mound_key_state: a key the guest does not authorize is not healthy" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    mound_holds_key
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    export DR_MOCK_GUEST_KEYS='draugr-testrepo=AAAADIFFERENT'
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=mismatched* ]]
+    [[ "$output" != *state=healthy* ]]
+
+    # The same pair, matching again, is healthy. Without this the test would
+    # pass for a function that answered "mismatched" to everything.
+    export DR_MOCK_GUEST_KEYS='draugr-testrepo=AAAATEST'
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=healthy* ]]
+}
+
+# An empty public key file blocks the comparison and nothing else. It must not
+# be read as a verdict in either direction.
+@test "dr_forge_mound_key_state: a key whose body cannot be read is not compared" {
+    dr_load_common
+    dr_forge_available
+    key_state_mound
+    printf 'private\n' > "$HOME/.ssh/draugr_forge"
+    : > "$HOME/.ssh/draugr_forge.pub"
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=unreadable* ]]
+    [[ "$output" != *state=healthy* ]]
+    [[ "$output" != *state=mismatched* ]]
+
+    # With the guest authorizing nothing, the unreadable body is irrelevant:
+    # whatever the mound holds, the guest does not trust it.
+    export DR_MOCK_GUEST_MOUNDS=
+    run dr_forge_mound_key_state mock-vm draugr-testrepo
+    [[ "$output" == *state=revoked* ]]
 }
 
 @test "dr_forge_mound_key_state: a guest entry for another mound is not this one" {
@@ -3094,18 +3147,38 @@ mound_lost_key() {
     [[ "$output" == *state=healthy* ]]
 }
 
-@test "dr_forge_guest_mounds: reads the draugr-mound comments and nothing else" {
+@test "dr_forge_guest_mound_keys: reads the managed entries and nothing else" {
     dr_load_common
     dr_forge_available
     export DR_MOCK_GUEST_MOUNDS='draugr-one draugr-two'
-    run dr_forge_guest_mounds mock-vm
+    export DR_MOCK_GUEST_KEYS='draugr-two=AAAAOTHER'
+    run dr_forge_guest_mound_keys mock-vm
     [ "$status" -eq 0 ]
     # Exact lines, and only those lines. Asserting that each name appears
     # somewhere would pass while the WSL key and the comment prefix came
     # through as extra entries.
     [ "${#lines[@]}" -eq 2 ]
-    [ "${lines[0]}" = draugr-one ]
-    [ "${lines[1]}" = draugr-two ]
+    [ "${lines[0]}" = "draugr-one"$'\t'"AAAATEST" ]
+    [ "${lines[1]}" = "draugr-two"$'\t'"AAAAOTHER" ]
+}
+
+# A guest that answers something else must not have its text read as an
+# authorization. Only a well-formed "<mound><tab><body>" line counts.
+@test "dr_forge_guest_mound_keys: refuses a line that is not a mound and a key" {
+    dr_load_common
+    dr_forge_available
+    # Four answers that must not be read as an authorization, and one that
+    # must: a prose header, a comment-prefixed name with no key at all, a
+    # name with a space in it, and a body that is not a key body.
+    export DR_MOCK_GUEST_KEYS_RAW='--- authorized entries, by comment ---
+  draugr-mound:draugr-one
+draugr one	AAAATEST
+draugr-three	not a key body
+draugr-one	AAAATEST'
+    run dr_forge_guest_mound_keys mock-vm
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 1 ]
+    [ "${lines[0]}" = "draugr-one"$'\t'"AAAATEST" ]
 }
 
 @test "dr-forge doctor: a rebuilt mound is reported as rebuilt, not as unauthorized" {
@@ -3121,11 +3194,47 @@ mound_lost_key() {
 @test "dr-forge doctor: a key the guest does not authorize is reported as revoked" {
     forge_key_mound
     : > "$HOME/.ssh/draugr_forge"
-    : > "$HOME/.ssh/draugr_forge.pub"
+    printf 'ssh-ed25519 AAAATEST mound\n' > "$HOME/.ssh/draugr_forge.pub"
     export DR_MOCK_GUEST_MOUNDS=
     run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
     [[ "$output" == *'does not authorize'* ]]
     [[ "$output" != *'was rebuilt'* ]]
+}
+
+@test "dr-forge doctor: a key that differs from the guest's entry is reported" {
+    forge_key_mound
+    printf 'private\n' > "$HOME/.ssh/draugr_forge"
+    printf 'ssh-ed25519 AAAATEST mound\n' > "$HOME/.ssh/draugr_forge.pub"
+    export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
+    export DR_MOCK_GUEST_KEYS='draugr-testrepo=AAAADIFFERENT'
+    run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
+    [[ "$output" == *'holds a different key from the one the guest authorizes'* ]]
+    [[ "$output" == *'dr-forge key add'* ]]
+    [[ "$output" == *'dr-forge key rm draugr-testrepo'* ]]
+    # The old report. This is the regression the comparison exists to stop.
+    [[ "$output" != *"authorized in the guest as draugr-mound:draugr-testrepo"* ]]
+}
+
+# Replacing the guest's entry here would settle a conflict nobody decided,
+# and it is also how a revocation made moments ago gets undone.
+@test "dr-forge up: never replaces a key that differs from the guest's entry" {
+    export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
+    export DR_MOCK_NAMES=draugr-other DR_MOCK_NAME=draugr-other
+    export DR_MOCK_GUEST_MOUNDS=draugr-other
+    export DR_MOCK_GUEST_KEYS='draugr-other=AAAADIFFERENT'
+    mkdir -p "$HOME/.ssh"
+    printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
+    printf 'private\n' > "$HOME/.ssh/draugr_forge"
+    # A body of the shape dr_forge_mound_key_add insists on, and the mound's
+    # own name as the comment. With anything else a re-add dies before it
+    # reaches the guest, and this test would hold for the wrong reason.
+    printf 'ssh-ed25519 %s draugr-other\n' 'AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' > "$HOME/.ssh/draugr_forge.pub"
+    : > "$DR_MOCK_LOG"
+
+    run dr-forge up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'does not authorize'* ]]
+    ! grep -q -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }
 
 @test "dr-forge up: re-adds the key of a mound rebuilt while the forge was off" {
@@ -3143,6 +3252,23 @@ mound_lost_key() {
     # belongs to another project.
     grep -F -- '-Mode key-add -Vm mock-vm -KeyComment draugr-other' "$DR_MOCK_LOG"
     [ -s "$HOME/.ssh/draugr_forge" ]
+    # -ReplaceOnly, because this is a repair and not an authorization: if the
+    # entry it read is gone by the time it writes, the write must fail rather
+    # than restore a grant somebody revoked in between.
+    grep -F -- '-ReplaceOnly' "$DR_MOCK_LOG"
+}
+
+# An operator running dr-forge key add IS making the decision, so that path
+# creates an entry. Sending -ReplaceOnly from here would break first-time
+# authorization, which is the command's whole purpose.
+@test "dr-forge key add: authorizes a mound the guest does not list yet" {
+    forge_key_mound
+    export DR_MOCK_GUEST_MOUNDS=
+    : > "$DR_MOCK_LOG"
+    run dr-forge key add
+    [ "$status" -eq 0 ]
+    grep -F -- '-Mode key-add -Vm mock-vm -KeyComment draugr-testrepo' "$DR_MOCK_LOG"
+    ! grep -F -- '-ReplaceOnly' "$DR_MOCK_LOG" || return 1
 }
 
 @test "dr-forge up: never authorizes a mound the guest does not already list" {

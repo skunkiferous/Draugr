@@ -13,7 +13,9 @@
 #   DR_MOCK_PROBE_VM    the VM name in the default probe answer (default mock-vm)
 #   DR_MOCK_GUEST_RC    the exit code of a guest.ps1 call. It acts as the code of the GUEST.
 #                       dr-forge exec must never make up that code
-#   DR_MOCK_GUEST_MOUNDS  the mound names that guest.ps1 -Mode key-list reports
+#   DR_MOCK_GUEST_MOUNDS  the mound names that guest.ps1 key-list/key-mounds report
+#   DR_MOCK_GUEST_KEYS    per-mound key bodies, as name=BODY, for key-mounds
+#   DR_MOCK_GUEST_KEYS_RAW  verbatim key-mounds output, for malformed answers
 #
 # Report a healthy Forge by default. A test can override the fields it needs.
 set -euo pipefail
@@ -84,11 +86,18 @@ EOF
         fi
         ;;
     *guest.ps1)
-        # key-list is the one mode with output of its own: it reports the
-        # comments the guest authorizes, and Draugr reads that answer to tell a
-        # rebuilt mound from one that was never authorized.
+        # Two modes have output of their own, and they report the same entries
+        # in two shapes: key-list is the operator's listing, key-mounds is the
+        # record that code compares. Draugr reads the second to tell a rebuilt
+        # mound from one that was never authorized, and to tell either from a
+        # mound holding a key the guest does not authorize.
         #
         #   DR_MOCK_GUEST_MOUNDS  space-separated mound names the guest authorizes
+        #   DR_MOCK_GUEST_KEYS    space-separated name=BODY overrides for the
+        #                         key body. A mound not named here gets
+        #                         AAAATEST, which is the body the fixtures
+        #                         write into the mound, so the default pair
+        #                         matches and the default state is healthy.
         #
         # Every other mode prints nothing. The stdout of exec belongs to the
         # guest, and output made up here hides a dr-forge that printed nothing.
@@ -97,6 +106,24 @@ EOF
             printf '  draugr-forge-wsl (WSL key)\n'
             for m in ${DR_MOCK_GUEST_MOUNDS:-}; do
                 printf '  draugr-mound:%s\n' "$m"
+            done
+        elif [ "$mode" = key-mounds ]; then
+            # DR_MOCK_GUEST_KEYS_RAW answers with exactly this text, so a test
+            # can hand the reader prose, a name with a space, or a body that is
+            # not a key. Without it the mock emits only well-formed lines and
+            # the reader's filter has nothing to refuse.
+            if [ -n "${DR_MOCK_GUEST_KEYS_RAW:-}" ]; then
+                printf '%s\n' "$DR_MOCK_GUEST_KEYS_RAW"
+                exit "${DR_MOCK_GUEST_RC:-0}"
+            fi
+            for m in ${DR_MOCK_GUEST_MOUNDS:-}; do
+                body=AAAATEST
+                for kv in ${DR_MOCK_GUEST_KEYS:-}; do
+                    case "$kv" in
+                        "$m"=*) body=${kv#*=} ;;
+                    esac
+                done
+                printf '%s\t%s\n' "$m" "$body"
             done
         fi
         exit "${DR_MOCK_GUEST_RC:-0}"

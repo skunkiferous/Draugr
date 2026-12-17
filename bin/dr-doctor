@@ -386,10 +386,20 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     # the time anybody looked, the upstream was already wrong.
     #
     # Report only. Draugr does not rewrite a user's git configuration.
+    # Read every URL the remote can use, not just the one it fetches from.
+    # Git takes its push destination from remote.<name>.pushurl when that is
+    # set, so a remote can fetch over https from a server and push into the
+    # mound. Reading only the fetch URL called that remote safe.
     _mound_remotes=(); _other_remotes=()
     while IFS= read -r _r; do
         [ -n "$_r" ] || continue
-        if dr_remote_is_mound_url "$(git -C "$repo" remote get-url "$_r" 2>/dev/null)"; then
+        _is_mound=
+        while IFS= read -r _u; do
+            [ -n "$_u" ] || continue
+            if dr_remote_is_mound_url "$_u"; then _is_mound=1; fi
+        done < <(git -C "$repo" remote get-url "$_r" 2>/dev/null
+                 git -C "$repo" remote get-url --push --all "$_r" 2>/dev/null)
+        if [ -n "$_is_mound" ]; then
             _mound_remotes+=("$_r")
         else
             _other_remotes+=("$_r")
@@ -398,26 +408,54 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
 
     # The defect: a branch's upstream IS a mound remote. This is not a risk,
     # it has already happened, so it names the two lines that undo it.
+    #
+    # A branch has two destinations and they need not agree. It pulls from its
+    # upstream, and it pushes to branch.<name>.pushRemote if that is set, else
+    # to remote.pushDefault, else to its upstream. A push override was not
+    # read at all, so a branch pulling from origin and pushing into the mound
+    # was reported as healthy.
     _tracking=()
     if [ ${#_mound_remotes[@]} -gt 0 ]; then
+        _push_default=$(git -C "$repo" config --get remote.pushDefault 2>/dev/null || :)
         while IFS=$'\t' read -r _b _rem; do
             # A branch with no upstream leaves the second field empty.
-            if [ -z "$_b" ] || [ -z "$_rem" ]; then continue; fi
+            [ -n "$_b" ] || continue
+            _push=$(git -C "$repo" config --get "branch.$_b.pushRemote" 2>/dev/null || :)
+            [ -n "$_push" ] || _push=$_push_default
+            [ -n "$_push" ] || _push=$_rem
+            _why=
             for _r in "${_mound_remotes[@]}"; do
-                [ "$_rem" = "$_r" ] || continue
-                _tracking+=("$_b -> $_rem")
+                if [ -n "$_rem" ] && [ "$_rem" = "$_r" ]; then _why=pulls; fi
+                if [ -n "$_push" ] && [ "$_push" = "$_r" ]; then
+                    if [ -n "$_why" ]; then _why="pulls and pushes"; else _why=pushes; fi
+                fi
             done
+            [ -n "$_why" ] || continue
+            if [ -n "$_rem" ] && [ "$_push" != "$_rem" ]; then
+                _tracking+=("$_b $_why (${_rem:-none} / $_push)")
+            else
+                _tracking+=("$_b $_why ($_push)")
+            fi
         done < <(git -C "$repo" for-each-ref --format='%(refname:short)%09%(upstream:remotename)' \
             refs/heads 2>/dev/null)
     fi
 
     if [ ${#_tracking[@]} -gt 0 ]; then
+        # Quote every complete argument. These lines are printed to be pasted
+        # into a shell, and a valid branch name can hold characters the shell
+        # reads as syntax: `release&docs` ran `git ... --unset branch.release`
+        # in the background and then `docs.remote` as a command. A repository
+        # path with a space broke the same lines.
         _adv=("A plain git push or git pull on that branch talks to the sandbox.")
         for _t in "${_tracking[@]}"; do
-            _adv+=("  git -C $repo config --unset branch.${_t%% *}.remote")
-            _adv+=("  git -C $repo config --unset branch.${_t%% *}.merge")
+            _tb=${_t%% *}
+            _adv+=("  git -C $(printf '%q' "$repo") config --unset $(printf '%q' "branch.$_tb.remote")")
+            _adv+=("  git -C $(printf '%q' "$repo") config --unset $(printf '%q' "branch.$_tb.merge")")
+            if [ -n "$(git -C "$repo" config --get "branch.$_tb.pushRemote" 2>/dev/null || :)" ]; then
+                _adv+=("  git -C $(printf '%q' "$repo") config --unset $(printf '%q' "branch.$_tb.pushRemote")")
+            fi
         done
-        bad "branch upstream" "${#_tracking[@]} branch(es) track a mound remote: ${_tracking[*]}" \
+        bad "branch upstream" "${#_tracking[@]} branch(es) reach a mound remote: ${_tracking[*]}" \
             "${_adv[@]}"
     elif [ ${#_mound_remotes[@]} -gt 0 ] && [ ${#_other_remotes[@]} -eq 0 ]; then
         # The advisory: nothing here leaves this machine, so a client that
@@ -425,7 +463,7 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         soft "git remotes" "the only remote(s) point into the mound: ${_mound_remotes[*]}" \
             "A git client that needs a push target may choose one of them." \
             "Add a remote that leaves this machine, for example:" \
-            "  git -C $repo remote add origin <url>"
+            "  git -C $(printf '%q' "$repo") remote add origin <url>"
     elif [ ${#_mound_remotes[@]} -gt 0 ]; then
         ok "git remotes" "${#_mound_remotes[@]} into the mound, ${#_other_remotes[@]} elsewhere"
     fi

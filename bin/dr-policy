@@ -158,6 +158,10 @@ pending)
         # every port in the queue for it is allowed.
         _waiting_hosts=()
         _covered_hosts=()
+        # The ports each waiting host asked for. An operator who cannot see
+        # them cannot tell what an answer opens, and a port that arrived since
+        # they read this report would be answered with the rest.
+        declare -A _waiting_ports=()
         for _entry in "${_mine[@]}"; do
             _h=${_entry%%$'\t'*}
             _p=${_entry#*$'\t'}
@@ -165,6 +169,7 @@ pending)
                 _covered_hosts+=("$_h")
             else
                 _waiting_hosts+=("$_h")
+                _waiting_ports["$_h"]="${_waiting_ports["$_h"]:+${_waiting_ports["$_h"]}, }${_p:-any}"
             fi
         done
         # Collapse to one line per host. A host with one port still refused
@@ -183,11 +188,15 @@ pending)
             awk -v w="$_w" 'BEGIN { n = split(w, a, "\n"); for (i = 1; i <= n; i++) seen[a[i]] = 1 }
                             NF && !($0 in seen)')
 
-        # stdout carries the host list so it can be copied or piped.
+        # stdout carries the host first on each line, so `awk '{print $1}'`
+        # still gives a list to pipe. The ports follow it, because the host
+        # alone does not say what an answer opens.
         if [ ${#_waiting_hosts[@]} -gt 0 ]; then
             printf '%s%d host(s) waiting for an answer for %s%s\n' \
                 "$_DR_BOLD" "${#_waiting_hosts[@]}" "$DRAUGR_SANDBOX" "$_DR_OFF"
-            printf '  %s\n' "${_waiting_hosts[@]}"
+            for _h in "${_waiting_hosts[@]}"; do
+                printf '  %-34s port(s) %s\n' "$_h" "${_waiting_ports["$_h"]}"
+            done
         else
             dr_ok "Nothing is waiting on you for $DRAUGR_SANDBOX."
         fi
@@ -272,6 +281,13 @@ approve)
     # Say what this grants before asking. It is a rule, not a one-time pass:
     # the difference from --allow is the port, not how long it lasts.
     dr_warn "This answers ${#_ids[@]} waiting request(s) for $host in $DRAUGR_SANDBOX."
+    # Name the ports from the list that is about to be answered, not from the
+    # list the operator read earlier. A request that arrived since then is in
+    # this one, so what is printed here is exactly what gets allowed.
+    while IFS=$'\t' read -r _id _port; do
+        [ -n "$_id" ] || continue
+        printf '  %sallows %s:%s%s\n' "$_DR_DIM" "$host" "${_port:-any}" "$_DR_OFF" >&2
+    done < <(printf '%s\n' "${_ids[@]}")
     printf '  %sEach answer allows only the port that was asked for.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sdr-policy --allow %s covers every port instead.%s\n' "$_DR_DIM" "$host" "$_DR_OFF" >&2
     printf '  %sThe rule stays on this machine for the life of this mound.%s\n' "$_DR_DIM" "$_DR_OFF" >&2

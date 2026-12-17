@@ -2585,17 +2585,27 @@ by an AppSandbox boot, run `dr-forge key add` again to restore the project's aut
 `Host *.forge` block die with the old one. The guest still authorizes the old public key under
 `draugr-mound:<name>`. The mound looks healthy and every forge command in it fails.
 
-Two facts decide, and both outlive a single command: the guest's `authorized_keys` comment, which
-survives the mound and names it exactly, and the mound's own private key. Draugr stores nothing
-else. A host-side "this mound had a key" stamp would be a second source of truth that goes stale,
-and a mound-side one would have died with the mound.
+Two records decide, and both outlive a single command: the guest's `authorized_keys` entry, which
+survives the mound and names it exactly, and the mound's own key pair. Draugr stores nothing else.
+A host-side "this mound had a key" stamp would be a second source of truth that goes stale, and a
+mound-side one would have died with the mound.
+
+Both records carry the **key body**, and the comparison uses it. A name is not an identity: two
+different keys can sit under one name, one in the guest and one in the mound, and then nothing in
+the mound can sign in. Comparing only whether each side had *a* key reported that as healthy.
 
 | guest entry | mound key | state | what Draugr does |
 |---|---|---|---|
-| yes | yes | `healthy` | nothing, beyond the `ControlPath` check below |
-| yes | no | `recreated` | re-adds the key |
+| yes | the same key | `healthy` | nothing, beyond the `ControlPath` check below |
+| yes | a different key | `mismatched` | reports it; the mound cannot sign in, and nothing is replaced |
+| yes | none | `recreated` | re-adds the key |
 | no | yes | `revoked` | reports it; the mound cannot sign in |
 | no | no | `none` | reports it; this mound was never authorized |
+
+`mismatched` is never repaired automatically. Replacing the guest's entry would settle a conflict
+nobody decided, and it is also how a revocation made moments earlier gets undone. `dr-forge doctor`
+names both cures: `dr-forge key add` to authorize the key the mound holds, or `dr-forge key rm
+<name>` to take the authorization away.
 
 `dr-up` checks this after the `post-up` hook, and only for a project that reaches the pinned SSH
 port, so a project without a forge pays nothing. A healthy mound pays one `sbx exec`. When the key
@@ -2609,10 +2619,28 @@ entries once and needs no project configuration, so it also repairs mounds belon
 projects.
 
 Two things neither of them does. **Neither starts the VM**: a mound start must not boot a 48 GB
-guest, so `dr-up` reports an unreachable forge and names the command. And **neither performs a
-first authorization**: only a mound the guest already lists is re-added. Replacing a key the guest
-already trusts is hygiene; authorizing a mound for the first time is a decision, and stays a
-deliberate `dr-forge key add`.
+guest, so `dr-up` reports an unreachable forge and names the command. And **neither authorizes a
+mound the guest does not already list**. Replacing a key the guest already trusts is hygiene;
+authorizing a mound for the first time is a decision, and stays a deliberate `dr-forge key add`.
+
+`dr-up` also cannot see a `mismatched` key, because with a key present it asks the guest nothing,
+which is what keeps an ordinary start cheap. `dr-forge doctor` is where the two keys are compared.
+
+##### What "a mound the guest already lists" is worth
+
+Less than it sounds, and the limit is worth knowing. The guest's entry is keyed on the mound's
+**name**, and a mound is named after the last directory of its project path. Two projects in
+different places both called `app` are both `draugr-app`. An entry left behind by a removed mound
+is therefore a grant waiting for the next mound of that name, which need not belong to the project
+that earned it. Signing in to the guest is Administrator access, so this matters.
+
+Three things narrow it. The replacement project must configure this forge itself and reach the
+pinned SSH port, which a project does not do by accident. `dr-rm` now revokes the guest's entry
+along with the mound, so entries do not accumulate. And `dr-forge key list` shows every entry the
+guest holds, so a stale one can be found.
+
+What remains: a mound removed with `sbx rm` directly, or removed while the forge was down, still
+leaves its entry behind. Remove those with `dr-forge key rm <name>`.
 
 One gap this does not close. A mound whose route came from `dr-reach win <port>` at runtime rather
 than from `DRAUGR_WIN_REACH` loses the route as well as the key when it is rebuilt, and `dr-up`

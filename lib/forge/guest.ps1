@@ -27,13 +27,15 @@ param(
     [string]$Remote = '',
     [string]$AdminKey = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
     [int]$TimeoutSec = 15,
-    [string]$KeyComment = ''
+    [string]$KeyComment = '',
+    # Replace an existing entry, never create one. For automatic repairs.
+    [switch]$ReplaceOnly
 )
 
 # Validate arguments below. A [Parameter()] attribute makes the script
 # cmdlet-bound. PowerShell then sees an empty $PSScriptRoot while it
 # evaluates the default arguments.
-if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-rm', 'key-rm-wsl') {
+if ($Mode -notin 'exec', 'push', 'pull', 'key-add', 'key-list', 'key-mounds', 'key-rm', 'key-rm-wsl') {
     Write-Error "guest.ps1: unknown mode '$Mode'"; exit 2
 }
 if (-not $Vm) { Write-Error 'guest.ps1: -Vm is required'; exit 2 }
@@ -180,9 +182,12 @@ if ($Mode -like 'key-*') {
         switch ($Mode) {
             'key-add' {
                 Copy-ToGuest $Local 'mound.pub'
-                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment"
+                $replaceOnly = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
+                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment$replaceOnly"
             }
             'key-list' { Invoke-GuestScript 'authorize-key.ps1' '-List' }
+            # The same entries, for code rather than for an operator.
+            'key-mounds' { Invoke-GuestScript 'authorize-key.ps1' '-ListMoundKeys' }
             'key-rm' {
                 Copy-ToGuest (Join-Path $guestScripts 'authorize-key.ps1') 'authorize-key.ps1'
                 Invoke-GuestScript 'revoke-key.ps1' "-Comment $KeyComment"

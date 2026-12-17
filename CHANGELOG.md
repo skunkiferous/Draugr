@@ -25,8 +25,9 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   repaired it. Neither command starts the VM for this, and neither performs a first
   authorization: only a mound the guest already lists is re-added. The state is the pair (guest
   entry, mound key), readable at both ends, and Draugr stores nothing else.
-- `dr-forge doctor` reports all four states of that pair — `healthy`, `recreated`, `revoked` and
-  `none` — instead of the two it reported before, each with the command that resolves it.
+- `dr-forge doctor` reports every state of that pair — `healthy`, `mismatched`, `recreated`,
+  `revoked` and `none` — instead of the two it reported before, each with the command that
+  resolves it.
 - `dr-policy --pending` lists the network requests sbx is HOLDING for an answer
   in this mound, and marks the ones a rule already covers. `dr-policy
   --approve <host>` answers every waiting request for that host. These read the
@@ -54,6 +55,40 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   siblings. Neither reader has a fallback value, because a fallback is the copy
   that silently disagrees after somebody edits the other one; a missing or
   malformed definition stops the command instead.
+
+### Security
+
+- The Forge key state compares the **key body** at both ends, not just whether each side has a
+  key. A mound holding a key the guest does not authorize was reported as `healthy` while nothing
+  in it could sign in to the guest: both sides had an entry under the same name, and only their
+  existence was compared. That state is now `mismatched`, and it is never repaired automatically,
+  because replacing the guest's entry would settle a conflict nobody decided and is also how a
+  revocation made moments earlier gets undone.
+- `dr-rm` revokes the guest's authorization for the mound it removes. The guest's entry is keyed
+  on the mound's name, and a mound is named after the last directory of its project path, so two
+  projects in different places both called `app` are both `draugr-app`. An entry left behind was
+  a grant waiting for the next mound of that name, which need not belong to the project that
+  earned it, and signing in to the guest is Administrator access. An entry left by any other
+  route — `sbx rm`, or a removal while the forge was down — still needs `dr-forge key rm <name>`;
+  `docs/FORGE.md` says so, with what does and does not narrow the risk.
+- The automatic repairs in `dr-up` and `dr-forge up` may replace the guest's entry and may no
+  longer create one. `dr-forge up` reads the guest's entries once and then writes, so a
+  revocation that landed in that window was undone. The refusal is enforced inside the guest,
+  under the same mutex as the read. An operator running `dr-forge key add` is making the
+  decision, so that path still authorizes a mound for the first time.
+- `dr-doctor` reads every URL a git remote can use, and both of a branch's destinations. Git
+  pushes to `remote.<name>.pushurl` when it is set, and a branch pushes to
+  `branch.<name>.pushRemote` or `remote.pushDefault` before falling back to its upstream. Reading
+  only the fetch URL and the upstream called a remote that fetches from a server and pushes into
+  the mound safe.
+- `dr-doctor` quotes every argument of the repair commands it prints. A branch named
+  `release&docs` produced a line that the shell split at the ampersand, so the paste ran
+  `git ... --unset branch.release` in the background and then `docs.remote` as a command. A
+  repository path with a space broke the same lines.
+- `dr-policy --pending` names the ports each waiting host asked for, and `--approve` names every
+  port it is about to open before it asks. The report grouped by host and the confirmation
+  counted requests, so neither said what an answer would open — including a port that arrived
+  between reading the report and answering it.
 
 ### Removed
 

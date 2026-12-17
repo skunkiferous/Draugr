@@ -531,8 +531,20 @@ fi
 # place, nothing here asks Windows anything.
 #
 # Two things this must never do. It never starts the VM, because a mound start
-# must not boot a 48 GB guest. And it never performs a FIRST authorization:
-# only a mound the guest already lists is re-added.
+# must not boot a 48 GB guest. And it only ever re-adds a key for a mound the
+# guest ALREADY lists.
+#
+# That second rule is weaker than it reads. The guest's entry names a mound,
+# and a mound is named after the last directory of its project path, so two
+# projects in different places called "app" are both draugr-app. A grant made
+# to one is therefore inherited by the other, as long as that other project
+# also configures this forge and reaches the port. Removing a mound with
+# dr-rm now revokes its guest entry, which is what keeps stale entries from
+# accumulating, but an entry left by any other route still carries this risk.
+#
+# This path also cannot see a mound holding the WRONG key: with a key present
+# it asks the guest nothing, which is what keeps an ordinary start cheap.
+# dr-forge doctor compares the two keys and reports a mismatch.
 if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_ssh; then
     if _key_probe=$(dr_forge_mound_key_probe "$DRAUGR_SANDBOX"); then
         case "$_key_probe" in
@@ -543,7 +555,7 @@ if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_
                     case "$(dr_forge_mound_key_state "$DRAUGR_FORGE" "$DRAUGR_SANDBOX")" in
                         *state=recreated*)
                             dr_info "This mound was rebuilt, so Draugr is re-adding its Forge key."
-                            dr_forge_mound_key_add "$DRAUGR_FORGE" "$DRAUGR_SANDBOX" ||
+                            dr_forge_mound_key_add --replace-only "$DRAUGR_FORGE" "$DRAUGR_SANDBOX" ||
                                 dr_warn "could not re-add the Forge key. Run dr-forge key add in this project." ;;
                         *state=none*)
                             dr_info "This mound has no Forge key and the guest authorizes none for it."

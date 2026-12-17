@@ -299,19 +299,27 @@ if [ "$action" = up ]; then
     # This pass needs no project configuration, so it also repairs mounds that
     # belong to other projects. A failure here never fails the startup: the
     # forge is up either way.
-    if guest_mounds=$(dr_forge_guest_mounds "$vm"); then
+    if guest_mounds=$(dr_forge_guest_mound_keys "$vm"); then
         while IFS= read -r mound; do
             [ -n "$mound" ] || continue
-            # Compare whole lines. A mound named "web" is not "web-api".
+            # Match the name as a whole field of a "<mound><tab><body>" line.
+            # A mound named "web" is not "web-api".
             case $'\n'"$guest_mounds"$'\n' in
-                *$'\n'"$mound"$'\n'*) ;;
+                *$'\n'"$mound"$'\t'*) ;;
                 *) continue ;;
             esac
             case "$(dr_forge_mound_key_state "$vm" "$mound" "$guest_mounds")" in
                 *state=recreated*)
                     row "mound $mound" 'was rebuilt, so its Forge key is being re-added'
-                    dr_forge_mound_key_add "$vm" "$mound" ||
+                    dr_forge_mound_key_add --replace-only "$vm" "$mound" ||
                         dr_warn "could not re-add the Forge key of '$mound'. Run dr-forge key add in that project." ;;
+                *state=mismatched*)
+                    # Two different keys under one name. Replacing the guest's
+                    # entry here would resolve a conflict nobody decided, and
+                    # it is also how a revocation gets undone.
+                    row "mound $mound" 'holds a key the guest does not authorize'
+                    dr_warn "the Forge key of '$mound' does not match the guest's entry."
+                    dr_info "  Run dr-forge key add in that project, or dr-forge key rm $mound to revoke it." ;;
             esac
         done < <(dr_sandboxes_running)
     else
@@ -1034,10 +1042,10 @@ else
     fi
 fi
 
-# Report the Forge key of this project's mound, in all four of its states.
+# Report the Forge key of this project's mound, in each of its states.
 # Leave stopped mounds alone.
 #
-# The probe, the guest's record and the four states they make live in
+# The probe, the guest's record and the states they make live in
 # lib/forge/common.sh, because dr-up and `dr-forge up` answer the same
 # question and a second copy of the answer would drift from this one.
 if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
@@ -1057,6 +1065,14 @@ if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
     case "$mound_state" in
         healthy)
             row 'mound key' "authorized in the guest as draugr-mound:$DRAUGR_SANDBOX" ;;
+        mismatched)
+            # This is what used to be reported as healthy. Both sides hold a
+            # key under this name and the two are not the same key, so nothing
+            # in the mound can sign in while the report said it could.
+            dr_warn "the mound '$DRAUGR_SANDBOX' holds a different key from the one the guest authorizes."
+            dr_info '  Both sides have an entry under this name, so the state looks right and nothing can sign in.'
+            dr_info '  Run dr-forge key add in this project to replace the entry with the key the mound holds.'
+            dr_info "  To take the authorization away instead: dr-forge key rm $DRAUGR_SANDBOX" ;;
         recreated)
             dr_warn "the mound '$DRAUGR_SANDBOX' was rebuilt and lost its Forge key."
             dr_info "  The guest still authorizes the old public key as draugr-mound:$DRAUGR_SANDBOX."
@@ -1076,7 +1092,8 @@ if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
     # A mound that holds a key can still carry a managed block from before the
     # multiplexing options. Report that beside the state, not instead of it.
     if [ "$mound_mux" = no ] &&
-        { [ "$mound_state" = healthy ] || [ "$mound_state" = revoked ]; }; then
+        { [ "$mound_state" = healthy ] || [ "$mound_state" = revoked ] ||
+          [ "$mound_state" = mismatched ]; }; then
         dr_warn "the mound '$DRAUGR_SANDBOX' was authorized before SSH multiplexing."
         dr_info '  Every command in it pays a new connection, so a burst of them is slow for no visible reason.'
         dr_info '  Run dr-forge key add in this project to rewrite the managed block. It keeps the existing key.'

@@ -139,6 +139,43 @@ dr_hook pre-rm "${repo:-$PWD}"
 dr_sbx rm --force "$name" >/dev/null || dr_die "Could not remove $name."
 dr_ok "Removed $name."
 
+# Take the guest's authorization away with the mound.
+#
+# The guest's entry is comment-keyed on the mound's NAME, and a mound is named
+# after the last directory of its project path. Two projects in different
+# places called "app" are both draugr-app. An entry left behind by a removed
+# mound is therefore a grant waiting for the next mound of that name, which
+# need not belong to the project that earned it.
+#
+# Removing the entry here is what stops them accumulating. It is not a
+# complete answer: a mound removed with `sbx rm`, or while the forge was down,
+# still leaves one. dr-forge key rm removes those.
+#
+# Never fail the removal over this. The mound is already gone, and a forge
+# that cannot be reached is a report, not an error.
+if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available; then
+    if dr_forge_far_end_running "$DRAUGR_FORGE"; then
+        if _guest_keys=$(dr_forge_guest_mound_keys "$DRAUGR_FORGE"); then
+            # Only an entry for THIS mound, matched as a whole field.
+            case $'\n'"$_guest_keys"$'\n' in
+                *$'\n'"$name"$'\t'*)
+                    if dr_forge_key "$DRAUGR_FORGE" rm "$name" >/dev/null; then
+                        dr_ok "Revoked the Forge key of $name in the guest."
+                    else
+                        dr_warn "could not revoke the Forge key of '$name' in the guest."
+                        dr_info "  Run dr-forge key rm $name"
+                    fi ;;
+            esac
+        else
+            dr_warn "could not read the guest's authorized keys, so the Forge key of '$name' was left alone."
+            dr_info "  Run dr-forge key rm $name"
+        fi
+    else
+        dr_info "The forge is not running, so any Forge key it authorizes for '$name' is still there."
+        dr_info "  Run dr-forge key rm $name once the forge is up."
+    fi
+fi
+
 # Release this project's dependency claims after its mound is gone.
 if [ -n "$repo" ] && [ -x "$_dr_bin/dr-dep" ]; then
     "$_dr_bin/dr-dep" release >/dev/null || dr_warn "Could not release dependency claims. Run dr-dep to check them."

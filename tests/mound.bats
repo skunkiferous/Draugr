@@ -1262,6 +1262,79 @@ go_output() {
 }
 
 
+# --- dr-rm: the guest's authorization goes with the mound --------------------
+#
+# The guest's entry is keyed on the mound's NAME, and a mound is named after
+# the last directory of its project path. Two projects in different places
+# called "app" are both draugr-app, so an entry left behind by a removed mound
+# is a grant waiting for the next mound of that name, which need not belong to
+# the project that earned it. Signing in to the guest is Administrator access.
+
+# The key check asks Windows to run lib/forge/guest.ps1, so the checkout needs
+# a Windows spelling. There is no /mnt on the CI runner, so the
+# \wsl.localhost form is the only one that resolves there.
+forge_rm_project() {
+    export DRAUGR_FORGE=mock-vm
+    export WSL_DISTRO_NAME=Test
+    # dr-rm checks the mound for unfetched commits first, so the mound has to
+    # answer or the removal stops before any of this.
+    dr_mound_answers
+}
+
+@test "dr-rm: revokes the Forge key the guest holds for the mound it removed" {
+    forge_rm_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    DR_MOCK_STATE=running run dr-rm --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Revoked the Forge key of $SANDBOX"* ]]
+    grep -F -- "-Mode key-rm -Vm mock-vm -KeyComment $SANDBOX" "$DR_MOCK_LOG"
+}
+
+# Only this mound's entry. Revoking by name is a write to a shared file, and
+# the name of another project's mound must never reach it.
+@test "dr-rm: leaves the guest alone when it authorizes no key for this mound" {
+    forge_rm_project
+    export DR_MOCK_GUEST_MOUNDS="draugr-somebody-else"
+    DR_MOCK_STATE=running run dr-rm --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'Revoked the Forge key'* ]]
+    ! grep -F -- '-Mode key-rm' "$DR_MOCK_LOG" || return 1
+}
+
+# A prefix is not a match: a mound named "web" must not revoke "web-api".
+@test "dr-rm: does not revoke a mound whose name merely starts the same" {
+    forge_rm_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX-api"
+    DR_MOCK_STATE=running run dr-rm --yes
+    [ "$status" -eq 0 ]
+    ! grep -F -- '-Mode key-rm' "$DR_MOCK_LOG" || return 1
+}
+
+# The mound is already gone, so a forge that cannot be reached is a report.
+# It must never fail the removal, and it must never start the VM.
+@test "dr-rm: reports the entry it could not revoke when the forge is down" {
+    forge_rm_project
+    export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
+    printf 'vm=mock-vm\nvm_running=no\nfwd_vm=mock-vm\n' > "$DR_TMP/probe.txt"
+    export DR_MOCK_PROBE="$DR_TMP/probe.txt"
+    DR_MOCK_STATE=running run dr-rm --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'still there'* ]]
+    [[ "$output" == *"dr-forge key rm $SANDBOX"* ]]
+    ! grep -F -- '-Mode start' "$DR_MOCK_LOG" || return 1
+    ! grep -F -- '-Mode key-rm' "$DR_MOCK_LOG" || return 1
+}
+
+# A project with no forge pays nothing and says nothing.
+@test "dr-rm: a project without a forge asks Windows nothing" {
+    dr_mound_answers
+    : > "$DR_MOCK_LOG"
+    DR_MOCK_STATE=running run dr-rm --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'Forge key'* ]]
+    ! grep -q 'guest.ps1' "$DR_MOCK_LOG" || return 1
+}
+
 # --- dr-up: the Forge key of a rebuilt mound ---------------------------------
 #
 # A rebuilt mound loses ~/.ssh/draugr_forge while the guest still authorizes
