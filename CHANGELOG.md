@@ -11,9 +11,19 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.17.0] — 2026-12-18
+
+### Added
+
 - A Codex project gets the enabled plugins of its Codex library with nothing in
   `.draugr.conf` about plugins or mounts. `dr-up` adds a read-only mount of
-  `$DRAUGR_PLUGIN_STORE/codex` and one generated kit that registers each
+  `$DRAUGR_PLUGIN_STORE/codex/seed` and one generated kit that registers each
   marketplace and installs its plugins, for the same reason it already passes
   the repository: neither is the project's business. Claude Code needed none of
   this, because it reads its library when a session starts; Codex has no
@@ -25,8 +35,8 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   nothing reported the loss. A researcher project did exactly that, and its
   Codex mound could not see a skill whose plugin was built, published and
   enabled the whole time. The generated kit registers each marketplace once
-  however many of its plugins are enabled, is written only when its bytes
-  change, and is removed when the last plugin is disabled.
+  however many of its plugins are enabled, and is written only when its bytes
+  change.
 - `DRAUGR_PLUGIN_AUTO`, default `true`, turns that off for one project or for
   the host. With it false, `dr-plugin kit` still writes one kit per plugin and
   you mount the library yourself.
@@ -195,6 +205,7 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   18022. Both scripts now read the pinned port from `lib/forge/ports.conf`.
 
 ### Changed
+
 - `dr-status`, `dr-doctor` and `dr-plugin status` report the next build, the recorded build and an
   unverified state as three different answers about the Codex plugin library. With no mound at all,
   the first two said "mounted and installed", and `dr-plugin status` said a project got no plugins
@@ -2714,7 +2725,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.0
 [0.16.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.16.0
 [0.15.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.15.0
 [0.14.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.14.1
