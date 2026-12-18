@@ -17,6 +17,25 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- The `automation` phase of `dr-layer provision` failed on every guest that had
+  been provisioned before. `install-automation.ps1` stopped the running MCP
+  server fifteen lines below `uv tool install`, for the unrelated reason that
+  registering the login task needs it too. A running server holds files in its
+  own tool environment open, so uv could not replace that directory, stopped
+  with "Access is denied. (os error 5)" and left the environment half
+  replaced. Nothing read uv's exit status, and the check that followed asked
+  only whether the executable existed, which it did, from the install before.
+  The phase then went on to an `auth` call, a task registration and a window
+  mode that each failed in their own way, and reported a dead listener. The
+  stop now runs first, and the three calls each report a non-zero status. One
+  stop still serves both purposes, because nothing starts the server in
+  between.
+- `install-automation.ps1` builds the tool environment again when the
+  installed server does not run. uv records the version it installed, so a
+  plain install repaired nothing on the next provision: the executable was in
+  place and every import inside it failed. The repair is conditional, because
+  `--reinstall` downloads the wheels again.
+
 ## [0.17.0] — 2026-12-18
 
 ### Added

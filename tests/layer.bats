@@ -905,6 +905,49 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q "The pinned version is \$PythonVersion" "$au"
 }
 
+# A second provision of the same guest failed. uv cannot replace the tool
+# environment while the server from the earlier provision is running: it
+# stops with "Access is denied. (os error 5)" and leaves the environment
+# half replaced. The stop stood 15 lines below the install, for the
+# unrelated reason that the task registration needs it too.
+@test "install-automation.ps1: stops the running server before uv installs the tool" {
+    local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
+    local stop inst after
+    stop=$(grep -n 'stopping the running server' "$au" | head -1 | cut -d: -f1)
+    inst=$(grep -n 'uv tool install --quiet --python' "$au" | head -1 | cut -d: -f1)
+    [ -n "$stop" ]
+    [ -n "$inst" ]
+    [ "$stop" -lt "$inst" ]
+    # A failed install leaves the executable of the previous one in place,
+    # so the path check below it reports nothing. Read the exit status.
+    after=$(sed -n "$((inst + 1)),$((inst + 4))p" "$au")
+    [[ "$after" == *'$LASTEXITCODE -ne 0'* ]]
+}
+
+# uv records the version it installed, so a plain install does nothing for
+# an environment that an earlier failure left half replaced: the executable
+# is there and every import inside it fails. The repair is conditional
+# because --reinstall downloads the wheels again.
+@test "install-automation.ps1: builds a tool environment again when it does not run" {
+    local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
+    grep -q '^function Repair-McpTool' "$au"
+    grep -q 'uv tool install --quiet --reinstall --python \$PythonVersion windows-mcp' "$au"
+    # Decide by running the tool, not by looking for its file.
+    grep -q '& \$wmcp --help' "$au"
+    # Called, not only defined.
+    grep -qE '^[[:space:]]+Repair-McpTool[[:space:]]*$' "$au"
+}
+
+# windows-mcp install failed in a half-replaced environment and the script
+# carried on. The task registered before the guest was renamed stayed in
+# place, and setting its window mode then failed on an account name that
+# no longer resolves.
+@test "install-automation.ps1: reads the status of the auth and register calls" {
+    local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
+    grep -q 'windows-mcp auth exited \$LASTEXITCODE' "$au"
+    grep -q 'windows-mcp install exited \$LASTEXITCODE' "$au"
+}
+
 # --- Report phase failures as failures --------------------------------------
 #
 # The 0.9.0 security review found phases with a failure row and exit 0.
