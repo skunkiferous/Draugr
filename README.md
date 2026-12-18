@@ -261,6 +261,7 @@ Use `dr-policy --allow <host>` to open a host in the running mound and
 
 sbx records blocked requests in the proxy log. Run `dr-policy --denied`
 to see them. Requests that need your approval go to a separate queue.
+A request in that queue never appears in the log, so check both.
 Run `dr-policy --pending` to see those requests. Both `dr-up` and
 `dr-doctor` tell you when requests need your approval.
 

@@ -1069,14 +1069,15 @@ A mount of the parent directory also exposes the build files, staged
 packages and previous publication.
 
 For any mount that overlaps `$DRAUGR_PLUGIN_STORE/codex`, specify `:ro`.
-With automatic installation active, `dr-up` rejects `:rw` and mounts
-without an access suffix. Otherwise, one mound can change packages
-that other projects install.
+Otherwise, one mound can change packages that other projects install.
+With automatic installation active, `dr-up` rejects a `:rw` mount. It also
+rejects a mount with no access suffix, because sbx then chooses the mode.
 
 Draugr writes the kit in
 `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.
 The digest identifies the library path, so each library has its own kit.
-Draugr updates the kit when enabled plugins change.
+Draugr updates the kit when the enabled plugins change. It also updates the
+kit when the files of an enabled package change under the same version.
 
 Run `dr-status` to see the number of enabled plugins. Run `dr-plugin status`
 to see the mount and kit. If the mount differs from the build record,

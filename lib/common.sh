@@ -4116,6 +4116,10 @@ dr_codex_mount_conflict() {
 # dr_codex_auto_mount prints the read-only mount for the published files. If a
 # read-only mount already covers that path, return 1 with no output.
 # dr_codex_mount_conflict handles writable mounts separately.
+#
+# Do not check for a writable mount here. dr-up, dr-status and dr-plugin
+# status each report that conflict, so a mutation of a check here changed no
+# output anywhere.
 dr_codex_auto_mount() {
     local dir item path
     dir=$(dr_codex_mount_dir) || return 1

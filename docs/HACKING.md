@@ -515,7 +515,8 @@ the order.
 
 Define each value that stays the same across hosts in one place. Read
 the value there or pass it as an argument. Add a test that rejects extra
-copies. In two cases, comments about matching values missed some copies.
+copies. A comment that asks a reader to keep two values equal is not a
+mechanism: in two cases, such comments already missed some copies.
 
 ### Fixed Forge ports
 
