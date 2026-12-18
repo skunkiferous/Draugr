@@ -90,18 +90,13 @@ dr_heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF" >&2; }
 
 # --- The pinned Forge ports -------------------------------------------------
 #
-# lib/forge/ports.conf is the ONE definition of each pinned Forge port.
-# lib/forge/ports.ps1 reads the same file for the PowerShell helpers.
-# This reader lives in the core library rather than in lib/forge/common.sh
-# because dr-setup and dr-reach need the values and do not load the Forge
-# library. tests/forge.bats refuses each literal everywhere else.
+# lib/forge/ports.conf defines each fixed Forge port. PowerShell uses
+# lib/forge/ports.ps1 to read the same file. Keep the Bash reader here because
+# dr-setup and dr-reach do not load lib/forge/common.sh. tests/forge.bats
+# rejects duplicate definitions.
 #
-# PARSE the file, never source it. It is read by two languages, so it holds
-# data only, and a parser cannot run something that looks like a command.
-#
-# A missing or malformed definition exits. Do not add a fallback value here:
-# a fallback is a second definition, which is what ports.conf exists to
-# remove, and it is the copy that silently disagrees later.
+# Read the file as data. Never run its contents. If a definition is missing or
+# invalid, stop. A fallback can hide conflicting values.
 _dr_read_forge_ports() {
     local file=$1 line name value
     [ -f "$file" ] || dr_die "the Forge port definitions are missing at $file." \
@@ -113,8 +108,7 @@ _dr_read_forge_ports() {
         case "$line" in ''|'#'*) continue ;; esac
         name=${line%%=*}
         value=${line#*=}
-        # Anchored on purpose. A line this does not match is a malformed
-        # definition, not something to skip quietly.
+        # Match the whole line to catch invalid definitions.
         if [ "$name" = "$line" ] || ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
            ! [[ "$value" =~ ^[0-9]+$ ]] || [ "$value" -lt 1 ] || [ "$value" -gt 65535 ]; then
             dr_die "$file has a line that is not NAME=<port number>:" "  $line"
@@ -833,7 +827,7 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_AGENT_ARGS                    # what the agent is told it may do
     DRAUGR_AGENT_CONTINUE                # resume, rather than start fresh
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
-    DRAUGR_AGENT                         # which adapter runs, and so which library
+    DRAUGR_AGENT                         # which agent and library to use
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
 )
 
@@ -909,15 +903,9 @@ _dr_defaults() {
     # The default uses the query-only proxy under share/ollama-proxy.
     # Ollama port 11434 also accepts DELETE /api/delete.
     #
-    # This line is Draugr's one definition of the model port. Everywhere
-    # else in Draugr that names 11435 is help text or documentation.
-    #
-    # share/ollama-proxy/ollama-proxy holds the ONE other copy, as its own
-    # OLLAMA_PROXY_PORT default. That is deliberate: the proxy is a
-    # standalone script that is useful to people who do not run Draugr, so
-    # it must not have to find Draugr to learn which port to bind. The two
-    # values have to agree, and each side says so. Changing one means
-    # changing the other.
+    # The proxy can run without Draugr. If you change this port, also update
+    # OLLAMA_PROXY_PORT in share/ollama-proxy/ollama-proxy. The test in
+    # tests/model.bats compares both defaults.
     DRAUGR_MODEL_URL=11435
     # Set the model for background work. If empty, use DRAUGR_MODEL.
     # If two models cannot stay in memory, switching between them can
@@ -987,10 +975,8 @@ _dr_defaults() {
     # off. See docs/CLAUDE_PLUGINS.md.
     DRAUGR_PLUGIN_STORE=
 
-    # Let Draugr mount the Codex plugin library and install the enabled
-    # plugins in each Codex mound, without the project naming either.
-    # Claude Code needs no equivalent: it reads the library at session
-    # start. Set false to leave a mound without the library.
+    # By default, mount the Codex library and install enabled plugins in new
+    # Codex mounds. Claude Code reads its library at session start.
     DRAUGR_PLUGIN_AUTO=true
 
     # List repositories whose mounds must run before this one.
@@ -1024,14 +1010,11 @@ _dr_defaults() {
     # dr-forge init reports whether the guest matches the list.
     # Draugr makes no Defender changes. See docs/CONFIG.md.
     DRAUGR_FORGE_NOSCAN=
-    # Put Forge layers here. Empty means the default, and the default has
-    # exactly one definition: the -Root parameter of lib/forge/layer.ps1.
-    # Do not repeat the path here. bin/dr-layer omits -Root when this key
-    # is empty, so PowerShell supplies the value and reports it as a
-    # default. A copy in this file would be kept equal by a comment, which
-    # is a remembered rule rather than a mechanism; tests/forge.bats
-    # refuses one. Use fast storage for the parents, because reads go
-    # through every level of the chain.
+    # If this key is empty, bin/dr-layer omits -Root. PowerShell uses the
+    # default from lib/forge/layer.ps1 and reports its source. Keep the path
+    # there. tests/layer.bats rejects a second copy.
+    #
+    # Use fast storage for parent layers. Reads pass through every layer.
     DRAUGR_FORGE_LAYERS=
 }
 
@@ -3223,10 +3206,8 @@ dr_kit_refs() {
         done
     fi
 
-    # Draugr's own kit for the Codex plugin library applies last, after
-    # the kits the project asked for. Printing it here is what gives the
-    # kit stamp, the drift report and dr-kit apply the same list that
-    # dr-up passes to sbx.
+    # Append the generated kit last. The build record, drift report, dr-kit
+    # apply and sbx must use the same list.
     if auto=$(dr_codex_kit_ref); then
         printf '%s\n' "$auto"
         rc=0
@@ -3234,22 +3215,14 @@ dr_kit_refs() {
     return "$rc"
 }
 
-# dr_kit_gone <path>...: print each argument that was a kit directory and
-# is not one now.
+# dr_kit_gone <path>... prints the local kit directories that disappeared.
 #
-# dr-up resolves the kit list, puts a fixed path in the sbx arguments, then
-# starts the required mounds, then can remove the existing mound. Starting a
-# dependency runs dr-up in another repository, which writes kits of its own.
-# A path that disappears in between used to reach sbx after there was
-# nothing to go back to.
+# dr-up saves kit paths before it starts required mounds. Each dependency runs
+# dr-up in another project and can change kits. Look for missing directories
+# before removing the old mound.
 #
-# Take the paths as arguments rather than reading the list again.
-# dr_kit_refs resolves each entry and drops the ones that no longer exist,
-# so asking it a second time answers that nothing is missing. The paths the
-# command is about to use are the only ones worth checking.
-#
-# A remote reference is not an absolute path and has no directory, so it is
-# skipped rather than reported.
+# Use the original paths because dr_kit_refs skips missing directories. Ignore
+# remote references.
 dr_kit_gone() {
     local ref
     for ref in "$@"; do
@@ -3441,10 +3414,8 @@ dr_policy_adhoc() {
 #
 #   <sandbox><TAB><host><TAB><port><TAB><approval id>
 #
-# Draugr used to read only the proxy LOG. sbx has a second source, the
-# approval QUEUE, and the two never overlap: a request held for an answer is
-# never written to the log as a block. Measured with ten requests waiting,
-# dr-policy --denied said "no blocked hosts", which reads as nothing to do.
+# Pending requests never appear in the proxy log. In one test, ten requests
+# needed approval while dr-policy --denied reported no blocked hosts.
 #
 # Return 2 if the query fails, so a caller can tell a broken query from an
 # empty queue. An empty queue is success with no output.
@@ -3455,16 +3426,12 @@ dr_policy_adhoc() {
 #     "title": "www.7-cpu.com:443", "detail": "...", "created_at": "...",
 #     "options": [ {"id":"allow","label":"Allow"}, {"id":"dismiss",...} ] }
 #
-# The title is <host>:<port>. The SAME host appears once per port, so
-# chipsandcheese.com at 80 and at 443 are two entries with two ids. Callers
-# that report to a person group by host; callers that answer the queue must
-# answer every id.
+# The title uses <host>:<port>. Ports 80 and 443 on the same host have
+# separate IDs. Group reports by host and answer each ID separately.
 #
-# The title carries no DNS search suffix. The mound's resolv.conf does set
-# `search <mound>.docker.internal`, so a suffixed name was expected here;
-# six measured approvals, including one for a name that does not resolve at
-# all, all carried the name exactly as requested. Nothing strips a suffix,
-# because nothing was seen to add one.
+# Keep the host name as supplied. The search entry in resolv.conf
+# uses <mound>.docker.internal. All six test approvals kept the
+# requested name without a suffix, even for a name that failed to resolve.
 dr_policy_pending() {
     local _json
     _json=$(dr_sbx policy approval ls --json 2>/dev/null) || return 2
@@ -3479,35 +3446,24 @@ dr_policy_pending() {
         | @tsv' 2>/dev/null || return 2
 }
 
-# dr_policy_allows <host[:port]>: answer whether this mound may reach that
-# destination right now.
+# dr_policy_allows <host[:port]> asks sbx whether this mound can reach the
+# destination. Let sbx interpret wildcards, ports and rule scope.
 #
-# Ask sbx rather than matching its rules here. A rule can carry a wildcard, a
-# port, and a scope, and reimplementing that matcher would give a second
-# answer that disagrees with the one that governs the traffic.
+# An approval can stay in the queue after a rule allows the host. In a test,
+# `sbx policy allow network www.7-cpu.com` left the request pending. The
+# operator still had to retry the operation.
 #
-# This matters because a rule does NOT retract a queued approval. Measured:
-# after `sbx policy allow network www.7-cpu.com`, `policy check` reported
-# Allowed and the approval stayed in the queue. sbx expects the blocked
-# operation to be retried. Without this check, a report of what is waiting
-# would name hosts that need nothing from the operator.
-#
-# PASS THE PORT. `policy check` with a bare host checks port 443, and a rule
-# written by answering an approval covers one port only. Measured: with a
-# rule for chipsandcheese.com:443 in force and a request for :80 still in the
-# queue, a bare-host check answered Allowed, so the :80 request was reported
-# as needing nothing. The caller has the port; give it.
+# Include the requested port. Without it, `policy check` tests port 443. A
+# rule for chipsandcheese.com:443 once hid a pending request for port 80.
 dr_policy_allows() {
     local target=$1
     dr_sbx policy check network "$target" --sandbox "$DRAUGR_SANDBOX" 2>/dev/null |
         grep -q '^[[:space:]]*Allowed:'
 }
 
-# dr_policy_pending_count: how many requests are waiting for this mound.
-#
-# For dr-doctor and dr-up, which report the number and name the verb. They
-# must not pay for the per-host policy cross-check that dr-policy --pending
-# does, so this counts raw entries.
+# dr_policy_pending_count counts requests for this mound. dr-doctor and dr-up
+# show the count. Only dr-policy --pending queries the policy for each
+# destination.
 dr_policy_pending_count() {
     local _lines
     _lines=$(dr_policy_pending) || return 2
@@ -3900,9 +3856,8 @@ $(dr_kit_allow_list "$kit")"
 # DRAUGR_SANDBOX selects a different mound. DRAUGR_KIT has
 # its own record for kit changes.
 #
-# The last line is not a configuration key. dr-up adds the Codex plugin
-# library as a mount of its own, so DRAUGR_MOUNTS cannot report a change
-# to it. Record what dr-up would add, or nothing when the feature is off.
+# Record the automatic Codex mount separately. DRAUGR_MOUNTS lists only
+# configured mounts.
 dr_create_facts() {
     local k
     for k in DRAUGR_AGENT DRAUGR_CLONE DRAUGR_TEMPLATE DRAUGR_MEMORY DRAUGR_CPUS \
@@ -3962,8 +3917,7 @@ dr_create_drift() {
     local stamp k
     stamp=$(dr_create_stamp)
     [ -f "$stamp" ] || return 0
-    # Compare the line that dr_create_facts printed. Reading the variable
-    # again would miss any fact that is computed rather than stored in a key.
+    # Compare the full line to include values that dr_create_facts computes.
     local v
     while IFS='=' read -r k v; do
         grep -q "^$k=" "$stamp" || continue
@@ -4001,8 +3955,8 @@ dr_skills_dir() {
 # Read only that scalar. A multiline description needs a
 # different parser. Sort the results for stable output.
 dr_plugin_skills() {
-    # The caller can name the agent. dr-skills reads machine settings
-    # only, so it cannot know the project's agent and asks for both.
+    # dr-skills reads only the machine configuration, so it requests both
+    # agents.
     if [ "${2:-${DRAUGR_AGENT:-claude}}" = codex ]; then dr_codex_plugin_skills "$1"; return; fi
     local seed=$1/seed
     [ -f "$seed/installed_plugins.json" ] || return 0
@@ -4062,36 +4016,21 @@ dr_codex_plugin_skills() {
     done < <(jq -r '.plugins[] | [.id,.name,.marketplace,.version] | @tsv' "$seed/library.json")
 }
 
-# ---------------------------------------------------------------------------
-# The Codex plugin library travels by itself
+# --- Automatic installation of Codex plugins ---
 #
-# Claude Code reads the library when a session starts. One machine-wide
-# DRAUGR_ENV line gives every Claude mound its plugins, and a project
-# takes no part in it.
+# Claude Code reads its library when a session starts. Codex needs a kit to
+# install plugins from a mounted library before launch.
 #
-# Codex has no session-time path. The package has to be installed in the
-# mound by a kit, and the kit needs the library mounted while it runs. Both
-# of those used to be written by hand in DRAUGR_MOUNTS and DRAUGR_KIT. Those
-# two keys replace their earlier value instead of adding to it, so a project
-# that named its own reference material deleted the machine-wide library in
-# the same line, and nothing reported the loss.
+# Project values for DRAUGR_MOUNTS and DRAUGR_KIT replace values from earlier
+# files. Keep the automatic mount and kit separate so a project can add its
+# own mounts and kits without losing the library.
 #
-# Draugr now adds the mount and the kit itself, for the same reason it
-# already adds the repository: they are not the project's business. The
-# library stops travelling through a key the project can overwrite.
-#
-# DRAUGR_PLUGIN_AUTO=false turns this off for one project or for the host.
-# ---------------------------------------------------------------------------
+# Set DRAUGR_PLUGIN_AUTO=false to skip automatic installation for a project or
+# the whole host.
 
-# dr_codex_library_dir: print the Codex half of the plugin store.
-#
-# This is the LAYOUT root. It holds the published library in seed/, the
-# previous one in seed.old/, and the build and staging trees. A mound
-# never sees it: see dr_codex_mount_dir.
-#
-# Print it only when this project runs Codex, the library holds at least
-# one enabled plugin, and DRAUGR_PLUGIN_AUTO is true. Return 1 otherwise,
-# which is the whole feature switched off.
+# dr_codex_library_dir prints the Codex store root. Return 1 unless this
+# project uses Codex, automatic installation is on and the receipt lists an
+# enabled plugin. Use dr_codex_mount_dir for the published files.
 dr_codex_library_dir() {
     local root
     [ "${DRAUGR_AGENT:-claude}" = codex ] || return 1
@@ -4104,55 +4043,38 @@ dr_codex_library_dir() {
     printf '%s' "$root"
 }
 
-# dr_codex_mount_dir: the one directory a mound is given.
+# dr_codex_mount_dir prints the directory for the automatic mount. Exclude the
+# build workspace (.build), unverified packages (.stage) and previous
+# publication (seed.old).
 #
-# Only the current publication. The layout root also holds .build, which
-# is the build mound's own writable workspace, .stage, which can hold a
-# package that failed validation, and seed.old, which holds packages that
-# were removed from the catalog. None of those is part of what a mound
-# installs, so none of them is mounted.
-#
-# dr-plugin replaces seed by renaming a new directory over it, so a mound
-# that is already running keeps the publication it was built from. That is
-# the right answer rather than a limitation: the kit reads this mount only
-# while it installs, each mound copies the package into its own cache, and
-# a library change is reported as kit drift that names dr-up --recreate.
+# dr-plugin replaces seed by renaming a directory. The running mound keeps its
+# original mount and cached packages. dr-up reports changes to the kit and
+# suggests dr-up --recreate.
 dr_codex_mount_dir() {
     local root
     root=$(dr_codex_library_dir) || return 1
     printf '%s/seed' "$root"
 }
 
-# dr_codex_enabled_rows <library root>: one row per enabled plugin, as
-# "<marketplace> <id> <name> <version>", sorted.
-#
-# Sorting keeps the generated kit byte-identical between runs, so an
-# unchanged library reports no kit drift.
+# dr_codex_enabled_rows <library root> prints one row per enabled plugin in
+# the order <marketplace> <id> <name> <version>. Sort the rows to keep the
+# generated kit stable.
 dr_codex_enabled_rows() {
     jq -r '.plugins[] | select(.enabled) | [.marketplace, .id, .name, .version] | @tsv' \
         "$1/seed/library.json" 2>/dev/null | sort
 }
 
-# dr_codex_library_digest <library root>: what the mound would install.
-#
-# The install commands name the marketplace and the plugin id, and nothing
-# else. A dr-plugin update that replaces a plugin with a fixed version
-# keeps both, so without this digest the generated kit was byte-identical
-# before and after, dr-kit drift reported a match, and every mound kept
-# the old package in its private cache.
-#
-# The digest covers the enabled rows, which carry the version and the
-# enable state, and the bytes of each enabled package, which catch a
-# change under one version number. A disabled plugin is left out, because
-# nothing installs it.
+# dr_codex_library_digest <library root> identifies the enabled packages. The
+# install commands use only the marketplace and plugin ID. An update can leave
+# both unchanged. Hash the enabled entries and package contents so dr-up
+# detects updates even when the version stays the same.
 dr_codex_library_digest() {
     local root=$1 mkt id name ver dir
     {
         dr_codex_enabled_rows "$root"
         while IFS=$'\t' read -r mkt id name ver; do
             if [ -z "$mkt" ] || [ -z "$id" ]; then continue; fi
-            # Check each path component before joining them, as the skills
-            # listing does. One bad entry must not reach a path.
+            # Reject invalid names before building a path.
             dr_simple_name "$mkt" || continue
             dr_simple_name "$name" || continue
             dr_simple_name "$ver" || continue
@@ -4162,19 +4084,12 @@ dr_codex_library_digest() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# dr_codex_mount_conflict: print a DRAUGR_MOUNTS item that would give a
-# mound write access to the library. Return 1 when there is none.
+# dr_codex_mount_conflict prints the first mount that can give the mound write
+# access to the shared library. Return 1 if none conflict.
 #
-# docs/SECURITY.md promises that the library is read-only in a mound, and
-# every other Codex project on the machine now installs from it without
-# naming it. One writable mount would let a single mound change the
-# packages and the enable state that all of them read. The mode is part
-# of the question, so an item is compared with its suffix in place: a
-# missing suffix leaves the mode to sbx and is not a promise of
-# read-only, so it counts as a conflict too.
-#
-# Any overlap counts, in either direction. A writable mount of a
-# directory inside the library reaches staging, which is published.
+# Require :ro for the library, its parents and its subdirectories. Without a
+# suffix, sbx chooses the mode. Write access to staging can also change the
+# next publication.
 dr_codex_mount_conflict() {
     local root item path mode
     root=$(dr_codex_library_dir) || return 1
@@ -4198,17 +4113,9 @@ dr_codex_mount_conflict() {
     return 1
 }
 
-# dr_codex_auto_mount: print the mount that dr-up adds for the library.
-#
-# Print nothing and return 1 when a read-only mount already covers the
-# publication: sbx is given one mount for that tree, not two.
-#
-# A writable overlap is NOT this function's question. Ask
-# dr_codex_mount_conflict first: a conflict has to be reported, because
-# turning it into "Draugr adds no mount" is how it would stay invisible.
-# dr-up refuses on it, and dr-status and dr-plugin status each name it.
-# A guard here as well was unreachable, and a mutation proved it by
-# changing no output anywhere when it was removed.
+# dr_codex_auto_mount prints the read-only mount for the published files. If a
+# read-only mount already covers that path, return 1 with no output.
+# dr_codex_mount_conflict handles writable mounts separately.
 dr_codex_auto_mount() {
     local dir item path
     dir=$(dr_codex_mount_dir) || return 1
@@ -4222,20 +4129,15 @@ dr_codex_auto_mount() {
     printf '%s:ro' "$dir"
 }
 
-# dr_codex_kit_dir: where Draugr writes the kit it generates.
+# dr_codex_kit_dir prints the path for the generated kit. Keep it separate
+# from the kits that users edit.
 #
-# Keep it out of the kit store. That store holds kits the user writes and
-# edits; this one is rewritten from library.json without being asked.
+# Include a digest of the library path so projects with different libraries
+# cannot overwrite each other's kits. Previously, even dr-up --print in a
+# Claude project deleted the shared kit.
 #
-# The name carries a digest of the library path, so two libraries get two
-# directories. Every project under one DRAUGR_CONFIG_HOME used to share
-# one path: a project with a second library replaced the specification of
-# the first, and any project with the feature off deleted it, which
-# included a Claude project running nothing but dr-up --print.
-#
-# A v3 kit carries no name of its own, so sbx has only the directory to
-# tell two kits apart. "codex-plugins-*" cannot collide with the starter
-# kit, whose directory is .draugr/kit in every project.
+# sbx identifies v3 kits by directory. The codex-plugins-* name keeps this kit
+# separate from the starter kit in .draugr/kit.
 dr_codex_kit_dir() {
     local root key
     root=$(dr_codex_library_dir) || root=${DRAUGR_PLUGIN_STORE%/}/codex
@@ -4243,11 +4145,8 @@ dr_codex_kit_dir() {
     printf '%s/generated-kits/codex-plugins-%s' "$DR_CONFIG_USER" "$key"
 }
 
-# dr_codex_kit_spec <library root>: print the generated kit.
-#
-# One install command per marketplace. Registering a marketplace once and
-# then adding each of its plugins avoids asking Codex to register the same
-# marketplace twice, which is what one kit per plugin used to do.
+# dr_codex_kit_spec <library root> prints one install command per marketplace.
+# Register each marketplace once before adding its plugins.
 dr_codex_kit_spec() {
     local root=$1 mkt id name ver last='' cmd='' mount
     printf '# syntax=docker/sandbox-kit:3\nschemaVersion: "3"\nkind: mixin\n'
@@ -4275,19 +4174,14 @@ dr_codex_kit_spec() {
     printf '          description: Install the enabled Codex plugins of %s\n' "$last"
 }
 
-# dr_codex_kit_sync: write the generated kit when the library asks for one.
+# dr_codex_kit_sync writes the kit only if its contents change. This preserves
+# the timestamp and hash for unchanged kits. Rename a temporary file in the
+# same directory so readers always see a complete file.
 #
-# Write only when the bytes differ, so an unchanged library leaves the
-# kit's timestamp and hash alone. Write through a temporary file in the
-# same directory and rename it, so a reader sees either the old
-# specification or the new one and never half of either.
+# Keep unused kits because other projects can still use them. If automatic
+# installation is off, dr_codex_kit_ref returns 1.
 #
-# Delete nothing. The kit belongs to a library, not to this project, and
-# another project can be using it. A project with the feature off simply
-# does not reference it: dr_codex_kit_ref returns 1.
-#
-# Return 1 and warn if the kit cannot be written: the caller decides
-# whether that stops the command.
+# If the write fails, warn and return 1. The caller decides whether to stop.
 dr_codex_kit_sync() {
     local root dir spec tmp
     root=$(dr_codex_library_dir) || return 0
@@ -4306,10 +4200,8 @@ dr_codex_kit_sync() {
     dr_debug "wrote the generated Codex plugin kit at $dir/spec.yaml"
 }
 
-# dr_codex_kit_ref: print the generated kit when it exists and applies.
-#
-# dr_kit_refs appends this, so the kit stamp, the drift report, dr-kit
-# apply and the sbx arguments all see it without naming it again.
+# dr_codex_kit_ref prints the path if the kit exists and applies. dr_kit_refs
+# adds it to the shared list.
 dr_codex_kit_ref() {
     local dir
     dr_codex_library_dir >/dev/null || return 1
@@ -4318,13 +4210,9 @@ dr_codex_kit_ref() {
     printf '%s' "$dir"
 }
 
-# dr_codex_recorded_library: what the existing mound was BUILT with.
-#
-# Print the recorded mount, which is empty when the mound was built without
-# the library. Return 1 when there is no record at all: no stamp, or a
-# stamp written by a Draugr that did not record this. The three states are
-# different answers and the reports must not merge them, because a mount
-# only creation adds cannot be inferred from the current configuration.
+# dr_codex_recorded_library prints the automatic mount from the build record.
+# An empty value means no automatic mount. If the record or field is missing,
+# return 1 because the mount is unknown.
 dr_codex_recorded_library() {
     local stamp line
     stamp=$(dr_create_stamp)
@@ -4335,13 +4223,10 @@ dr_codex_recorded_library() {
     printf '%s' "$line"
 }
 
-# dr_codex_mound_library_state <sandbox> <mount dir>: readonly | writable |
-# absent | unknown.
-#
-# Only creation adds the library mount. dr-kit apply can add the generated
-# kit to a mound that was built without it, and the install would then run
-# against a path that holds nothing, or something else. Ask sandboxd what
-# the mound actually has, as dr_mound_tree_state does for the checkout.
+# dr_codex_mound_library_state <sandbox> <mount dir> reports readonly,
+# writable, absent or unknown. Only creation adds the automatic mount. Before
+# dr-kit apply installs plugins, ask sandboxd which mount the existing mound
+# uses.
 dr_codex_mound_library_state() {
     local name=$1 dir=$2 win out json state
     win=$(dr_path_win "$dir") || { printf 'unknown\n'; return 0; }
@@ -4349,11 +4234,9 @@ dr_codex_mound_library_state() {
     json=$(dr_sbx_json "$out" 2>/dev/null) || { printf 'unknown\n'; return 0; }
     [ -n "$json" ] || { printf 'unknown\n'; return 0; }
 
-    # A mount of the directory itself or of any parent of it serves the
-    # publication. Compare Windows paths without regard to letter case.
-    # Bind the host path to a variable before comparing it. Inside
-    # startswith(...) the input is the string being tested, so reading
-    # .host_path there indexes a string and jq fails the whole filter.
+    # Match the directory or a parent. Ignore case in Windows paths. Save
+    # .host_path before calling startswith because jq receives a string inside
+    # that expression.
     state=$(printf '%s' "$json" | jq -r --arg w "$win" '
         ($w | ascii_downcase) as $want
         | [ (.host_mounts // [])[]
@@ -4998,25 +4881,18 @@ dr_sandbox_ssh_host() {
     printf '%s.sbx' "${DRAUGR_SANDBOX:-}"
 }
 
-# dr_remote_is_mound_url <url>: is this URL a destination inside a sandbox?
+# dr_remote_is_mound_url <url> identifies mound and Forge destinations. Use
+# the URL because a user can rename the remote or call a GitHub remote draugr.
 #
-# Match the URL, never the remote's NAME. DRAUGR_REMOTE defaults to "draugr"
-# and is configurable, so a name match is wrong twice over: it misses a remote
-# the user renamed, and it misfires on a remote that happens to be called
-# draugr and points at GitHub.
-#
-# The shapes are the ones Draugr itself produces through dr_sandbox_ssh_host,
-# <name>.sbx and <name>.forge, in either the ssh:// or the scp-like form, plus
-# the sandbox git daemon on loopback, which sbx publishes and which a git
-# client can also pick as a push target.
+# Recognize <name>.sbx and <name>.forge in SSH and scp syntax. Also recognize
+# the local Git service that sbx publishes on loopback.
 dr_remote_is_mound_url() {
     local url=${1:-} host
     case "$url" in
         git://127.0.0.1:*|git://localhost:*|'git://[::1]:'*) return 0 ;;
     esac
-    # Reduce every remaining form to its host: drop the scheme, drop any user,
-    # then keep what comes before the first slash or colon. A plain filesystem
-    # path reduces to an empty string, which matches nothing below.
+    # Remove the scheme and user name. Keep the host up to the first slash or
+    # colon.
     host=${url#*://}
     host=${host#*@}
     host=${host%%/*}

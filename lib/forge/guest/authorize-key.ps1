@@ -89,15 +89,10 @@ function Show-KeyComments([string[]]$Lines) {
     if ($count -eq 0) { Write-Output '  (none)' }
 }
 
-# The same entries as Show-KeyComments, for a caller that has to COMPARE
-# them rather than read them. One line per managed mound entry, as
-# `<mound><tab><key body>`, and nothing else: no header, no count, no
-# unmanaged entries. A name is not an identity, so the body travels with it.
-# Without the body, a mound holding a key the guest does not authorize cannot
-# be told from one holding the right key, and the first reports as healthy.
-#
-# Both fields come from anchored patterns over a restricted character set, so
-# neither can carry a tab, a newline or a control character into the output.
+# Print one <mound><tab><key body> line per managed entry. Omit headers,
+# counts and unmanaged entries. Include the key data because another key can
+# have the same name. The patterns for both fields exclude tabs, newlines and
+# control characters.
 function Show-MoundKeys([string[]]$Lines) {
     foreach ($line in $Lines) {
         $entry = $entryPattern.Match($line.Trim())
@@ -180,10 +175,8 @@ try {
         $kept.Add($line)
     }
 
-    # Refuse to CREATE an entry when the caller asked only to replace one.
-    # This runs under the same mutex as the read above, so an entry removed
-    # between an automatic repair's reading of the list and its write is
-    # noticed here instead of being silently restored.
+    # During automatic recovery, replace only an existing entry. Hold the same
+    # lock for the read and write so a repair cannot restore a revoked entry.
     if ($ReplaceOnly -and -not $removing -and $matched.Count -eq 0) {
         throw ("nothing to replace: the guest authorizes no entry with the comment " +
                "'$(Format-KeyComment $ReplaceComment)'. An automatic repair never creates an " +

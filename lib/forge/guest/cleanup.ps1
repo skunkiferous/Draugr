@@ -17,11 +17,8 @@
 param(
     [string]$Msys = 'C:\msys64',
     [string]$TempDir = 'C:\temp',
-    # Empty means "ask the registered task", which is the only place that
-    # knows where the runner actually keeps jobs. install-visible.ps1 takes
-    # -Store and the installer recommends relocating it, so a second copy of
-    # the default here checked a directory the jobs were not in and reported
-    # success with job files still in the image.
+    # If -JobStore is empty, read the registered task arguments. The runner
+    # can use a directory set by install-visible.ps1 -Store.
     [string]$JobStore = '',
     [string]$JobTask = 'draugr-visible',
     [switch]$SkipPacmanCache,
@@ -76,9 +73,8 @@ function Test-PathLinkFree([string]$Path) {
 # Count files that remain. Get-ChildItem -Recurse -File also
 # returns the file itself when given a file path.
 #
-# A directory this cannot read answered 0, which reads as "nothing is left"
-# and passes the cleanup. Failing to look is not the same as finding nothing,
-# so an enumeration error returns -1 and the caller treats that as a failure.
+# If the directory listing fails, return -1. Returning zero can make cleanup
+# report an unreadable directory as empty.
 function Get-FileCount([string[]]$paths) {
     $n = 0
     foreach ($p in $paths) {
@@ -125,8 +121,7 @@ function Remove-JobStore([string]$Path) {
     return (Remove-Measured 'job store' @($Path))
 }
 
-# The store the runner uses. The registered task carries it in its own
-# arguments, so it is one definition rather than a copy that can disagree.
+# Read the store path from the registered task that starts the runner.
 function Get-RegisteredJobStore([string]$Name) {
     $t = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
     if (-not $t) { return '' }
@@ -138,8 +133,8 @@ function Get-RegisteredJobStore([string]$Name) {
     return ''
 }
 
-# Set before use. No guest script sets StrictMode, so an unset variable would
-# read as $false here and the check would pass by accident.
+# Initialize this flag explicitly. Without StrictMode, an unset variable can
+# pass the test as $false.
 $jobRunnerUp = $false
 
 Write-Host 'Image cleanup'
@@ -178,9 +173,8 @@ if (-not $jobStore) {
 }
 Write-Host ("  job store   {0}  (from {1})" -f $jobStore, $jobStoreFrom)
 
-# Stop the runner before deleting its store. A job that starts during cleanup
-# writes a new log into a directory this has already counted, and the image
-# then carries it.
+# Stop the runner first so a new job cannot leave logs in the image during
+# cleanup.
 if (-not $WhatIfOnly) {
     $runnerTask = Get-ScheduledTask -TaskName $JobTask -ErrorAction SilentlyContinue
     if ($runnerTask) {
@@ -269,23 +263,22 @@ if (-not $WhatIfOnly -and $jobStoreLinked) {
     Write-Host '  Then run cleanup again.'
     exit 1
 }
-# Count again, after every other step. The first count was taken before the
-# rest of cleanup ran, and a job that was still finishing then could have
-# written since.
+# Count files again after cleanup. A job that was finishing during the first
+# count can still write a log.
 if (-not $WhatIfOnly -and $jobsLeft -eq 0) { $jobsLeft = Get-FileCount @($jobStore) }
 
 if (-not $WhatIfOnly -and $jobRunnerUp) {
     Write-Host ''
     Write-Host ("Image cleanup FAILED. The {0} task is still running." -f $JobTask) -ForegroundColor Red
     Write-Host '  A job that starts during cleanup leaves its log in the image.'
-    Write-Host '  Stop it, then run cleanup again.'
+    Write-Host '  Stop the runner task. Run cleanup again.'
     exit 1
 }
 if (-not $WhatIfOnly -and $jobsLeft -lt 0) {
     Write-Host ''
     Write-Host ("Image cleanup FAILED. The job store could not be read. {0}" -f $jobStore) -ForegroundColor Red
     Write-Host '  Cleanup cannot report an unreadable directory as empty.'
-    Write-Host '  Check who can read it, then run cleanup again.'
+    Write-Host '  Review the read permissions. Run cleanup again.'
     exit 1
 }
 if (-not $WhatIfOnly -and $jobsLeft -gt 0) {

@@ -44,12 +44,9 @@ done
 # The default is to stop. dr-go relies on dr-up for a new directory.
 dr_context_create
 
-# Write Draugr's own kit for the Codex plugin library before anything
-# reads the kit list. dr_kit_refs appends the kit once it exists, so the
-# sbx arguments, the kit stamp and the drift report all see the same list.
-# A kit that cannot be written is a stop: without it the mound would come
-# up with the library mounted and no plugin installed, which is the silent
-# half-wired state this feature exists to remove.
+# Generate the Codex kit before dr_kit_refs lists the kits for sbx and the
+# build record. If generation fails, stop before mounting a library without
+# installing its plugins.
 if ! dr_codex_kit_sync; then
     dr_die "could not write the Codex plugin kit in $(dr_codex_kit_dir)" \
         "Draugr installs the enabled plugins of your Codex library in each mound." \
@@ -89,8 +86,8 @@ if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
             # sbx reads the kit on the host without mounting it, so
             # dr_path_win_kit can supply a UNC path without a drive letter.
             if [ "$_ref" = "$(dr_codex_kit_dir)" ]; then
-                # Draugr wrote this kit. The two cures below do not apply
-                # to it, so name the one that does.
+                # Give instructions for the generated kit, which has its own
+                # path.
                 create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
                     "cannot convert Draugr's Codex plugin kit to a path that sbx.exe can read" \
                     "The kit is at $_ref." \
@@ -102,9 +99,8 @@ if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
                     "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
                     "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
             fi
-            # Remember the directory this argument came from. After the
-            # required mounds start, these paths are checked again, and
-            # resolving the list a second time would not find a gap.
+            # Save the directory so we can look for it after dependencies
+            # start.
             _kit_dirs+=("$_ref")
         else
             create_args+=(--kit "$_ref")
@@ -165,23 +161,20 @@ if [ -n "$DRAUGR_MOUNTS" ]; then
     done
 fi
 
-# The library is read-only in a mound, and every Codex project on this
-# machine installs from it without naming it. One writable mount would let
-# a single mound change the packages and the enable state that all of them
-# read, so stop rather than pass the mode through to sbx.
+# A writable mount lets one mound change packages and enable plugins for every
+# project that uses the library. Require explicit read-only access.
 if _bad_mount=$(dr_codex_mount_conflict); then
-    dr_die "a configured mount would give this mound write access to the Codex plugin library" \
+    dr_die "a configured mount can give this mound write access to the Codex plugin library" \
         "the mount:   $_bad_mount" \
         "the library: $(dr_codex_library_dir)" \
-        "Draugr installs the enabled plugins of that library in every Codex mound," \
-        "so a writable mount here changes what every other project installs." \
+        "Codex projects can share this library." \
+        "A writable mount lets this mound change plugins that other projects install." \
         "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false." \
         "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
 fi
 
-# Mount the Codex plugin library read-only, for the same reason dr-up
-# already passes the repository: the project does not name it. dr-up adds
-# nothing when the project already mounts that tree or a directory above it.
+# Mount the published Codex library unless a read-only mount already covers
+# it.
 if _auto_mount=$(dr_codex_auto_mount); then
     _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
         "the Codex plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
@@ -313,17 +306,15 @@ fi
 if [ -z "$skip_deps" ] && [ -n "${DRAUGR_REQUIRES:-}" ]; then
     "$_dr_bin/dr-dep" up || exit 1
 
-    # Starting a dependency runs dr-up in another repository, which can
-    # write kits of its own. The arguments above already hold a fixed path
-    # for each local kit, and the next step can remove the existing mound,
-    # so check the paths again here rather than letting sbx find one
-    # missing after there is nothing to go back to.
+    # Starting a dependency runs dr-up in another project and can change kit
+    # files. Make sure that each kit still exists before removing the old
+    # mound.
     _gone=$(dr_kit_gone ${_kit_dirs[0]+"${_kit_dirs[@]}"})
     [ -z "$_gone" ] || dr_die \
-        "a kit is gone after starting the required mounds" \
+        "a kit is missing after the required mounds started" \
         "$(printf '%s' "$_gone" | tr '\n' ' ')" \
-        "Draugr read the kit list before starting them, and that path no longer exists." \
-        "The mound was not touched. Run dr-up again." \
+        "The kit directory existed before startup." \
+        "Draugr left the current mound unchanged. Run dr-up again." \
         "DRAUGR_REQUIRES came from ${DR_ORIGIN[DRAUGR_REQUIRES]}."
 fi
 
@@ -583,39 +574,21 @@ else
     dr_hook post-up "$DR_REPO"
 fi
 
-# Re-add the Forge key when this mound was rebuilt.
+# A rebuild removes ~/.ssh/draugr_forge and the managed Host *.forge block.
+# The guest can still list the old public key under draugr-mound:<name>.
 #
-# A rebuilt mound has a new home, so ~/.ssh/draugr_forge and the managed
-# Host *.forge block are gone while the guest still authorizes the old public
-# key under draugr-mound:<name>. The mound looks healthy and every forge
-# command in it fails. Before this, only dr-forge key add repaired it, and
-# only the operator knew to run it.
+# Only examine projects that can reach the Forge SSH port. If the key exists,
+# one sbx exec is enough. Run dr-forge doctor to compare the keys. Never start
+# the VM here.
 #
-# Gated on this project reaching the Forge SSH port, so a project without a
-# forge pays nothing. A healthy mound pays one sbx exec: with the key in
-# place, nothing here asks Windows anything.
-#
-# Two things this must never do. It never starts the VM, because a mound start
-# must not boot a 48 GB guest. And it only ever re-adds a key for a mound the
-# guest ALREADY lists.
-#
-# That second rule is weaker than it reads. The guest's entry names a mound,
-# and a mound is named after the last directory of its project path, so two
-# projects in different places called "app" are both draugr-app. A grant made
-# to one is therefore inherited by the other, as long as that other project
-# also configures this forge and reaches the port. Removing a mound with
-# dr-rm now revokes its guest entry, which is what keeps stale entries from
-# accumulating, but an entry left by any other route still carries this risk.
-#
-# This path also cannot see a mound holding the WRONG key: with a key present
-# it asks the guest nothing, which is what keeps an ordinary start cheap.
-# dr-forge doctor compares the two keys and reports a mismatch.
+# Only replace an existing guest entry. Two projects named app can both use
+# draugr-app. If an entry survives removal, the next project with that name
+# and access to this Forge can inherit the grant. dr-rm tries to revoke it.
 if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_ssh; then
     if _key_probe=$(dr_forge_mound_key_probe "$DRAUGR_SANDBOX"); then
         case "$_key_probe" in
             *key=no*)
-                # The guest's record decides, and reading it needs the VM. A VM
-                # that is down is a report, not a reason to start one.
+                # Read the guest entry only if the VM is already running.
                 if dr_forge_far_end_running "$DRAUGR_FORGE"; then
                     case "$(dr_forge_mound_key_state "$DRAUGR_FORGE" "$DRAUGR_SANDBOX")" in
                         *state=recreated*)
@@ -631,7 +604,7 @@ if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_
                     esac
                 else
                     dr_warn "this mound has no Forge key, and Draugr could not reach the forge to re-add it."
-                    printf '  %sStart it with dr-forge up, which re-adds the key of every rebuilt mound.%s\n' \
+                    printf '  %sRun dr-forge up to start the Forge and restore keys for eligible mounds.%s\n' \
                         "$_DR_DIM" "$_DR_OFF" >&2
                 fi ;;
         esac
@@ -640,21 +613,10 @@ if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available && dr_forge_project_reaches_
     fi
 fi
 
-# Report requests sbx is HOLDING for an answer in this mound.
+# The proxy log omits requests that need approval. Report the queue size and
+# leave the individual policy queries to dr-policy --pending.
 #
-# This is the approval queue, not the proxy log. A held request is never
-# logged as a block, so dr-policy --denied can say "no blocked hosts" while
-# requests wait. An agent that hit this told its operator to run raw sbx
-# commands, because nothing in Draugr named the queue.
-#
-# Report it at the end of dr-up, where the operator is already looking, and
-# name the verb rather than the hosts: deciding per host is dr-policy's job
-# and costs one sbx call each.
-#
-# A failed query is silent HERE and only here. dr-up has already done its
-# work by this point, and failing the command over a report the operator did
-# not ask for would be worse than the missing line. dr-doctor reports the
-# failure, because reporting is what it is for.
+# Startup is complete. If the query fails, let dr-doctor report it.
 _pending=$(dr_policy_pending_count 2>/dev/null) || _pending=
 if [ -n "$_pending" ] && [ "$_pending" -gt 0 ] 2>/dev/null; then
     dr_warn "$_pending network request(s) in $DRAUGR_SANDBOX are waiting for an answer."

@@ -278,10 +278,9 @@ policy)
         ls)
             printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
             case " $* " in *" --json "*) ;; *) exit 0 ;; esac
-            # DR_MOCK_PENDING holds space-separated <sandbox>/<host>:<port>
-            # entries, which is the shape the real queue has: one entry per
-            # PORT, so the same host can appear twice with two ids. Measured
-            # against sbx 0.53.
+            # DR_MOCK_PENDING uses space-separated <sandbox>/<host>:<port>
+            # entries. In sbx 0.53, each port on a host has its own request
+            # ID.
             printf '['
             sep=
             n=0
@@ -301,9 +300,8 @@ policy)
             ;;
         respond)
             printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
-            # DR_MOCK_RESPOND_FAIL makes every answer fail, so a test can
-            # prove that dr-policy reports a refusal instead of claiming
-            # success for a request it did not answer.
+            # Set DR_MOCK_RESPOND_FAIL to test how dr-policy reports failed
+            # approvals.
             [ -z "${DR_MOCK_RESPOND_FAIL:-}" ] || { printf 'mock sbx: respond refused\n' >&2; exit 1; }
             printf 'Recorded answer Allow\n'
             exit 0
@@ -314,9 +312,8 @@ policy)
         ;;
     check)
         printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}"
-        # DR_MOCK_ALLOWED holds space-separated <host>:<port> targets that
-        # the policy already covers. dr-policy --pending passes the PORT,
-        # because a rule written by answering an approval covers one port.
+        # DR_MOCK_ALLOWED lists allowed <host>:<port> pairs separated by
+        # spaces. Approvals apply to individual ports.
         _target=${4:-}
         for a in ${DR_MOCK_ALLOWED:-}; do
             if [ "$a" = "$_target" ]; then
@@ -368,8 +365,7 @@ inspect)
     # as an invalid escape.
     _hp_json=${_hp//\\/\\\\}
 
-    # A second mount, for a test about a directory other than the checkout.
-    # Leave it out entirely when unset: an absent mount is its own answer.
+    # Include the second mount only when the test supplies a path.
     _lib_entry=
     if [ -n "${DR_MOCK_LIB_WIN:-}" ]; then
         _lib_json=${DR_MOCK_LIB_WIN//\\/\\\\}

@@ -540,26 +540,22 @@ wedge_log() {
     [[ "$output" == *"sbx daemon stop"* ]]
 }
 
-# --- the approval queue -------------------------------------------------------
+# --- Approval queue ---
 #
-# sbx HOLDS a request that no rule covers, and a held request is never logged
-# as a block. So the proxy log that dr-policy --denied reads can be empty while
-# the queue is full, and before this line nothing in Draugr named the queue.
-#
-# "I could not ask" and "nothing is waiting" are different answers. Only one of
-# them means there is nothing to do.
+# The proxy log omits pending approvals. Report the queue count even if the
+# log is empty. Leave policy queries for each port to dr-policy --pending.
 
 @test "dr-doctor: the approval queue report names the waiting requests" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/b.example.com:80"
     run dr-doctor
     [[ "$output" == *"2 request(s) are waiting"* ]]
-    [[ "$output" == *"not in the proxy log"* ]]
+    [[ "$output" == *"These requests appear only in the approval queue."* ]]
     [[ "$output" == *"dr-policy --pending"* ]]
     # A warning, not a note: the mound is waiting on a human.
     [[ "$output" == *"! approval queue"* ]]
 }
 
-@test "dr-doctor: an approval queue holding nothing for this mound is success" {
+@test "dr-doctor: accepts an empty approval queue for this mound" {
     export DR_MOCK_PENDING="other-mound/a.example.com:443"
     run dr-doctor
     [[ "$output" == *"approval queue"* ]]
@@ -576,59 +572,50 @@ wedge_log() {
 }
 
 
-# --- a project whose only remote is its mound ---------------------------------
+# --- Git remotes that point to the mound ---
 #
-# Draugr adds a remote that points into the mound. A git client that finds no
-# upstream can choose it: one did, pushed a project into its own sandbox, and
-# left the branch tracking it, so every later pull and push went there too.
-#
-# Detection is by URL shape, never by remote name. DRAUGR_REMOTE defaults to
-# "draugr" and is configurable, so a name match would miss a renamed remote and
-# misfire on a remote called draugr that points at GitHub.
+# A Git client once selected the mound as the upstream in a project without
+# origin. Test the warning before that choice and the error after it.
 
 mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
 
-@test "dr-doctor: a project whose only remote is the mound is told to add a real one" {
+@test "dr-doctor: suggests an external remote when all remotes point to the mound" {
     git -C "$REPO" remote add draugr "$(mound_url)"
     run dr-doctor
-    [[ "$output" == *"the only remote(s) point into the mound"* ]]
+    [[ "$output" == *"all Git remotes point to the mound"* ]]
     [[ "$output" == *"remote add origin"* ]]
     [[ "$output" == *"! git remotes"* ]]
 }
 
-@test "dr-doctor: a project with a remote that leaves this machine is not advised" {
+@test "dr-doctor: skips the warning when an external remote exists" {
     git -C "$REPO" remote add draugr "$(mound_url)"
     git -C "$REPO" remote add origin https://github.com/example/x.git
     run dr-doctor
-    [[ "$output" != *"the only remote(s) point into the mound"* ]]
+    [[ "$output" != *"all Git remotes point to the mound"* ]]
     [[ "$output" == *"1 into the mound, 1 elsewhere"* ]]
 }
 
 @test "dr-doctor: the remote sbx itself adds is recognized as a mound remote" {
-    # Measured on sbx 0.53: a project created by dr-up came out with exactly
-    # this one remote, named by sbx and not by Draugr. A name-based check would
-    # not match it, and DRAUGR_REMOTE has no say over it.
+    # sbx 0.53 added a loopback Git remote when dr-up created the mound.
     git -C "$REPO" remote add "sandbox-draugr-$(basename "$REPO")" \
         "git://127.0.0.1:60003/$(basename "$REPO")"
     run dr-doctor
-    [[ "$output" == *"the only remote(s) point into the mound"* ]]
+    [[ "$output" == *"all Git remotes point to the mound"* ]]
 }
 
-# Git pushes to remote.<name>.pushurl when that is set, so a remote can fetch
-# from a server and push into the mound. Reading only the fetch URL called this
-# remote safe, and the advisory stayed quiet because the fetch URL counted as a
-# route off this machine.
-@test "dr-doctor: a remote that only PUSHES into the mound is still a mound remote" {
+# Git uses remote.<name>.pushurl for pushes. A remote can fetch from an
+# external server and still push to the mound.
+@test "dr-doctor: detects a mound used only for pushes" {
     git -C "$REPO" remote add origin https://github.com/example/x.git
     git -C "$REPO" config --add remote.origin.pushurl "$(mound_url)"
     run dr-doctor
-    [[ "$output" == *"point into the mound"* ]]
+    [[ "$output" == *"point to the mound"* ]]
     [[ "$output" == *"origin"* ]]
 }
 
-# A branch pushes to branch.<name>.pushRemote, or remote.pushDefault, before it
-# falls back to its upstream. Neither override was read.
-@test "dr-doctor: a branch that PUSHES to a mound remote is an error" {
+# A branch can override the upstream with branch.<name>.pushRemote or
+# remote.pushDefault.
+@test "dr-doctor: reports an error if a branch pushes to the mound" {
     local branch
     branch=$(git -C "$REPO" symbolic-ref --short HEAD)
     git -C "$REPO" remote add origin https://github.com/example/x.git
@@ -656,9 +643,8 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" == *"$branch pushes"* ]]
 }
 
-# These lines are printed to be pasted into a shell. A valid branch name can
-# hold characters the shell reads as syntax: `release&docs` ran the command up
-# to `branch.release` in the background and then `docs.remote` as a command.
+# The operator can paste these commands into a shell. A valid branch name can
+# contain shell syntax.
 @test "dr-doctor: the repair commands survive a branch name with shell syntax" {
     git -C "$REPO" checkout -q -b 'release&docs'
     git -C "$REPO" remote add draugr "$(mound_url)"
@@ -671,9 +657,8 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" != *"--unset branch.release&docs.remote"* ]]
     [[ "$output" == *'release'*'docs.remote'* ]]
 
-    # The strong form: take the printed line and run it. If it is quoted
-    # correctly the branch stops tracking the mound; if not, the shell
-    # mis-parses it and the configuration survives.
+    # Run the printed command to make sure that the shell preserves the branch
+    # name.
     local line
     line=$(printf '%s\n' "$output" | grep -m1 -- '--unset.*remote')
     bash -c "$line"
@@ -684,7 +669,7 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
 @test "dr-doctor: a project with no remotes at all is not reported" {
     run dr-doctor
     # Nothing can be misread, so there is nothing to say.
-    [[ "$output" != *"point into the mound"* ]]
+    [[ "$output" != *"point to the mound"* ]]
     [[ "$output" != *"git remotes"* ]]
 }
 
@@ -695,9 +680,7 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     git -C "$REPO" config "branch.$branch.remote" draugr
     git -C "$REPO" config "branch.$branch.merge" "refs/heads/$branch"
     run dr-doctor
-    # An error, not a warning: this is not a risk, it has already happened.
-    # Assert the marker rather than the exit code. Other checks in a test
-    # fixture can fail too, so a non-zero status would pass either way.
+    # Tracking the mound already affects Git operations. Require an error.
     [[ "$output" == *"✗ branch upstream"* ]]
     [ "$status" -ne 0 ]
     [[ "$output" == *"reach a mound remote"* ]]
@@ -705,15 +688,14 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" == *"--unset branch.$branch.remote"* ]]
     [[ "$output" == *"--unset branch.$branch.merge"* ]]
     # The defect replaces the advisory: this is no longer a risk.
-    [[ "$output" != *"the only remote(s) point into the mound"* ]]
+    [[ "$output" != *"all Git remotes point to the mound"* ]]
 }
 
 @test "dr-doctor: a remote named draugr that points at GitHub is a normal remote" {
-    # This is the case that pins the design. Name-based detection would call
-    # this a mound remote and tell the user to add another.
+    # Match the URL because a remote named draugr can point to GitHub.
     git -C "$REPO" remote add draugr git@github.com:example/x.git
     run dr-doctor
-    [[ "$output" != *"point into the mound"* ]]
+    [[ "$output" != *"point to the mound"* ]]
     [[ "$output" != *"git remotes"* ]]
 }
 
@@ -743,14 +725,10 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     done
 }
 
-# --- the Codex plugin library -------------------------------------------------
+# --- Codex plugin library ---
 #
-# Claude Code reads its library at session start, so a Claude mound cannot be
-# half-wired. A Codex mound is built once, with the library mounted and the
-# packages installed by a kit. A project whose library arrived after the mound
-# has the library on disk and no plugin in the agent, and nothing used to say
-# so: the one command that answers "which skills do I have" answered for the
-# wrong agent instead.
+# Distinguish enabled plugins on the host from the mount that Draugr recorded
+# when it built the mound.
 
 codex_lib() {
     local seed enabled=${1:-true}
@@ -762,7 +740,7 @@ codex_lib() {
         "$enabled" > "$seed/library.json"
 }
 
-@test "dr-doctor: reports an enabled Codex library as wired by Draugr" {
+@test "dr-doctor: reports the Codex library in the build record" {
     codex_lib
     # dr-up writes the kit. Without it, doctor says so instead of ok.
     run dr-doctor
@@ -778,9 +756,7 @@ codex_lib() {
     [[ "$output" == *"1 enabled, and this mound was built with the library"* ]]
 }
 
-# The kit exists and the mound does not, so there is nothing to be wrong
-# with yet. Reporting that as a success answered about a mound that was
-# never built.
+# A generated kit can exist before a mound does.
 @test "dr-doctor: no mound yet is a note, not a success" {
     codex_lib
     dr_load_common
@@ -822,7 +798,7 @@ codex_lib() {
     codex_lib
     DRAUGR_PLUGIN_AUTO=false run dr-doctor
     [[ "$output" == *"DRAUGR_PLUGIN_AUTO is off"* ]]
-    [[ "$output" == *"gets no plugin from the library"* ]]
+    [[ "$output" == *"The next build skips automatic installation. Existing mounds keep their plugins."* ]]
 }
 
 @test "dr-doctor: no enabled plugin is a note, not a warning" {

@@ -361,15 +361,13 @@ fake_codex_plugin_lib() {
     # The plugin also, because its install makes the skill available.
     [[ "$output" == *"plug-a@mkt-a"* ]]
 
-    # The heading names the agent. This command reads machine settings, so
-    # it cannot know the project's agent, and a heading that does not say
-    # which library it read sent one investigation to the wrong library.
+    # Name each agent in its heading. This command reads only the machine
+    # configuration and cannot tell which agent the project uses.
     [[ "$output" != *"Skills in your plugin library"* ]]
 }
 
-# A Codex library is a different tree with a different receipt. Before the
-# heading named the agent, this listing answered with the Claude library in
-# a Codex project: 22 skills, none of them installable there.
+# Codex uses a separate directory and receipt. Include both agents in this
+# test.
 @test "dr-skills list: lists the Codex library under its own heading" {
     fake_codex_plugin_lib
     run dr-skills list
@@ -426,12 +424,10 @@ fake_codex_plugin_lib() {
     [[ "$output" != *"plugin library"* ]]
 }
 
-# The agent must relay a Draugr verb, not sbx's own advice. sbx --no-input
-# is documented as "commands that need an answer fail with the command to
-# run instead", so an agent that hits the approval queue is handed
-# `sbx policy approval ls` and passes it straight to the operator. That
-# happened. The skill now names the Draugr verbs for both sources.
-@test "share/skills: the Draugr skill maps the approval queue onto dr-policy" {
+# sbx can suggest its own commands when a request needs approval. An agent
+# once passed those commands to the operator. Require the skill to give the
+# Draugr commands for both the log and the queue.
+@test "share/skills: the Draugr skill directs approval requests to dr-policy" {
     local s="$DR_ROOT/share/skills/draugr/SKILL.md"
     grep -qF 'dr-policy --pending' "$s"
     grep -qF 'dr-policy --approve <host>' "$s"
@@ -446,12 +442,9 @@ fake_codex_plugin_lib() {
     grep -qF 'opens every port' "$s"
 }
 
-# The skill must not hand the operator sbx's approval commands. Naming them
-# is allowed, and necessary: the agent has to recognise the advice sbx gives
-# it in order to not pass it on. So every line that mentions them must also
-# carry the refusal, on that same line. A line that only quotes the command
-# reads as an instruction to run it.
-@test "share/skills: every mention of the sbx approval commands refuses them" {
+# An agent can read an isolated line as an instruction. Require every line
+# that names an sbx approval command to tell the agent to avoid it.
+@test "share/skills: each reference to an sbx approval command includes a warning" {
     local f line bad=0
     while IFS= read -r f; do
         while IFS= read -r line; do

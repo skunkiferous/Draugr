@@ -15,38 +15,37 @@ Draugr publishes plugin package files. Each mound keeps its own plugin runtime
 data and hook approvals. Review imported instructions and third-party plugins
 before you use them.
 
-In a Codex project, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/codex/seed`
-read-only and installs the enabled plugins with a kit it generates, without
-the project asking for either. A plugin ships instructions that the agent
-reads, so what goes into a mound is decided by `dr-plugin`, which builds the
-library in its own mound, and by the enable state in the library's receipt.
-`codex plugin add` was measured to write nothing back into the marketplace.
-`dr-status` names the plugin count for the mound and `dr-plugin status` names
-the mount and the kit, so the mount is reported rather than silent.
-`DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
+For Codex, `dr-plugin` builds the library in a separate mound. The
+receipt lists which plugins are enabled. Plugins can supply instructions
+that the agent reads. Review each plugin before you enable it.
 
-Only the current publication is mounted. The directory above it holds the
-build mound's own writable workspace, a staging tree that can hold a package
-that failed validation, and the packages that were removed from the catalog
-in `seed.old`. None of those is part of what a mound installs, so a mound
-cannot read any of them.
+By default, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/codex/seed` read-only
+and generates a kit to install enabled plugins. In a test, `codex plugin add`
+wrote nothing to the marketplace. The automatic mount excludes the build
+workspace, staged packages that can fail validation and the previous
+publication in `seed.old`. If you mount the parent directory yourself,
+the mound can read those files too.
 
-Every Codex project on the machine installs from that one library, so write
-access to it reaches all of them. `dr-up` refuses to build a mound while
-`DRAUGR_MOUNTS` overlaps the library with anything other than `:ro`, in
-either direction and including an item with no access suffix, because a
-missing suffix leaves the mode to sbx. `DRAUGR_PLUGIN_AUTO`,
-`DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` each decide whether that library is
-mounted and which packages are installed, so a command that acts stops when
-an untrusted file sets one of them.
+A writable mount can let one project change the packages that other
+projects install. When automatic installation applies, `dr-up` requires
+`:ro` on any entry in `DRAUGR_MOUNTS` that covers the Codex directory,
+a parent or a subdirectory. With no suffix, sbx chooses the access mode,
+so Draugr rejects that entry too.
 
-The generated kit names the marketplace and the plugin id, which a plugin
-update does not change. It also carries a digest of the enabled rows and of
-each enabled package's bytes, so an update is reported as kit drift instead
-of leaving every mound with the version in its private cache. Only creation
-adds the library mount, so `dr-kit apply` asks sandboxd what the mound has
-and refuses to install from a mount that is absent, writable, or
-unverifiable.
+`DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
+library access. If Draugr skips an untrusted file that sets one of these
+keys, it stops commands that act on the configuration.
+
+Run `dr-status` to see how many plugins are enabled. Run `dr-plugin status`
+to see the mount and kit. To skip automatic installation on the next
+build, set `DRAUGR_PLUGIN_AUTO=false`. An existing mound keeps its files.
+
+The kit includes a digest, a value that changes when enabled entries
+or package files change. This lets Draugr report an update even if the
+marketplace and plugin ID stay the same. Each mound has its own cache.
+Only mound creation adds the automatic mount. Before adding the kit,
+`dr-kit apply` asks `sandboxd` to confirm that the mount exists and is
+read-only. If it cannot confirm both, it stops.
 
 ## The short version
 

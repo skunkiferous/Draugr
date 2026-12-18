@@ -114,55 +114,52 @@ receipt. The build's authentication, settings, and writable plugin data
 stay in the build home. A failed build leaves the published library in
 place. Review a leftover `.build` before retrying with `--force`.
 
-### The library reaches a mound without the project naming it
+### How Codex projects use the plugin library
 
-Claude Code reads its library when a session starts, so one machine-wide
-`DRAUGR_ENV` line serves every Claude mound. Codex has no session-time
-path. The package has to be installed in the mound by a kit, and the kit
-needs the library mounted while it runs.
+Claude Code reads its library when a session starts. One `DRAUGR_ENV`
+entry on the host can supply plugins to every Claude mound. Codex needs
+the packages installed before the session starts.
 
-`dr-up` adds both itself. A project whose `.draugr.conf` says nothing about
-plugins or mounts gets the enabled plugins of the Codex library at its first
-`dr-go`:
+By default, the first `dr-go` calls `dr-up` to create the mound.
+If the Codex library has enabled plugins, `dr-up` mounts the library and
+generates an installation kit. You can leave both out of `.draugr.conf`.
+Project values for `DRAUGR_MOUNTS` and `DRAUGR_KIT` replace earlier values
+for those keys. They do not remove the automatic mount or kit.
 
-* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex/seed`, the current
-  publication, unless the project already mounts that directory or one above
-  it, and
-* one generated kit in
-  `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`,
-  which registers each marketplace once and then installs its enabled plugins.
+The automatic mount gives read-only access to the published files in
+`$DRAUGR_PLUGIN_STORE/codex/seed`. If a read-only mount already covers
+that directory, `dr-up` uses it. A mount of the parent directory also
+exposes the build workspace, staged packages and the backup in `seed.old`.
 
-A mound sees the publication and nothing else. The directory above it holds
-the build mound's own writable workspace, a staging tree that can hold a
-package that failed validation, and the previous publication in `seed.old`.
+If a mount in `DRAUGR_MOUNTS` overlaps the Codex library, give it the
+`:ro` suffix. Otherwise, `dr-up` stops. A writable mount can let one
+project change the packages that other projects install.
 
-Neither value goes through `DRAUGR_MOUNTS` or `DRAUGR_KIT`. Both of those
-keys replace their earlier value instead of adding to it, so a project that
-named its own reference material used to delete the machine-wide library in
-the same line, and nothing reported the loss.
+Draugr writes the kit in
+`~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.
+The digest is a short code for the library path. The kit registers
+each marketplace once and installs its enabled plugins.
 
-`dr-plugin status` names the mount and the kit. `dr-status` names the plugin
-count. `dr-doctor` reports the state, and warns when plugins are enabled and
-`DRAUGR_PLUGIN_AUTO` is false.
+### Changes to the library
 
-A change to the library rewrites the kit, which `dr-up` reports as kit drift.
-The kit carries a digest of the enabled rows and of each enabled package's
-bytes, so replacing a plugin with a fixed version is a change even though the
-marketplace and the plugin id stay the same. A change to the mount is recorded
-as a creation fact, so it reports drift too and names `dr-up --recreate`.
+Run `dr-plugin status` to see the mount and kit. Run `dr-status` to see
+the number of enabled plugins. If you turn off automatic installation
+while plugins are enabled, `dr-doctor` warns you.
 
-Only creation adds the mount. `dr-kit apply` asks sandboxd what the mound has
-and refuses to add the generated kit to a mound whose library mount is
-absent, writable, or cannot be read, because the install would otherwise run
-against a path holding nothing and then record success.
+The kit also includes a digest of the enabled entries and package files.
+If a package changes, `dr-up` reports a kit change even if the plugin ID
+and marketplace stay the same. If the mount changes, `dr-up` reports
+the difference from the build record and suggests `dr-up --recreate`.
 
-`dr-up` refuses to build at all while `DRAUGR_MOUNTS` overlaps the library
-with anything other than `:ro`. Every Codex project installs from that one
-library, so a single writable mount changes what all of them install.
+Only mound creation adds the automatic mount. Before adding the kit,
+`dr-kit apply` asks `sandboxd` about the existing mount. It stops if the
+mount is missing, writable or impossible to verify.
 
-To build a mound without the library, set `DRAUGR_PLUGIN_AUTO=false`. Then
-`dr-plugin kit` writes one kit per plugin for `DRAUGR_KIT`, and you mount the
-library yourself:
+### Install plugins manually
+
+To skip automatic installation, set `DRAUGR_PLUGIN_AUTO=false`.
+Run `dr-plugin kit` to write one kit per plugin. Mount the library
+read-only and add the kits you need to `DRAUGR_KIT` as in this example.
 
 ```bash
 DRAUGR_PLUGIN_AUTO=false
@@ -170,23 +167,28 @@ DRAUGR_MOUNTS='/mnt/c/Code/agent-plugins/codex/seed:ro'
 DRAUGR_KIT='.draugr/kit plugin-codex-my-marketplace-my-plugin'
 ```
 
-Each mound registers the mounted marketplace and installs from it into
-its private cache without an upstream download. A measurement on
-codex-cli 0.177.4 found that `codex plugin add` writes nothing back into
-the marketplace, so a read-only mount is enough. Install commands are safe
-to run again. Current sbx uses the v3 lifecycle capability.
+Each mound installs packages from the mounted marketplace into its
+private cache. It needs no download from the original source. In a test
+with codex-cli 0.177.4, `codex plugin add` wrote nothing to the marketplace.
+You can run the install commands again. Current sbx uses the v3 lifecycle
+capability.
 
 - `update` refreshes packages from their original sources.
 - `enable` and `disable` apply on the next `dr-go` in both attach modes.
   Check in the agent whether a plugin signed in or loaded.
-- `remove` drops the catalog entry and disables old installs. It leaves the
-  generated kit of `DRAUGR_PLUGIN_AUTO` correct, because that kit is rewritten
-  from the receipt. Remove a hand-added kit from `DRAUGR_KIT` yourself.
+- `remove` deletes the catalog entry and disables previous installations.
+  Draugr updates the automatic kit from the receipt. If you added a kit
+  manually, remove it from `DRAUGR_KIT`.
 - `clean` leaves unused package versions out of the next publication.
 - `rollback` swaps `seed` and `seed.old`.
 
-To refresh a mound's cache, apply the install kit again. Running sessions
-keep their loaded content until they restart.
+A running session keeps its loaded plugins until it restarts.
+`dr-kit apply` can append a new kit. If the installed kit changes,
+rebuild the mound to refresh its private cache.
+
+Before rebuilding, [save your work](../share/skills/draugr-recreate/SKILL.md).
+A rebuild removes the mound's clone and the agent's home directory.
+After you save your work, run `dr-up --recreate` on the host.
 
 `dr-plugin skills` lists packaged skills. Run `codex plugin list --json`
 inside the mound to see what the agent installed and enabled. Check

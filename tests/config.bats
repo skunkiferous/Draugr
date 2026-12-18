@@ -413,9 +413,8 @@ DRAUGR_EXCLUSIVE=true
 }
 
 @test "untrusted config: a key outside the guarded list allows the command to run" {
-    # Use a key outside the list of settings that control access. Not
-    # DRAUGR_AGENT: that key selects the adapter, and so which plugin
-    # library a mound is given, which put it on the guarded list.
+    # Use a key that does not control access. DRAUGR_AGENT now selects the
+    # plugin library.
     h6_repo 'DRAUGR_MEMORY=8g
 ' || skip "no writable Windows drive path"
 
@@ -425,11 +424,9 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"not trusted"* ]]
 }
 
-# Each of these three decides whether a host directory of instructions is
-# mounted and which packages a mound installs. A skipped file that sets one
-# left automatic installation at its default of true, so an opt-out that
-# Draugr could not read was silently undone.
-@test "untrusted config: an untrusted plugin opt-out stops a command that acts" {
+# These keys control the library mount and plugin installation. Skipping a
+# file can restore the default of automatic installation.
+@test "untrusted config: dr-scan stops if Draugr skips DRAUGR_PLUGIN_AUTO" {
     h6_repo 'DRAUGR_PLUGIN_AUTO=false
 ' || skip "no writable Windows drive path"
 
@@ -439,7 +436,7 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"DRAUGR_PLUGIN_AUTO"* ]]
 }
 
-@test "untrusted config: an untrusted plugin store stops a command that acts" {
+@test "untrusted config: dr-scan stops if Draugr skips DRAUGR_PLUGIN_STORE" {
     h6_repo 'DRAUGR_PLUGIN_STORE=/mnt/c/elsewhere
 ' || skip "no writable Windows drive path"
 
@@ -448,7 +445,7 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"refusing to act"* ]]
 }
 
-@test "untrusted config: an untrusted agent change stops a command that acts" {
+@test "untrusted config: dr-scan stops if Draugr skips DRAUGR_AGENT" {
     h6_repo 'DRAUGR_AGENT=codex
 ' || skip "no writable Windows drive path"
 

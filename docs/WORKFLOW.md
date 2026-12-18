@@ -443,98 +443,85 @@ The proxy recorded the same refusal for all three.
 
 ### A remote that points into the mound
 
-`dr-doctor` reads every URL a remote can use, not only the one it fetches from. Git takes its push
-destination from `remote.<name>.pushurl` when that is set, and a branch pushes to
-`branch.<name>.pushRemote`, or `remote.pushDefault`, before falling back to its upstream. A remote
-that fetches over HTTPS from a server and pushes into the mound is therefore a remote that leaves
-work in a sandbox, and reading only the fetch URL called it safe.
+A Git remote names a repository that Git can fetch from or push to.
+A push to the mound leaves your work on this machine. A remote can fetch
+from a server over HTTPS and still push to the mound.
 
+`dr-doctor` examines fetch and push URLs. Git uses `remote.<name>.pushurl`
+when you set it. To select a remote for a push, Git first looks for
+`branch.<name>.pushRemote`, then `remote.pushDefault`, then the branch's
+upstream remote.
 
-A project that Draugr has started has at least one git remote that goes nowhere outside this
-machine. sbx adds its own, named `sandbox-<mound>`, pointing at the sandbox git daemon on
-loopback, and `dr-sync` adds `draugr`, pointing at `<mound>.sbx`. On a project with no `origin`
-those are the only remotes there are.
+When sbx starts a mound, it adds `sandbox-<mound>`. This remote points to
+the local Git service on a port that changes at each start. When the mound
+stops, sbx removes the remote. `dr-sync` adds a second remote, `draugr` by
+default, that points to `<mound>.sbx`. This remote stays in the configuration.
+If the project has no other remote, `git remote -v` can show only local
+destinations or none at all.
 
-The two behave differently, which is worth knowing before you go looking for them. The `draugr`
-remote stays in the configuration. The sbx one exists only while the mound runs: it is added at
-start and removed at stop, and its port is different on each start. So `git remote -v` on a
-stopped project can show nothing at all and still show a mound remote a second after `dr-up`.
+If a branch has no upstream, a Git client can select a local remote.
+In one incident, a client ran `git push draugr main --set-upstream`.
+For two days, subsequent pulls and pushes went to the mound. No data
+left the machine and no work was lost. Only one log line recorded the change.
 
-A git client that needs a push target and finds no upstream can pick one of them. One did: it ran
-`git push draugr main --set-upstream`, pushed the project into its own sandbox, and left the
-branch tracking the mound, so every later `git pull` and `git push` on that branch went there too.
-Nothing was lost and nothing was exposed, because the target was local, but the project stayed in
-that state for two days and the only trace was one line in a log file.
+`dr-doctor` identifies mound remotes by URL because you can change the
+name with `DRAUGR_REMOTE`. If all remotes point to the mound, it suggests
+adding an external remote. If a branch tracks the mound, it reports an
+error and shows `git config --unset` commands to remove that link.
+It leaves your Git configuration unchanged. If you have no remotes, it
+reports no problem.
 
-`dr-doctor` reports both halves of this:
+### Forge access after a rebuild
 
-- **the advisory** — every remote points into the mound, so there is no target that leaves this
-  machine. The cure is to add one.
-- **the error** — a branch's upstream already *is* a mound remote. `dr-doctor` names the two
-  `git config --unset` lines that undo it.
+`dr-up --recreate` replaces the mound's home directory and removes its
+SSH key. The guest can still list the old public key. If the project
+can reach the running Forge over SSH, `dr-up` can replace that entry.
+If the Forge was off, `dr-forge up` looks for missing keys in all
+running mounds when it starts the Forge.
 
-It matches the URL, never the remote's name: `DRAUGR_REMOTE` is configurable, and the remote sbx
-adds is not named by Draugr at all. A project with no remotes is not reported, because nothing can
-be misread. Draugr reports and names the commands; it does not rewrite your git configuration.
+Draugr matches the guest entry by mound name. A different project can
+reuse that name and inherit access. For first access, run `dr-forge key add`
+in the project directory. To compare keys, run `dr-forge doctor`.
+See [Forge access after a rebuild](FORGE.md#a-rebuilt-mound-and-its-key).
 
-### A rebuilt mound loses its forge key
+### Blocked requests and requests that need approval
 
-If you use the optional Forge VM, note what `dr-up --recreate` costs: the new mound has a new home,
-so the key it used to reach the guest is gone while the guest still authorizes the old one. Nothing
-in the mound says so; forge commands simply fail.
+sbx keeps two separate records. A request that needs your approval never
+appears in the proxy log.
 
-`dr-up` now repairs that by itself when the forge is running, and `dr-forge up` repairs every
-running mound when you start the forge. Neither starts the VM for it, and neither authorizes a
-mound the guest has never listed: that first authorization is still `dr-forge key add`, run in the
-project directory. `dr-forge doctor` names the state either way. The four states are in
-[docs/FORGE.md](FORGE.md).
-
-### Two sources of refusal, and why `--denied` is not enough
-
-sbx refuses a destination in one of two ways, and they are separate
-records.
-
-| How sbx refuses | Where it goes | What reads it |
+| Request | Where sbx records it | Command |
 | --- | --- | --- |
-| Blocks the request | the proxy log | `dr-policy --denied` |
-| Holds it for your answer | the approval queue | `dr-policy --pending` |
+| Blocked | Proxy log | `dr-policy --denied` |
+| Waiting for approval | Approval queue | `dr-policy --pending` |
 
-**A held request is never written to the log.** Measured with ten requests
-waiting: `dr-policy --denied` answered *"The proxy log shows no blocked hosts"*,
-which reads as nothing to do. `--denied` now says when the queue is not empty,
-and `dr-up` and `dr-doctor` both report the count.
+In one test, ten requests needed approval while the log showed no blocked
+hosts. Now `--denied` also tells you when requests need approval.
+`dr-up` and `dr-doctor` report the count.
 
 ```bash
-dr-policy --pending          # what is waiting, with already-allowed hosts marked
-dr-policy --allow <host>     # open the host on every port — usually what a build needs
-dr-policy --approve <host>   # answer only the waiting requests, on the port each asked for
+dr-policy --pending          # List requests and mark hosts that the policy already allows.
+dr-policy --allow <host>     # Allow all ports on this host.
+dr-policy --approve <host>   # Allow only the ports in pending requests for this host.
 ```
 
-Three measured facts decide how to use these.
+Both commands that grant access add an editable rule for this mound.
+For example, `--allow google.example` opens every port on that host.
+`--approve google.example` answers the waiting requests and opens only
+the ports they requested. Use `dr-policy` for approvals even if sbx
+suggests `sbx policy approval`. The `draugr` skill gives agents the same
+instruction.
 
-**A rule does not retry the request that failed.** After `--allow`, the
-refused operation has to run again. The approval also stays in the queue
-until it is answered or it expires, which is why `--pending` cross-checks
-every waiting host against the policy and marks the ones already covered.
+After you add a rule, retry the failed operation. A rule does not retry
+it for you. After `--allow`, a pending request stays in the queue until
+you answer it or it expires. This is why `--pending` marks hosts that
+the policy already allows.
 
-**`--approve` is not weaker than `--allow`, only narrower.** Both write an
-editable rule scoped to the mound in the local policy, so both last until
-the mound is removed and `dr-kit adopt` saves either. The difference is the
-port: `--allow google.example` opens every port, `--approve google.example`
-opens only the ports whose requests were waiting.
-
-**A Forge gateway mound fills its queue with the guest's Windows telemetry.**
-Measured on one host: 43 of 54 pending approvals belonged to the gateway and
-resolved to 22 distinct Microsoft diagnostics, MSN, Spotlight, notification,
-OneDrive, Store and Visual Studio experimentation endpoints. Three of the 22
-do real work for a build guest — the NCSI connectivity probe, Defender
-definition updates, and activation. The rest buries the requests that matter.
-The durable cure is deny rules in the gateway kit, which closes the install
-phase and the runtime phase together, and costs a gateway mound recreate.
-
-Never run `sbx policy approval` by hand. An agent that hits the queue sees
-sbx's own advice to do so; the `draugr` skill tells it to give you the
-Draugr verb instead.
+On one host, the Forge gateway accounted for 43 of 54 pending approvals.
+The guest contacted 22 Microsoft destinations for diagnostics, MSN,
+Spotlight, notifications, OneDrive, Store and Visual Studio experiments.
+Three served the build guest's connectivity test (NCSI), Defender updates
+and activation. To block unwanted requests during installation and use,
+add deny rules to the gateway kit. Recreate the gateway mound to apply them.
 
 The operator decides which hosts to allow. Opening a host for the
 running mound creates a temporary rule. A rebuild removes that rule

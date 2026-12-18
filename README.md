@@ -259,11 +259,10 @@ Run `dr-kit validate` to check its format before applying a change.
 Use `dr-policy --allow <host>` to open a host in the running mound and
 `dr-kit adopt` to save a rule the project needs.
 
-sbx refuses a destination in one of two ways. It either blocks the
-request, which `dr-policy --denied` reads from the proxy log, or it
-holds the request for your answer, which `dr-policy --pending` reads
-from the approval queue. A held request never reaches the log, so
-check both. `dr-up` and `dr-doctor` report when anything is waiting.
+sbx records blocked requests in the proxy log. Run `dr-policy --denied`
+to see them. Requests that need your approval go to a separate queue.
+Run `dr-policy --pending` to see those requests. Both `dr-up` and
+`dr-doctor` tell you when requests need your approval.
 
 **A library of named kits**
 List kits in `DRAUGR_KIT`, separated by spaces. sbx merges them.
@@ -568,12 +567,14 @@ Windows and returns `key=value` lines.
 Plugins can run hooks, MCP servers, and commands. `dr-plugin` builds
 the library in a temporary mound. The host stores it and mounds mount
 it read-only. Set `DRAUGR_PLUGIN_STORE` and run `dr-plugin` for the
-setup steps. A Codex project needs nothing further: `dr-up` mounts the
-current publication of the Codex library and installs its enabled plugins
-with a kit it writes itself, because Codex has no way to read a library at
-session start. Draugr refuses to build while a configured mount would make
-that library writable, because every Codex project installs from it.
-`DRAUGR_PLUGIN_AUTO=false` builds a mound without it.
+setup steps.
+
+For Codex, `dr-up` mounts the published library and creates a kit to
+install the enabled plugins. Codex needs the packages before the session
+starts. If a configured mount can give the mound write access to the
+library, Draugr stops. A change to the library can affect every project
+that uses it. To skip automatic installation on the next build, set
+`DRAUGR_PLUGIN_AUTO=false`.
 [Claude plugins](docs/CLAUDE_PLUGINS.md) · [Codex plugins](docs/AGENT-SUPPORT.md#codex-plugins)
 
 `dr-mem import` asks before reading a store that Draugr did not write.
@@ -608,8 +609,8 @@ Review edits to them with the rest of the agent's work.
 | `dr-scan` | Find files that look like credentials, which the agent can read |
 | `dr-kit` | `validate` and `show` the kits of this project, warn about drift, and `apply` kits added to the end of the list |
 | `dr-kit save`/`list` | keep a library of named kits, shared between repositories |
-| `dr-policy` | Show the network rules in force. `--allow <host>` opens a host for this mound |
-| `dr-policy --pending` | Requests sbx is holding for your answer. `--approve <host>` answers them |
+| `dr-policy` | Show the current network rules. Use `--allow <host>` to allow all ports on that host for this mound. |
+| `dr-policy --pending` | List requests that need approval. Use `--approve <host>` to allow the requested ports on that host. |
 | `dr-ports` | Publish a mound's port so that **Windows** can reach it |
 | `dr-reach win <port>` | Let the mound reach a port on **Windows**, at its `127.0.0.1` |
 | `dr-reach wsl <port>` | Let the mound reach a port on the **WSL** machine, at its address of today |

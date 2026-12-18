@@ -110,9 +110,8 @@ if ($daemon -and $Vm -and $st -and $st.running) {
 # The -R forwards listen inside the guest. The proxy request below
 # tests whether one of these forwards works.
 #
-# The fact NAMES carry no port number. A number in a fact name is a second
-# definition that bin/dr-forge would have to repeat to read the answer, and
-# the two would then have to be renumbered together.
+# Use names that describe each port. If a number changes, bin/dr-forge can
+# still read the same fields.
 $portUp = @{}
 foreach ($f in @(
         @{ Key = 'proxy'; Port = $DrForgeProxyPort },

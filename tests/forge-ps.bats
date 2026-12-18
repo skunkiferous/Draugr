@@ -88,11 +88,8 @@ EOF
     [[ "$output" == *'DRAUGR_CHANGED=0'* ]]
 }
 
-# An automatic repair may replace an entry and may not create one. dr-forge up
-# reads the guest's entries once and then writes, so a revocation that lands in
-# that window used to be undone: the write path adds an entry when the comment
-# it was asked to replace is absent. The check runs under the same mutex as the
-# read, which is where it has to be.
+# Automatic recovery can replace an existing entry only. If an operator
+# revokes the key after Draugr reads the list, recovery must leave it revoked.
 @test "authorize-key: -ReplaceOnly refuses to create an entry that is not there" {
     forge_keys_ps ''
     printf 'ssh-ed25519 Z2hp draugr-forge-wsl\n' > "$FORGE_KEYS"
@@ -1620,13 +1617,10 @@ PS
     job_kill_proc
 }
 
-# KILLING IS NOT REPORTING. Test-JobAlive answers "is this job running", and
-# where it cannot tell it answers yes, because calling a running job finished
-# is its own kind of wrong. Stopping is the other way round: a process whose
-# identity cannot be confirmed must not be killed, and the record must not be
-# rewritten either -- stopped is terminal, so a stopped record nobody stopped
-# leaves a live process that status reports as finished and prune may reclaim.
-@test "draugr-job: stop refuses a process it cannot confirm is the job's" {
+# An older record can show a job as running without enough information to stop
+# the process. Leave the process and record unchanged. Marking it stopped can
+# let pruning delete a live job.
+@test "draugr-job: stop leaves an unidentified process running" {
     job_script
     job_live_proc
     # A record with a pid and no creation time at all. The listing calls this
@@ -1648,11 +1642,9 @@ PS
     job_kill_proc
 }
 
-# A number that came round again, told apart at full precision. The same
-# second, one tick apart: a comparison to the whole second accepts this, and
-# the process it names is somebody else's. The reader settles it first -- the
-# job is lost -- so stop has nothing to do, and the live process is left alone.
-@test "draugr-job: a reused process id is told apart at tick precision" {
+# Use the full tick count to distinguish a reused process ID even within the
+# same second.
+@test "draugr-job: detects a reused process ID from the exact start time" {
     job_script
     job_live_proc
     job_rec 20260101T000001Z-0001 started pid="$JOB_PID" \
@@ -1669,9 +1661,8 @@ PS
     job_kill_proc
 }
 
-# The same mismatch where the reader cannot settle it. A record that names a
-# process while it still says accepted is not reported as lost, so the kill is
-# reached -- and the kill asks its own question before it acts.
+# The recorded time differs from the process start time. Make sure that stop
+# leaves the process running.
 @test "draugr-job: stop refuses a process whose recorded ticks do not match" {
     job_script
     job_live_proc
@@ -1680,17 +1671,16 @@ PS
 
     run job stop 20260101T000001Z-0001
     [ "$status" -eq 1 ]
-    [[ "$output" == *"its number has been reused"* ]]
+    [[ "$output" == *"Windows reused process ID"* ]]
     [ "$(job_proc_state "$JOB_PID")" = alive ]
     [ "$(jq -r '.state' < "$JOB_DIR/store/20260101T000001Z-0001/status.json")" = accepted ]
 
     job_kill_proc
 }
 
-# A record from before the creation time was stored as ticks. The reader's
-# window accepts the process, so stop reaches its own check -- and that check
-# compares to the second, which this record fails.
-@test "draugr-job: stop refuses a process whose recorded start is a minute out" {
+# Older records lack ticks. Require an exact match to the second before
+# stopping the process.
+@test "draugr-job: stop rejects a start time that differs by one minute" {
     job_script
     job_live_proc
     local earlier
@@ -1702,7 +1692,7 @@ PS
 
     run job stop 20260101T000001Z-0001
     [ "$status" -eq 1 ]
-    [[ "$output" == *"its number has been reused"* ]]
+    [[ "$output" == *"Windows reused process ID"* ]]
     [ "$(job_proc_state "$JOB_PID")" = alive ]
     [ "$(jq -r '.state' < "$JOB_DIR/store/20260101T000001Z-0001/status.json")" = started ]
 
@@ -1735,9 +1725,8 @@ PS
 
     run job list
     [ "$status" -eq 125 ]
-    # The same sentence as for a junction at the leaf: the message names the
-    # PATH, which is true of a link at any level of it. What makes this case
-    # its own test is the fixture, not the wording.
+    # The diagnostic covers a link anywhere in the path. This test places the
+    # junction in a parent directory.
     [[ "$output" == *"contains a junction or symbolic link"* ]]
 }
 
@@ -1832,9 +1821,8 @@ second line'
 @test "draugr-job: prune keeps records longer than logs, at the shipped numbers" {
     job_script
     local i id
-    # Every id has a job id's shape. Pruning only touches directories whose
-    # name says they are Draugr's, so a made-up name here would be left alone
-    # and the retention numbers would never be exercised.
+    # Use valid job IDs so pruning applies the retention rules to these
+    # directories.
     for i in $(seq -w 1 210); do
         id=20260101T000${i}Z-a$i
         job_rec "$id" exited ended=2026-01-01T00:00:09Z code=0
@@ -1866,12 +1854,9 @@ second line'
     [ -d "$JOB_DIR/store/20260101T999999Z-beef" ]
 }
 
-# PRUNING DELETES RECURSIVELY, so what it may delete has to be decided by
-# something it can check rather than by where it is pointed. An operator can
-# give -Store a directory of their own, and anything in there that is not
-# named like a job is not Draugr's to remove. The name is the whole test:
-# nothing else about a directory says whose it is.
-@test "draugr-job: prune leaves a directory that is not a job alone" {
+# Pruning removes directories recursively. A custom store can contain
+# unrelated directories. Leave them in place and list them for the operator.
+@test "draugr-job: prune preserves unrelated directories" {
     job_script
     local i id
     # Enough finished jobs that pruning really has work to do in this store.
@@ -1902,10 +1887,8 @@ second line'
     [[ "$output" == *"21 job directories removed"* ]]
 }
 
-# A job directory whose record cannot be read is still Draugr's, and still
-# reclaimed: nothing can be running under it, and a half-created job that is
-# kept forever would fill the store. It is counted on its own line, because
-# "removed" and "could not be read" are different things to tell an operator.
+# Remove incomplete job directories with unreadable records and report the
+# count separately.
 @test "draugr-job: prune reclaims a job directory with no readable record" {
     job_script
     mkdir -p "$JOB_DIR/store/20260101T000001Z-0001"
@@ -1915,14 +1898,12 @@ second line'
     run job prune --all
     [ "$status" -eq 0 ]
     [[ "$output" == *"2 job directories removed"* ]]
-    [[ "$output" == *"2 job director(ies) had no readable record"* ]]
+    [[ "$output" == *"Job directories with no readable record: 2"* ]]
     [ ! -d "$JOB_DIR/store/20260101T000001Z-0001" ]
     [ ! -d "$JOB_DIR/store/20260101T000002Z-0002" ]
 }
 
-# Count what went, not what was attempted. A locked log leaves its directory
-# in place, and a count that rises anyway reports a store as reclaimed while
-# the files are still in it -- and the next step is saving the image.
+# A locked log prevents directory removal. Count only successful removals.
 @test "draugr-job: prune reports a job directory it could not remove" {
     job_script
     local holder
@@ -1940,7 +1921,7 @@ second line'
     run job prune --all
     [ "$status" -eq 0 ]
     [[ "$output" == *"0 job directories removed"* ]]
-    [[ "$output" == *"could not be removed and are still in the store"* ]]
+    [[ "$output" == *"Items still in the store after a failed removal:"* ]]
     [ -d "$JOB_DIR/store/20260101T000001Z-0001" ]
 
     : > "$JOB_DIR/go"
@@ -2139,9 +2120,8 @@ exit 7')
 
     [ "$(vis_field "$id" state)" = exited ]
     [ "$(vis_field "$id" exitCode)" = 7 ]
-    # The record carries the process's creation time at full precision, as
-    # ticks. draugr-job stop will not kill a process without it, so a job
-    # started here and stopped later depends on this field being written.
+    # The visible runner must record the exact process start time so stop can
+    # compare ticks.
     [ "$(vis_field "$id" startedTicksUtc)" -gt 0 ]
     grep -qF 'hello from the job' "$VIS_DIR/store/$id/stdout.log"
     grep -qF 'a warning' "$VIS_DIR/store/$id/stderr.log"
@@ -2294,11 +2274,8 @@ throw "deliberate"')
     [ "$output" -eq 0 ]
 }
 
-# THE RUNNER CHECKS THE STORE PATH ON EVERY SCAN, not only at installation.
-# A junction at the store redirects the whole store, and every job directory
-# under the target is then an ordinary directory, so each per-job check below
-# passes and the runner would run scripts from wherever the link points.
-# Submission refuses such a path, but the redirect can be made afterwards.
+# A junction added after installation can redirect the whole store. The runner
+# must examine the path on every scan, even if each job directory looks safe.
 @test "draugr-visible: the runner refuses a store that is a junction" {
     vis_scripts
     # A real job in the directory the link points at, so a runner that does
@@ -3002,9 +2979,8 @@ cln_store() {
     [[ "$output" == *"still-there=False"* ]]
 }
 
-# FAILING TO LOOK IS NOT FINDING NOTHING. A directory cleanup cannot
-# enumerate answered zero, which reads as "the store is empty" and passes the
-# run -- and the next step is saving an image that still carries job files.
+# A failed directory listing must fail cleanup. A count of zero can hide job
+# files in an image.
 @test "cleanup.ps1: an unreadable job store is not counted as empty" {
     cln_funcs
     local store=$CLN_DIR/unreadable
@@ -3034,11 +3010,8 @@ cln_store() {
         >/dev/null 2>&1 || true
 }
 
-# ONE DEFINITION OF WHERE THE JOBS ARE. install-visible.ps1 takes -Store and
-# the installer recommends relocating the store, so a second copy of the
-# default here checked a directory the jobs were not in and reported success
-# with job files still in the image. The registered task carries the real
-# path in its own arguments, which is what this reads.
+# The installer accepts -Store. Read the actual path from the registered task.
+# Using the default after a move can leave job files in the image.
 @test "cleanup.ps1: reads the job store from the registered task" {
     cln_funcs
     cln_store_answer() {
@@ -3051,8 +3024,8 @@ cln_store() {
     # And an unquoted one.
     run cln_store_answer -TaskArgs '-File C:\Draugr\bin\runner.ps1 -Store D:\jobs'
     [[ "$output" == *'store=[D:\jobs]'* ]]
-    # A task that names no store, and no task at all, are both "no answer".
-    # The caller then falls back, and says which source it used.
+    # If the task or its store argument is missing, let the caller use the
+    # default.
     run cln_store_answer -TaskArgs '-File C:\Draugr\bin\runner.ps1'
     [[ "$output" == *'store=[]'* ]]
     run cln_store_answer -NoTask

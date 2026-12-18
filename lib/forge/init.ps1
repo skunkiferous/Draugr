@@ -46,9 +46,8 @@ $guestDir = Join-Path $PSScriptRoot 'guest'
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
 . (Join-Path $PSScriptRoot 'sshauth.ps1')
 
-# The forwarded SSH port is pinned in lib/forge/ports.conf, the one
-# definition. It was a -ForwardPort parameter that no caller ever passed,
-# so its default was a second copy of the number.
+# Read the fixed SSH port from lib/forge/ports.conf. No caller used the old
+# -ForwardPort parameter.
 . (Join-Path $PSScriptRoot 'ports.ps1')
 $ForwardPort = $DrForgeSshPort
 

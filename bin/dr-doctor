@@ -375,21 +375,15 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             "Move the project under /mnt/c/, and work on it there."
     fi
 
-    # Draugr adds a remote that points into the mound, and a git client that
-    # finds no upstream can choose it. That happened on this machine: a client
-    # ran "git push draugr main --set-upstream" in a project with no origin,
-    # pushed the project into its own sandbox, and left the branch tracking it,
-    # so every later pull and push went there too. The only trace was one line
-    # in a log file.
+    # If a branch has no upstream, Git clients can select a mound remote. In
+    # one project without origin, a client ran git push draugr main
+    # --set-upstream. Later pulls and pushes went to the mound.
     #
-    # Two findings, because the advisory alone would not have caught that: by
-    # the time anybody looked, the upstream was already wrong.
+    # Report branches that already use a mound and projects that have only
+    # mound remotes. Leave the Git configuration unchanged.
     #
-    # Report only. Draugr does not rewrite a user's git configuration.
-    # Read every URL the remote can use, not just the one it fetches from.
-    # Git takes its push destination from remote.<name>.pushurl when that is
-    # set, so a remote can fetch over https from a server and push into the
-    # mound. Reading only the fetch URL called that remote safe.
+    # Read every URL. A remote can fetch over HTTPS from a server and use
+    # remote.<name>.pushurl to push to the mound.
     _mound_remotes=(); _other_remotes=()
     while IFS= read -r _r; do
         [ -n "$_r" ] || continue
@@ -406,14 +400,9 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         fi
     done < <(git -C "$repo" remote 2>/dev/null)
 
-    # The defect: a branch's upstream IS a mound remote. This is not a risk,
-    # it has already happened, so it names the two lines that undo it.
-    #
-    # A branch has two destinations and they need not agree. It pulls from its
-    # upstream, and it pushes to branch.<name>.pushRemote if that is set, else
-    # to remote.pushDefault, else to its upstream. A push override was not
-    # read at all, so a branch pulling from origin and pushing into the mound
-    # was reported as healthy.
+    # Report branches that pull from or push to the mound. For pushes, Git
+    # tries branch.<name>.pushRemote, then remote.pushDefault, then the
+    # upstream. A branch can pull from origin and still push to the mound.
     _tracking=()
     if [ ${#_mound_remotes[@]} -gt 0 ]; then
         _push_default=$(git -C "$repo" config --get remote.pushDefault 2>/dev/null || :)
@@ -441,12 +430,10 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     fi
 
     if [ ${#_tracking[@]} -gt 0 ]; then
-        # Quote every complete argument. These lines are printed to be pasted
-        # into a shell, and a valid branch name can hold characters the shell
-        # reads as syntax: `release&docs` ran `git ... --unset branch.release`
-        # in the background and then `docs.remote` as a command. A repository
-        # path with a space broke the same lines.
-        _adv=("A plain git push or git pull on that branch talks to the sandbox.")
+        # Quote each argument so the operator can paste the commands into a
+        # shell. Spaces can split a path. In release&docs, an unquoted
+        # ampersand starts a background command.
+        _adv=("On these branches, git push or git pull can use the mound.")
         for _t in "${_tracking[@]}"; do
             _tb=${_t%% *}
             _adv+=("  git -C $(printf '%q' "$repo") config --unset $(printf '%q' "branch.$_tb.remote")")
@@ -458,11 +445,10 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         bad "branch upstream" "${#_tracking[@]} branch(es) reach a mound remote: ${_tracking[*]}" \
             "${_adv[@]}"
     elif [ ${#_mound_remotes[@]} -gt 0 ] && [ ${#_other_remotes[@]} -eq 0 ]; then
-        # The advisory: nothing here leaves this machine, so a client that
-        # needs a push target has only the sandbox to choose from.
-        soft "git remotes" "the only remote(s) point into the mound: ${_mound_remotes[*]}" \
-            "A git client that needs a push target may choose one of them." \
-            "Add a remote that leaves this machine, for example:" \
+        # A Git client can select the mound when it is the only destination.
+        soft "git remotes" "all Git remotes point to the mound: ${_mound_remotes[*]}" \
+            "A Git client can select the mound for a push." \
+            "To store your work on another machine, add a remote there." \
             "  git -C $(printf '%q' "$repo") remote add origin <url>"
     elif [ ${#_mound_remotes[@]} -gt 0 ]; then
         ok "git remotes" "${#_mound_remotes[@]} into the mound, ${#_other_remotes[@]} elsewhere"
@@ -521,11 +507,8 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         ok "names" "$_shown"
     fi
 
-    # The Codex plugin library. Claude Code reads its library at session
-    # start, so a Claude mound cannot be half-wired. Codex needs a mount
-    # and an installed package, and the mound is built once: a project
-    # whose library arrived after the mound did has the library on disk
-    # and no plugin in the agent. Report the state rather than the keys.
+    # Codex needs a mount and installed packages. A library added after mound
+    # creation can exist only on the host.
     if [ "$DRAUGR_AGENT" = codex ]; then
         _plug_root=${DRAUGR_PLUGIN_STORE%/}/codex
         if [ -z "${DRAUGR_PLUGIN_STORE:-}" ]; then
@@ -538,8 +521,8 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             if [ "$_plug_n" -gt 0 ]; then
                 soft "codex plugins" "$_plug_n enabled, and DRAUGR_PLUGIN_AUTO is off" \
                     "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." \
-                    "A mound of this project gets no plugin from the library." \
-                    "To see what it would get, run dr-plugin status"
+                    "The next build skips automatic installation. Existing mounds keep their plugins." \
+                    "To see the library configuration, run dr-plugin status"
             else
                 note "codex plugins" "turned off by DRAUGR_PLUGIN_AUTO"
             fi
@@ -551,15 +534,10 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                 "sbx can only mount Windows paths. Set DRAUGR_PLUGIN_STORE to one."
         else
             _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
-            # Three different questions, and only the first can be answered
-            # from the configuration. Reporting "mounted and installed" for a
-            # mound that does not exist was an answer to none of them.
+            # Report the kit, mound state and build record separately.
             #
-            # dr_sandbox_state DIES when sandboxd cannot be reached, and
-            # dr-doctor is the command you run when that happens. The
-            # assignment is what keeps it alive: a dr_die inside $( ) exits
-            # the subshell, so the assignment fails and this catches it. An
-            # empty answer falls through to the record, which needs no daemon.
+            # If sandboxd is unreachable, dr_sandbox_state calls dr_die. Run
+            # it in a subshell so dr-doctor can still read the local record.
             _plug_state=$(dr_sandbox_state "$DRAUGR_SANDBOX" 2>/dev/null) || _plug_state=
             if ! [ -f "$(dr_codex_kit_dir)/spec.yaml" ]; then
                 note "codex plugins" "$_plug_n enabled, kit not written yet" \
@@ -569,25 +547,24 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                     "There is no mound yet. dr-up builds one with the library."
             elif ! _plug_was=$(dr_codex_recorded_library); then
                 soft "codex plugins" "$_plug_n enabled, and no record of this mound's build" \
-                    "The mound predates the record, so Draugr cannot say whether it has the" \
-                    "library. Look at it with:  sbx inspect $DRAUGR_SANDBOX" \
+                    "Draugr cannot tell whether this mound has the library." \
+                    "Inspect the mound with sbx inspect $DRAUGR_SANDBOX" \
                     "To build it with the library, run dr-up --recreate"
             elif [ -z "$_plug_was" ]; then
                 soft "codex plugins" "$_plug_n enabled, and this mound was built without the library" \
-                    "Only creation adds the mount, so the agent in it has no plugin from" \
-                    "this library. To give it them, run dr-up --recreate"
+                    "Draugr adds the library mount only when it creates a mound." \
+                    "To add the mount, run dr-up --recreate"
             else
-                # The record says the mount was requested. Whether the agent
-                # loaded each plugin is a question only the agent answers.
+                # Only the agent can tell which plugins it loaded.
                 ok "codex plugins" "$_plug_n enabled, and this mound was built with the library"
             fi
         fi
 
-        # A writable overlap stops dr-up. Report it as the fault it is.
+        # Show the mount that blocks dr-up.
         if _plug_bad=$(dr_codex_mount_conflict); then
             bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
-                "Draugr installs that library in every Codex mound, so one writable mount" \
-                "changes what every other project installs. dr-up stops while this is set." \
+                "A writable mount lets one project change plugins that other projects install." \
+                "dr-up stops until you change the configuration." \
                 "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false."
         fi
     fi
@@ -746,27 +723,18 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         esac
     fi
 
-    # Requests sbx is HOLDING for an answer. This is the approval queue, a
-    # different source from the proxy log that dr-policy --denied reads: a
-    # held request is never logged as a block, so a mound can have an empty
-    # log and a full queue. Nothing reported the queue before, and an agent
-    # that hit it told its operator to run raw sbx commands.
+    # The proxy log omits requests that need approval. Report the queue size
+    # here. Leave the individual policy queries to dr-policy --pending.
     #
-    # Report the raw count and name the verb. The per-host cross-check
-    # against the policy belongs in dr-policy --pending, which can afford
-    # one sbx call per host; dr-doctor cannot.
-    #
-    # A failed query is reported, not swallowed. "No requests waiting" and
-    # "I could not ask" are different answers, and only one of them means
-    # there is nothing to do.
+    # If the query fails, report the failure. An empty queue needs no action.
     _pend=$(dr_policy_pending_count 2>/dev/null) || _pend=
     if [ -z "$_pend" ]; then
         soft "approval queue" "Draugr could not read the approval queue" \
             "Check that the daemon is running:  sbx daemon status"
     elif [ "$_pend" -gt 0 ]; then
         soft "approval queue" "$_pend request(s) are waiting for an answer" \
-            "sbx is holding these; they are not in the proxy log." \
-            "See them, with the ones a rule already covers marked:" \
+            "These requests appear only in the approval queue." \
+            "Run this command to see which requests the current rules already allow." \
             "  dr-policy --pending"
     else
         ok "approval queue" "nothing waiting for $DRAUGR_SANDBOX"

@@ -144,7 +144,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Share the RAM and core limits with dr-layer new and dr-layer set.
 # For example, the AppSandbox API refuses an odd number of megabytes.
 . (Join-Path $PSScriptRoot 'sizing.ps1')
-# Read the pinned Forge ports from lib/forge/ports.conf, the one definition.
+# Read the fixed Windows ports from lib/forge/ports.conf.
 . (Join-Path $PSScriptRoot 'ports.ps1')
 
 $script:done = [ordered]@{}

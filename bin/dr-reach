@@ -68,9 +68,9 @@ done
 # it is a refusal and it names both answers rather than picking one.
 if [ -z "$side" ] && { [ ${#open[@]} -gt 0 ] || [ ${#close[@]} -gt 0 ] || [ -n "$only" ]; }; then
     dr_die "dr-reach needs the machine first: win or wsl" \
-        "  dr-reach win $_DR_FORGE_SSH_PORT    a port on WINDOWS, at its 127.0.0.1" \
-        "  dr-reach wsl 11434    a port on the WSL machine, which must listen on 0.0.0.0" \
-        "They are different machines, and a rule for one does not reach the other."
+        "  dr-reach win $_DR_FORGE_SSH_PORT    a port on Windows at 127.0.0.1" \
+        "  dr-reach wsl 11434    a port in WSL. The service must listen on 0.0.0.0." \
+        "Each rule applies only to the machine you specify."
 fi
 
 # Bypass the configuration gate when this command opens nothing.

@@ -348,11 +348,8 @@ fake_curl() {
 
 # --- the model port has two copies, on purpose ------------------------------
 #
-# lib/common.sh holds Draugr's definition. share/ollama-proxy/ollama-proxy
-# holds the other, because it is a standalone script that must bind the right
-# port without finding a Draugr installation first. A comment on each side
-# says so, and this test is the mechanism that keeps the two equal; a comment
-# alone is a remembered rule.
+# The proxy can run without Draugr. Compare the two defaults so a change to
+# one cannot leave the other behind.
 @test "the model port: Draugr and the standalone proxy agree" {
     local draugr proxy
     draugr=$(sed -n 's/^[[:space:]]*DRAUGR_MODEL_URL=\([0-9][0-9]*\)$/\1/p' \
@@ -360,17 +357,15 @@ fake_curl() {
     proxy=$(sed -n 's/^PORT=${OLLAMA_PROXY_PORT:-\([0-9][0-9]*\)}$/\1/p' \
         "$DR_ROOT/share/ollama-proxy/ollama-proxy")
 
-    # Both must be found. An empty match on either side would make the
-    # comparison pass while the defaults disagreed.
+    # Two empty matches can pass the equality test.
     [ -n "$draugr" ]
     [ -n "$proxy" ]
     [ "$draugr" = "$proxy" ]
 
-    # Each side records why the copy exists, so neither is deleted as a
-    # duplicate by somebody who finds only one of them.
-    grep -qF 'share/ollama-proxy/ollama-proxy holds the ONE other copy' \
+    # Each comment points to the other definition.
+    grep -qF 'OLLAMA_PROXY_PORT in share/ollama-proxy/ollama-proxy' \
         "$DR_ROOT/lib/common.sh"
-    grep -qF "must equal Draugr's DRAUGR_MODEL_URL default" \
+    grep -qF "also update DRAUGR_MODEL_URL in lib/common.sh" \
         "$DR_ROOT/share/ollama-proxy/ollama-proxy"
 }
 

@@ -5,8 +5,8 @@
 # lives here so it can run with a gateway project in any location.
 # Start the AppSandbox daemon with elevation before the VM needs it.
 #
-# SSH forwards these ports. Each host port comes from lib/forge/ports.conf,
-# the one definition; the guest ports belong to the guest's own services.
+# lib/forge/ports.conf defines the host ports. Each guest service sets its own
+# port. SSH forwards the following ports.
 #
 #   -R guest 3128 -> host proxy   The guest's proxy uses the gateway mound's
 #                                 published port for outbound connections.
@@ -39,15 +39,12 @@ param(
 # that a logon task cannot supply.
 if (-not $Vm) { [Console]::Error.WriteLine('forge-tunnel: -Vm is required'); exit 2 }
 
-# Read the pinned ports from lib/forge/ports.conf, the one definition. Load
-# it here rather than in the param block: PowerShell can leave $PSScriptRoot
-# empty while it evaluates parameter defaults.
+# Read the ports in the script body. PowerShell can leave $PSScriptRoot empty
+# while it evaluates parameter defaults.
 #
-# This script takes NO port parameter. The optional 'Draugr forge tunnel'
-# logon task is written by the operator, not by Draugr, and a task written
-# before this change passes only -Vm. A required parameter would break it,
-# and an optional one with a default would put a second copy of each number
-# back in this file.
+# Keep the port numbers out of the parameters. Existing operator tasks named
+# 'Draugr forge tunnel' pass only -Vm. A required port parameter can break
+# those tasks. A default value duplicates ports.conf.
 . (Join-Path $PSScriptRoot 'ports.ps1')
 
 $dir = Split-Path $LogFile -Parent

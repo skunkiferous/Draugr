@@ -9,8 +9,7 @@
 # Resolve symbolic links before finding probe.ps1 and the other helpers.
 _dr_forge_lib=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
-# The pinned Forge ports come from lib/forge/ports.conf. lib/common.sh reads
-# that file, so _DR_FORGE_SSH_PORT and its siblings are already set here.
+# lib/common.sh reads the fixed port numbers from lib/forge/ports.conf.
 
 # Call this before acting on DRAUGR_FORGE. Read the value after it returns.
 # A command substitution would limit exit to the subshell and could let
@@ -233,12 +232,9 @@ dr_forge_copy() {
 # Manage keys through the VM's own relay. The pinned port serves the mound's
 # SSH session, while key management addresses the selected VM directly.
 #
-# Capture the output instead of piping it through tr. A pipe would hand the
-# caller tr's exit status, and only a caller that set pipefail would see that
-# PowerShell failed. dr_forge_guest_mound_keys reads this status to tell "the
-# guest authorizes nothing" from "the guest did not answer", and those are
-# different answers. Strip the carriage returns with a string replacement, so
-# nothing in this function depends on the caller's shell options.
+# Keep the PowerShell exit status so dr_forge_guest_mound_keys can distinguish
+# an empty list from a failed query. Remove carriage returns in Bash. A pipe
+# to tr can hide a failure unless the caller sets pipefail.
 dr_forge_key() {
     local vm=$1 verb=$2 name=$3 public_file=${4:-} flag=${5:-} ps out rc=0
     local args=()
@@ -265,10 +261,8 @@ dr_forge_key() {
 # snippets, as the mound does. If you add command checks, test each tool
 # separately. dash can report only the first name in a multi-name query.
 dr_forge_mound_key_add() (
-    # --replace-only is for the automatic repairs in dr-up and dr-forge up:
-    # they may replace the entry the guest already holds for this mound, and
-    # they may not create one. An operator running dr-forge key add is making
-    # the decision, so that path creates.
+    # dr-up and dr-forge up pass --replace-only to update existing entries.
+    # Only an explicit dr-forge key add can create one.
     local replace_only=
     if [ "${1:-}" = --replace-only ]; then replace_only=-ReplaceOnly; shift; fi
     local vm=$1 mound=$2 public_line public_file public_body snippet
@@ -281,8 +275,7 @@ dr_forge_mound_key_add() (
     [ "$(dr_sandbox_state "$mound")" = running ] || dr_die \
         "the mound '$mound' is not running. Run dr-up in this project first."
     dr_forge_far_end_running "$vm" || exit 1
-    # Fill the pinned port from ports.conf rather than shipping the number
-    # in the snippet, so there is one definition for the mound block too.
+    # Use the SSH port from ports.conf in the mound template.
     snippet=$(sed -e "s|@SSH_PORT@|$_DR_FORGE_SSH_PORT|" \
         "$DRAUGR_SHARE/ssh-config-forge-mound.snippet") || exit 1
     case "$snippet" in
@@ -351,57 +344,38 @@ dr_forge_mound_key_add() (
     dr_info 'Draugr transferred only the public key.'
 )
 
-# dr_forge_project_reaches_ssh: does this project route the Forge SSH port
-# into its mound?
+# dr_forge_project_reaches_ssh looks for the Forge SSH port in the
+# space-separated Windows ports in DRAUGR_WIN_REACH. Skip the startup probe
+# for projects without that port.
 #
-# A project that does not reach that port cannot talk to the forge from
-# inside its mound, so every Forge key check skips it and pays nothing.
-# DRAUGR_WIN_REACH is a space-separated list of Windows ports.
+# Keep braces around the variable before [[:space:]] to avoid an array
+# subscript (ShellCheck SC1087).
 #
-# Brace the expansion. Without it, the [[:space:]] that follows reads as an
-# array subscript and shellcheck refuses the line (SC1087).
-#
-# Known gap: a route added at runtime with `dr-reach win <port>` satisfies
-# nothing here, because dr-up reapplies only configured reaches and a
-# recreated mound loses the runtime route as well as the key. The cure is
-# declaring the port in the project configuration, which docs/FORGE.md
-# recommends.
+# A rebuild loses routes added with dr-reach win <port>. Declare the port in
+# the project configuration so dr-up can restore it. See docs/FORGE.md.
 dr_forge_project_reaches_ssh() {
     [[ " ${DRAUGR_WIN_REACH:-} " =~ [[:space:]]${_DR_FORGE_SSH_PORT}[[:space:]] ]]
 }
 
-# dr_forge_mound_key_probe <mound>: read the Forge SSH setup inside a mound.
+# dr_forge_mound_key_probe <mound> reads the SSH configuration in one sbx
+# call. It prints key=yes|no and mux=yes|no. If the mound does not answer,
+# return 1. A failed query cannot establish that the key is missing.
 #
-# Prints "key=yes|no" and "mux=yes|no". Returns 1 when the mound did not
-# answer. That is a third answer, not a "no": a mound Draugr cannot ask about
-# must never be reported as a mound without a key.
+# Older configurations open a new connection and repeat SSH authentication and
+# socat setup for each command. dr-forge key add updates the block and keeps
+# the key.
 #
-# Both questions in one sbx call, because the slow part is entering the mound
-# and not the test. The second question exists because a mound authorized
-# before the multiplexing options still works: every command in it pays a
-# fresh TCP connect, key exchange, host-key check, authentication and socat,
-# and nothing else reports that. Only `dr-forge key add` rewrites the block,
-# and it keeps the existing key.
-#
-# The marker is the ControlPath line rather than ControlMaster, so a block
-# that predates the %n fix is reported as well. %C is one identical hash for
-# every *.forge name, so with %C a command meant for one guest would run on
-# another and succeed.
+# Look for ControlPath with %n. With %C, all *.forge names share a hash and a
+# command can reach the wrong guest.
 dr_forge_mound_key_probe() {
     local mound=$1 out
     # shellcheck disable=SC2016  # $HOME belongs to the mound
     out=$(dr_sbx exec "$mound" -- sh -c '
         if test -f "$HOME/.ssh/draugr_forge" && test -f "$HOME/.ssh/draugr_forge.pub"; then
             echo key=yes
-            # The second field of the public key file is the key body, which
-            # is what the guest stores too. A name says which mound asked; the
-            # body says whether this is the key the guest authorized.
-            #
-            # `read`, not awk or sed: this whole script is a single-quoted
-            # bash string, so a single quote anywhere in it ends the string
-            # and the rest arrives as host shell. An empty body is reported as
-            # an empty value, and the caller reads that as "could not be read"
-            # rather than as a key that does not match.
+            # The second field holds the public key data. Use read because a
+            # single quote ends this shell string on the host. An empty value
+            # means that the caller cannot compare the keys.
             read -r _kt _kb _krest < "$HOME/.ssh/draugr_forge.pub" || true
             echo "body=$_kb"
         else
@@ -413,64 +387,42 @@ dr_forge_mound_key_probe() {
             echo mux=no
         fi
     ' sh 2>/dev/null) || return 1
-    # An answer that is not THIS answer is not an answer. Match the fact on a
-    # line of its own rather than searching the text for it: anything that
-    # quotes the script back, as a mock or an error message does, contains the
-    # word "key=yes" without being an answer. A notice line before the facts is
-    # still accepted, because sbx prints one when it starts a mound.
+    # Match complete lines. An error message or mock can echo the script and
+    # include key=yes. Allow a startup notice before the results.
     case $'\n'"$out"$'\n' in
         *$'\n'key=yes$'\n'*|*$'\n'key=no$'\n'*) printf '%s\n' "$out" ;;
         *) return 1 ;;
     esac
 }
 
-# dr_forge_guest_mound_keys <vm>: print what the guest authorizes, per mound.
+# dr_forge_guest_mound_keys <vm> prints <mound><tab><key body> for each
+# managed entry in authorized_keys. The guest entry can outlive the mound.
+# Compare the public key data because another key can have the same name.
 #
-# One line per managed entry, as "<mound><tab><key body>". The guest's
-# authorized_keys entry is the durable record. It outlives the mound and names
-# it exactly, which is what makes a recreated mound recognizable: the entry is
-# still there and the private key is gone.
-#
-# The body travels with the name because a name is not an identity. Comparing
-# only names cannot tell a mound holding the authorized key from one holding a
-# different key under the same name, and the second reported as healthy while
-# every forge command in that mound failed.
-#
-# Returns 1 when the guest did not answer, so an unreachable guest is never
-# read as "this mound was never authorized".
+# If the guest does not answer, return 1. An empty list means the guest has no
+# managed entries.
 dr_forge_guest_mound_keys() {
     local vm=$1 out
-    # key-mounds, not key-list: the operator's listing is prose and the body
-    # is not in it. This one is `<mound><tab><body>`, one line per managed
-    # entry, which is what a comparison needs.
+    # Use key-mounds because key-list omits the public key data.
     out=$(dr_forge_key "$vm" mounds '' 2>/dev/null) || return 1
-    # Keep only well-formed lines. A guest that answers something else must
-    # not have its text read as an authorization.
+    # Ignore malformed lines. Only a valid entry can indicate authorization.
     printf '%s\n' "$out" |
         sed -n '/^[A-Za-z0-9_.+][A-Za-z0-9_.+-]*\t[A-Za-z0-9+/=]\{1,\}$/p'
 }
 
-# dr_forge_mound_key_state <vm> <mound> [guest list]: classify one mound.
+# dr_forge_mound_key_state <vm> <mound> [guest list] prints state=<word>. If
+# the mound responds, it also prints mux=yes|no.
 #
-# Prints "state=<word>" and, when the mound answered, "mux=yes|no":
+# healthy      Both public keys match.
+# mismatched   The keys differ. Never replace either automatically.
+# recreated    The guest lists the mound, but the mound lacks its key.
+# revoked      The mound has a key but the guest has no entry.
+# none         Neither side has a key for this mound.
+# unreadable   A query failed or the key data is missing.
 #
-#   healthy     the guest authorizes this mound and the mound holds THAT key
-#   mismatched  both sides have a key under this name and they differ, so the
-#               mound cannot sign in and no re-add may be done for it
-#   recreated   the guest authorizes it and the mound has no key, so dr-up
-#               built a new home and the key died with the old one
-#   revoked     the mound holds a key the guest does not authorize
-#   none        neither side has anything, so this is not a forge mound
-#   unreadable  the mound or the guest did not answer, or the mound holds a
-#               key whose body could not be read
-#
-# The pair is readable at both ends and cannot disagree with itself, so
-# Draugr keeps no "this mound had a key" stamp. A host-side stamp would be a
-# second source of truth that goes stale, and a mound-side one would have
-# died with the mound.
-#
-# The third argument is the output of dr_forge_guest_mound_keys, for a caller
-# that reconciles several mounds against one reading of the guest.
+# Use the current guest entry and mound files. A separate record can become
+# stale or disappear on rebuild. To examine several mounds, pass the output of
+# dr_forge_guest_mound_keys as the third argument.
 dr_forge_mound_key_state() {
     local vm=$1 mound=$2 probe key listed guests line held authorized
     if [ $# -ge 3 ]; then
@@ -481,9 +433,8 @@ dr_forge_mound_key_state() {
     probe=$(dr_forge_mound_key_probe "$mound") || { printf 'state=unreadable\n'; return 0; }
     case "$probe" in *key=yes*) key=yes ;; *) key=no ;; esac
 
-    # The body of the key the mound holds, if it holds one. Read with a loop
-    # rather than a pipe: `sed ... | head -1` makes the writer die of SIGPIPE
-    # under `set -o pipefail`, which would turn a readable key into a failure.
+    # Read the key data in a loop. With pipefail, a pipe to head -1 can report
+    # a failed read when the writer receives SIGPIPE.
     held=
     while IFS= read -r line; do
         case "$line" in body=*) held=${line#body=}; break ;; esac
@@ -491,8 +442,7 @@ dr_forge_mound_key_state() {
 $probe
 EOF
 
-    # The body the guest authorizes under this mound's name. Match the name
-    # as a whole field: a mound named "web" must not match "web-api".
+    # Match the entire name so web cannot match web-api.
     authorized=
     listed=no
     while IFS= read -r line; do
@@ -505,14 +455,8 @@ $guests
 EOF
 
     if [ "$listed" = yes ] && [ "$key" = yes ]; then
-        # The pair is what makes a key work. Two keys under one name is the
-        # case that used to report healthy while every forge command in the
-        # mound failed, because only their existence was compared.
-        #
-        # An unreadable body blocks only this comparison. It says nothing
-        # about a mound the guest does not list, so it must not reach the
-        # verdicts below: whatever an empty public key file means, it is not
-        # "the guest authorizes this".
+        # Compare the public keys only if both sides have an entry. If the
+        # data is missing, we cannot tell whether the keys match.
         if [ -z "$held" ]; then
             printf 'state=unreadable\n'
         elif [ "$held" = "$authorized" ]; then
@@ -585,8 +529,8 @@ dr_forge_snap() {
         -Mode "$mode" -Vm "$vm" "$@" 2>&1 | tr -d '\r'
 }
 
-# tunnel.ps1 forwards guest proxy port 3128 to _DR_FORGE_PROXY_PORT on this
-# host. That value comes from ports.conf, read at the top of this file.
+# tunnel.ps1 forwards guest proxy port 3128 to the host port
+# _DR_FORGE_PROXY_PORT from ports.conf.
 
 # Identify a gateway by the host port declared in DRAUGR_WIN_PUBLISH.
 # This works when the mound is stopped. dr-dep up starts any dependencies

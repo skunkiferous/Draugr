@@ -300,9 +300,9 @@ if [ "$action" = provision ] && [ -z "$verify_only" ]; then
             "Read the dr-dep error above."
     else
         dr_warn "this project does not name a Forge gateway. The guest can lose network access."
-        printf "  %sThe gateway is the mound that publishes 127.0.0.1:$_DR_FORGE_PROXY_PORT. Name it in\\n" "$_DR_DIM" >&2
-        printf '  DRAUGR_REQUIRES, or run this from the project that names it. To make\n' >&2
-        printf '  one, see dr-forge gateway <dir>.%s\n' "$_DR_OFF" >&2
+        printf "  %sThe gateway mound publishes 127.0.0.1:$_DR_FORGE_PROXY_PORT. List its project in\\n" "$_DR_DIM" >&2
+        printf '  DRAUGR_REQUIRES or run this command from a project that lists it.\n' >&2
+        printf '  To create a gateway, see dr-forge gateway <dir>.%s\n' "$_DR_OFF" >&2
     fi
 fi
 

@@ -516,18 +516,12 @@ SPEC
 
 # --- the approval queue ------------------------------------------------------
 #
-# sbx refuses a destination in two ways, and they are separate sources. A
-# request it blocks outright is written to the proxy LOG, which
-# dr-policy --denied reads. A request it holds for an answer goes to the
-# approval QUEUE, and never reaches the log.
+# sbx records blocked requests in the proxy log and pending requests in the
+# approval queue. In a test on sbx 0.53, --denied reported no blocked hosts
+# while ten requests needed approval.
 #
-# Measured on sbx 0.53 with real requests waiting: --denied answered "The
-# proxy log shows no blocked hosts", which reads as nothing to do, while ten
-# requests sat in the queue. That is the same class of defect as a check
-# that reports success unconditionally.
-#
-# The fixture shape comes from the same measurement. One entry per PORT, so
-# the same host appears twice with two ids:
+# Use one entry per port, as in the test. A host with two ports has two
+# request IDs.
 #
 #   {"id":"network:...","sandbox_name":"draugr-x","title":"a.example.com:443",
 #    "options":[{"id":"allow",...},{"id":"dismiss",...}]}
@@ -580,16 +574,13 @@ SPEC
     [ "$status" -eq 0 ]
     # One line, with the host first so a list can still be cut from it.
     [ "$(printf '%s\n' "$output" | grep -c '^  a\.example\.com  *port')" -eq 1 ]
-    # Both ports named on it. Without them the operator cannot see what an
-    # answer opens, and a port that arrived since they read this is answered
-    # with the rest.
+    # Show both ports so the operator knows what approval grants.
     [[ "$output" == *'443'* ]]
     [[ "$output" == *'80'* ]]
 }
 
-# The confirmation counted requests and named no port, so the operator could
-# not see what they were about to open. The ports come from the list that is
-# about to be answered, so a request that arrived since the report is in it.
+# List the ports from the requests about to receive approval. Other requests
+# can arrive after the operator runs --pending.
 @test "dr-policy --approve: names each port it is about to open" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
     run dr-policy --approve a.example.com -y
@@ -597,9 +588,7 @@ SPEC
     [[ "$output" == *'allows a.example.com:80'* ]]
 }
 
-# The cross-check. A rule does NOT retract a queued request: measured, after
-# `sbx policy allow`, policy check said Allowed and the approval stayed in
-# the queue. Without this, the report names hosts that need nothing.
+# A rule can allow the host while the original request remains in the queue.
 @test "dr-policy --pending: marks a host a rule already covers" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/c.example.com:443"
     export DR_MOCK_ALLOWED="a.example.com:443"
@@ -611,11 +600,8 @@ SPEC
     [[ "$output" == *"Retry the operation"* ]]
 }
 
-# The cross-check must ask about the PORT that is waiting. `policy check`
-# with a bare host checks 443, and an approval-written rule covers one port.
-# Measured: with a rule for chipsandcheese.com:443 and a :80 request still
-# queued, a bare-host check answered Allowed and the report called the :80
-# request covered.
+# Without a port, policy check assumes 443. A rule for chipsandcheese.com:443
+# once hid a pending request for port 80.
 @test "dr-policy --pending: a host allowed on one port is still waiting on another" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/a.example.com:80"
     export DR_MOCK_ALLOWED="a.example.com:443"
@@ -623,18 +609,15 @@ SPEC
     [ "$status" -eq 0 ]
     [[ "$output" == *"1 host(s) waiting"* ]]
     [[ "$output" == *a.example.com* ]]
-    [[ "$output" != *"Nothing is waiting on you"* ]]
+    [[ "$output" != *"All pending requests for"* ]]
 }
 
-# Another mound's requests are named, not hidden. A gateway mound fills its
-# queue with the guest's Windows telemetry, and an operator who sees only
-# this mound cannot tell that the rest of the queue is noise.
+# Include other mounds. A gateway can account for most of the queue.
 @test "dr-policy --pending: names other mounds that have requests waiting" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 other-mound/b.example.com:443"
     run dr-policy --pending
     [ "$status" -eq 0 ]
-    # Assert the whole block, not just the name. A mutation that removed the
-    # heading still printed the name, and this check passed.
+    # Require the whole section. A name alone can appear elsewhere.
     [[ "$output" == *"Other mounds with requests waiting"* ]]
     [[ "$output" == *other-mound* ]]
     [[ "$output" == *"1 request(s)"* ]]
@@ -658,9 +641,7 @@ SPEC
     [[ "$output" == *"could not read the approval queue"* ]]
 }
 
-# --- dr-policy --denied, with a queue behind it ------------------------------
-#
-# This is the line that stops the false "nothing to do".
+# --- Report pending approvals even with an empty proxy log ---
 
 @test "dr-policy --denied: an empty log with a full queue says so" {
     export DR_MOCK_DENIED=
@@ -671,7 +652,7 @@ SPEC
     [[ "$output" == *"--pending"* ]]
 }
 
-@test "dr-policy --denied: an empty log and an empty queue still points at --pending" {
+@test "dr-policy --denied: suggests --pending even when the log and queue are empty" {
     export DR_MOCK_DENIED= DR_MOCK_PENDING=
     run dr-policy --denied
     [ "$status" -eq 0 ]
@@ -691,8 +672,7 @@ SPEC
     grep -qF 'approval respond network:mock1 --option allow' "$DR_MOCK_LOG"
 }
 
-# An exact match. A prefix match would answer a request for another host
-# that happens to start with the same letters.
+# Match the full name so a common prefix cannot grant access to another host.
 @test "dr-policy --approve: does not answer a different host with the same prefix" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com.evil.test:443"
     run dr-policy --approve a.example.com -y
@@ -707,16 +687,14 @@ SPEC
     [[ "$output" == *"dr-policy --allow a.example.com"* ]]
 }
 
-# Measured: --allow writes a rule whose resource is the bare host, so every
-# port; answering an approval writes <host>:<port>. Both are editable rules
-# scoped to the mound in the local policy, so both last until the mound is
-# removed and both are saved by dr-kit adopt. The difference is the port,
-# not the lifetime, and the text must not claim otherwise.
-@test "dr-policy --approve: says it opens one port and names the wider verb" {
+# --allow opens every port. --approve opens the requested ports. Both create
+# editable rules for this mound. Both last until removal and dr-kit adopt can
+# save either rule.
+@test "dr-policy --approve: explains the port limits of --approve and --allow" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
     run dr-policy --approve a.example.com -y
     [ "$status" -eq 0 ]
-    [[ "$output" == *"only the port that was asked for"* ]]
+    [[ "$output" == *"only the requested port"* ]]
     [[ "$output" == *"dr-policy --allow a.example.com covers every port"* ]]
     [[ "$output" != *"per-request"* ]]
     # Answering grants access; it does not replay the request that failed.
@@ -732,15 +710,11 @@ SPEC
     [[ "$output" != *"Approved a.example.com"* ]]
 }
 
-# --- the configuration gate --------------------------------------------------
+# --- Untrusted project configuration ---
 #
-# --allow and --approve both write a rule into the mound's policy, so neither
-# may act on a configuration Draugr could not read. The reporting verbs must
-# still run: reading is how the operator finds out what is wrong.
-#
-# The untrusted file names a boundary key, which is what the gate reports.
-# setup() leaves .draugr.conf untrusted because nothing adds it to the trust
-# record.
+# --allow and --approve change policy. If an untrusted file sets an access
+# key, stop both commands. Keep reports available so the operator can diagnose
+# the problem. setup() leaves .draugr.conf untrusted.
 
 @test "dr-policy --approve: refuses while a project file is untrusted" {
     printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"

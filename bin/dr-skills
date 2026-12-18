@@ -14,10 +14,8 @@
 #   dr-skills import     copy skills from the host's skill directories
 #   dr-skills install    copy the skills that ship with Draugr
 #
-# list also shows skills from your plugin libraries. Each agent has its
-# own library, and dr-skills reads machine settings only, so it cannot
-# know which agent a project uses. It lists both and names each one.
-# See docs/CLAUDE_PLUGINS.md.
+# list reads the machine configuration and shows both plugin libraries. See
+# docs/CLAUDE_PLUGINS.md and docs/AGENT-SUPPORT.md.
 #
 # diff exits with status 1 when it finds changes.
 set -euo pipefail
@@ -131,10 +129,8 @@ list)
     printf '  The store stays after dr-rm.\n'
     report_optout
 
-    # Each agent keeps its own plugin library, and its skills reach a mound
-    # by a different route. This command reads machine settings, so it has
-    # no project agent to answer for. Name the agent on every line instead
-    # of answering for one of them and leaving the reader to guess.
+    # Group skills by agent. The machine configuration cannot tell us which
+    # agent a project uses.
     if [ -n "${DRAUGR_PLUGIN_STORE:-}" ]; then
         for agent in claude codex; do
             plug_rows=$(dr_plugin_skills "$DRAUGR_PLUGIN_STORE" "$agent")
@@ -144,14 +140,14 @@ list)
                 printf '    %-30s %s\n' "$name" "$id"
             done
             if [ "$agent" = codex ]; then
-                printf '  %sDraugr installs the enabled plugins of this library in each%s\n' \
+                printf '  %sBy default, Draugr installs enabled plugins in new Codex mounds.%s\n' \
                     "$_DR_DIM" "$_DR_OFF"
-                printf '  %sCodex mound. Run dr-plugin status in the project to check it.%s\n' \
+                printf '  %sRun dr-plugin status in the project to see its configuration.%s\n' \
                     "$_DR_DIM" "$_DR_OFF"
             else
                 printf '  %sA Claude mound loads these skills when the library is in%s\n' \
                     "$_DR_DIM" "$_DR_OFF"
-                printf '  %sDRAUGR_ENV. Run dr-plugin status in the project to check it.%s\n' \
+                printf '  %sDRAUGR_ENV. Run dr-plugin status in the project for details.%s\n' \
                     "$_DR_DIM" "$_DR_OFF"
             fi
         done

@@ -493,12 +493,10 @@ YAML
     printf '%s\n' "$body" | grep -q 'dr_incoming_publish'
 }
 
-# --- the library reaches a Codex mound without the project naming it ----------
+# --- Automatic Codex plugin installation ---
 #
-# dr-plugin status used to print the two config lines to add by hand. Those
-# two keys replace their earlier value rather than adding to it, so a project
-# that set either one deleted the machine-wide library. The report now answers
-# the question Draugr can answer: is the feature on, and is the kit written.
+# dr-up adds the mount and kit even if the project names neither. dr-plugin
+# status reports both.
 
 @test "dr-plugin status: names the mount and the kit Draugr adds" {
     codex_library
@@ -520,19 +518,18 @@ YAML
     [[ "$output" != *"added by dr-up"* ]]
 }
 
-# Turning the feature off changes the NEXT build. It removes neither the
-# mount of a mound that exists nor the packages its kit installed, so the
-# report has to answer about both and used to answer only about the first.
+# Turning off automatic installation leaves the current mound unchanged. Show
+# the next build and the current mound separately.
 @test "dr-plugin status: says when the feature is off and plugins are enabled" {
     codex_library
     DRAUGR_PLUGIN_AUTO=false run dr-plugin status
     [ "$status" -eq 0 ]
     [[ "$output" == *"DRAUGR_PLUGIN_AUTO is 'false'"* ]]
-    [[ "$output" == *"NEXT build"* ]]
+    [[ "$output" == *"next build"* ]]
     [[ "$output" == *"this mound"* ]]
 }
 
-@test "dr-plugin status: names what the existing mound was built with" {
+@test "dr-plugin status: shows the existing mound's recorded mount" {
     codex_library
     mkdir -p "$REPO/.draugr"
     printf 'codex-plugin-library=%s/codex/seed:ro\n' "$DRAUGR_PLUGIN_STORE" \
@@ -543,15 +540,14 @@ YAML
     [[ "$output" == *"seed:ro"* ]]
 }
 
-# A mound built before the library existed has the record, and it is empty.
-# That is a different answer from having no record at all.
+# An empty field means the mound was built without the automatic mount.
 @test "dr-plugin status: names a mound built without the library" {
     codex_library
     mkdir -p "$REPO/.draugr"
     printf 'codex-plugin-library=\n' > "$REPO/.draugr/create.applied"
     run dr-plugin status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"built WITHOUT the library"* ]]
+    [[ "$output" == *"built without the library"* ]]
     [[ "$output" == *"dr-up --recreate"* ]]
 }
 
@@ -571,8 +567,7 @@ YAML
     [[ "$output" == *"No enabled plugin"* ]]
 }
 
-# dr-status is where a person looks before starting work. A mount that no
-# configuration key records is one that nobody would otherwise see.
+# Show the automatic mount even though it has no entry in DRAUGR_MOUNTS.
 @test "dr-status: names the plugins Draugr puts in the mound" {
     codex_library
     mkdir -p "$REPO/.draugr"
@@ -584,8 +579,7 @@ YAML
     [[ "$output" == *"this mound was built with it"* ]]
 }
 
-# Saying "mounted and installed" for a mound that does not exist answered
-# a question nobody asked. Only creation adds the mount.
+# A library on the host does not prove that the mound has access.
 @test "dr-status: a mound built without the library says so" {
     codex_library
     mkdir -p "$REPO/.draugr"
@@ -596,24 +590,21 @@ YAML
     [[ "$output" == *"dr-up --recreate"* ]]
 }
 
-@test "dr-status: no build record is its own answer" {
+@test "dr-status: reports a missing build record" {
     codex_library
     run dr-status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"No record of what this mound was built with"* ]]
+    [[ "$output" == *"No build record for this mound"* ]]
 }
 
-# A stamp written by a Draugr that did not record this has every other
-# key and not this one. Reading the missing line as an empty value would
-# report the mound as built without the library, which is a claim about
-# a build this record cannot describe.
-@test "dr-status: a stamp without the line is no record, not an empty one" {
+# Older records lack the library field. Report the mount as unknown.
+@test "dr-status: reports an unknown mount when the record lacks the library field" {
     codex_library
     mkdir -p "$REPO/.draugr"
     printf 'DRAUGR_AGENT=codex\nDRAUGR_MOUNTS=\n' > "$REPO/.draugr/create.applied"
     run dr-status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"No record of what this mound was built with"* ]]
+    [[ "$output" == *"No build record for this mound"* ]]
     [[ "$output" != *"built without it"* ]]
 }
 

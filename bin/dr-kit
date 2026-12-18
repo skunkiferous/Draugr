@@ -135,8 +135,7 @@ esac
 
 # --- the kit list of this project --------------------------------------------
 
-# Rebuild Draugr's own kit for the Codex plugin library first, as dr-up
-# does, so drift and apply work on the kit the next dr-up would use.
+# Generate the same Codex kit for drift and apply as for dr-up.
 dr_codex_kit_sync || dr_die \
     "could not write the Codex plugin kit in $(dr_codex_kit_dir)" \
     "The warning above names what failed." \
@@ -374,10 +373,8 @@ apply)
     for k in "${new_args[@]}"; do
         printf '    %s\n' "$k" >&2
     done
-    # The generated Codex kit installs from a mount that only creation
-    # adds. Adding it to a mound built without that mount would run the
-    # install against a path holding nothing, or something else, and then
-    # record success. Ask sandboxd what this mound actually has.
+    # Only mound creation adds the automatic mount. Ask sandboxd about the
+    # existing mount before installing from a missing or unrelated path.
     if _gen=$(dr_codex_kit_ref); then
         for k in "${new_refs[@]}"; do
             [ "$k" = "$_gen" ] || continue
@@ -392,13 +389,13 @@ apply)
                 absent)
                     dr_die "$DRAUGR_SANDBOX has no mount of the Codex plugin library" \
                         "the library: $_libdir" \
-                        "Only creation adds that mount, and this mound was built without it." \
-                        "The install would find nothing at that path. Run dr-up --recreate." ;;
+                        "Draugr adds this mount only when it creates the mound." \
+                        "To add the mount, run dr-up --recreate." ;;
                 *)
                     dr_die "cannot tell whether $DRAUGR_SANDBOX has the Codex plugin library" \
                         "the library: $_libdir" \
-                        "sbx named no mount for it, so the install cannot be shown to work." \
-                        "Look at it with:  sbx inspect $DRAUGR_SANDBOX" \
+                        "sbx did not confirm a read-only mount. Draugr stopped the installation." \
+                        "Inspect the mound with sbx inspect $DRAUGR_SANDBOX" \
                         "To build the mound with the mount, run dr-up --recreate." ;;
             esac
         done

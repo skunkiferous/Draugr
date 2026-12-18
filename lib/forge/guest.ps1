@@ -28,7 +28,7 @@ param(
     [string]$AdminKey = "$env:USERPROFILE\.ssh\draugr_admin_ed25519",
     [int]$TimeoutSec = 15,
     [string]$KeyComment = '',
-    # Replace an existing entry, never create one. For automatic repairs.
+    # Automatic recovery can replace an existing entry only.
     [switch]$ReplaceOnly
 )
 
@@ -186,7 +186,7 @@ if ($Mode -like 'key-*') {
                 Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment$replaceOnly"
             }
             'key-list' { Invoke-GuestScript 'authorize-key.ps1' '-List' }
-            # The same entries, for code rather than for an operator.
+            # Return the managed entries and key data for comparison.
             'key-mounds' { Invoke-GuestScript 'authorize-key.ps1' '-ListMoundKeys' }
             'key-rm' {
                 Copy-ToGuest (Join-Path $guestScripts 'authorize-key.ps1') 'authorize-key.ps1'

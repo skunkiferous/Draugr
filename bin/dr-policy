@@ -13,15 +13,12 @@
 #   dr-policy --approve <host>  answer the waiting requests for one host
 #   dr-policy --defaults        list the machine-wide default rules
 #
-# When a build fails, check --denied and --pending, then allow the hosts
-# the project needs. Retry in the same mound: a new rule does not retry the
-# request that was refused. Run dr-kit adopt to save the rules in the kit.
+# If a build fails, run dr-policy --denied and dr-policy --pending. Allow the
+# hosts that the project needs. Retry the build in the same mound. Run dr-kit
+# adopt to save the rules.
 #
-# sbx refuses a destination in one of two ways, and they are separate
-# sources. A request it simply blocks goes to the proxy LOG, which --denied
-# reads. A request it holds for an answer goes to the approval QUEUE, which
-# --pending reads. A held request never appears in the log, so --denied
-# alone can report nothing to do while requests are waiting.
+# --denied reads blocked requests from the proxy log. --pending reads the
+# approval queue. Requests in the queue never appear in the log.
 set -euo pipefail
 
 DR_PROG=dr-policy
@@ -74,15 +71,13 @@ denied)
     mapfile -t _hosts < <(dr_policy_denied)
 
     # An empty log can mean sbx restarted or recorded no blocked requests.
-    # It can ALSO mean every refusal is sitting in the approval queue, which
-    # is a different source: a request held for an answer is never logged as
-    # a block. Measured with ten requests waiting, this branch said "no
-    # blocked hosts", and that reads as nothing to do.
+    # In a test, the log showed no blocked hosts while ten requests still
+    # needed approval. Look in the queue too.
     if [ ${#_hosts[@]} -eq 0 ]; then
         _waiting=$(dr_policy_pending_count 2>/dev/null) || _waiting=
         if [ -n "$_waiting" ] && [ "$_waiting" -gt 0 ] 2>/dev/null; then
             dr_warn "The proxy log shows no blocked hosts for $DRAUGR_SANDBOX, but $_waiting request(s) are waiting for an answer."
-            printf '  %sThe log and the approval queue are different sources.%s\n' \
+            printf '  %sRequests that need approval appear only in the approval queue.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             printf '  %s  dr-policy --pending%s\n' "$_DR_DIM" "$_DR_OFF" >&2
             exit 0
@@ -113,54 +108,38 @@ denied)
     ;;
 
 
-# List the requests sbx is holding for an answer.
-#
-# This is the queue, not the proxy log. The two never overlap, so a mound
-# can have an empty log and a full queue at the same time.
-#
-# Every pending host is cross-checked against the policy, because a rule
-# does NOT retract a queued request. Measured: after dr-policy --allow put a
-# rule in force, policy check reported the host Allowed and its approval
-# stayed in the queue; sbx expects the blocked operation to be retried.
-# Without the cross-check this report would name hosts that need nothing.
+# List pending requests. A rule can allow a host while an earlier request
+# remains in the queue. In a test, this happened after dr-policy --allow.
+# Compare each request with the current policy before asking for a decision.
 pending)
     if ! _lines=$(dr_policy_pending); then
         dr_die "could not read the approval queue from sbx." \
             "Check that the daemon is running:  sbx daemon status"
     fi
 
-    # An empty queue is not an empty log. Name the other source, because a
-    # request sbx refused without holding it is only in the proxy log.
+    # The proxy log can contain blocked requests even if the queue is empty.
     if [ -z "$_lines" ]; then
-        dr_ok "No requests are waiting for an answer, on this machine."
+        dr_ok "No requests are waiting for an answer on this machine."
         printf '  %sBlocked requests that sbx did not hold are in the proxy log.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         printf '  %s  dr-policy --denied%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         exit 0
     fi
 
-    # Requests for this mound, as host and port. The same host appears in the
-    # queue once per port, so chipsandcheese.com at 80 and at 443 are two
-    # entries with two ids.
+    # List each host and port once for this mound. Requests for ports 80 and
+    # 443 on the same host have separate IDs.
     mapfile -t _mine < <(printf '%s\n' "$_lines" |
         awk -F'\t' -v s="$DRAUGR_SANDBOX" '$1 == s { print $2 "\t" $3 }' | sort -u)
 
     if [ ${#_mine[@]} -eq 0 ]; then
         dr_ok "No requests are waiting for $DRAUGR_SANDBOX."
     else
-        # Separate what still needs a decision from what a rule already
-        # covers. Ask sbx once per request, WITH THE PORT: a rule written by
-        # answering an approval covers one port, so a bare-host check would
-        # call a waiting :80 request covered because :443 is allowed.
-        #
-        # An operator decides per host, so a host counts as waiting if any of
-        # its ports is still refused, and is reported as covered only when
-        # every port in the queue for it is allowed.
+        # Ask sbx about each port. A rule for port 443 can leave port 80
+        # blocked. A host needs a decision if any requested port is still
+        # blocked.
         _waiting_hosts=()
         _covered_hosts=()
-        # The ports each waiting host asked for. An operator who cannot see
-        # them cannot tell what an answer opens, and a port that arrived since
-        # they read this report would be answered with the rest.
+        # Show the operator which ports each approval opens.
         declare -A _waiting_ports=()
         for _entry in "${_mine[@]}"; do
             _h=${_entry%%$'\t'*}
@@ -172,14 +151,11 @@ pending)
                 _waiting_ports["$_h"]="${_waiting_ports["$_h"]:+${_waiting_ports["$_h"]}, }${_p:-any}"
             fi
         done
-        # Collapse to one line per host. A host with one port still refused
-        # is waiting, whatever its other ports do, so build the covered list
-        # by removing every waiting name from it.
+        # List each host once. Exclude hosts with any blocked port from the
+        # list of allowed hosts.
         #
-        # awk throughout, and no grep. Under `set -e` a grep that matches
-        # nothing exits 1 and kills the command, and "nothing matched" is the
-        # normal case here: with no rules in force the covered list is empty.
-        # Three tests failed on exactly that before this was awk.
+        # Use awk because an empty list is valid. Under set -e, grep exits
+        # with status 1 when no lines match and stops the script.
         _w=$(printf '%s\n' "${_waiting_hosts[@]+"${_waiting_hosts[@]}"}" | awk 'NF' | sort -u)
         _c=$(printf '%s\n' "${_covered_hosts[@]+"${_covered_hosts[@]}"}" | awk 'NF' | sort -u)
         mapfile -t _waiting_hosts < <(printf '%s\n' "$_w" | awk 'NF')
@@ -188,9 +164,8 @@ pending)
             awk -v w="$_w" 'BEGIN { n = split(w, a, "\n"); for (i = 1; i <= n; i++) seen[a[i]] = 1 }
                             NF && !($0 in seen)')
 
-        # stdout carries the host first on each line, so `awk '{print $1}'`
-        # still gives a list to pipe. The ports follow it, because the host
-        # alone does not say what an answer opens.
+        # Print the host first so readers can extract it with `awk '{print
+        # $1}'`. List the requested ports next.
         if [ ${#_waiting_hosts[@]} -gt 0 ]; then
             printf '%s%d host(s) waiting for an answer for %s%s\n' \
                 "$_DR_BOLD" "${#_waiting_hosts[@]}" "$DRAUGR_SANDBOX" "$_DR_OFF"
@@ -198,11 +173,10 @@ pending)
                 printf '  %-34s port(s) %s\n' "$_h" "${_waiting_ports["$_h"]}"
             done
         else
-            dr_ok "Nothing is waiting on you for $DRAUGR_SANDBOX."
+            dr_ok "All pending requests for $DRAUGR_SANDBOX already have access."
         fi
 
-        # A rule does not retract a queued request, so these hosts wait in the
-        # queue while the policy already allows them. Nothing is owed here.
+        # Adding a rule leaves earlier requests in the queue.
         if [ ${#_covered_hosts[@]} -gt 0 ]; then
             printf '\n  %sAlready allowed by a rule, and still queued: %d host(s).%s\n' \
                 "$_DR_DIM" "${#_covered_hosts[@]}" "$_DR_OFF" >&2
@@ -211,14 +185,13 @@ pending)
             printf '    %s\n' "${_covered_hosts[@]}" >&2
         fi
 
-        # Offer both verbs with the difference between them, which is the port.
-        # Use the first waiting host in each example so the line can be run.
+        # Use the first waiting host to show which ports each command allows.
         if [ ${#_waiting_hosts[@]} -gt 0 ]; then
-            printf '\n  %sAllow a host for every port, which is usually what a build needs:%s\n' \
+            printf '\n  %sTo allow every port on this host, run the following command.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             printf '  %s  dr-policy --allow %s%s\n' \
                 "$_DR_DIM" "${_waiting_hosts[0]}" "$_DR_OFF" >&2
-            printf '  %sOr answer only the waiting requests, which allows just the port asked for:%s\n' \
+            printf '  %sTo allow only the ports in pending requests, run this command.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             printf '  %s  dr-policy --approve %s%s\n' \
                 "$_DR_DIM" "${_waiting_hosts[0]}" "$_DR_OFF" >&2
@@ -227,9 +200,8 @@ pending)
         fi
     fi
 
-    # Name the other mounds rather than hiding them. A gateway mound fills
-    # its queue with the guest's Windows telemetry, and an operator who sees
-    # only this mound cannot tell that the rest of the queue is noise.
+    # Show counts for other mounds. Windows diagnostics from a Forge gateway
+    # can account for most of the queue.
     _others=$(printf '%s\n' "$_lines" |
         awk -F'\t' -v s="$DRAUGR_SANDBOX" '$1 != s { print $1 }' | sort | uniq -c)
     if [ -n "$_others" ]; then
@@ -242,16 +214,10 @@ pending)
     fi
     ;;
 
-# Answer every waiting request for one host.
-#
-# Measured difference from --allow, and the reason both verbs exist:
-#
-#   dr-policy --allow <host>     rule resource is <host>        every port
-#   dr-policy --approve <host>   rule resource is <host>:<port> that port only
-#
-# Both write an editable rule scoped to this mound, in the local policy, and
-# both therefore live until the mound is removed and are saved by dr-kit
-# adopt. The difference is the port, not the lifetime.
+# Approve all pending requests for one host. --allow opens every port on the
+# host. --approve opens only the requested ports. Both add editable rules for
+# this mound. The rules last until removal. Use dr-kit adopt to save them in
+# the kit.
 approve)
     dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
         "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."
@@ -261,14 +227,12 @@ approve)
             "Check that the daemon is running:  sbx daemon status"
     fi
 
-    # Match the host exactly. A prefix match would answer a request for
-    # another host that happens to start with the same letters.
+    # Match the whole host name so a shared prefix cannot grant access to
+    # another host.
     mapfile -t _ids < <(printf '%s\n' "$_lines" |
         awk -F'\t' -v s="$DRAUGR_SANDBOX" -v h="$host" '$1 == s && $2 == h { print $4 "\t" $3 }')
 
-    # Nothing waiting is a refusal, not a silent success: --approve answers a
-    # queue, so without an entry there is nothing it can do. Name the verb that
-    # allows a host that never asked.
+    # If the host has no pending request, fail and suggest --allow.
     if [ ${#_ids[@]} -eq 0 ]; then
         dr_warn "no request for '$host' is waiting for $DRAUGR_SANDBOX."
         printf '  %sRun dr-policy --pending to see what is waiting.%s\n' \
@@ -278,23 +242,20 @@ approve)
         exit 1
     fi
 
-    # Say what this grants before asking. It is a rule, not a one-time pass:
-    # the difference from --allow is the port, not how long it lasts.
+    # Explain which ports the rule opens and how long it lasts before asking.
     dr_warn "This answers ${#_ids[@]} waiting request(s) for $host in $DRAUGR_SANDBOX."
-    # Name the ports from the list that is about to be answered, not from the
-    # list the operator read earlier. A request that arrived since then is in
-    # this one, so what is printed here is exactly what gets allowed.
+    # List the ports for these IDs. New requests can arrive after the operator
+    # runs --pending.
     while IFS=$'\t' read -r _id _port; do
         [ -n "$_id" ] || continue
         printf '  %sallows %s:%s%s\n' "$_DR_DIM" "$host" "${_port:-any}" "$_DR_OFF" >&2
     done < <(printf '%s\n' "${_ids[@]}")
-    printf '  %sEach answer allows only the port that was asked for.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sEach approval allows only the requested port.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sdr-policy --allow %s covers every port instead.%s\n' "$_DR_DIM" "$host" "$_DR_OFF" >&2
-    printf '  %sThe rule stays on this machine for the life of this mound.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sThe rule applies only to this mound. Removing the mound removes the rule.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     dr_confirm "Approve $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
-    # Answer each id and count what sbx accepted. A request that is no longer
-    # pending cannot be answered, so the count is the only honest report.
+    # Requests can expire. Count only approvals that sbx accepts.
     _done=0
     while IFS=$'\t' read -r _id _port; do
         [ -n "$_id" ] || continue
@@ -310,7 +271,7 @@ approve)
 
     [ "$_done" -gt 0 ] || dr_die "no request was answered."
 
-    # Answering grants access; it does not replay the request that failed.
+    # The operator must retry the failed operation after approval.
     printf '  %sRetry the operation that was refused.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     if _kit=$(dr_kit_repo_dir); then
         printf '  %sWhen the build passes, run dr-kit adopt to save the rule.%s\n' \
@@ -341,7 +302,7 @@ allow)
 
     # Explain where the rule will apply before asking for confirmation.
     dr_warn "This allows $host for the running mound $DRAUGR_SANDBOX."
-    printf '  %sThe rule stays on this machine for the life of this mound.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sThe rule applies only to this mound. Removing the mound removes the rule.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sTo share the rule with your team, add it to the project kit%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sand commit the kit.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     dr_confirm "Allow $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"

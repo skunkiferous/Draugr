@@ -208,26 +208,25 @@ changes. For example:
 
 See **draugr-recreate** before you suggest anything that replaces the mound.
 
-### Give Draugr commands, never raw `sbx` ones
+### Use Draugr commands for network approvals
 
-sbx refuses a destination in two ways, and they are separate sources. A
-request it blocks outright goes to the proxy log. A request it holds for an
-answer goes to the approval queue, and sbx tells you to run
-`sbx policy approval ls`, `inspect` and `respond`. **Do not relay those.**
-The operator works through Draugr:
+sbx records blocked requests in the proxy log. It sends requests that
+need a decision to the approval queue. sbx can suggest commands such as
+`sbx policy approval ls`, `inspect` and `respond`. Do not relay those commands.
+Give the operator the Draugr commands for the request.
 
-| What you hit | What to tell the operator |
+| What you see | What to tell the operator |
 |---|---|
-| HTTP 403 from the proxy | `dr-policy --denied`, then `dr-policy --allow <host>` |
-| A request that hangs or is held | `dr-policy --pending`, then `dr-policy --allow <host>` |
+| HTTP 403 from the proxy | `dr-policy --denied`, then `dr-policy --allow <host>` if approved |
+| A request that hangs or needs approval | `dr-policy --pending`, then `dr-policy --allow <host>` or `dr-policy --approve <host>` if approved |
 
-`--allow <host>` opens every port for that host, which is usually what a
-build needs. `--approve <host>` answers only the requests that are waiting
-and opens just the port each one asked for. Both last for the life of the
-mound, and `dr-kit adopt` saves either into the kit.
+`--allow <host>` opens every port on the host. `--approve <host>` answers
+pending requests for that host and opens only the ports they requested.
+Both rules last until the operator removes the mound. The operator can
+save either rule in the kit with `dr-kit adopt`.
 
-**A rule does not retry the request that failed.** After the operator adds
-one, run the command again yourself.
+A rule does not retry the request that failed. After the operator adds
+a rule, run the failed command again.
 
 ## Common mound behavior
 

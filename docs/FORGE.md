@@ -2311,38 +2311,35 @@ read the supervisor's VM, it refuses the transfer. Link 7 of
 
 #### Where the pinned ports are defined
 
-Five Windows ports are pinned by design. They are the same on every host, and
-nothing reads an environment variable to override one.
+Forge uses the same five Windows ports on every host. Environment
+variables cannot override them.
 
-| Port | Bound by | Purpose |
+| Port | Who opens it | Purpose |
 | --- | --- | --- |
-| 18022 | the supervisor's `-L` | the guest's sshd; the data path for `dr-sync`, `dr-send`, `dr-merge`, `dr-data` |
-| 18765 | the supervisor's `-L` | the UIA MCP server in the guest |
-| 18000 | the supervisor's `-L` | the UE editor MCP plugin in the guest |
-| 18888 | the gateway mound publishes it | the target of the guest proxy's `-R`, the only way out of the VM |
-| 18445 | the gateway mound publishes it, only with a vault | the read-only vault |
+| 18022 | Tunnel supervisor (`-L`) | Guest SSH server for `dr-sync`, `dr-send`, `dr-merge` and `dr-data` |
+| 18765 | Tunnel supervisor (`-L`) | UIA MCP server in the guest |
+| 18000 | Tunnel supervisor (`-L`) | Unreal Editor MCP plugin in the guest |
+| 18888 | Gateway mound | Destination of the guest proxy tunnel (`-R`), the only route out of the VM |
+| 18445 | Gateway mound with a vault | Read-only vault |
 
-Each number is written in exactly one place, `lib/forge/ports.conf`. Bash reads
-it through `lib/common.sh`, which sets `_DR_FORGE_SSH_PORT` and its four
-siblings; PowerShell reads the same file through `lib/forge/ports.ps1`, which
-sets `$DrForgeSshPort` and its siblings. Neither reader has a fallback value: a
-missing or malformed definition stops the command, because a fallback is the
-copy that silently disagrees after somebody edits the other one.
+`lib/forge/ports.conf` defines the ports. Bash reads this file through
+`lib/common.sh` and sets `_DR_FORGE_SSH_PORT` and four other variables.
+PowerShell uses `lib/forge/ports.ps1` to set `$DrForgeSshPort` and the
+other four variables. If a definition is missing or invalid, the command
+stops. A fallback value can differ from the definition.
 
-The generated files carry a placeholder rather than a number. The two SSH
-snippets use `@SSH_PORT@`, and the gateway templates use `@SSH_PORT@`,
-`@PROXY_PORT@` and `@VAULT_PORT@`. Each writer refuses to install a block that
-still has a placeholder in it, because an unfilled `Port` line would quietly
-send every Forge alias to port 22.
+The two SSH templates use `@SSH_PORT@`. The gateway templates also use
+`@PROXY_PORT@` and `@VAULT_PORT@`. Draugr refuses to install a file with
+an unresolved placeholder. An incomplete SSH configuration can direct
+Forge aliases to port 22. `tests/forge.bats` rejects copies of the five
+port numbers elsewhere in `bin/` and `lib/`. The guides keep the numbers
+for reference.
 
-`tests/forge.bats` refuses any of the five numbers anywhere under `bin/` or
-`lib/`. Documentation keeps them, because a reader needs them.
-
-**Changing one is not free, and that is deliberate.** The value is copied into
-the gateway mound's published ports and into the Forge `known_hosts` file,
-neither of which passes through `dr_load_config`. After an edit the gateway
-mound has to be recreated and the stale `[host.docker.internal]:<old>` entry
-removed. One definition makes the edit findable; it does not make it cheap.
+Before you change a port, save your work in the gateway mound.
+The published ports and the Forge `known_hosts` file keep copies of port
+numbers. `dr_load_config` does not update them. After a change, recreate
+the gateway mound. Remove the old `[host.docker.internal]:<old>` entry
+from the Forge `known_hosts` file.
 
 ### Naming the phases you want: `provision --only` *(designed)*
 
@@ -2581,70 +2578,61 @@ by an AppSandbox boot, run `dr-forge key add` again to restore the project's aut
 
 #### A rebuilt mound and its key
 
-`dr-up --recreate` builds a new mound with a new home, so `~/.ssh/draugr_forge` and the managed
-`Host *.forge` block die with the old one. The guest still authorizes the old public key under
-`draugr-mound:<name>`. The mound looks healthy and every forge command in it fails.
+`dr-up --recreate` replaces the mound's home directory. This removes
+`~/.ssh/draugr_forge` and the managed `Host *.forge` block. The guest
+can still authorize the old public key under `draugr-mound:<name>`.
+The new mound needs a key that the guest accepts.
 
-Two records decide, and both outlive a single command: the guest's `authorized_keys` entry, which
-survives the mound and names it exactly, and the mound's own key pair. Draugr stores nothing else.
-A host-side "this mound had a key" stamp would be a second source of truth that goes stale, and a
-mound-side one would have died with the mound.
+`dr-forge doctor` compares the mound's public key with the key in the
+guest's `authorized_keys` file. It compares the key data because two
+different keys can have the same name. Draugr keeps no separate record.
 
-Both records carry the **key body**, and the comparison uses it. A name is not an identity: two
-different keys can sit under one name, one in the guest and one in the mound, and then nothing in
-the mound can sign in. Comparing only whether each side had *a* key reported that as healthy.
-
-| guest entry | mound key | state | what Draugr does |
+| Guest entry | Mound key | State | Result |
 |---|---|---|---|
-| yes | the same key | `healthy` | nothing, beyond the `ControlPath` check below |
-| yes | a different key | `mismatched` | reports it; the mound cannot sign in, and nothing is replaced |
-| yes | none | `recreated` | re-adds the key |
-| no | yes | `revoked` | reports it; the mound cannot sign in |
-| no | no | `none` | reports it; this mound was never authorized |
+| Present | Same key | `healthy` | Draugr also examines `ControlPath`. |
+| Present | Different key | `mismatched` | Sign-in fails. Draugr leaves both keys in place. |
+| Present | None | `recreated` | Startup can replace the guest entry. |
+| Absent | Present | `revoked` | The guest does not accept this key. |
+| Absent | None | `none` | Neither side has a key for this mound. |
+| Unknown or incomplete information | Unknown or incomplete information | `unreadable` | Draugr cannot determine the key state. |
 
-`mismatched` is never repaired automatically. Replacing the guest's entry would settle a conflict
-nobody decided, and it is also how a revocation made moments earlier gets undone. `dr-forge doctor`
-names both cures: `dr-forge key add` to authorize the key the mound holds, or `dr-forge key rm
-<name>` to take the authorization away.
+If the keys differ, decide which key to authorize. To authorize the
+mound's key, run `dr-forge key add` in the project directory.
+To revoke the guest entry, run `dr-forge key rm <name>`.
+Automatic replacement of a different key can undo a revocation.
 
-`dr-up` checks this after the `post-up` hook, and only for a project that reaches the pinned SSH
-port, so a project without a forge pays nothing. A healthy mound pays one `sbx exec`. When the key
-is gone and the guest still lists the mound, `dr-up` runs the equivalent of `dr-forge key add`
-itself: one write installs the new key and drops the stale entry, because the guest authorizes with
-`-ReplaceComment draugr-mound:<name>`. No revoke step, and no dead key left authorized.
+After `post-up`, `dr-up` examines the mound only if the project uses
+Forge and can reach the fixed SSH port. If the key exists, one `sbx exec`
+is enough. This step does not compare the key with the guest entry.
+To detect a mismatch, run `dr-forge doctor`.
 
-`dr-forge up` does the same for every running mound after its tunnel probe passes. That is the case
-`dr-up` cannot catch, where the mound was rebuilt while the forge was off. It reads the guest's
-entries once and needs no project configuration, so it also repairs mounds belonging to other
-projects.
+If the key is missing, `dr-up` looks for an entry in the running guest.
+If the Forge is off, `dr-up` reports the problem and leaves the VM off.
+When the tunnel is ready, `dr-forge up` reads the guest entries once
+and examines all running mounds, even those from other projects.
 
-Two things neither of them does. **Neither starts the VM**: a mound start must not boot a 48 GB
-guest, so `dr-up` reports an unreachable forge and names the command. And **neither authorizes a
-mound the guest does not already list**. Replacing a key the guest already trusts is hygiene;
-authorizing a mound for the first time is a decision, and stays a deliberate `dr-forge key add`.
+Both commands can replace an existing entry for a mound with no key.
+The guest replaces the key in one write using
+`-ReplaceComment draugr-mound:<name>` and `-ReplaceOnly`.
+If the entry no longer exists, automatic replacement stops.
+For first access, run `dr-forge key add` in the project directory.
 
-`dr-up` also cannot see a `mismatched` key, because with a key present it asks the guest nothing,
-which is what keeps an ordinary start cheap. `dr-forge doctor` is where the two keys are compared.
+##### When two projects use the same mound name
 
-##### What "a mound the guest already lists" is worth
+A Forge key grants Administrator access to the guest. The guest identifies
+the mound by name. By default, two projects in different directories
+named `app` both use `draugr-app`. If the old entry remains, a new mound
+with that name can inherit access. Sign-in also requires a route to the
+guest's SSH port.
 
-Less than it sounds, and the limit is worth knowing. The guest's entry is keyed on the mound's
-**name**, and a mound is named after the last directory of its project path. Two projects in
-different places both called `app` are both `draugr-app`. An entry left behind by a removed mound
-is therefore a grant waiting for the next mound of that name, which need not belong to the project
-that earned it. Signing in to the guest is Administrator access, so this matters.
+Run `dr-forge key list` to see the guest entries. When the Forge is
+available, `dr-rm` tries to revoke the entry for the mound it removes.
+If you use `sbx rm` directly or the Forge is off, the entry can remain.
+To revoke it, run `dr-forge key rm <name>`.
 
-Three things narrow it. The replacement project must configure this forge itself and reach the
-pinned SSH port, which a project does not do by accident. `dr-rm` now revokes the guest's entry
-along with the mound, so entries do not accumulate. And `dr-forge key list` shows every entry the
-guest holds, so a stale one can be found.
-
-What remains: a mound removed with `sbx rm` directly, or removed while the forge was down, still
-leaves its entry behind. Remove those with `dr-forge key rm <name>`.
-
-One gap this does not close. A mound whose route came from `dr-reach win <port>` at runtime rather
-than from `DRAUGR_WIN_REACH` loses the route as well as the key when it is rebuilt, and `dr-up`
-reapplies only configured reaches. Declare the port in the project configuration.
+A rebuild also removes routes that you added with `dr-reach win <port>`.
+To restore the route at startup, include the port in `DRAUGR_WIN_REACH`
+in the project configuration.
 
 A plain mound comment from an earlier checkout appears as unmanaged. Verify the old entry against
 the mound's public key before removing it from the guest as an Administrator, then run `dr-forge key add`
@@ -2751,32 +2739,28 @@ mode where a job is created, and neither of them is here; a second place would b
 definition of what a job is. There is no `wait` verb for the same reason: waiting is the
 synchronous launchers' job, and a wait here would be a session by another name.
 
-**`lost` is derived by the reader and never stored.** A job whose process died without writing a
-result cannot record that fact, because the thing that would write it is what died. So the state is
-worked out at read time, and the answer is the same for `list`, `status` and `--json` — a machine
-reader and a person never disagree about whether a job is lost.
+If a process exits without writing a result, it cannot record the failure.
+Draugr determines the `lost` state when it reads the record. The same
+rule applies to `list`, `status` and `--json`.
 
-**A process id alone is not enough.** Windows reuses process ids, so a record naming a number that
-has come round again would report a long-dead job as running, and an agent would wait for it
-forever. The recorded creation time settles it. The record carries that time twice: `startedUtc`,
-truncated to whole seconds, which is the one for reading, and `startedTicksUtc`, the same time at
-full precision. Both sides read the same `Process.StartTime`, so the tick values are equal or this
-is a different process wearing the same number. No window is needed and none is used.
+Windows can reuse a process ID. To identify a job, Draugr compares
+the process start time with the time in the job record. `startedUtc`
+shows whole seconds for readers. `startedTicksUtc` stores the full
+precision of `Process.StartTime`. The tick counts must match exactly.
 
-A record written before `startedTicksUtc` existed still has to be read. There the comparison is a
-**window**, one minute below the recorded start and five above. A floor alone rejects a process
-that was already running when the job began but accepts one that started afterwards — and that is
-the reuse that happens, because a job's own process has to die before its number is free. The
-limit, stated rather than hidden: in such a record, a number reused within five minutes of the
-job's own start is not told apart by this means.
+Older records lack `startedTicksUtc`. When reporting job status, Draugr
+accepts a start time from one minute before the recorded time to five
+minutes after it. This can miss a reused ID within those five minutes.
 
-**Reporting and killing ask different questions.** Where the reader cannot tell whether a job is
-running, it answers that it is, because calling a running job finished is its own kind of wrong.
-`stop` cannot work that way: it compares the creation time to the whole second at least, and
-refuses to kill a process it cannot confirm is the job's. A refusal exits 1 and leaves the record
-alone. Recording `stopped` there would report a live job as finished, and `stopped` is terminal, so
-pruning could then reclaim the directory of a job that is still running. The diagnostic names the
-process, so an operator can look at it and decide.
+For older records, if the process exists but Draugr cannot compare times,
+it reports the job as running. For records with `startedTicksUtc`, a failed
+comparison means the process does not count as running.
+
+Before `stop` ends a process, it requires matching ticks or, for older
+records, matching whole seconds. If it cannot confirm the identity of a
+running process, it reports the ID and exits with status 1. It leaves
+the record unchanged.
+Marking a live job as `stopped` can let pruning delete its directory.
 
 Draugr keeps logs for the newest 20 finished jobs and records for the
 newest 200. The guest can be off for days, so retention uses counts.
@@ -2785,14 +2769,15 @@ Pruning leaves jobs that have yet to finish alone. Run `draugr-job prune`
 to apply the retention rules. The visible runner runs the same command
 under the queue lock when its queue empties.
 
-**Pruning deletes recursively, so it only deletes what it recognizes.** A directory is eligible
-when its name has a job id's shape: a fixed-width UTC timestamp and four hexadecimal characters.
-An operator can point `-Store` at a directory of their own, and anything else in there is not
-Draugr's to remove, so pruning lists it and leaves it where it is. A job directory whose record
-cannot be read is still reclaimed — nothing can be running under it, and a half-created job kept
-forever would fill the store — and it is counted on a line of its own. The counts report removals
-that happened: a locked log leaves its directory on disk, and that is reported rather than counted
-as reclaimed.
+Pruning deletes directories and their contents. It only considers names
+that match the job ID format, a fixed-width UTC timestamp followed by
+four hexadecimal characters. If you set `-Store` to a directory with other
+files, pruning lists unrelated directories and leaves them in place.
+
+Pruning removes job directories with unreadable records and counts them
+separately. This prevents incomplete jobs from filling the store. If a
+locked log prevents removal, pruning reports the directory and excludes
+it from the removal count.
 
 **Exit codes.** 0 means the verb did what it says, 1 means the id is not in the store, and 125
 means `draugr-job` itself refused — a bad verb, a missing argument, an unknown option. 125 is the
@@ -2822,12 +2807,11 @@ store is the one exception, because a job log is a build log and a build log mus
 a base image that every other VM is copied from. The records go with the logs: a record naming a
 log that is gone, in a guest that never ran the job, is worse than no record at all.
 
-**Cleanup asks the runner task where the store is.** The store can be moved — `install-visible.ps1`
-takes `-Store`, and the installer recommends moving it off the system disk — so cleanup reads the
-path out of the registered task's own arguments rather than keeping a second copy of the default.
-It takes the first answer of three: the `-JobStore` argument, then the task, then
-`C:\Draugr\jobs`. It prints the store it used and which source answered, so an operator can see
-that cleanup and the runner are talking about the same directory.
+The installer recommends a job store off the system disk. You can set
+the path with `-Store` in `install-visible.ps1`. Cleanup first uses
+`-JobStore` if you supply it. Otherwise, it reads the registered runner
+task's arguments. The fallback path is `C:\Draugr\jobs`. Cleanup prints
+the path and its source so you can compare it with the runner's path.
 
 Cleanup measures the size before and after each deletion. If files
 remain in the job store, cleanup fails. `dr-layer provision` reports
@@ -2836,14 +2820,13 @@ holds its logs open. Run `draugr-job list` to see the jobs. Use
 `draugr-job stop <id>` to stop a job that no longer needs to run. Then
 retry cleanup. Another process can also hold a file briefly.
 
-Cleanup stops and disables the runner task before it deletes the store, and it counts what remains
-again after its other steps. A job that was still finishing when the first count was taken could
-otherwise write a log into a directory that had already been counted. A runner that is still
-running after that is reported as a failure of its own.
+Before deleting the store, cleanup stops and disables the runner task.
+A job can still write a log after the first count. At the end, cleanup
+counts the remaining files again. If the runner still runs, cleanup
+reports a separate failure.
 
-**Failing to look is not finding nothing.** A directory cleanup cannot enumerate once answered
-zero files, which reads as "the store is empty" and passed the run. An unreadable store now fails
-cleanup and names the path.
+If cleanup cannot list a directory, it reports the path and fails.
+Earlier versions counted an unreadable directory as empty.
 
 Cleanup refuses a link at any level of the job store path. In a test,
 `Remove-Item -Recurse -Force` removed a junction and left its target.
@@ -2859,15 +2842,12 @@ Accounts that can write to the store control what runs in that session.
 `draugr-job`, the submitter, and the runner refuse junctions and
 symbolic links at any level of the store path. A junction at
 `C:\Draugr` can redirect an ordinary `jobs` directory. The submitter
-returns 125 for a linked store. The runner also skips a job directory
-or `script.ps1` that is a link, and it decides about those paths before
-it reads the job's record, because the record is what names the script.
+returns 125 for a linked store. Before reading the job record, the runner
+skips any job whose directory or `script.ps1` is a link.
 
-The runner asks about the store path on every scan, not only when it is
-installed. The redirect can be made after installation, and under a
-redirected store every job directory is an ordinary directory, so each
-per-job check passes and the runner would run scripts from wherever the
-link points.
+The runner examines the full store path on every scan. A link added
+after installation can redirect the whole store. Each job directory
+under the new location can still look like an ordinary directory.
 
 The installers check every level of the code directory before writing
 to `C:\ProgramData\draugr-exec` or `C:\ProgramData\draugr-visible`.
@@ -2957,16 +2937,15 @@ holding process is gone, so a submitter can take it only once there is no instan
 trigger. `tests/forge-ps.bats` asserts this by keeping a second handle open and checking that the
 wait comes back *abandoned* rather than clean — a clean release is the bug.
 
-**A claim, and why a process id is not enough.** A runner claims a job by writing `claim.json`
-before it starts the work, so a second instance leaves it alone. A claim left by a runner that was
-killed must not hold a job for the life of the VM, so a claim whose process is gone is taken over —
-and the check compares the claiming process's own start time within a window, because Windows
-reuses process ids and a bare number would make a dead runner look alive. A claim is read only by
-the runner that wrote it or by one taking it over, so the window is enough here; `draugr-job`
-compares a job's creation time at full precision, because it decides what an agent is told and
-what `stop` may kill. The record stays `accepted` until the job's own process
-is running, which is what makes `accepted` and `started` separate states rather than two words for
-the same thing.
+Before starting a job, the runner writes `claim.json` so a second runner
+leaves the job alone. If the first runner exits, another runner can take
+over. Windows can reuse process IDs, so the runner also compares the
+start time with the time range for the claim.
+
+Only runners use this range to decide who owns a claim. For new job
+records, `draugr-job` compares the exact process start time to report
+status or stop a process. The job stays `accepted` until its own process
+runs. Its state then changes to `started`.
 
 **The streams are teed, and the exit code is measured.** The job's output is shown in the window and
 captured to the job directory, with stdout and stderr kept apart — an agent reading stdout should

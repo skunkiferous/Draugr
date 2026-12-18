@@ -31,10 +31,8 @@ param(
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
-# The forwarded SSH port is pinned in lib/forge/ports.conf, the one
-# definition. It was a -ForwardPort parameter that no caller ever passed,
-# so its default was a second copy of the number. Load ports.ps1 here, not
-# in the param block: $PSScriptRoot is empty while defaults are evaluated.
+# Read the SSH port from lib/forge/ports.conf. Load ports.ps1 here because
+# $PSScriptRoot is empty while PowerShell evaluates parameter defaults.
 . (Join-Path $PSScriptRoot 'ports.ps1')
 $ForwardPort = $DrForgeSshPort
 

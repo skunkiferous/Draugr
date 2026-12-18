@@ -1067,12 +1067,10 @@ print("ok")
     done
 }
 
-# --- the generated kit for the Codex plugin library ---------------------------
+# --- Generated Codex kit ---
 #
-# Draugr writes one kit from library.json and appends it to the kit list.
-# Appending it in dr_kit_refs is what gives the sbx arguments, the kit stamp,
-# the drift report and dr-kit apply the same list. Naming it in each of those
-# places instead would be four chances to disagree.
+# dr_kit_refs appends the kit from library.json so sbx, the build record, the
+# drift report and dr-kit apply use the same list.
 
 codex_lib() {
     local seed enabled=${1:-true}
@@ -1088,7 +1086,7 @@ codex_lib() {
         "$enabled" > "$seed/library.json"
 }
 
-@test "dr_kit_refs: the generated Codex kit is in the list, after the project's" {
+@test "dr_kit_refs: appends the generated Codex kit after the project kits" {
     codex_lib
     make_kit "$REPO/.draugr/kit"
     dr_codex_kit_sync
@@ -1106,7 +1104,7 @@ codex_lib() {
     [ "$output" = "$(dr_codex_kit_dir)" ]
 }
 
-@test "dr_kit_refs: no generated kit, and no DRAUGR_KIT, is still an empty list" {
+@test "dr_kit_refs: returns an empty list without a generated kit or DRAUGR_KIT" {
     DRAUGR_KIT= run dr_kit_refs
     [ "$status" -eq 1 ]
     [ -z "$output" ]
@@ -1118,8 +1116,7 @@ codex_lib() {
     spec="$(dr_codex_kit_dir)/spec.yaml"
     [ -f "$spec" ]
     before=$(dr_dir_hash "$(dr_codex_kit_dir)")
-    # A rewrite would move the file's timestamp and change the kit's hash,
-    # which dr-up would then report as drift the user did not cause.
+    # Use the timestamp to detect a rewrite even if the bytes stay the same.
     touch -d '2020-01-01 00:00:00' "$spec"
     stamp=$(stat -c %Y "$spec")
     dr_codex_kit_sync
@@ -1139,12 +1136,9 @@ codex_lib() {
     grep -q 'plug-b@mkt-a' "$(dr_codex_kit_dir)/spec.yaml"
 }
 
-# The kit belongs to a library, not to this project. Deleting it on an
-# opt-out deleted shared state: every project under one configuration home
-# used one path, so a Claude project running dr-up --print removed the kit
-# that Codex projects were about to be built with. Not referencing it is
-# the whole of what an opt-out means.
-@test "dr_codex_kit_sync: an opt-out stops referencing the kit, and deletes nothing" {
+# Other projects can still use the kit. If this project disables automatic
+# installation, leave the file in place and omit it from the list.
+@test "dr_codex_kit_sync: disabling automatic installation preserves the unused kit" {
     codex_lib
     dr_codex_kit_sync
     [ -f "$(dr_codex_kit_dir)/spec.yaml" ]
@@ -1190,20 +1184,17 @@ codex_lib() {
     grep -q 'plug-b@mkt-b' "$second/spec.yaml"
 }
 
-# A reader must see the old specification or the new one, never half of
-# either. The temporary file is in the same directory, so the rename is
-# on one filesystem.
+# A reader must always see a complete specification. Rename the temporary file
+# after writing it.
 @test "dr_codex_kit_sync: leaves no temporary file behind" {
     codex_lib
     dr_codex_kit_sync
     [ "$(ls -A "$(dr_codex_kit_dir)")" = spec.yaml ]
 }
 
-# Writing through a temporary file and renaming it is observable: the old
-# specification is replaced rather than opened and truncated. Writing in
-# place would fail here and leave the previous bytes, which is the half
-# state the rename exists to avoid.
-@test "dr_codex_kit_sync: replaces the specification rather than rewriting it" {
+# An in-place write to the read-only specification fails. Renaming a temporary
+# file replaces the old specification in one step.
+@test "dr_codex_kit_sync: replaces a read-only specification" {
     codex_lib
     dr_codex_kit_sync
     spec="$(dr_codex_kit_dir)/spec.yaml"
@@ -1219,10 +1210,8 @@ codex_lib() {
     [ "$(cat "$spec")" = "$(dr_codex_kit_spec "$LIB_ROOT")" ]
 }
 
-# The install commands name the marketplace and the plugin id and nothing
-# else, so a dr-plugin update that fixes a plugin kept them identical: the
-# kit hash matched, dr-kit drift reported no change, and every mound kept
-# the old package in its private cache.
+# An update can leave the marketplace and plugin ID unchanged. The digest must
+# still change when the version or package contents change.
 @test "dr_codex_kit_spec: a new version of the same plugin changes the kit" {
     codex_lib
     before=$(dr_codex_kit_spec "$LIB_ROOT")
@@ -1266,9 +1255,7 @@ codex_lib() {
     [[ "$output" == *'plug-b@mkt-a'* ]]
 }
 
-# The kit must be byte-identical for the same library whatever order
-# library.json lists its plugins in, or every dr-plugin command would
-# report kit drift.
+# Sort the entries so receipt order alone cannot change the kit hash.
 @test "dr_codex_kit_spec: the same library gives the same bytes" {
     codex_lib
     jq '.plugins += [{"id":"plug-b@mkt-a","name":"plug-b","marketplace":"mkt-a","version":"2","enabled":true}]' \
@@ -1287,15 +1274,13 @@ codex_lib() {
     case "$(dr_codex_kit_dir)" in "$(dr_kit_store)"/*) false ;; esac
 }
 
-# --- dr-kit apply must not install from a mount the mound does not have -----
+# --- Library mounts for dr-kit apply ---
 #
-# Only creation adds the library mount. dr-kit apply can add the generated
-# kit to a mound built without it, and the install would then run against a
-# path that holds nothing, or something else, and record success.
+# Only creation adds the automatic mount. Require the existing read-only mount
+# before installing the generated kit.
 
-# Give the mound a project kit it already has and the generated kit to add.
-# dr-kit apply appends only kits that follow the recorded ones, so record
-# the stamp with the feature off: that writes the project kit alone.
+# Record only the project kit by disabling automatic installation for the
+# stamp. The next apply can then append the generated kit.
 apply_fixture() {
     make_kit "$REPO/.draugr/kit"
     export DRAUGR_KIT=".draugr/kit"
@@ -1309,9 +1294,8 @@ apply_fixture() {
 
 @test "dr-kit apply: refuses when the mound has no library mount" {
     apply_fixture
-    # The fixture keeps the library inside the repository, whose own
-    # read-only mount would then cover it, which is a correct answer. Put
-    # the mound's workspace elsewhere so the library really is absent.
+    # The test library is inside the repository. Move the mock workspace
+    # elsewhere so its read-only mount cannot cover the library.
     export DR_MOCK_WS_WIN='C:\elsewhere\repo'
     run dr-kit apply --yes
     [ "$status" -ne 0 ]
@@ -1365,11 +1349,10 @@ apply_fixture() {
     [[ "$(calls kit)" == *"kit add"* ]]
 }
 
-# --- a kit that disappears while the required mounds start -------------------
+# --- Kit directories that disappear during dependency startup ---
 #
-# dr-up fixes a path for each local kit, then starts the required mounds,
-# then can remove the existing mound. Starting a dependency runs dr-up in
-# another repository, which writes kits of its own.
+# Use the original directory paths to detect a missing kit before dr-up
+# removes the old mound.
 
 @test "dr_kit_gone: names a path that is no longer a directory" {
     make_kit "$REPO/.draugr/kit"
@@ -1383,11 +1366,9 @@ apply_fixture() {
     [ "$output" = "$REPO/.draugr/kit" ]
 }
 
-# Asking dr_kit_refs again cannot answer this question: it resolves each
-# entry and drops the ones that no longer exist, so a missing kit becomes
-# an absent entry rather than a missing path. The first version of this
-# guard did exactly that and could never fire.
-@test "dr_kit_gone: reports what dr_kit_refs would silently drop" {
+# After the directory disappears, dr_kit_refs omits it. Compare the original
+# paths with the current directories.
+@test "dr_kit_gone: reports missing paths that dr_kit_refs skips" {
     make_kit "$REPO/.draugr/kit"
     export DRAUGR_KIT=".draugr/kit"
     mapfile -t _was < <(dr_kit_refs)
@@ -1425,9 +1406,8 @@ apply_fixture() {
     [ "${#lines[@]}" -eq 2 ]
 }
 
-# The order is the whole point: the check has to run after the dependencies
-# have started and before the old mound is removed. Reading the source is
-# how this repository pins an order no fixture can produce.
+# Read the source to make sure that dr-up examines the paths after starting
+# dependencies and before removing the old mound.
 @test "dr-up: checks the kit paths between dependency startup and removal" {
     deps=$(grep -n 'dr-dep" up' "$DR_ROOT/bin/dr-up" | head -1 | cut -d: -f1)
     check=$(grep -n '_gone=$(dr_kit_gone' "$DR_ROOT/bin/dr-up" | head -1 | cut -d: -f1)
@@ -1436,10 +1416,8 @@ apply_fixture() {
     [ "$deps" -lt "$check" ]
     [ "$check" -lt "$remove" ]
 
-    # It has to ask about the paths already in the sbx arguments. Resolving
-    # the list again answers that nothing is missing, because dr_kit_refs
-    # drops an entry whose directory has gone. No fixture can produce a
-    # dependency that deletes this project's kit, so the call is read here.
+    # Use the paths already in the sbx arguments. Resolving the list again
+    # skips missing directories.
     [ "$(sed -n "${check}p" "$DR_ROOT/bin/dr-up")" = \
       '    _gone=$(dr_kit_gone ${_kit_dirs[0]+"${_kit_dirs[@]}"})' ]
     # The array is filled beside the arguments it describes.

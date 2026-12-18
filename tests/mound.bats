@@ -389,24 +389,17 @@ stale_tracking_ref() {
 
 # --- dr-up: build the command from configuration -----------------------------
 
-# --- dr-up: the Codex plugin library travels by itself ------------------------
+# --- Automatic Codex plugin installation ---
 #
-# A Codex mound needs the library mounted and the package installed by a kit.
-# Both used to be written by hand in DRAUGR_MOUNTS and DRAUGR_KIT, which
-# replace their earlier value instead of adding to it. A project that named
-# its own reference material deleted the machine-wide library in the same
-# line, and nothing reported the loss. These tests pin the rule that Draugr
-# adds both itself, and that nothing arrives when there is nothing to add.
+# A project can define its own mounts and kits. The automatic library mount
+# and generated kit must still reach sbx.
 
-# Build a Codex library with one enabled plugin under the repository.
-# Set LIB_ROOT to the codex/ half of the store. Do not print it: a command
-# substitution would run this in a subshell and lose the exports, which is
-# how the first version of these tests built a Claude mound by mistake.
+# Build a library with one enabled plugin inside the test repository so the
+# path has a Windows drive.
 codex_lib() {
     local seed enabled=${1:-true}
-    # Draugr writes the generated kit beside the default kit store, on the
-    # WSL filesystem, so sbx reads it as a \\wsl.localhost path. WSL always
-    # sets this; the CI runner is not WSL and sets nothing.
+    # The generated kit can use a WSL path outside a Windows drive. Supply a
+    # distribution name for UNC path conversion.
     export WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-Ubuntu}"
     export DRAUGR_AGENT=codex
     export DRAUGR_PLUGIN_STORE="$REPO/plugins"
@@ -417,23 +410,20 @@ codex_lib() {
         "$enabled" > "$seed/library.json"
 }
 
-@test "dr-up: mounts the Codex library and installs its plugins, unasked" {
+@test "dr-up: mounts the Codex library and installs enabled plugins by default" {
     codex_lib
     DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -eq 0 ]
-    # The library mount, converted to the Windows path sbx takes.
-    # dr-up --print escapes each backslash, so match the tail alone.
-    # It is the publication, not the layout root: .build, .stage and
-    # seed.old are not part of what a mound installs.
+    # Look for the Windows path that dr-up --print passes to sbx. Account for
+    # shell quoting.
     [[ "$output" == *"seed:ro"* ]]
     # The generated kit, as one more --kit argument.
     [[ "$output" == *"--kit"* ]]
     [[ "$output" == *"codex-plugins"* ]]
 }
 
-# The layout root holds the build mound's own writable workspace, a staging
-# tree that can hold a package that failed validation, and the packages
-# removed from the catalog. None of those is mounted.
+# Only mount seed. Its parent also contains the build workspace, staged files
+# and the previous publication.
 @test "dr-up: the mount leaves the build, staging and previous trees out" {
     codex_lib
     mkdir -p "$LIB_ROOT/.build/x" "$LIB_ROOT/.stage/seed" "$LIB_ROOT/seed.old/marketplaces"
@@ -457,9 +447,7 @@ codex_lib() {
     [[ "$spec" == *"/codex-plugins-"* ]]
     grep -q 'codex plugin marketplace add' "$spec"
     grep -q 'codex plugin add .*plug-a@mkt-a' "$spec"
-    # The mound path, not the WSL path, in the command the mound runs.
-    # The comments name the host library on purpose: sbx reads this kit on
-    # the host, and the mound never sees the file.
+    # The install command runs in the mound and needs the mound path.
     grep -q 'command:.*/c/' "$spec"
     ! grep -q 'command:.*/mnt/c/' "$spec"
 }
@@ -488,10 +476,8 @@ codex_lib() {
     [[ "$output" != *"codex-plugins"* ]]
 }
 
-# docs/SECURITY.md promises the library is read-only in a mound, and every
-# Codex project on the machine installs from it without naming it. Draugr
-# used to strip the suffix before deciding, so a :rw mount suppressed its
-# own read-only one and the writable mode went to sbx unchanged.
+# One writable mount can let a project change packages for other projects.
+# Require read-only access.
 @test "dr-up: refuses a writable mount of the library" {
     codex_lib
     DRAUGR_MOUNTS="$LIB_ROOT:rw" DR_MOCK_STATE=absent run dr-up --print
@@ -541,9 +527,8 @@ codex_lib() {
     [[ "$output" == *"write access to the Codex plugin library"* ]]
 }
 
-# sbx is given one mount for one tree. A machine-wide
-# DRAUGR_MOUNTS="/mnt/c/Code/claude-plugins:ro" already covers the codex
-# subdirectory, and adding a second, nested mount is not an improvement.
+# If the host already mounts a parent directory read-only, avoid a second
+# mount.
 @test "dr-up: a configured mount above the library replaces Draugr's own" {
     codex_lib
     DRAUGR_MOUNTS="${LIB_ROOT%/codex}:ro" DR_MOCK_STATE=absent run dr-up --print
@@ -567,10 +552,9 @@ codex_lib() {
     [ "$(printf '%s' "$output" | grep -o 'seed:ro' | wc -l)" -eq 1 ]
 }
 
-# The generated kit is not in the kit store and not in the project, so the
-# general advice for an unconvertible kit path names two cures that cannot
-# apply to it.
-@test "dr-up: names the right cure when the generated kit has no Windows path" {
+# The generated kit lives outside both the kit store and the project. Its
+# error message must identify the right path.
+@test "dr-up: explains how to give the generated kit a Windows path" {
     codex_lib
     DR_MOCK_STATE=absent run env -u WSL_DISTRO_NAME dr-up --print
     [ "$status" -ne 0 ]
@@ -579,9 +563,7 @@ codex_lib() {
     [[ "$output" != *"DRAUGR_KIT_STORE"* ]]
 }
 
-# DRAUGR_KIT has a built-in default, so the kit loop runs in almost every
-# project whatever this feature does. An explicitly empty DRAUGR_KIT is the
-# one case where the generated kit is the only kit there is.
+# Clear the built-in kit value so only the generated kit can trigger the loop.
 @test "dr-up: an empty DRAUGR_KIT still gets the generated kit" {
     codex_lib
     DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up --print
@@ -590,9 +572,8 @@ codex_lib() {
     [[ "$output" == *"codex-plugins"* ]]
 }
 
-# The library is a mount that no configuration key records, so DRAUGR_MOUNTS
-# cannot report a change to it. Without its own fact, enabling a plugin
-# would rebuild nothing and report nothing.
+# Record the automatic mount separately so changes appear even when
+# DRAUGR_MOUNTS stays the same.
 @test "dr-up: the library is recorded as a creation fact" {
     codex_lib
     DR_MOCK_STATE=absent run dr-up
@@ -1489,17 +1470,13 @@ go_output() {
 }
 
 
-# --- dr-rm: the guest's authorization goes with the mound --------------------
+# --- Revoke Forge access when removing a mound ---
 #
-# The guest's entry is keyed on the mound's NAME, and a mound is named after
-# the last directory of its project path. Two projects in different places
-# called "app" are both draugr-app, so an entry left behind by a removed mound
-# is a grant waiting for the next mound of that name, which need not belong to
-# the project that earned it. Signing in to the guest is Administrator access.
+# A new project can reuse a mound name. Remove the guest entry so that the
+# next project cannot inherit the old key grant.
 
-# The key check asks Windows to run lib/forge/guest.ps1, so the checkout needs
-# a Windows spelling. There is no /mnt on the CI runner, so the
-# \wsl.localhost form is the only one that resolves there.
+# Supply a distribution name so Windows can find lib/forge/guest.ps1 through a
+# UNC path.
 forge_rm_project() {
     export DRAUGR_FORGE=mock-vm
     export WSL_DISTRO_NAME=Test
@@ -1537,23 +1514,23 @@ forge_rm_project() {
     ! grep -F -- '-Mode key-rm' "$DR_MOCK_LOG" || return 1
 }
 
-# The mound is already gone, so a forge that cannot be reached is a report.
-# It must never fail the removal, and it must never start the VM.
-@test "dr-rm: reports the entry it could not revoke when the forge is down" {
+# If the Forge is off, warn without starting the VM. The mound is already
+# gone.
+@test "dr-rm: reports the remaining guest entry when the Forge is off" {
     forge_rm_project
     export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
     printf 'vm=mock-vm\nvm_running=no\nfwd_vm=mock-vm\n' > "$DR_TMP/probe.txt"
     export DR_MOCK_PROBE="$DR_TMP/probe.txt"
     DR_MOCK_STATE=running run dr-rm --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *'still there'* ]]
+    [[ "$output" == *'remains authorized'* ]]
     [[ "$output" == *"dr-forge key rm $SANDBOX"* ]]
     ! grep -F -- '-Mode start' "$DR_MOCK_LOG" || return 1
     ! grep -F -- '-Mode key-rm' "$DR_MOCK_LOG" || return 1
 }
 
 # A project with no forge pays nothing and says nothing.
-@test "dr-rm: a project without a forge asks Windows nothing" {
+@test "dr-rm: skips the Windows query for a project without Forge" {
     dr_mound_answers
     : > "$DR_MOCK_LOG"
     DR_MOCK_STATE=running run dr-rm --yes
@@ -1562,19 +1539,14 @@ forge_rm_project() {
     ! grep -q 'guest.ps1' "$DR_MOCK_LOG" || return 1
 }
 
-# --- dr-up: the Forge key of a rebuilt mound ---------------------------------
+# --- Restore a Forge key after a rebuild ---
 #
-# A rebuilt mound loses ~/.ssh/draugr_forge while the guest still authorizes
-# the old public key. Before this, only dr-forge key add repaired that, and
-# only the operator knew to run it.
-#
-# DR_MOCK_MOUND="$HOME" makes the mound probe read this test's own home.
+# The new home lacks ~/.ssh/draugr_forge. The guest can still list the old
+# public key. Set DR_MOCK_MOUND to the test home for the probe.
 forge_key_project() {
     export DRAUGR_FORGE=mock-vm DR_MOCK_MOUND="$HOME"
-    # Reading the guest's record runs lib/forge/guest.ps1 through Windows, so
-    # the checkout needs a Windows spelling. There is no /mnt on the CI runner,
-    # so the \\wsl.localhost form is the only one that resolves there.
-    # tests/forge.bats sets this variable for the same reason.
+    # Use a UNC path so Windows can find lib/forge/guest.ps1 even when the
+    # repository is outside /mnt.
     export WSL_DISTRO_NAME=Test
     DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)
     export DRAUGR_WIN_REACH
@@ -1602,7 +1574,7 @@ forge_key_project() {
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }
 
-@test "dr-up: a forge that is down is reported and never started" {
+@test "dr-up: reports a stopped Forge and leaves it off" {
     forge_key_project
     export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
     # dr_forge_far_end_running reads these two facts.
@@ -1618,7 +1590,7 @@ forge_key_project() {
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }
 
-@test "dr-up: a mound that holds its Forge key asks Windows nothing" {
+@test "dr-up: skips the Windows query if the mound has its Forge key" {
     forge_key_project
     export DR_MOCK_GUEST_MOUNDS="$SANDBOX"
     printf 'private\n' > "$HOME/.ssh/draugr_forge"
@@ -1632,7 +1604,7 @@ forge_key_project() {
     [[ "$output" != *'rebuilt'* ]]
 }
 
-@test "dr-up: a project that does not reach the Forge SSH port pays no key check" {
+@test "dr-up: skips the key probe if the project lacks a route to the Forge SSH port" {
     forge_key_project
     export DRAUGR_WIN_REACH=
     export DR_MOCK_GUEST_MOUNDS="$SANDBOX"

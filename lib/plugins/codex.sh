@@ -165,10 +165,7 @@ _dr_cp_register() {
     _cp_market=$m
 }
 
-# Report how this project reaches the library, and name the one key that
-# changes the answer. Draugr adds the mount and the kit itself, so the
-# question is no longer "did you write the two lines" but "is the feature
-# on, and did the kit get written".
+# Report the automatic mount and kit for this project.
 _dr_cp_wiring() {
     local mount kit item path dir was bad covered=''
     dr_heading "library in this project"
@@ -177,31 +174,29 @@ _dr_cp_wiring() {
         return 0
     fi
 
-    # What the next build does, and what the existing mound was built with,
-    # are two answers. Turning the feature off changes the first and neither
-    # removes the mount of a mound that exists nor its installed packages.
+    # Turning off automatic installation affects the next build. The current
+    # mound keeps its mount and installed packages.
     _dr_cp_recorded() {
         if was=$(dr_codex_recorded_library); then
             if [ -n "$was" ]; then
                 printf '  %-14s %s\n' "this mound" "built with $was" >&2
             else
-                printf '  %-14s %s\n' "this mound" "built WITHOUT the library.  dr-up --recreate" >&2
+                printf '  %-14s %s\n' "this mound" "built without the library. To add it, run dr-up --recreate" >&2
             fi
         else
-            printf '  %-14s %s\n' "this mound" "no record of what it was built with" >&2
+            printf '  %-14s %s\n' "this mound" "no build record for the library mount" >&2
         fi
     }
 
-    # Two ways the next build gets nothing: the feature is off, or the
-    # library has no enabled plugin. Each still reports the existing mound.
+    # Show the build record even if the next build skips installation.
     if ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
         printf '  %s\n' "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." >&2
-        printf '  %s\n' "The NEXT build of this project gets no plugin from the library." >&2
+        printf '  %s\n' "The next build skips automatic plugin installation." >&2
         _dr_cp_recorded
         return 0
     fi
     if ! dr_codex_library_dir >/dev/null; then
-        printf '  %s\n' "No enabled plugin, so the next build gets nothing to install." >&2
+        printf '  %s\n' "No enabled plugins. The next build skips automatic installation." >&2
         _dr_cp_recorded
         return 0
     fi
@@ -218,8 +213,8 @@ _dr_cp_wiring() {
     if mount=$(dr_codex_auto_mount); then
         printf '  %-14s %s\n' "mount" "$mount  (added by dr-up)" >&2
     else
-        # dr-up adds nothing because a read-only mount already covers the
-        # publication. Find which one, so the reader can check its mode.
+        # Identify the read-only mount that already covers the published
+        # files.
         for item in ${DRAUGR_MOUNTS:-}; do
             case "$item" in *:ro) path=${item%:ro} ;; *) continue ;; esac
             path=${path%/}
@@ -228,7 +223,7 @@ _dr_cp_wiring() {
         printf '  %-14s %s\n' "mount" "$covered  (already in DRAUGR_MOUNTS)" >&2
     fi
 
-    # The kit is written by dr-up and dr-kit, not by this command.
+    # Only dr-up and dr-kit write the kit.
     kit=$(dr_codex_kit_dir)
     if [ -f "$kit/spec.yaml" ]; then
         printf '  %-14s %s\n' "kit" "$kit  (written by Draugr)" >&2
@@ -236,8 +231,8 @@ _dr_cp_wiring() {
         printf '  %-14s %s\n' "kit" "$kit  (not written yet; dr-up writes it)" >&2
     fi
     _dr_cp_recorded
-    printf '  %s\n' "dr-go applies enable and disable changes at every launch." >&2
-    printf '  %s\n' "A plugin update changes the kit digest, which dr-up reports as drift." >&2
+    printf '  %s\n' "At each launch, dr-go applies your choices to enable or disable plugins." >&2
+    printf '  %s\n' "If you update an enabled plugin, dr-up reports a change to the kit." >&2
 }
 
 # Use the codex subdirectory of DRAUGR_PLUGIN_STORE. The Claude library
@@ -339,10 +334,9 @@ dr_codex_plugins() {
         ;;
     kit)
         [ -f "$_cp_json" ] || dr_die "the Codex library is empty"
-        # Draugr writes its own kit for the enabled plugins and mounts the
-        # library. These kits are for the cases that one does not cover: a
-        # disabled plugin you want in one project, or DRAUGR_PLUGIN_AUTO=false.
-        dr_info "Draugr already installs the enabled plugins in each Codex mound."
+        # Manual kits support projects that disable automatic installation or
+        # need a plugin that the library disables.
+        dr_info "By default, Draugr installs enabled plugins in new Codex mounds."
         dr_info "Use these kits only with DRAUGR_PLUGIN_AUTO=false, or for a disabled plugin."
         if [ $# -gt 0 ]; then ids=("$@"); else mapfile -t ids < <(jq -r '.plugins[].id' "$_cp_json"); fi
         for id in "${ids[@]}"; do
@@ -363,8 +357,8 @@ dr_codex_plugins() {
             } > "$dir/spec.yaml"
             dr_ok "wrote $dir/spec.yaml"
         done
-        dr_info "Validate the kits, then add them to DRAUGR_KIT. With DRAUGR_PLUGIN_AUTO=false,"
-        dr_info "also mount the publication yourself: DRAUGR_MOUNTS=\"$_cp_seed:ro\""
+        dr_info "Validate the kits. Add them to DRAUGR_KIT. If DRAUGR_PLUGIN_AUTO=false,"
+        dr_info "also mount the published library with DRAUGR_MOUNTS=\"$_cp_seed:ro\""
         ;;
     *) dr_die "unsupported Codex plugin action: $action" ;;
     esac

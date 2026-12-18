@@ -86,21 +86,15 @@ EOF
         fi
         ;;
     *guest.ps1)
-        # Two modes have output of their own, and they report the same entries
-        # in two shapes: key-list is the operator's listing, key-mounds is the
-        # record that code compares. Draugr reads the second to tell a rebuilt
-        # mound from one that was never authorized, and to tell either from a
-        # mound holding a key the guest does not authorize.
+        # key-list shows the operator the guest entries. key-mounds returns
+        # the key data for comparison with the mound.
         #
-        #   DR_MOCK_GUEST_MOUNDS  space-separated mound names the guest authorizes
-        #   DR_MOCK_GUEST_KEYS    space-separated name=BODY overrides for the
-        #                         key body. A mound not named here gets
-        #                         AAAATEST, which is the body the fixtures
-        #                         write into the mound, so the default pair
-        #                         matches and the default state is healthy.
+        # DR_MOCK_GUEST_MOUNDS lists authorized mound names separated by
+        # spaces. DR_MOCK_GUEST_KEYS supplies name=BODY overrides. The default
+        # body, AAAATEST, matches the test key in the mound.
         #
-        # Every other mode prints nothing. The stdout of exec belongs to the
-        # guest, and output made up here hides a dr-forge that printed nothing.
+        # Leave stdout empty in other modes. In exec mode only the guest
+        # supplies output.
         if [ "$mode" = key-list ]; then
             printf -- '--- authorized entries, by comment ---\n'
             printf '  draugr-forge-wsl (WSL key)\n'
@@ -108,10 +102,8 @@ EOF
                 printf '  draugr-mound:%s\n' "$m"
             done
         elif [ "$mode" = key-mounds ]; then
-            # DR_MOCK_GUEST_KEYS_RAW answers with exactly this text, so a test
-            # can hand the reader prose, a name with a space, or a body that is
-            # not a key. Without it the mock emits only well-formed lines and
-            # the reader's filter has nothing to refuse.
+            # Use DR_MOCK_GUEST_KEYS_RAW to supply the exact guest response,
+            # even when it contains invalid entries.
             if [ -n "${DR_MOCK_GUEST_KEYS_RAW:-}" ]; then
                 printf '%s\n' "$DR_MOCK_GUEST_KEYS_RAW"
                 exit "${DR_MOCK_GUEST_RC:-0}"

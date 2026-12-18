@@ -197,13 +197,8 @@ else
 fi
 row kit "${DRAUGR_KIT:-${_DR_DIM}none${_DR_OFF}}"
 
-# Draugr adds the Codex plugin library to the mound without the project
-# naming it. Say so here: a mount nobody wrote down is one nobody checks.
-#
-# Report the configuration and the existing mound separately, as the clone
-# row above does. Only creation adds the mount, so what this project is
-# configured for says nothing about what the mound in front of you has.
-# Saying "mounted and installed" for a mound that does not exist was wrong.
+# Report the next build and the existing mound separately. Only creation adds
+# the automatic library mount.
 if _plug_root=$(dr_codex_library_dir); then
     _plug_n=$(dr_codex_enabled_rows "$_plug_root" | grep -c . || true)
     if [ "$state" = absent ]; then
@@ -215,15 +210,15 @@ if _plug_root=$(dr_codex_library_dir); then
             row plugins "$_plug_n enabled in the Codex library, but this mound was built without it.  dr-up --recreate"
         fi
     else
-        row plugins "$_plug_n enabled in the Codex library. ${_DR_DIM}No record of what this mound was built with.${_DR_OFF}"
+        row plugins "$_plug_n enabled in the Codex library. ${_DR_DIM}No build record for this mound.${_DR_OFF}"
     fi
 elif [ "$state" != absent ] && _plug_was=$(dr_codex_recorded_library) && [ -n "$_plug_was" ]; then
-    # The feature is off now, but this mound still has the mount and the
-    # packages its kit installed. Turning it off removes neither.
-    row plugins "${_DR_DIM}off for the next build. This mound was built with the library and keeps it.${_DR_OFF}"
+    # Turning off automatic installation leaves existing mounts and packages
+    # in place.
+    row plugins "${_DR_DIM}off for the next build. This mound keeps its library mount.${_DR_OFF}"
 fi
 
-# A writable overlap stops dr-up. Name it here rather than at the refusal.
+# Show which mount blocks dr-up.
 if _plug_bad=$(dr_codex_mount_conflict); then
     row plugins "${_DR_RED}a configured mount would make the Codex library writable${_DR_OFF}: $_plug_bad"
 fi

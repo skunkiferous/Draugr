@@ -60,18 +60,13 @@ EOF
     { cat "$base.keep"; printf '%s\n' "$@"; } > "$DR_MOCK_PROBE"
 }
 
-# --- one definition per pinned port -----------------------------------------
+# --- Fixed Forge ports ---
 #
-# The five Forge ports used to be spelled in sixteen files. A renumbering had
-# to find every one, and the comment at lib/common.sh was the only thing
-# keeping two of them equal. They now have one definition in
-# lib/forge/ports.conf, which Bash and PowerShell both read.
-#
-# These tests are the mechanism that stops a copy creeping back. They are the
-# one place that may spell the numbers, because pinning the values is what
-# they are for.
+# Bash and PowerShell read lib/forge/ports.conf. The five numbers once
+# appeared in sixteen files. Only the test for the expected values needs the
+# numbers here.
 
-@test "lib/forge/ports.conf: defines the five pinned ports, and these values" {
+@test "lib/forge/ports.conf: defines the expected values for all five fixed ports" {
     [ "$(dr_pinned_port _DR_FORGE_SSH_PORT)"   = 18022 ]
     [ "$(dr_pinned_port _DR_FORGE_UIA_PORT)"   = 18765 ]
     [ "$(dr_pinned_port _DR_FORGE_UE_PORT)"    = 18000 ]
@@ -79,13 +74,9 @@ EOF
     [ "$(dr_pinned_port _DR_FORGE_VAULT_PORT)" = 18445 ]
 }
 
-# The refusal. Documentation keeps the numbers, because a reader needs them;
-# bin/ and lib/ must not, because code that spells one is a second definition.
-#
-# The scope is deliberately bin/ and lib/ and nothing else. Widening it to
-# exempt lib/ would let every caller carry its own copy again, which is the
-# state this work removed.
-@test "no file under bin/ or lib/ spells a pinned Forge port" {
+# Documentation can show port numbers. Reject extra copies in bin/ and lib/ so
+# all callers read the same definitions.
+@test "bin/ and lib/ contain no extra copies of fixed Forge ports" {
     local f hit bad=0 def="$DR_ROOT/lib/forge/ports.conf"
     local -a pinned=()
     local n
@@ -110,9 +101,8 @@ EOF
     [ "$bad" -eq 0 ]
 }
 
-# Both readers must agree. A PowerShell helper that fell back to its own
-# default would be the copy that silently disagrees after someone edits
-# ports.conf, so ports.ps1 names no number at all.
+# Both readers must use the same file. A fallback can hide a missing
+# definition.
 @test "lib/forge/ports.ps1: reads the definition and has no fallback value" {
     local p="$DR_ROOT/lib/forge/ports.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
@@ -124,8 +114,7 @@ EOF
     printf '%s\n' "$code" | grep -qF 'throw "forge-ports: ports.conf does not define $Name"'
 }
 
-# PARSE, never source. ports.conf is read by two languages, so it holds data
-# only; sourcing it would make an edited file this process's code.
+# Read ports.conf as data. Running the file can execute commands from it.
 @test "lib/common.sh: parses ports.conf rather than sourcing it" {
     local c="$DR_ROOT/lib/common.sh" code
     code=$(grep -vE '^[[:space:]]*#' "$c")
@@ -168,9 +157,8 @@ EOF
     grep -qF 'text=${text//@VAULT_PORT@/$_DR_FORGE_VAULT_PORT}' "$DR_ROOT/lib/forge/common.sh"
 }
 
-# dr-setup writes the real number into ~/.ssh/config. The template check above
-# cannot see that, because a renderer that dropped the line would still leave
-# the placeholder in share/.
+# The template holds a placeholder. dr-setup must write the port number to
+# ~/.ssh/config.
 @test "dr-setup --forge: the written block carries the pinned port" {
     local cfg="$DR_TMP/ssh_config"
     run dr-setup --forge --forge-gateway draugr-gw --print
@@ -179,9 +167,8 @@ EOF
     [[ "$output" != *@SSH_PORT@* ]]
 }
 
-# The probe names its facts, and dr-forge reads those names. A half-done
-# rename would leave status reporting '?' for a port that is up, which looks
-# like a down port rather than a bug.
+# The probe and dr-forge share field names. Keep port numbers out of those
+# names.
 @test "probe and dr-forge agree on every port fact name" {
     local p="$DR_ROOT/lib/forge/probe.ps1" f="$DR_ROOT/bin/dr-forge" key
     for key in proxy vault uia ue ssh; do
@@ -226,9 +213,8 @@ EOF
     local block="$DR_ROOT/share/ssh-config-forge-mound.snippet"
     grep -Fx 'Host *.forge' "$block"
     grep -Fx '    HostName host.docker.internal' "$block"
-    # The template carries a placeholder, not the number. lib/forge/ports.conf
-    # is the one definition, and dr_forge_mound_key_add fills it in. The test
-    # below renders the block and asks ssh what port it got.
+    # dr_forge_mound_key_add fills the template with the SSH port from
+    # lib/forge/ports.conf.
     grep -Fx '    Port @SSH_PORT@' "$block"
     grep -Fx '    User forge' "$block"
     grep -Fx '    IdentityFile ~/.ssh/draugr_forge' "$block"
@@ -716,9 +702,8 @@ EOF
 # Use source checks for the Windows probe. Strip comments so a
 # comment naming the port cannot pass by itself.
 #
-# The probe no longer spells the number: it reads lib/forge/ports.conf and
-# walks a table of named ports. Check that the SSH port is one of them, and
-# that the table is driven by the variables ports.ps1 sets.
+# Make sure that the probe reads the SSH port from the table that uses the
+# variables in ports.ps1.
 @test "probe: includes the data forward on the pinned SSH port" {
     local p="$DR_ROOT/lib/forge/probe.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
@@ -1177,8 +1162,8 @@ EOF
     run dr-forge up --screen
     [ "$status" -eq 0 ]
     modes=$(grep -oE '\-Mode [a-z-]+' "$DR_MOCK_LOG" | awk '{print $2}' | tr '\n' ' ')
-    # key-list is the pass that re-adds the key of a rebuilt mound. It runs
-    # before the viewer, so a repair is not held up by an optional window.
+    # Restore missing keys before opening the optional viewer so the window
+    # cannot delay recovery.
     [ "$modes" = "start tunnel key-mounds screen " ]
     [[ "$output" == *"screen"* ]]
 }
@@ -1940,18 +1925,14 @@ snap_facts() {
     grep -qF 'not $WhatIfOnly -and' "$f"
 }
 
-# ONE DEFINITION OF WHERE THE JOBS ARE. install-visible.ps1 takes -Store and
-# the installer recommends relocating the store, so a second copy of the
-# default here checked a directory the jobs were not in and reported success
-# with job files still in the image. The registered task carries the real path
-# in its own arguments.
+# Read the actual store from the registered task. If the installer used
+# -Store, cleaning the default directory can leave job files in the image.
 @test "lib/forge/guest/cleanup.ps1: takes the job store from the registered task" {
     local f="$DR_ROOT/lib/forge/guest/cleanup.ps1" arg task def stop count
     grep -qF '[string]$JobStore = ' "$f"
     grep -qF '[string]$JobTask = ' "$f"
     grep -qF '$jobStore = Get-RegisteredJobStore $JobTask' "$f"
-    # The order of the three answers: the argument, then the task, then the
-    # default. The default is last, so it is used only where nothing knows.
+    # Use the argument first, then the task and finally the default.
     arg=$(grep -n '^\$jobStore = \$JobStore$' "$f" | cut -d: -f1)
     task=$(grep -n 'Get-RegisteredJobStore \$JobTask' "$f" | head -1 | cut -d: -f1)
     def=$(grep -nF "jobStore = 'C:\\Draugr\\jobs'" "$f" | head -1 | cut -d: -f1)
@@ -2197,9 +2178,8 @@ snap_facts() {
     grep -qF 'The job store path contains a junction or symbolic link' "$e"
     grep -qF 'Draugr skipped the job command.' "$e"
     grep -qF 'Draugr skipped submission.' "$v"
-    # The runner asks about the store on EVERY scan, not only at installation:
-    # a junction at the store redirects every job under it, and each per-job
-    # check then passes because those directories are ordinary ones.
+    # A link added after installation can redirect the store. Examine the
+    # whole store path during each scan.
     grep -qF 'Refusing to run jobs. The store path contains a junction or symbolic link.' "$v"
     grep -qF 'Its directory is a junction or symbolic link.' "$v"
     grep -qF 'Its script.ps1 is a junction or symbolic link.' "$v"
@@ -2245,9 +2225,7 @@ snap_facts() {
     grep -qF 'elseif (-not (Test-PathLinkFree $JobScript))' "$v"
 }
 
-# Decide about a path before reading anything out of it. The record is what
-# names the script the task runs, so a redirected job directory must not get
-# as far as having its record read.
+# Reject a linked directory before reading the record that selects the script.
 @test "lib/forge/guest/install-visible.ps1: the runner checks the paths before it reads a record" {
     local f="$DR_ROOT/lib/forge/guest/install-visible.ps1" claim store dir rec
     claim=$(grep -n '^function Find-AndClaim' "$f" | head -1 | cut -d: -f1)
@@ -2262,13 +2240,10 @@ snap_facts() {
     [ "$dir" -lt "$rec" ]
 }
 
-# KILLING IS NOT REPORTING, and the two questions have opposite defaults.
-# Test-JobAlive answers "is this job running" and says yes where it cannot
-# tell, because calling a running job finished is its own kind of wrong.
-# A kill may not proceed on a guess, so it asks a stricter question, and a
-# refusal there must leave the record alone: stopped is terminal, so a stopped
-# record nobody stopped hides a live process from status and from pruning.
-@test "lib/forge/guest/install-exec.ps1: stop confirms the process and refuses when it cannot" {
+# A missing start time in an older record can leave the job marked as running.
+# Refuse to stop an unidentified process. Leave its record unchanged so
+# pruning cannot delete a live job.
+@test "lib/forge/guest/install-exec.ps1: stop requires a matching process start time" {
     local f="$DR_ROOT/lib/forge/guest/install-exec.ps1" ask refuse write
     # The strict question is its own function, with one caller: the kill.
     [ "$(grep -c 'function Get-VerifiedJobProcess(' "$f")" -eq 1 ]
@@ -2278,8 +2253,8 @@ snap_facts() {
     # A record from before that field is compared to the second, not through
     # the window the reader falls back to.
     grep -qF "began.ToString('yyyy-MM-ddTHH:mm:ssZ') -ne" "$f"
-    grep -qF 'cannot be confirmed as this job' "$f"
-    grep -qF 'its number has been reused' "$f"
+    grep -qF 'Draugr cannot identify process' "$f"
+    grep -qF 'Windows reused process ID' "$f"
     # The kill goes through the object whose creation time was just read.
     grep -qF '$target = $verified.Process' "$f"
     grep -qF '$target.Kill()' "$f"
@@ -3069,17 +3044,11 @@ rm_facts() {
 }
 
 
-# --- the Forge key of a rebuilt mound ----------------------------------------
+# --- Forge keys after a rebuild ---
 #
-# dr-up --recreate builds a new mound with a new home, so ~/.ssh/draugr_forge
-# and the managed block die with the old one while the guest still authorizes
-# the old public key. The mound looks healthy and every forge command in it
-# fails.
-#
-# The state that decides is a pair: the guest's authorized_keys comment, which
-# outlives the mound, and the mound's own private key. Nothing is stamped
-# anywhere, because a host-side stamp would go stale and a mound-side one would
-# have died with the mound.
+# dr-up --recreate removes ~/.ssh/draugr_forge and the managed SSH block. The
+# guest can still authorize the old key. Compare the current files with
+# authorized_keys because a separate record can disappear or become stale.
 
 # DR_MOCK_MOUND="$HOME" makes the mound probe read this test's own home, so a
 # test creates and removes the mound's key directly.
@@ -3098,7 +3067,7 @@ mound_lost_key() {
     rm -f "$HOME/.ssh/draugr_forge" "$HOME/.ssh/draugr_forge.pub"
 }
 
-@test "dr_forge_mound_key_state: the guest entry and the mound key make five answers" {
+@test "dr_forge_mound_key_state: distinguishes five states when both queries succeed" {
     dr_load_common
     dr_forge_available
     key_state_mound
@@ -3126,9 +3095,8 @@ mound_lost_key() {
     [[ "$output" == *state=none* ]]
 }
 
-# The case that used to report healthy. Both sides hold a key under this
-# name, and they are not the same key, so nothing in the mound can sign in.
-# Comparing only their existence called that healthy.
+# The guest and mound can use different keys under the same name. Comparing
+# only the names once reported this state as healthy.
 @test "dr_forge_mound_key_state: a key the guest does not authorize is not healthy" {
     dr_load_common
     dr_forge_available
@@ -3221,10 +3189,8 @@ mound_lost_key() {
 @test "dr_forge_mound_key_probe: an answer without the key fact is a failure" {
     dr_load_common
     dr_forge_available
-    # DR_MOCK_MOUND is deliberately NOT set here, so the sbx mock prints its
-    # own line instead of running the script. The mound answered; it did not
-    # answer THIS. Reading that as "no key" would make every mound in a test
-    # without a fixture look rebuilt.
+    # Leave DR_MOCK_MOUND unset. The mock echoes the probe script and both
+    # possible answers. Neither is a result.
     export DR_MOCK_STATE=running
     run dr_forge_mound_key_probe draugr-testrepo
     [ "$status" -ne 0 ]
@@ -3254,9 +3220,8 @@ mound_lost_key() {
     export DR_MOCK_GUEST_KEYS='draugr-two=AAAAOTHER'
     run dr_forge_guest_mound_keys mock-vm
     [ "$status" -eq 0 ]
-    # Exact lines, and only those lines. Asserting that each name appears
-    # somewhere would pass while the WSL key and the comment prefix came
-    # through as extra entries.
+    # Compare the full lines so extra fields and unexpected entries fail the
+    # test.
     [ "${#lines[@]}" -eq 2 ]
     [ "${lines[0]}" = "draugr-one"$'\t'"AAAATEST" ]
     [ "${lines[1]}" = "draugr-two"$'\t'"AAAAOTHER" ]
@@ -3267,9 +3232,8 @@ mound_lost_key() {
 @test "dr_forge_guest_mound_keys: refuses a line that is not a mound and a key" {
     dr_load_common
     dr_forge_available
-    # Four answers that must not be read as an authorization, and one that
-    # must: a prose header, a comment-prefixed name with no key at all, a
-    # name with a space in it, and a body that is not a key body.
+    # Only one entry is valid. Ignore the heading, a comment without a key, a
+    # name with spaces and invalid key data.
     export DR_MOCK_GUEST_KEYS_RAW='--- authorized entries, by comment ---
   draugr-mound:draugr-one
 draugr one	AAAATEST
@@ -3281,14 +3245,14 @@ draugr-one	AAAATEST'
     [ "${lines[0]}" = "draugr-one"$'\t'"AAAATEST" ]
 }
 
-@test "dr-forge doctor: a rebuilt mound is reported as rebuilt, not as unauthorized" {
+@test "dr-forge doctor: explains how to replace a lost key after a rebuild" {
     forge_key_mound
     export DR_MOCK_GUEST_MOUNDS=draugr-testrepo
     run env "DRAUGR_WIN_REACH=$(dr_pinned_port _DR_FORGE_SSH_PORT)" dr-forge doctor
     [[ "$output" == *'was rebuilt and lost its Forge key'* ]]
     [[ "$output" == *'dr-forge key add'* ]]
     # One write replaces the key and drops the stale entry, so no revoke step.
-    [[ "$output" == *'drops the stale entry'* ]]
+    [[ "$output" == *'replace the old key in one write'* ]]
 }
 
 @test "dr-forge doctor: a key the guest does not authorize is reported as revoked" {
@@ -3315,8 +3279,7 @@ draugr-one	AAAATEST'
     [[ "$output" != *"authorized in the guest as draugr-mound:draugr-testrepo"* ]]
 }
 
-# Replacing the guest's entry here would settle a conflict nobody decided,
-# and it is also how a revocation made moments ago gets undone.
+# Automatically replacing a different key can undo an operator's revocation.
 @test "dr-forge up: never replaces a key that differs from the guest's entry" {
     export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
     export DR_MOCK_NAMES=draugr-other DR_MOCK_NAME=draugr-other
@@ -3325,9 +3288,8 @@ draugr-one	AAAATEST'
     mkdir -p "$HOME/.ssh"
     printf 'Host unrelated\n    HostName example.test\n' > "$HOME/.ssh/config"
     printf 'private\n' > "$HOME/.ssh/draugr_forge"
-    # A body of the shape dr_forge_mound_key_add insists on, and the mound's
-    # own name as the comment. With anything else a re-add dies before it
-    # reaches the guest, and this test would hold for the wrong reason.
+    # Use valid key data and the mound name as the comment. Otherwise
+    # dr_forge_mound_key_add fails before it reaches the guest.
     printf 'ssh-ed25519 %s draugr-other\n' 'AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' > "$HOME/.ssh/draugr_forge.pub"
     : > "$DR_MOCK_LOG"
 
@@ -3352,15 +3314,12 @@ draugr-one	AAAATEST'
     # belongs to another project.
     grep -F -- '-Mode key-add -Vm mock-vm -KeyComment draugr-other' "$DR_MOCK_LOG"
     [ -s "$HOME/.ssh/draugr_forge" ]
-    # -ReplaceOnly, because this is a repair and not an authorization: if the
-    # entry it read is gone by the time it writes, the write must fail rather
-    # than restore a grant somebody revoked in between.
+    # Automatic recovery must pass -ReplaceOnly. A revocation after the first
+    # read must remain in effect.
     grep -F -- '-ReplaceOnly' "$DR_MOCK_LOG"
 }
 
-# An operator running dr-forge key add IS making the decision, so that path
-# creates an entry. Sending -ReplaceOnly from here would break first-time
-# authorization, which is the command's whole purpose.
+# An explicit dr-forge key add can create the first guest entry.
 @test "dr-forge key add: authorizes a mound the guest does not list yet" {
     forge_key_mound
     export DR_MOCK_GUEST_MOUNDS=
@@ -3380,13 +3339,12 @@ draugr-one	AAAATEST'
 
     run dr-forge up
     [ "$status" -eq 0 ]
-    # Replacing a key the guest trusts is hygiene. A first authorization is a
-    # decision, and stays a deliberate dr-forge key add.
+    # Only the operator can grant first access with dr-forge key add.
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
     [ ! -e "$HOME/.ssh/draugr_forge" ]
 }
 
-@test "dr-forge up: a guest that will not list its keys is reported, not assumed" {
+@test "dr-forge up: reports a failed guest key query" {
     export DR_MOCK_STATE=running DR_MOCK_MOUND="$HOME"
     export DR_MOCK_GUEST_RC=3
     mkdir -p "$HOME/.ssh"

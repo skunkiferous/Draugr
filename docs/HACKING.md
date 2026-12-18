@@ -513,48 +513,40 @@ the order.
 
 ## Pattern: one definition per constant
 
-A value that is the same on every host is written once. Every other place
-reads that one definition, or receives it as a parameter. A test refuses the
-literal everywhere else, which is what stops a copy creeping back.
+Define each value that stays the same across hosts in one place. Read
+the value there or pass it as an argument. Add a test that rejects extra
+copies. In two cases, comments about matching values missed some copies.
 
-A comment saying "keep these two equal" is not enough. It is a remembered
-rule, and the project prefers a mechanism. Two of these had such a comment,
-and both had already drifted into more files than the comment named.
+### Fixed Forge ports
 
-**The five pinned Forge ports.** `lib/forge/ports.conf` holds them, as plain
-`NAME=NUMBER` lines. Two languages read that one file:
+`lib/forge/ports.conf` holds five lines in `NAME=NUMBER` format.
+Bash and PowerShell read the same file.
 
-| Reader | How | Sets |
+| Reader | When it reads the file | Variables |
 | --- | --- | --- |
-| Bash | `_dr_read_forge_ports` in `lib/common.sh`, at load | `_DR_FORGE_SSH_PORT` and four siblings |
-| PowerShell | `lib/forge/ports.ps1`, dot-sourced | `$DrForgeSshPort` and four siblings |
+| Bash | `_dr_read_forge_ports` when `lib/common.sh` loads | `_DR_FORGE_SSH_PORT` and four other port variables |
+| PowerShell | When a script loads `lib/forge/ports.ps1` with the dot operator | `$DrForgeSshPort` and four other port variables |
 
-Three rules make this work, and each is tested:
+The tests enforce these rules.
 
-- **Parse the file, never source it.** It is read by two languages, so it
-  holds data only. A parser cannot run something that looks like a command.
-- **No fallback value in either reader.** A fallback is a second definition,
-  and it is the copy that silently disagrees once somebody edits the other
-  one. A missing or malformed line stops the command.
-- **Generated files carry a placeholder,** `@SSH_PORT@` and its siblings, and
-  every writer refuses to install text that still has one in it. A partly
-  filled template is worse than a missing file, because it looks installed.
+- Read the file as data. Never run its contents as commands.
+- If a definition is missing or invalid, stop the command. A fallback value can differ from the definition.
+- Use placeholders such as `@SSH_PORT@` in templates. If any placeholder remains, refuse to install the file.
 
-Dot-source `ports.ps1` in the script **body**, not in a `param` block:
-PowerShell leaves `$PSScriptRoot` empty while it evaluates parameter defaults.
+Load `ports.ps1` with the dot operator in the script body. PowerShell
+leaves `$PSScriptRoot` empty when it evaluates defaults in a `param` block.
 
-**The layer store default.** One definition, the `-Root` parameter of
-`lib/forge/layer.ps1`. `bin/dr-layer` omits `-Root` when `DRAUGR_FORGE_LAYERS`
-is empty, so PowerShell supplies the value and can report it as a default.
-`lib/common.sh` does not repeat the path.
+### Defaults for the layer store and model port
 
-**The model port is the exception, and it is recorded as one.**
-`share/ollama-proxy/ollama-proxy` keeps its own default, because it is a
-standalone script that is useful to people who do not run Draugr and must not
-have to find a Draugr installation to learn which port to bind. Each side
-carries a comment saying the other exists, and `tests/model.bats` fails if the
-two disagree. When a duplicate earns its keep, test the agreement rather than
-trusting the comment.
+The `-Root` parameter in `lib/forge/layer.ps1` defines the default layer
+store. If `DRAUGR_FORGE_LAYERS` is empty, `bin/dr-layer` omits `-Root`.
+PowerShell supplies the path and identifies it as the default.
+Keep that path out of `lib/common.sh`.
+
+The model port has two definitions because `share/ollama-proxy/ollama-proxy`
+can run without Draugr. A comment at each definition points to the other.
+If you change either default, update both. `tests/model.bats` fails if
+they differ.
 
 ---
 

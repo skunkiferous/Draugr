@@ -139,24 +139,17 @@ dr_hook pre-rm "${repo:-$PWD}"
 dr_sbx rm --force "$name" >/dev/null || dr_die "Could not remove $name."
 dr_ok "Removed $name."
 
-# Take the guest's authorization away with the mound.
+# Revoke the guest entry after removing the mound. Two projects named app can
+# both use draugr-app. If the entry remains, another project with that name
+# can inherit access.
 #
-# The guest's entry is comment-keyed on the mound's NAME, and a mound is named
-# after the last directory of its project path. Two projects in different
-# places called "app" are both draugr-app. An entry left behind by a removed
-# mound is therefore a grant waiting for the next mound of that name, which
-# need not belong to the project that earned it.
-#
-# Removing the entry here is what stops them accumulating. It is not a
-# complete answer: a mound removed with `sbx rm`, or while the forge was down,
-# still leaves one. dr-forge key rm removes those.
-#
-# Never fail the removal over this. The mound is already gone, and a forge
-# that cannot be reached is a report, not an error.
+# If the Forge is off or the operator uses sbx rm directly, the entry can
+# remain. Use dr-forge key rm to remove it. Report failures separately because
+# the mound is already gone.
 if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available; then
     if dr_forge_far_end_running "$DRAUGR_FORGE"; then
         if _guest_keys=$(dr_forge_guest_mound_keys "$DRAUGR_FORGE"); then
-            # Only an entry for THIS mound, matched as a whole field.
+            # Match the entire mound name.
             case $'\n'"$_guest_keys"$'\n' in
                 *$'\n'"$name"$'\t'*)
                     if dr_forge_key "$DRAUGR_FORGE" rm "$name" >/dev/null; then
@@ -171,8 +164,8 @@ if [ -n "${DRAUGR_FORGE:-}" ] && dr_forge_available; then
             dr_info "  Run dr-forge key rm $name"
         fi
     else
-        dr_info "The forge is not running, so any Forge key it authorizes for '$name' is still there."
-        dr_info "  Run dr-forge key rm $name once the forge is up."
+        dr_info "The Forge is off. Any guest entry for '$name' remains authorized."
+        dr_info "  Run dr-forge key rm $name when the Forge starts."
     fi
 fi
 

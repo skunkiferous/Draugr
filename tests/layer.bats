@@ -1315,32 +1315,23 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [ "$(grep -Fc 'It can miss children outside its search paths.' "$ps")" -ge 2 ]
 }
 
-# --- one definition for the layer store default -----------------------------
+# --- Default layer store ---
 #
-# The default used to live in two files kept equal by a comment: the -Root
-# parameter of lib/forge/layer.ps1 and a copy in the DRAUGR_FORGE_LAYERS
-# comment in lib/common.sh. A comment is a remembered rule. These tests are
-# the mechanism that replaced it.
+# Only layer.ps1 defines the default path. Leave the Bash value empty so
+# PowerShell can report where the path came from.
 
 @test "the layer store default has one definition, in layer.ps1" {
     local l="$DR_ROOT/lib/forge/layer.ps1" code
     grep -qF "[string]\$Root = 'C:\\ForgeLayers'," "$l"
 
-    # Exactly one occurrence in CODE, so a second copy cannot hide further
-    # down under another variable name. Count after stripping comments: the
-    # file explains the default and the per-drive scan in prose several
-    # times, and a reader needs that.
-    #
-    # An earlier version of this check counted assignments to $Root instead.
-    # A mutation that added the same path as the default of a DIFFERENT
-    # parameter went straight through it.
+    # Ignore comments and count the path in all code. Counting only
+    # assignments to $Root missed a duplicate in another parameter.
     code=$(grep -vE '^[[:space:]]*#' "$l")
     [ "$(printf '%s\n' "$code" | grep -cF "C:\\ForgeLayers")" -eq 1 ]
 }
 
-# bin/dr-layer must OMIT -Root when the key is empty, so PowerShell supplies
-# the default and can report it as one. Passing a Bash-side default instead
-# would make every report say the value came from the configuration.
+# If the key is empty, omit -Root. Otherwise PowerShell reports the default as
+# a configured value.
 @test "bin/dr-layer omits -Root rather than carrying its own default" {
     local d="$DR_ROOT/bin/dr-layer" code
     code=$(grep -vE '^[[:space:]]*#' "$d")
@@ -1348,11 +1339,9 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     printf '%s\n' "$code" | grep -qF '[ -z "$root" ]            || args+=(-Root "$root")'
 }
 
-# The refusal. Nothing under bin/, and nothing in lib/common.sh, may spell
-# the default path. The three PowerShell files under lib/forge/ that scan for
-# a ForgeLayers directory on each fixed drive are using the directory-name
-# convention, which is a different thing from the default root.
-@test "no file under bin/, and not lib/common.sh, spells the layer store default" {
+# Reject the full default path in bin/ and lib/common.sh. Some PowerShell
+# scripts search for the directory name ForgeLayers on each fixed drive.
+@test "bin/ and lib/common.sh omit the default layer store path" {
     local f bad=0
     while IFS= read -r f; do
         if grep -qF 'C:\ForgeLayers' "$f"; then

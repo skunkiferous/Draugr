@@ -288,17 +288,12 @@ if [ "$action" = up ]; then
         dr_info "000 means no response. 500 can mean a proxy policy or DNS failure. Run dr-forge doctor --deep."
     fi
 
-    # Re-add the Forge key of every running mound that was rebuilt while this
-    # forge was off. That is the case dr-up cannot catch: the mound was
-    # recreated at a time when nothing could read the guest's record.
+    # After the Forge starts, look for mounds that lost their keys during a
+    # rebuild. Read the guest entries once. Only replace existing entries.
+    # First access requires dr-forge key add.
     #
-    # Read the guest's entries once and act only on a mound the guest ALREADY
-    # authorizes. Replacing a key the guest trusts is hygiene; a FIRST
-    # authorization is a decision and stays a deliberate dr-forge key add.
-    #
-    # This pass needs no project configuration, so it also repairs mounds that
-    # belong to other projects. A failure here never fails the startup: the
-    # forge is up either way.
+    # This includes running mounds from other projects. If a repair fails,
+    # report it separately. The Forge is already running.
     if guest_mounds=$(dr_forge_guest_mound_keys "$vm"); then
         while IFS= read -r mound; do
             [ -n "$mound" ] || continue
@@ -314,9 +309,8 @@ if [ "$action" = up ]; then
                     dr_forge_mound_key_add --replace-only "$vm" "$mound" ||
                         dr_warn "could not re-add the Forge key of '$mound'. Run dr-forge key add in that project." ;;
                 *state=mismatched*)
-                    # Two different keys under one name. Replacing the guest's
-                    # entry here would resolve a conflict nobody decided, and
-                    # it is also how a revocation gets undone.
+                    # Leave mismatched keys alone. Replacing a key here can
+                    # undo a revocation.
                     row "mound $mound" 'holds a key the guest does not authorize'
                     dr_warn "the Forge key of '$mound' does not match the guest's entry."
                     dr_info "  Run dr-forge key add in that project, or dr-forge key rm $mound to revoke it." ;;
@@ -1045,9 +1039,7 @@ fi
 # Report the Forge key of this project's mound, in each of its states.
 # Leave stopped mounds alone.
 #
-# The probe, the guest's record and the states they make live in
-# lib/forge/common.sh, because dr-up and `dr-forge up` answer the same
-# question and a second copy of the answer would drift from this one.
+# dr-up and dr-forge share the key probes in lib/forge/common.sh.
 if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
     [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
     mound_state=; mound_mux=
@@ -1058,29 +1050,25 @@ if [ -n "$repo" ] && dr_forge_project_reaches_ssh &&
         esac
     done < <(dr_forge_mound_key_state "$vm" "$DRAUGR_SANDBOX")
 
-    # Each state gets the command that fixes it. "recreated" and "revoked" are
-    # both repaired by one dr-forge key add, and they are still different
-    # reports: one says a rebuild dropped the key, the other says the guest
-    # never trusted the key the mound holds.
+    # Give the command for each state. Both recreated and revoked need
+    # dr-forge key add, but the missing key is on a different side.
     case "$mound_state" in
         healthy)
             row 'mound key' "authorized in the guest as draugr-mound:$DRAUGR_SANDBOX" ;;
         mismatched)
-            # This is what used to be reported as healthy. Both sides hold a
-            # key under this name and the two are not the same key, so nothing
-            # in the mound can sign in while the report said it could.
+            # A matching name alone cannot establish that the keys match.
             dr_warn "the mound '$DRAUGR_SANDBOX' holds a different key from the one the guest authorizes."
-            dr_info '  Both sides have an entry under this name, so the state looks right and nothing can sign in.'
-            dr_info '  Run dr-forge key add in this project to replace the entry with the key the mound holds.'
-            dr_info "  To take the authorization away instead: dr-forge key rm $DRAUGR_SANDBOX" ;;
+            dr_info '  The names match, but the mound cannot sign in with this key.'
+            dr_info '  To authorize the current key, run dr-forge key add in this project.'
+            dr_info "  To revoke access, run dr-forge key rm $DRAUGR_SANDBOX" ;;
         recreated)
             dr_warn "the mound '$DRAUGR_SANDBOX' was rebuilt and lost its Forge key."
             dr_info "  The guest still authorizes the old public key as draugr-mound:$DRAUGR_SANDBOX."
-            dr_info '  Run dr-forge key add in this project. One write installs the new key and drops the stale entry.'
-            dr_info '  dr-up re-adds it by itself while the forge is running.' ;;
+            dr_info '  Run dr-forge key add in this project to replace the old key in one write.'
+            dr_info '  If the Forge is running, dr-up can replace the missing key automatically.' ;;
         revoked)
             dr_warn "the mound '$DRAUGR_SANDBOX' holds a Forge key that the guest does not authorize."
-            dr_info '  Nothing in the mound can sign in to the guest.'
+            dr_info '  The mound cannot sign in with this key.'
             dr_info '  Run dr-forge key add in this project to authorize the key it holds.' ;;
         none)
             dr_info "the mound '$DRAUGR_SANDBOX' has no Forge key, and the guest authorizes none for it."

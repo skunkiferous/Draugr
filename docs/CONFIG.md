@@ -544,9 +544,9 @@ The Forge uses the fixed forward on `18022` because the AppSandbox relay
 port can change. The Windows rule uses `localhost:<port>`, so it works
 across reboots. A kit can also carry it as `runtime: allow: - localhost:18022`.
 
-That number, and the four other pinned Forge ports, are defined once in
-`lib/forge/ports.conf`. They are the same on every host and no configuration
-key overrides one. See
+`lib/forge/ports.conf` defines this port and the other four fixed Forge
+ports. They have the same values on every host. You cannot change them
+in the configuration. See
 [Where the pinned ports are defined](FORGE.md#where-the-pinned-ports-are-defined).
 
 ### `DRAUGR_WSL_REACH`
@@ -1053,48 +1053,40 @@ Run `dr-plugin` with no arguments to see the lines to add.
 
 ### `DRAUGR_PLUGIN_AUTO`
 
-Default `true`. It applies to Codex only.
+The default is `true`. This key applies only to Codex. Claude Code reads
+its library at session start through `DRAUGR_ENV`. Codex needs a kit to
+install packages before the session starts.
 
-Claude Code reads its plugin library when a session starts, so one
-machine-wide `DRAUGR_ENV` line gives every Claude mound its plugins and a
-project takes no part in it. Codex has no session-time path: the package has
-to be installed in the mound by a kit, and the kit needs the library mounted
-while it runs.
+With `true`, `dr-up` automatically mounts the library and generates a kit
+when it creates a Codex mound. The kit registers each marketplace and
+installs only enabled plugins. If no plugin is enabled, `dr-up` skips both
+steps. Project values for `DRAUGR_MOUNTS` and `DRAUGR_KIT` replace earlier
+values for those keys. They do not cancel the automatic mount or kit.
 
-With this key true, `dr-up` adds both itself, for the same reason it already
-passes the repository:
+The automatic mount covers only `$DRAUGR_PLUGIN_STORE/codex/seed`.
+If a read-only mount already covers this directory, `dr-up` uses it.
+A mount of the parent directory also exposes the build files, staged
+packages and previous publication.
 
-* a read-only mount of `$DRAUGR_PLUGIN_STORE/codex/seed`, the current
-  publication, unless the project already mounts that directory or one above
-  it. The directory above holds the build and staging trees and the previous
-  publication, and a mound sees none of them.
-* one generated kit that registers each marketplace and installs the enabled
-  plugins. Draugr writes it in
-  `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`
-  and rewrites it whenever the library changes. The name carries that digest
-  so two libraries get two kits, and so no project deletes another's.
+For any mount that overlaps `$DRAUGR_PLUGIN_STORE/codex`, specify `:ro`.
+With automatic installation active, `dr-up` rejects `:rw` and mounts
+without an access suffix. Otherwise, one mound can change packages
+that other projects install.
 
-`dr-up` refuses to build a mound while `DRAUGR_MOUNTS` overlaps the library
-with anything but `:ro`. Every Codex project installs from that one library,
-so one writable mount reaches all of them. An item with no access suffix
-leaves the mode to sbx and is refused for the same reason.
+Draugr writes the kit in
+`~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.
+The digest identifies the library path, so each library has its own kit.
+Draugr updates the kit when enabled plugins change.
 
-Neither value passes through `DRAUGR_MOUNTS` or `DRAUGR_KIT`. Those two keys
-replace their earlier value instead of adding to it, so a project that named
-its own reference material used to delete the machine-wide library in the same
-line, with nothing reporting the loss.
+Run `dr-status` to see the number of enabled plugins. Run `dr-plugin status`
+to see the mount and kit. If the mount differs from the build record,
+`dr-up` reports the change and suggests `dr-up --recreate`.
 
-`dr-up` records the mount as a creation fact, so enabling a plugin reports
-drift and names `dr-up --recreate`. `dr-status` names the plugin count, and
-`dr-plugin status` names the mount and the kit.
-
-Set it to `false` to build a mound without the library. `dr-doctor` then warns
-while plugins are enabled, because the library is on disk and no plugin is in
-the agent. With it false, `dr-plugin kit` still writes a kit per plugin for
-`DRAUGR_KIT`, and you mount the library yourself.
-
-A disabled plugin is not installed. With no enabled plugin, nothing is
-mounted and no kit is written.
+With `false`, the next build skips automatic installation. The existing
+mound keeps its mount and installed packages. If the library has enabled
+plugins, `dr-doctor` warns you. For manual installation, run `dr-plugin kit`,
+mount the library read-only and add the kits you need to `DRAUGR_KIT`.
+See [Codex plugin setup](AGENT-SUPPORT.md#codex-plugins).
 
 ---
 

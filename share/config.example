@@ -268,10 +268,10 @@
 # dr-plugin builds the library in a temporary mound so plugin code runs
 # there. The host stores the result. See docs/CLAUDE_PLUGINS.md.
 #DRAUGR_PLUGIN_STORE="/mnt/c/Code/claude-plugins"
-
-# Codex uses the independent codex/ publication under that store. Draugr
-# mounts it read-only and installs the enabled plugins with a kit it writes
-# itself, so no project has to name either. The Claude variables below do not
+# Codex uses codex/seed in the same store. Draugr mounts it read-only
+# and generates a kit to install enabled plugins. The Claude variables
+# below do not apply to Codex. To skip automatic installation on the next
+# build, set DRAUGR_PLUGIN_AUTO to false.
 # apply to Codex. Set this to false to build a mound without the library.
 #DRAUGR_PLUGIN_AUTO=true
 
