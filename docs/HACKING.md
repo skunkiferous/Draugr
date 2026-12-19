@@ -276,6 +276,31 @@ try { $out = & thing.exe -args 2>&1 } finally { $ErrorActionPreference = $eapWas
 
 ---
 
+## A local variable cannot differ from a parameter in case alone
+
+PowerShell matches variable names without case. `$replaceOnly` and
+`$ReplaceOnly` are one variable. A parameter keeps its declared type for
+the whole script, so a string assigned to a local named after a
+`[switch]` parameter does not convert:
+
+```powershell
+param([switch]$ReplaceOnly)
+$replaceOnly = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
+#   Cannot convert value "System.String" to type
+#   "System.Management.Automation.SwitchParameter".
+```
+
+Under `Continue` the script runs on, and the switch itself lands in the
+string as `True` or `False`. `guest.ps1` sent a mound key comment with
+`False` on the end, and `dr-forge key add` reported success.
+
+Give the local a name that differs in more than its case.
+`tests/lint-param-case.sh` checks every parameter switch. Assigning to
+the parameter in its own case is a deliberate reassignment, and the check
+leaves it alone.
+
+---
+
 ## Quoting
 
 Single quotes keep the enclosed text as written. Double quotes allow
@@ -888,10 +913,11 @@ shellcheck --external-sources --shell=bash lib/common.sh lib/agents/*.sh lib/plu
 ./tests/lint-inverted.sh                # `! cmd` assertions that cannot fail
 ./tests/lint-native-stderr.sh           # native stderr that `Stop` would make fatal
 ./tests/lint-pkill-scope.sh             # test patterns that match another test's processes
+./tests/lint-param-case.sh              # locals that differ from a `[switch]` parameter in case alone
 bats -j 8 tests/                        # -j 8 takes the suite from ~280s to ~70s
 ```
 
-Run these six checks before a commit. If you change the workflow or
+Run these seven checks before a commit. If you change the workflow or
 this block, compare the two lists. A stale local ShellCheck list once
 missed modules, mocks, hooks, and Forge code that CI checked. The globs
 pick up new files in the listed directories. `./tests/lint-comments.sh`

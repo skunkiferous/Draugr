@@ -489,3 +489,47 @@ mnt_fixture() {
     # rather than by a mismatch inside a guest.
     [ "$(grep -cE "^\s*\[string\]\\\$(Uv|Ahk)Sha256\s*=\s*'[0-9a-f]{64}'" "$f")" -eq 2 ]
 }
+
+# A lint nobody runs is not a check. Three lints were wired by hand into
+# CI and into the comment-density list, so a fourth can arrive without
+# either line and pass every test. Read the directory instead of a list.
+@test "every lint script runs in CI and is checked for its own comments" {
+    local f n
+    for f in "$DR_ROOT"/tests/lint-*.sh; do
+        n=${f##*/}
+        [ -x "$f" ] || { printf 'not executable: %s\n' "$n" >&2; return 1; }
+        # The run: line, not a mention. A step's comment can name a lint
+        # that no step runs.
+        grep -qF "run: ./tests/$n" "$DR_ROOT/.github/workflows/ci.yml" ||
+            { printf 'no CI step runs %s\n' "$n" >&2; return 1; }
+        grep -q "tests/$n" "$DR_ROOT/tests/lint-comments.sh" ||
+            { printf 'lint-comments.sh does not read %s\n' "$n" >&2; return 1; }
+    done
+}
+
+# PowerShell matches variable names without case, so a local that differs
+# from a [switch] parameter only in case assigns the parameter itself and
+# the value does not convert. guest.ps1 did that, and dr-forge key add
+# sent a mound key comment ending in "False" while reporting success.
+@test "lint-param-case.sh reports an assignment that collides with a switch" {
+    local lint="$DR_ROOT/tests/lint-param-case.sh" f="$BATS_TEST_TMPDIR/collide.ps1"
+    run "$lint"
+    [ "$status" -eq 0 ]
+
+    printf 'param(\n    [string]$Vm = %s,\n    [switch]$ReplaceOnly\n)\n' "''" > "$f"
+    printf '$replaceOnly = if ($ReplaceOnly) { %s } else { %s }\n' "' -R'" "''" >> "$f"
+    run "$lint" "$f"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'$replaceOnly assigns the parameter [switch]$ReplaceOnly'* ]]
+
+    # The same name, in the parameter's own case, is a deliberate
+    # reassignment. screen.ps1 sets its own -KeepForward that way.
+    printf 'param(\n    [switch]$KeepForward\n)\n$KeepForward = $true\n' > "$f"
+    run "$lint" "$f"
+    [ "$status" -eq 0 ]
+
+    # A string parameter takes a string, so a collision changes no type.
+    printf 'param(\n    [string]$Comment = %s\n)\n$comment = %s\n' "''" "'x'" > "$f"
+    run "$lint" "$f"
+    [ "$status" -eq 0 ]
+}

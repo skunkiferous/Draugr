@@ -182,8 +182,13 @@ if ($Mode -like 'key-*') {
         switch ($Mode) {
             'key-add' {
                 Copy-ToGuest $Local 'mound.pub'
-                $replaceOnly = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
-                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment$replaceOnly"
+                # The name differs from the parameter in more than its case.
+                # PowerShell matches variable names without case, so
+                # '$replaceOnly' would be the switch itself, and the string
+                # would not convert to its type. tests/lint-param-case.sh
+                # checks every parameter switch for that collision.
+                $replaceArg = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
+                Invoke-GuestScript 'authorize-key.ps1' "-PubKeyFile $($runDir.Win)\mound.pub -ReplaceComment draugr-mound:$KeyComment$replaceArg"
             }
             'key-list' { Invoke-GuestScript 'authorize-key.ps1' '-List' }
             # Return the managed entries and key data for comparison.

@@ -11,6 +11,12 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `tests/lint-param-case.sh`, which refuses a local variable that differs from
+  a `[switch]` parameter in its case alone. A name that collides this way
+  assigns the parameter instead of making a new variable. The check runs in CI
+  beside the other four lints, and `tests/repo.bats` now reads the lint
+  directory, so a lint that no CI step runs is reported.
+
 ### Removed
 
 ### Changed
@@ -35,6 +41,14 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   plain install repaired nothing on the next provision: the executable was in
   place and every import inside it failed. The repair is conditional, because
   `--reinstall` downloads the wheels again.
+- `dr-forge key add` authorized nothing and reported success.
+  `lib/forge/guest.ps1` built the optional `-ReplaceOnly` argument in a
+  variable named `$replaceOnly`, which PowerShell reads as the parameter
+  `[switch]$ReplaceOnly`, because it matches variable names without case. The
+  string did not convert to the parameter's type, and the script ran on with
+  the switch still in the variable, so the mound key comment it sent to the
+  guest ended in `False`. `dr-up` re-adding the key of a rebuilt mound took
+  the same path.
 
 ## [0.17.0] — 2026-12-18
 

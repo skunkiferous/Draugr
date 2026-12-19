@@ -48,6 +48,13 @@ jobs:
         # stand-in process. See tests/lint-pkill-scope.sh.
         run: ./tests/lint-pkill-scope.sh
 
+      - name: Assignments that collide with a parameter switch
+        # PowerShell matches variable names without case, so a local that
+        # differs from a [switch] parameter only in case assigns the
+        # parameter, and the value does not convert to its type.
+        # See tests/lint-param-case.sh.
+        run: ./tests/lint-param-case.sh
+
   test:
     runs-on: ubuntu-latest
     steps:

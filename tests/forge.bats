@@ -297,8 +297,12 @@ EOF
 # it calls authorize-key.ps1 directly. Read the command guest.ps1 composes.
 @test "dr-forge key add: guest.ps1 forwards -ReplaceOnly to the guest script" {
     local ps="$DR_ROOT/lib/forge/guest.ps1"
-    grep -F -- "if (\$ReplaceOnly) { ' -ReplaceOnly' }" "$ps"
-    grep -F -- '-ReplaceComment draugr-mound:$KeyComment$replaceOnly' "$ps"
+    grep -F -- "\$replaceArg = if (\$ReplaceOnly) { ' -ReplaceOnly' }" "$ps"
+    grep -F -- '-ReplaceComment draugr-mound:$KeyComment$replaceArg' "$ps"
+    # The variable may not differ from the switch in its case alone.
+    # PowerShell would then assign the switch, and the string would not
+    # convert to SwitchParameter. tests/repo.bats checks the lint itself.
+    "$DR_ROOT/tests/lint-param-case.sh" "$ps"
 }
 
 # Start from the mock's own healthy answer and override only the named
