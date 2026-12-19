@@ -11,15 +11,21 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+## [0.17.1] — 2026-12-19
+
+### Added
+
 - `tests/lint-param-case.sh`, which refuses a local variable that differs from
   a `[switch]` parameter in its case alone. A name that collides this way
   assigns the parameter instead of making a new variable. The check runs in CI
   beside the other four lints, and `tests/repo.bats` now reads the lint
   directory, so a lint that no CI step runs is reported.
-
-### Removed
-
-### Changed
 
 ### Fixed
 
@@ -2758,7 +2764,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.1
 [0.17.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.0
 [0.16.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.16.0
 [0.15.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.15.0
