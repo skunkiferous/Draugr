@@ -116,7 +116,11 @@ if [ "$ahead" -eq 0 ]; then
 else
     dr_ok "$ahead new commit(s) on $tracking"
     git -C "$DR_REPO" log --oneline --no-decorate "HEAD..$tracking" | sed 's/^/  /'
-    printf '\n  %sRun dr-diff to review or dr-merge to apply the commits.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    # --quiet asks for new work only. A next step is not new work, and
+    # dr-merge runs this fetch itself, where "run dr-merge" reads as a
+    # command that has not started.
+    [ -n "$quiet" ] || printf '\n  %sRun dr-diff to review or dr-merge to apply the commits.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
 fi
 
 # Decide which command helps based on whether the host commits have

@@ -4,10 +4,15 @@
 # This runs git merge for draugr/<branch>. You can use standard Git
 # commands after the merge. Run git push when you are ready to publish.
 #
+# Draugr fetches before the merge, so the merge applies the agent's
+# newest commits, and again after it, so the report shows the result.
+# DRAUGR_AUTO_SYNC=false turns both off for every command.
+#
 #   dr-merge                 merge draugr/<branch>
 #   dr-merge --pick <sha>    cherry-pick one commit
 #   dr-merge --ff-only       require a fast-forward merge
 #   dr-merge --edit          open an editor for the merge commit message
+#   dr-merge --no-sync       merge the commits already on the host
 set -euo pipefail
 
 DR_PROG=dr-merge
@@ -19,11 +24,14 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 . "$_dr_bin/../lib/common.sh"
 
 # Pass Git merge options, such as --squash and --no-ff, through to Git.
+# Read --no-sync before that, or Git would receive it.
 pick=
+no_sync=
 git_args=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --pick) shift; pick=${1:-}; [ -n "$pick" ] || dr_die "--pick needs a commit" ;;
+        --no-sync) no_sync=1 ;;
         -h|--help) dr_help "$0"; exit 0 ;;
         *) git_args+=("$1") ;;
     esac
@@ -51,6 +59,14 @@ if ! dr_repo_is_clean "$DR_REPO"; then
         "Commit or stash your changes before you merge."
 fi
 
+# Fetch first, so the merge applies what the agent has committed by now and
+# not what the last fetch happened to catch. A merge of stale refs reported
+# "nothing to merge" while the mound held new commits. The check for a dirty
+# tree runs above this, because it costs nothing and a dirty tree ends the
+# command anyway. Quiet, because the list of incoming commits is the part
+# worth reading here.
+[ -n "$no_sync" ] || dr_auto_sync --quiet
+
 dr_require_tracking_ref
 tracking=$(dr_tracking_ref)
 
@@ -62,10 +78,13 @@ if [ -n "$pick" ]; then
         "Run git cherry-pick --continue after you resolve the conflict." \
         "Run git cherry-pick --abort to stop the cherry-pick."
     dr_ok "picked $pick"
+    [ -n "$no_sync" ] || dr_auto_sync
     exit 0
 fi
 
 # Say whether the tracking branch has any commits to merge.
+# No fetch after this one: the fetch above was the newest answer, and
+# nothing between them changed what the mound holds.
 if [ "$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking")" -eq 0 ]; then
     dr_ok "nothing to merge. Your branch already contains the commits from $tracking."
     exit 0
@@ -87,3 +106,8 @@ git -C "$DR_REPO" merge "${git_args[@]+"${git_args[@]}"}" "$tracking" || dr_die 
 
 dr_ok "merged"
 printf '  %sRun git push when you are ready to publish.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+
+# Report the state the merge left behind. Not quiet: the merge moved your
+# branch ahead of the mound, and this is where that shows up, with the
+# dr-send line that follows from it.
+[ -n "$no_sync" ] || dr_auto_sync

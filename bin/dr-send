@@ -5,8 +5,13 @@
 # The clone fetches from its read-only host mount at /run/sandbox/source.
 # The fetched commits go to host/<branch> for the agent to use.
 #
+# Draugr fetches from the mound after the send, so the host view is current
+# without a separate command. DRAUGR_AUTO_SYNC=false turns that off for
+# every command.
+#
 #   dr-send            fetch your commits into the mound as host/<branch>
 #   dr-send --merge    also fast-forward the agent's branch if its tree is clean
+#   dr-send --no-sync  send without fetching afterwards
 set -euo pipefail
 
 DR_PROG=dr-send
@@ -18,9 +23,11 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
 # Let the agent keep editing without a merge unless the user asks for one.
 merge=
+no_sync=
 while [ $# -gt 0 ]; do
     case "$1" in
         --merge)   merge=1 ;;
+        --no-sync) no_sync=1 ;;
         -h|--help) dr_help "$0"; exit 0 ;;
         *) dr_die "Unknown option $1." "Run dr-send --help" ;;
     esac
@@ -102,6 +109,9 @@ if [ -z "$merge" ]; then
     printf '  %sThe agent can run git merge host/%s%s\n' \
         "$_DR_DIM" "$branch" "$_DR_OFF" >&2
     printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    # Quiet: this send changed what the mound holds, not what the agent
+    # committed, so only the agent's own new work is worth a line here.
+    [ -n "$no_sync" ] || dr_auto_sync --quiet
     exit 0
 fi
 
@@ -155,7 +165,12 @@ fi
 
 dr_ok "The mound fast-forwarded $branch to the sent commit."
 
-# The host's tracking ref only moves on dr-sync. Leave that fetch
-# for a separate command so the user chooses when to receive new work.
-printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
-    "$_DR_DIM" "$_DR_OFF" >&2
+# The merge moved the agent's branch, so the host's tracking ref is now
+# behind by that merge. Fetch it rather than printing the command for it.
+# Quiet, because the merge above already said what reached the mound.
+if [ -n "$no_sync" ] || ! dr_auto_sync_enabled; then
+    printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+else
+    dr_auto_sync --quiet
+fi

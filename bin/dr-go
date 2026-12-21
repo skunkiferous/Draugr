@@ -430,9 +430,7 @@ dr_hook post-attach "$DR_REPO"
 
 # Fetch the agent's commits into remote-tracking refs. The host branch stays
 # at its current commit until the operator merges.
-if dr_is_true "$DRAUGR_AUTO_SYNC" && [ -x "$_dr_bin/dr-sync" ]; then
-    "$_dr_bin/dr-sync" || dr_warn "Automatic fetch failed. Retry with dr-sync."
-fi
+dr_auto_sync
 
 # Memory out, while the mound is surely still alive. This is the important half
 # of DRAUGR_MEM_SYNC. You can always do the import again. But what the agent

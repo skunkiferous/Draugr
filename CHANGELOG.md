@@ -11,9 +11,30 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `--no-sync`, on `dr-merge` and `dr-send`, runs the command without the
+  automatic fetch below. Use it on a merge to apply exactly the commits you
+  reviewed with `dr-diff`.
+
 ### Removed
 
 ### Changed
+
+- `DRAUGR_AUTO_SYNC`, default `true`, now covers `dr-merge` and `dr-send` as
+  well as leaving the agent, so a separate `dr-sync` is no longer part of the
+  routine. `dr-merge` fetches before the merge, so it applies what the agent
+  has committed by now, and fetches again after it, so its last report
+  describes the state the merge left. `dr-send` fetches after the send, in
+  place of the line that asked you to run `dr-sync` yourself; that line still
+  prints when no fetch ran. Until now a merge applied whatever the previous
+  fetch had caught, so a mound holding new commits could answer `dr-merge`
+  with "nothing to merge". A missing mound skips the fetch rather than ending
+  the command, because the commits already on the host are still worth
+  merging, and a failed fetch warns for the same reason. `dr-go` behaves as
+  before and now shares the one implementation.
+- `dr-sync --quiet` no longer prints "Run dr-diff to review or dr-merge to
+  apply the commits". A next step is not new work, which is what `--quiet`
+  asks for, and `dr-merge` now runs that fetch itself, where the line named a
+  command that was already running.
 
 ### Fixed
 
