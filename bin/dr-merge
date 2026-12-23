@@ -65,7 +65,7 @@ fi
 # tree runs above this, because it costs nothing and a dirty tree ends the
 # command anyway. Quiet, because the list of incoming commits is the part
 # worth reading here.
-[ -n "$no_sync" ] || dr_auto_sync --quiet
+[ -n "$no_sync" ] || dr_auto_sync_quiet
 
 dr_require_tracking_ref
 tracking=$(dr_tracking_ref)

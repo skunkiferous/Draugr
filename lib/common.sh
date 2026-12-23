@@ -5073,8 +5073,8 @@ dr_require_tracking_ref() {
         "Run dr-sync to fetch commits from the mound."
 }
 
-# dr_auto_sync [--quiet] runs dr-sync for a command whose own work would
-# otherwise leave the host view of the mound stale. dr-go calls it when you
+# dr_auto_sync and dr_auto_sync_quiet run dr-sync for a command whose own
+# work would otherwise leave the host view stale. dr-go calls it when you
 # leave the agent, dr-merge before and after a merge, and dr-send after a
 # send. DRAUGR_AUTO_SYNC turns it off everywhere, and dr-merge and dr-send
 # take --no-sync for one run.
@@ -5089,11 +5089,9 @@ dr_require_tracking_ref() {
 # calling command reports which commits it handled, so a merge of
 # already-fetched commits is still a correct merge of what the host holds.
 #
-# dr_auto_sync always returns 0, because every caller runs under set -e and
-# none of them should end on a fetch. A command that used to print the
-# dr-sync line asks dr_auto_sync_enabled whether it still has to. That
-# keeps the rule in one place, because dr_auto_sync asks the same question
-# before it fetches.
+# A command that used to print the dr-sync line asks dr_auto_sync_enabled
+# whether it still has to. That keeps the rule in one place, because the
+# fetch asks the same question before it runs.
 dr_auto_sync_enabled() {
     dr_is_true "$DRAUGR_AUTO_SYNC" || return 1
     [ -x "${_dr_bin:-}/dr-sync" ] || return 1
@@ -5101,14 +5099,23 @@ dr_auto_sync_enabled() {
     return 0
 }
 
-dr_auto_sync() {
-    local args=()
-    [ "${1:-}" != --quiet ] || args=(--quiet)
+# dr-sync's report is what tells you the host view is current, so it is
+# wanted after a merge and noise before one. Two names, rather than one
+# function with a flag, because shellcheck's SC2119 warns about a call
+# that passes nothing to a function that reads an argument.
+#
+# Both return 0. Every caller runs under set -e, and a fetch that failed
+# must not end the command the operator asked for.
+_dr_auto_sync() {
     dr_auto_sync_enabled || return 0
-    "$_dr_bin/dr-sync" ${args[@]+"${args[@]}"} ||
+    "$_dr_bin/dr-sync" "$@" ||
         dr_warn "Automatic fetch failed. Retry with dr-sync."
     return 0
 }
+
+dr_auto_sync() { _dr_auto_sync; }
+
+dr_auto_sync_quiet() { _dr_auto_sync --quiet; }
 
 # ---------------------------------------------------------------------------
 # Run-state dependencies: claims, and what makes a claim valid

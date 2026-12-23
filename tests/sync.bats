@@ -227,6 +227,88 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"merge failed"* ]]
 }
 
+# --- dr-merge's automatic fetch ----------------------------------------------
+
+@test "dr-merge: fetches the mound's commits without a manual dr-sync" {
+    # No tracking ref exists yet. The fetch has to run before dr-merge
+    # looks for one, or the merge stops on a missing ref.
+    dr_mound_commit "$MOUND" "agent work"
+    run dr-merge
+    [ "$status" -eq 0 ]
+    run git log --oneline -1
+    [[ "$output" == *"agent work"* ]]
+}
+
+@test "dr-merge: --no-sync merges only what the host has already fetched" {
+    dr_mound_commit "$MOUND" "first agent commit"
+    dr-sync >/dev/null 2>&1
+    dr_mound_commit "$MOUND" "later, unfetched"
+    run dr-merge --no-sync
+    [ "$status" -eq 0 ]
+    run git log --oneline
+    [[ "$output" == *"first agent commit"* ]]
+    [[ "$output" != *"later, unfetched"* ]]
+}
+
+@test "dr-merge: DRAUGR_AUTO_SYNC=false leaves the fetch to you" {
+    dr_mound_commit "$MOUND" "first agent commit"
+    dr-sync >/dev/null 2>&1
+    dr_mound_commit "$MOUND" "later, unfetched"
+    DRAUGR_AUTO_SYNC=false run dr-merge
+    [ "$status" -eq 0 ]
+    run git log --oneline
+    [[ "$output" == *"first agent commit"* ]]
+    [[ "$output" != *"later, unfetched"* ]]
+}
+
+@test "dr-merge: merges fetched commits after the mound is removed" {
+    # The automatic fetch needs a mound. Without one dr-merge skips the
+    # fetch, and the commits already on the host still merge.
+    dr_mound_commit "$MOUND" "agent work"
+    dr-sync >/dev/null 2>&1
+    DR_MOCK_STATE=absent run dr-merge
+    [ "$status" -eq 0 ]
+    # Skipped, not attempted and failed: a fetch that ran would warn.
+    [[ "$output" != *"Retry with dr-sync"* ]]
+    run git log --oneline -1
+    [[ "$output" == *"agent work"* ]]
+}
+
+@test "dr-merge: a failed fetch does not stop the merge" {
+    dr_mound_commit "$MOUND" "agent work"
+    dr-sync >/dev/null 2>&1
+    # Point the URL rewrite at a missing repository to make the fetch fail.
+    git config --unset-all "url.$MOUND.insteadOf"
+    git config "url.$DR_TMP/does-not-exist.insteadOf" "ssh://$SANDBOX.sbx${REPO#/mnt}"
+    run dr-merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Retry with dr-sync"* ]]
+    run git log --oneline -1
+    [[ "$output" == *"agent work"* ]]
+}
+
+@test "dr-merge: reports the mound again after the merge" {
+    # The fetch after the merge is not quiet. Its report is what tells
+    # you the host view is current.
+    dr_mound_commit "$MOUND" "agent work"
+    run dr-merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing new"* ]]
+}
+
+@test "dr-merge: --pick reports the mound again after taking the commit" {
+    # The cherry-pick puts a commit on the host that the mound does not
+    # have. Only a fetch after the pick can see that, so the send line
+    # is what distinguishes it from the quiet fetch before the pick.
+    dr_mound_commit "$MOUND" "keepthis"
+    dr_mound_commit "$MOUND" "discardthis"
+    dr-sync >/dev/null 2>&1
+    sha=$(git log --format=%H --grep=keepthis draugr/main | head -1)
+    run dr-merge --pick "$sha"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"dr-send"* ]]
+}
+
 # --- dr-rm's safety check ----------------------------------------------------
 
 @test "dr-rm: refuses while the mound holds unfetched commits" {
@@ -578,8 +660,28 @@ fake_mound_source() {
 @test "dr-send: records delivery without a later dr-sync" {
     # A sync before a send cannot record that delivery. dr-send must
     # write its own record so dr-status can report it immediately.
+    #
+    # --no-sync here, and in the delivery tests below, because this file
+    # has two unconnected fakes: the git remote is $MOUND, while dr-send
+    # does its mound-side work under $DR_MOCK_MOUND. The automatic fetch
+    # reads $MOUND, which never receives refs/remotes/host/<branch>, so
+    # its prune removes the very record these tests are about. One mound
+    # is both halves in production, which the next test covers.
     host_commit
     dr-sync >/dev/null 2>&1
+    run dr-send --no-sync
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" = "$(git -C "$REPO" rev-parse HEAD)" ]
+}
+
+# The automatic fetch mirrors refs/remotes/host/* from the mound onto
+# refs/draugr/sent/*. Where the mound holds that ref, the fetch has to
+# leave the record dr-send wrote. deliver() puts the ref in $MOUND, which
+# is the repository the fetch actually reads.
+@test "dr-send: the automatic fetch keeps the delivery record" {
+    host_commit
+    dr-sync >/dev/null 2>&1
+    deliver
     run dr-send
     [ "$status" -eq 0 ]
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" = "$(git -C "$REPO" rev-parse HEAD)" ]
@@ -588,7 +690,7 @@ fake_mound_source() {
 @test "dr-send: lets dr-status report the delivery" {
     host_commit
     dr-sync >/dev/null 2>&1
-    dr-send >/dev/null 2>&1
+    dr-send --no-sync >/dev/null 2>&1
     run dr-status
     [[ "$output" == *"delivered, not merged"* ]]
     [[ "$output" != *"Use dr-send."* ]]
@@ -627,19 +729,37 @@ fake_mound_source() {
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
-    run dr-send --merge
+    run dr-send --merge --no-sync
     [ "$status" -eq 0 ]
     [ "$(git -C "$REPO" rev-parse refs/draugr/merged/main)" \
       = "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" ]
 }
 
-@test "dr-send --merge: names dr-sync as the next command" {
+@test "dr-send --merge: fetches for you, and names dr-sync when it cannot" {
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
+    # Without a fetch of its own, dr-send still names the command.
+    run dr-send --merge --no-sync
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Run dr-sync to refresh"* ]]
+
+    # With the fetch, that line would name a command that already ran.
+    rm -rf "$DR_MOCK_MOUND/run/sandbox/source"
+    fake_mound_source
     run dr-send --merge
     [ "$status" -eq 0 ]
-    [[ "$output" == *"dr-sync"* ]]
+    [[ "$output" != *"Run dr-sync to refresh"* ]]
+}
+
+@test "dr-send --merge: names dr-sync when DRAUGR_AUTO_SYNC is false" {
+    # The flag and the setting are separate conditions in dr-send.
+    fake_mound_clone main >/dev/null
+    host_commit
+    fake_mound_source
+    DRAUGR_AUTO_SYNC=false run dr-send --merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Run dr-sync to refresh"* ]]
 }
 
 @test "dr-send --merge: omits the receipt when the merge stops" {
@@ -661,7 +781,7 @@ fake_mound_source() {
     dr-sync >/dev/null 2>&1
     host_commit
     fake_mound_source
-    dr-send --merge >/dev/null 2>&1
+    dr-send --merge --no-sync >/dev/null 2>&1
     run dr-status
     [[ "$output" == *"delivered and merged"* ]]
     [[ "$output" == *"dr-sync"* ]]
@@ -688,12 +808,12 @@ fake_mound_source() {
     dr-sync >/dev/null 2>&1
     host_commit
     fake_mound_source
-    dr-send --merge >/dev/null 2>&1
+    dr-send --merge --no-sync >/dev/null 2>&1
     host_commit second
     # The source snapshot predates that commit. Refresh it before sending.
     rm -rf "$DR_MOCK_MOUND/run/sandbox/source"
     fake_mound_source
-    dr-send >/dev/null 2>&1
+    dr-send --no-sync >/dev/null 2>&1
     run dr-status
     [[ "$output" == *"delivered, not merged"* ]]
     [[ "$output" != *"delivered and merged"* ]] || return 1
@@ -773,7 +893,7 @@ HOOK
     host_commit first
     fake_mound_source
     host_commit second
-    dr-send --merge >/dev/null 2>&1
+    dr-send --merge --no-sync >/dev/null 2>&1
     run dr-status
     [[ "$output" == *"delivered, not merged"* ]]
     [[ "$output" != *"delivered and merged"* ]] || return 1

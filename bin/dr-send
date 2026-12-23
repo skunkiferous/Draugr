@@ -111,7 +111,7 @@ if [ -z "$merge" ]; then
     printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     # Quiet: this send changed what the mound holds, not what the agent
     # committed, so only the agent's own new work is worth a line here.
-    [ -n "$no_sync" ] || dr_auto_sync --quiet
+    [ -n "$no_sync" ] || dr_auto_sync_quiet
     exit 0
 fi
 
@@ -172,5 +172,5 @@ if [ -n "$no_sync" ] || ! dr_auto_sync_enabled; then
     printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
 else
-    dr_auto_sync --quiet
+    dr_auto_sync_quiet
 fi

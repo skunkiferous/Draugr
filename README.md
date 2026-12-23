@@ -376,7 +376,7 @@ DRAUGR_DATA_CHMOD=D755,F644          # /mnt/c is mode 777 under WSL; normalise o
 DRAUGR_BRANCH=main
 DRAUGR_REMOTE=draugr                 # name of the git remote pointing at the sandbox
 DRAUGR_REQUIRE_CLEAN=true            # refuse dr-go with a dirty tree — the clone only sees commits
-DRAUGR_AUTO_SYNC=true                # dr-sync automatically when you detach
+DRAUGR_AUTO_SYNC=true                # dr-sync automatically: on detach, around dr-merge, after dr-send
 ```
 
 The mound clones committed history. The clean-tree check catches
@@ -463,11 +463,11 @@ lets you use `dr <verb>` for `dr-<verb>`.
 
 | Command | |
 |---|---|
-| `dr-sync` | Fetch the commits of the agent onto `draugr/<branch>` |
+| `dr-sync` | Fetch the commits of the agent onto `draugr/<branch>`. `dr-merge` and `dr-send` run it for you |
 | `dr-log` | What is new, that you did not see |
 | `dr-diff` | Review it |
-| `dr-merge` | Accept it (merge, or `--pick <sha>` to cherry-pick) |
-| `dr-send` | Send your latest host commits to the mound |
+| `dr-merge` | Accept it (merge, or `--pick <sha>` to cherry-pick). Fetches first, unless `--no-sync` |
+| `dr-send` | Send your latest host commits to the mound, then fetch back |
 | `dr-cp` | Copy files into or out of the mound |
 
 `dr-sync` fetches through SSH. The sbx Git daemon binds to Windows

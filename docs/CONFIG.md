@@ -894,8 +894,19 @@ per project, or in `~/.config/draugr/config` to apply it machine-wide.
 [What data stays](WORKFLOW.md#what-is-durable-and-what-is-not)
 
 ### `DRAUGR_AUTO_SYNC`
-Default `true`. When you leave the agent, `dr-sync` fetches its work into
-a remote-tracking branch. Your current branch stays at the same commit.
+Default `true`. Draugr fetches the mound's work for you, so `dr-sync` is
+rarely a command you type.
+
+| Command | When it fetches |
+|---|---|
+| `dr-go` | When you leave the agent. |
+| `dr-merge` | Before the merge, so it includes the mound's latest commits, and again after. |
+| `dr-send` | After the delivery, so the host view matches what the mound now holds. |
+
+The fetch writes a remote-tracking branch. Your current branch stays at
+the same commit. A fetch that fails prints a warning, and the command
+carries on. `dr-merge --no-sync` and `dr-send --no-sync` skip it for one
+run. Setting this key to `false` turns off all of them.
 
 ### `DRAUGR_ON_MISSING_REPO`
 Default `fail`. This key tells Draugr what to do if the current directory

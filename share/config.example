@@ -228,8 +228,9 @@
 # host changes before the agent starts from older code.
 #DRAUGR_REQUIRE_CLEAN=true
 
-# Fetch the mound's commits when you detach. If you turn this off,
-# run dr-sync yourself to save the commits on the host.
+# Fetch the mound's commits for you: when you detach, around dr-merge,
+# and after dr-send. If you turn this off, run dr-sync yourself to save
+# the commits on the host.
 #DRAUGR_AUTO_SYNC=true
 
 # Stop the mound after you leave the agent and the sync completes.

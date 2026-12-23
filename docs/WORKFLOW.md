@@ -11,7 +11,7 @@ dr-go                    # preflight, mound, agent
                          # ... the agent works and commits inside the sandbox ...
                          # Ctrl+D when you are done
 
-dr-sync                  # fetch its commits onto draugr/main
+dr-sync                  # fetch its commits onto draugr/main (dr-merge does this for you)
 dr-diff                  # review what it actually did
 dr-merge                 # accept it
 git push                 # publish, exactly as you always did
@@ -596,14 +596,16 @@ Use [`DRAUGR_ARCHIVE_MAX`](CONFIG.md#draugr_archive_max) to limit the size of an
 
 Fetched commits stay in the host repository when you remove the
 mound. By default, `DRAUGR_AUTO_SYNC=true` runs `dr-sync` when you leave
-the agent. The refspec `+refs/heads/*` fetches all branches.
+the agent, before and after `dr-merge`, and after `dr-send`. The refspec
+`+refs/heads/*` fetches all branches.
 
 The time between a new agent commit and your next sync matters. A
 host reboot once left empty objects in a running mound's repository.
 The work already fetched to the host was safe, but the clone could
 not be recovered.
 
-If you disable auto-sync, run `dr-sync` yourself. Run `dr-stop` when
+If you disable auto-sync, run `dr-sync` yourself. `--no-sync` on
+`dr-merge` or `dr-send` skips the fetch for one run. Run `dr-stop` when
 you finish using a mound, or `dr-stop --all` before shutting down
 Windows. Set `DRAUGR_STOP_ON_EXIT=true` to stop it after the sync.
 An idle mound used about 1.4 GB in a test. Starting again took about
