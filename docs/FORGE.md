@@ -1671,7 +1671,7 @@ provide access to the desktop. The Cua driver reaches the
 interactive session from SSH through a scheduled task and
 a named pipe.
 
-Claude Code, Codex, Cursor, Gemini CLI, and OpenCode support
+Claude Code, Codex, Cursor, and OpenCode support
 MCP. They can use the same endpoint. Each agent has its own
 way to register a server. Draugr keeps agent-specific behavior
 in `lib/agents/<agent>.sh`.

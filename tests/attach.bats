@@ -341,7 +341,7 @@ go_pty() {
     # Keep an unknown agent's arguments. If the default adapter says
     # "none", dr-go can remove a valid continuation argument.
     dr_load_common
-    DRAUGR_AGENT=gemini dr_agent_load
+    DRAUGR_AGENT=devin dr_agent_load
     run dr_agent_session_flags
     [ -z "$output" ]
     run dr_agent_session_present /mnt/c/src/whatever
@@ -419,10 +419,10 @@ go_pty() {
 
 @test "dr-go: DRAUGR_AGENT_CONTINUE leaves unsupported agents alone" {
     # Start the agent with the configured arguments only.
-    export DRAUGR_AGENT=gemini DR_MOCK_AGENT=gemini
+    export DRAUGR_AGENT=devin DR_MOCK_AGENT=devin
     export DRAUGR_AGENT_CONTINUE=true DRAUGR_AGENT_ARGS="--flag-of-its-own"
     go_pty
-    [[ "$(decode_rc)" == *"gemini --flag-of-its-own"* ]]
+    [[ "$(decode_rc)" == *"devin --flag-of-its-own"* ]]
     [[ "$(decode_rc)" != *"--continue"* ]] || return 1
 }
 

@@ -24,16 +24,16 @@ teardown() { dr_test_teardown; }
 @test "project configuration replaces user configuration" {
     repo=$(dr_make_repo)
     printf 'DRAUGR_AGENT=codex\n'  > "$DRAUGR_CONFIG_HOME/config"
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
     dr_load_config "$repo"
-    [ "$DRAUGR_AGENT" = gemini ]
+    [ "$DRAUGR_AGENT" = devin ]
     [[ "${DR_ORIGIN[DRAUGR_AGENT]}" == *".draugr.conf" ]]
 }
 
 @test "local project configuration replaces shared project configuration" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n'   > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n'   > "$repo/.draugr.conf"
     printf 'DRAUGR_AGENT=opencode\n' > "$repo/.draugr.local.conf"
     dr_trust_add "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.local.conf"
@@ -44,7 +44,7 @@ teardown() { dr_test_teardown; }
 
 @test "environment values replace values from files" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
     DRAUGR_AGENT=droid
     dr_load_config "$repo"
@@ -82,7 +82,7 @@ teardown() { dr_test_teardown; }
 
 @test "skips an untrusted project configuration" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     # Leave the file untrusted so Draugr skips it.
     dr_load_config "$repo" 2>/dev/null
     [ "$DRAUGR_AGENT" = claude ]
@@ -90,7 +90,7 @@ teardown() { dr_test_teardown; }
 
 @test "loads a project configuration after trust" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     run dr_trust_is_trusted "$repo/.draugr.conf"
     [ "$status" -ne 0 ]
     dr_trust_add "$repo/.draugr.conf"
@@ -100,9 +100,9 @@ teardown() { dr_test_teardown; }
 
 @test "editing a trusted config revokes trust" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
-    printf 'DRAUGR_AGENT=gemini\nDRAUGR_CLONE=false\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\nDRAUGR_CLONE=false\n' > "$repo/.draugr.conf"
     run dr_trust_is_trusted "$repo/.draugr.conf"
     [ "$status" -ne 0 ]
 }
@@ -114,7 +114,7 @@ teardown() { dr_test_teardown; }
 
 @test "DR_UNTRUSTED names the layer that was skipped" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_load_config "$repo" 2>/dev/null
     [ "${#DR_UNTRUSTED[@]}" -eq 1 ]
     [ "${DR_UNTRUSTED[0]}" = "$repo/.draugr.conf" ]
@@ -122,7 +122,7 @@ teardown() { dr_test_teardown; }
 
 @test "DR_UNTRUSTED is empty when every layer is trusted" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
     dr_load_config "$repo"
     [ "${#DR_UNTRUSTED[@]}" -eq 0 ]
@@ -131,7 +131,7 @@ teardown() { dr_test_teardown; }
 @test "DR_UNTRUSTED does not accumulate across loads" {
     # Load again in the same process to check that the list resets.
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_load_config "$repo" 2>/dev/null
     dr_load_config "$repo" 2>/dev/null
     [ "${#DR_UNTRUSTED[@]}" -eq 1 ]
@@ -139,7 +139,7 @@ teardown() { dr_test_teardown; }
 
 @test "dr-config: reports the skipped file below the table" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     cd "$repo"
     run dr-config
     [[ "${lines[${#lines[@]}-1]}" == *"dr-trust"* ]]
@@ -150,7 +150,7 @@ teardown() { dr_test_teardown; }
 @test "dr-config: counts skipped files and exits 0" {
     # Keep the report usable in a pipe with exit status 0.
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n'  > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n'  > "$repo/.draugr.conf"
     printf 'DRAUGR_AGENT=codex\n'   > "$repo/.draugr.local.conf"
     cd "$repo"
     run dr-config
@@ -160,7 +160,7 @@ teardown() { dr_test_teardown; }
 
 @test "dr-config: omits the warning when no files were skipped" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
     cd "$repo"
     run dr-config
@@ -170,7 +170,7 @@ teardown() { dr_test_teardown; }
 @test "dr-config --changed: reports skipped files" {
     # A skipped file can leave --changed empty. Keep the warning in that view.
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     cd "$repo"
     run dr-config --changed
     [[ "$output" == *"Draugr skipped 1 configuration file"* ]]
@@ -178,7 +178,7 @@ teardown() { dr_test_teardown; }
 
 @test "dr-config --files: an untrusted file is marked as not sourced" {
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     cd "$repo"
     run dr-config --files
     [[ "$output" == *"No. Read the file, then run dr-trust."* ]]
@@ -658,14 +658,14 @@ retired_fixture() {
     # Include a configuration file. A broken scan could blame it for a
     # variable that the environment set first.
     printf 'DRAUGR_AGENT=codex\n' > "$DRAUGR_CONFIG_HOME/config"
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr_trust_add "$repo/.draugr.conf"
 
     DRAUGR_OLD_TEST=5173
     dr_load_config "$repo"
     [ "${DR_RETIRED_FROM[DRAUGR_OLD_TEST]}" = "the environment" ]
     # Make sure that the loader read the fixture configuration.
-    [ "$DRAUGR_AGENT" = gemini ]
+    [ "$DRAUGR_AGENT" = devin ]
 }
 
 # Name the first source that sets the retired key. After the user

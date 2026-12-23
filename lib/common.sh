@@ -713,7 +713,12 @@ DR_NAMES_FILE="$DR_CONFIG_USER/names"
 # Agents that sbx can run. Claude Code and Codex have their own
 # modules under lib/agents/. Other agents use default.sh.
 # Add an agent here to include its argument key in DR_KEYS.
-DR_AGENTS=(claude codex copilot cursor docker-agent droid gemini kiro opencode shell)
+#
+# This is the list "sbx create --help" printed on 0.57.0. Read it from there
+# again after an sbx upgrade: sbx supplies the agents, Draugr only passes the
+# name through, so a name Draugr invents fails at creation and a name Draugr
+# omits cannot take agent arguments.
+DR_AGENTS=(claude codex copilot cursor devin docker-agent droid kiro opencode shell)
 
 # dr_agent_args_key <agent>: build the argument key for one agent.
 # Uppercase the agent name and replace hyphens with underscores.
@@ -4894,6 +4899,10 @@ dr_remote_is_mound_url() {
     local url=${1:-} host
     case "$url" in
         git://127.0.0.1:*|git://localhost:*|'git://[::1]:'*) return 0 ;;
+        # sbx 0.54 moved the clone remote from a loopback TCP port to the
+        # daemon socket. It now writes /sandbox/<name>, measured on 0.57.0.
+        # Git never resolves that as a path, so no real repository uses it.
+        /sandbox/?*) return 0 ;;
     esac
     # Remove the scheme and user name. Keep the host up to the first slash or
     # colon.
@@ -4903,6 +4912,24 @@ dr_remote_is_mound_url() {
     host=${host%%:*}
     case "$host" in
         *.sbx|*.forge) return 0 ;;
+    esac
+    return 1
+}
+
+# dr_remote_is_mound_uploadpack <value> reads remote.<name>.uploadpack.
+#
+# From sbx 0.54 the URL of a clone remote is only a placeholder. The real
+# transport is in uploadpack, which runs sbx against the daemon socket.
+# Measured on 0.57.0, the value is:
+#
+#   env -u DOCKER_SANDBOXES_APP_NAME DOCKER_SANDBOXES_API='\\.\pipe\...' \
+#       'C:/.../sbx.exe' upload-pack 'the-sandbox-name'
+#
+# Read this as well as the URL. A remote that fetches through sbx reaches a
+# mound whatever its URL says, so this is the evidence and the URL is not.
+dr_remote_is_mound_uploadpack() {
+    case "${1:-}" in
+        *sbx*upload-pack*|*sbx*upload-archive*) return 0 ;;
     esac
     return 1
 }

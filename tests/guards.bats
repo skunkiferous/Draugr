@@ -273,17 +273,31 @@ calls() { grep "^$1 " "$DR_MOCK_LOG" || true; }
     [[ "$(calls policy)" == *"allow network example.com --sandbox $SANDBOX"* ]]
 }
 
+# sbx 0.54 replaced "sbx ports" with the port subcommands. tests/mocks/sbx
+# no longer answers "ports", so a call that still uses it fails with 127.
+
 @test "dr-ports: no arguments only lists" {
     run dr-ports
     [ "$status" -eq 0 ]
-    [[ "$(calls ports)" == "ports $SANDBOX" ]]
+    [[ "$(calls port)" == "port ls $SANDBOX" ]]
 }
 
-@test "dr-ports: publishes and unpublishes in one call" {
+@test "dr-ports: publishes and unpublishes in two calls" {
+    # publish and unpublish are separate subcommands now, so one call can
+    # no longer carry both. Each takes every spec at once.
+    run dr-ports 5173 8080:80 --close 9000 --close 9001
+    [ "$status" -eq 0 ]
+    [[ "$(calls port | head -1)" == "port publish $SANDBOX 5173 8080:80" ]]
+    [[ "$(calls port | tail -1)" == "port unpublish $SANDBOX 9000 9001" ]]
+}
+
+@test "dr-ports: publishes before it removes" {
+    # A failed publication leaves the ports the caller asked to close still
+    # open, which is the state dr-ports reports and they can retry.
     run dr-ports 5173 --close 8080:80
     [ "$status" -eq 0 ]
-    [[ "$(calls ports)" == *"--publish 5173"* ]]
-    [[ "$(calls ports)" == *"--unpublish 8080:80"* ]]
+    [ "$(calls port | wc -l)" -eq 2 ]
+    [[ "$(calls port | head -1)" == port\ publish\ * ]]
 }
 
 @test "dr-ports: an absent mound says so" {

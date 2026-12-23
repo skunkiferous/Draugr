@@ -15,7 +15,7 @@ Set `DRAUGR_FORGE` to the VM name to turn on this feature.
 [AppSandbox](https://github.com/jamesstringer90/appsandbox) · [Forge guide](docs/FORGE.md)
 
 The author built this project with Claude Code, tested it on Windows
-11 with WSL2 and sbx 0.53.0, and is its only user so far. The command
+11 with WSL2 and sbx 0.57.0, and is its only user so far. The command
 tables below describe Draugr 0.17.1. This README describes the intended
 behavior. [Claude Code](https://claude.ai)
 
@@ -103,7 +103,7 @@ repository, or with no remote.
 |---|---|
 | Windows 11 Pro, x86_64 | Hypervisor Platform feature enabled |
 | WSL2 | Draugr runs here. Ubuntu tested. |
-| `sbx` ≥ 0.37 | `winget install Docker.sbx`. Docker Desktop is **not** necessary. |
+| `sbx` ≥ 0.54 | `winget install Docker.sbx`. Docker Desktop is **not** necessary. |
 | git ≥ 2.40 | on both sides |
 | A repo **on a Windows drive** | refer to the next section |
 > ### Your repo must live under `/mnt/<drive>/…`
@@ -174,7 +174,7 @@ built-in defaults  →  user config  →  project config  →  project-local  �
 **The agent, and the size of the mound**
 
 ```bash
-DRAUGR_AGENT=claude                  # claude|codex|copilot|cursor|docker-agent|droid|gemini|
+DRAUGR_AGENT=claude                  # claude|codex|copilot|cursor|devin|docker-agent|droid|
                                      # kiro|opencode|shell
 DRAUGR_AGENT_ARGS=                   # passed to the agent every time, e.g. "--continue"
 DRAUGR_SANDBOX=                      # default: draugr-<repo-folder-name>, lower-cased

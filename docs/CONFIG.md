@@ -173,7 +173,7 @@ Keeping shell code out of the file lets `dr-name` rewrite it safely.
 ## The agent and the mound
 
 ### `DRAUGR_AGENT`
-Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `docker-agent`, `droid`, `gemini`,
+Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`,
 `kiro`, `opencode`, `shell`. Draugr passes it to `sbx create` as the agent name.
 
 Use the same commands to attach to the mound, move code, and review data
@@ -300,7 +300,7 @@ If Draugr cannot resume sessions for an agent, `dr-doctor` reports it.
 Set `DRAUGR_AGENT_ARGS_<AGENT>` to supply that agent's own arguments.
 
 ```text
-! agent continue   Draugr has no continue argument for gemini
+! agent continue   Draugr has no continue argument for devin
 ```
 
 Command-line arguments override both `DRAUGR_AGENT_CONTINUE` and
@@ -324,7 +324,7 @@ place of `DRAUGR_AGENT_ARGS`.
 |---|---|
 | `DRAUGR_AGENT_ARGS_CLAUDE` | `DRAUGR_AGENT_ARGS_CODEX` |
 | `DRAUGR_AGENT_ARGS_COPILOT` | `DRAUGR_AGENT_ARGS_CURSOR` |
-| `DRAUGR_AGENT_ARGS_DROID` | `DRAUGR_AGENT_ARGS_GEMINI` |
+| `DRAUGR_AGENT_ARGS_DEVIN` | `DRAUGR_AGENT_ARGS_DROID` |
 | `DRAUGR_AGENT_ARGS_KIRO` | `DRAUGR_AGENT_ARGS_OPENCODE` |
 | `DRAUGR_AGENT_ARGS_SHELL` | `DRAUGR_AGENT_ARGS_DOCKER_AGENT` |
 

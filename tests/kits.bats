@@ -769,7 +769,7 @@ make_pinned_kit() {
 
     # Also check that Draugr reports no conflict.
     export DRAUGR_KIT=.draugr/kit
-    DRAUGR_AGENT=gemini run dr_kit_agent_conflicts
+    DRAUGR_AGENT=devin run dr_kit_agent_conflicts
     [ -z "$output" ]
 }
 
@@ -795,7 +795,7 @@ make_pinned_kit() {
 
     DRAUGR_AGENT=codex run dr_kit_agent_conflicts
     [ -z "$output" ]
-    DRAUGR_AGENT=gemini run dr_kit_agent_conflicts
+    DRAUGR_AGENT=devin run dr_kit_agent_conflicts
     [ -z "$output" ]
 }
 
@@ -856,8 +856,8 @@ make_named_kit() {
 @test "dr_kit_slug: changes a name that matches the selected agent" {
     DRAUGR_AGENT=claude
     [ "$(dr_kit_slug claude)" = "claude-project" ]
-    DRAUGR_AGENT=gemini
-    [ "$(dr_kit_slug gemini)" = "gemini-project" ]
+    DRAUGR_AGENT=devin
+    [ "$(dr_kit_slug devin)" = "devin-project" ]
 }
 
 @test "dr_kit_slug: changes a name that matches any agent with a module" {
@@ -873,8 +873,8 @@ make_named_kit() {
 }
 
 @test "dr_kit_reserved_names: covers the configured agent and the modules" {
-    DRAUGR_AGENT=gemini run dr_kit_reserved_names
-    [[ "$output" == *gemini* ]]
+    DRAUGR_AGENT=devin run dr_kit_reserved_names
+    [[ "$output" == *devin* ]]
     [[ "$output" == *claude* ]]
     [[ "$output" == *codex* ]]
 }

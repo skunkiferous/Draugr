@@ -289,6 +289,10 @@ file. `cp -L` and `docker cp -L` follow a link named as the source.
 >
 > `dr-cp` warns before a copy with links. Use `dr-cp --verify` to compare the
 > files on both sides after the copy.
+>
+> On sbx 0.57.0 the copy out still fails the same way, with the same
+> `symlinkat` message. `-L` no longer returns 500: it copies the tree and
+> writes each link's target as a regular file.
 
 When `-L` works, the plugin gets the contents of `CLAUDE.md` at both paths.
 Use this flag only if you want to replace links with copies of their targets.
@@ -408,7 +412,7 @@ settings file.
 DRAUGR_AGENT_ARGS_CLAUDE="--settings /c/Code/claude-plugins/settings.json"
 ```
 
-A value in the general `DRAUGR_AGENT_ARGS` also reaches Codex, Gemini, and
+A value in the general `DRAUGR_AGENT_ARGS` also reaches Codex, Devin, and
 Copilot. Draugr reads `DRAUGR_AGENT_ARGS_<AGENT>` after it reads all configuration
 layers and selects `DRAUGR_AGENT`.
 [Per-agent arguments](CONFIG.md#draugr_agent_args_agent)

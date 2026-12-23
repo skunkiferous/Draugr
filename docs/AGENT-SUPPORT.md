@@ -294,6 +294,30 @@ The following tests repeated the sbx 0.37.1 measurements on sbx 0.53.0.
 | `kit add` refuses a kit that declares startup commands | **changed.** It accepts such a kit now, so such a project can take a kit change in place |
 | can a kit fix the Windows side of a published port? (never measured) | **answered: no.** `kit validate` accepts `host-port@1` and `create` refuses it as an unsupported capability |
 
+### The same measurements on sbx 0.57.0
+
+Draugr runs on sbx 0.57.0. Each row keeps the version that first produced
+its answer, because a measurement that still holds is the same measurement.
+
+| Claim as Draugr recorded it | On 0.57.0 |
+|---|---|
+| the ssh proxy ignores `AcceptEnv`, so `SendEnv` carries nothing, not even `LANG` | holds. The mound answered with its own `LANG=C.UTF-8` |
+| `ls --json` returns an array | holds |
+| `create -q` is gone | holds |
+| shared skills are mounted read-only by default | holds. `--skills` documents `readonly` as the default: the store is linked in read-only and the directory stays writable |
+| `ip` is in the image | holds (`/usr/sbin/ip`) |
+| `kit add` adds a kit to an existing mound | holds, and warns that it is deprecated. Only creation will take kits in a later release |
+| a tree holding a symbolic link cannot be copied out of a mound | holds. The error now names the cause: `symlinkat … A required privilege is not held by the client`, which is Windows refusing to create the link |
+| with `-L`, a tree holding a link can return HTTP 500 | **changed.** `-L` now succeeds and writes the link's target as a real file |
+| the clone mound publishes a Git service on loopback as `git://127.0.0.1:<port>` | **changed.** From 0.54 the remote URL is `/sandbox/<name>`, a placeholder Git never resolves, and `remote.<name>.uploadpack` carries the transport: it runs `sbx upload-pack` against the daemon socket. `dr-doctor` reads the uploadpack as well as the URL |
+| `sbx ports` lists and changes published ports | **changed.** 0.54 replaced it with `sbx port ls`, `publish` and `unpublish`, and the old verb warns. `dr-ports` uses the subcommands, which is why Draugr needs 0.54 |
+| does the Windows/WSL boundary confirmation in 0.56 stop an unattended `dr-up`? (new in 0.56) | **answered: no.** `sbx create --no-input`, with a Windows workspace path and a `\\wsl.localhost\...` kit path, created the sandbox and exited 0. `--no-input` fails with the command to run when an answer is needed, so nothing was waiting |
+| can a host directory be mounted anywhere? (never measured) | **answered: no.** A mount overlapping Sandboxes configuration, data, state or credentials is refused and names `mounts.allowSensitiveState`. The directories Draugr mounts are unaffected |
+
+A tree holding a link copied **into** a mound could not be re-measured. Making
+a symbolic link on `C:` needs a privilege this account does not hold, which is
+the same thing that makes the copy out fail.
+
 Validation checks only part of what sbx enforces at creation.
 `sbx kit validate` accepted a capability that `sbx create` refused.
 Duplicate kit names and `requires: agent:` can also fail later.

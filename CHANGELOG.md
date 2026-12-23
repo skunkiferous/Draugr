@@ -14,8 +14,16 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 - `--no-sync`, on `dr-merge` and `dr-send`, runs the command without the
   automatic fetch below. Use it on a merge to apply exactly the commits you
   reviewed with `dr-diff`.
+- `DRAUGR_AGENT_ARGS_DEVIN`, because sbx lists `devin` among the agents it can
+  run and Draugr's list left it out, so that agent could take no arguments.
 
 ### Removed
+
+- `DRAUGR_AGENT_ARGS_GEMINI`. sbx has no `gemini` agent: `sbx create --help`
+  on 0.57.0 lists `claude, codex, copilot, cursor, devin, docker-agent,
+  droid, kiro, opencode, shell`, and creation refuses any other name. The key
+  could never reach an agent. sbx supplies the agents and Draugr only passes
+  the name through, so Draugr's list is now a copy of that one.
 
 ### Changed
 
@@ -35,8 +43,29 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   apply the commits". A next step is not new work, which is what `--quiet`
   asks for, and `dr-merge` now runs that fetch itself, where the line named a
   command that was already running.
+- **Draugr now needs sbx 0.54 or newer**, raised from 0.37. `dr-ports` calls
+  `sbx port ls`, `sbx port publish` and `sbx port unpublish`, which 0.54
+  introduced when it deprecated `sbx ports`. From 0.56 the old verb warns on
+  every call. `dr-doctor` reports a version below 0.54 as an error.
+- The measurements in `docs/AGENT-SUPPORT.md` were repeated on sbx 0.57.0, in
+  a new table beside the 0.53.0 one. Each row keeps the version that first
+  produced its answer. Two changed: `sbx cp -L` now copies a tree holding a
+  symbolic link out of a mound instead of returning HTTP 500, and the clone
+  mound's Git remote moved off loopback TCP. The 0.56 confirmation for a
+  workspace across the Windows/WSL boundary does not fire on the arguments
+  Draugr passes, so unattended `dr-up` is unaffected.
 
 ### Fixed
+
+- `dr-doctor` again recognises the Git remote that `sbx --clone` writes. From
+  sbx 0.54 that remote's URL is `/sandbox/<name>`, a placeholder Git never
+  resolves, and `remote.<name>.uploadpack` carries the transport, which runs
+  `sbx upload-pack` against the daemon socket. Draugr matched only the older
+  `git://127.0.0.1:<port>` form, so its check for a project whose remotes all
+  reach into its own mound stopped matching, and a branch left tracking that
+  remote went unreported. `dr-doctor` now reads the uploadpack as well as the
+  URL, because a remote that fetches through sbx reaches a mound whatever its
+  URL says.
 
 ## [0.17.1] — 2026-12-19
 

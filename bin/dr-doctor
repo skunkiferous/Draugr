@@ -158,11 +158,14 @@ if sbx_path=$(dr_find_sbx 2>/dev/null); then
     # Take the first x.y.z from the output of 'sbx version'. If the words around
     # it change, the test still works.
     if sbxver=$("$sbx_path" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); then
-        if version_ge "$sbxver" 0.37; then
+        # 0.54 is the floor because dr-ports calls 'sbx port ls', which that
+        # version introduced along with the deprecation of 'sbx ports'.
+        if version_ge "$sbxver" 0.54; then
             ok "sbx version" "$sbxver"
         else
-            bad "sbx version" "$sbxver is older than 0.37" \
-                "Draugr uses 'sbx ls --json' and policies for each sandbox." \
+            bad "sbx version" "$sbxver is older than 0.54" \
+                "Draugr uses 'sbx port ls', 'sbx ls --json', and policies" \
+                "for each sandbox. 'sbx port' arrived in 0.54." \
                 "winget upgrade Docker.sbx"
         fi
     else
@@ -393,6 +396,12 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             if dr_remote_is_mound_url "$_u"; then _is_mound=1; fi
         done < <(git -C "$repo" remote get-url "$_r" 2>/dev/null
                  git -C "$repo" remote get-url --push --all "$_r" 2>/dev/null)
+        # From sbx 0.54 the URL alone no longer identifies a clone remote.
+        if dr_remote_is_mound_uploadpack \
+            "$(git -C "$repo" config --get "remote.$_r.uploadpack" 2>/dev/null)"
+        then
+            _is_mound=1
+        fi
         if [ -n "$_is_mound" ]; then
             _mound_remotes+=("$_r")
         else

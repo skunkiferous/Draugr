@@ -63,7 +63,7 @@ JSON
 
 @test "dr-plugin: rejects an unsupported agent" {
     setup_store || skip "no writable Windows drive path"
-    export DRAUGR_AGENT=gemini
+    export DRAUGR_AGENT=devin
 
     run dr-plugin
     [ "$status" -ne 0 ]

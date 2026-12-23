@@ -9,7 +9,7 @@ requirements and see how to fix them.
 |---|---|
 | Windows 11 Pro, x86_64 | Enable the Hypervisor Platform feature. |
 | WSL2 | Run Draugr here. The project tests Ubuntu. |
-| `sbx` ≥ 0.37 | Docker Desktop is optional. |
+| `sbx` ≥ 0.54 | Docker Desktop is optional. 0.54 added the `sbx port` subcommands that `dr-ports` uses. |
 | Git ≥ 2.40 | Install Git on Windows and in WSL. |
 | `jq` | Run `sudo apt install jq` in WSL. Draugr uses it to read the output of `sbx ls --json`. |
 | A repository on a Windows drive | See [why the drive matters](#why-your-repo-must-live-under-mntdrive). |
@@ -37,7 +37,7 @@ Switch to PowerShell as your normal user. Make sure that `sbx` meets the minimum
 Then sign in to Docker.
 
 ```powershell
-sbx version          # expect 0.37.1 or newer
+sbx version          # expect 0.54.0 or newer
 sbx login            # sign in to Docker
 ```
 

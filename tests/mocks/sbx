@@ -81,9 +81,10 @@ if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then
 fi
 
 case "$sub" in
-# Return a version that satisfies the 0.37 minimum in dr-doctor.
+# Return a version that satisfies the minimum in dr-doctor. DR_MOCK_VERSION
+# overrides it, so a test can drive the version check from either side.
 version)
-    printf 'Docker Sandboxes version 0.37.1\n'
+    printf 'Docker Sandboxes version %s\n' "${DR_MOCK_VERSION:-0.57.0}"
     ;;
 
 # Return an empty list for DR_MOCK_STATE=absent. Otherwise return one
@@ -404,7 +405,9 @@ create)
     ;;
 
 # Record these arguments so tests can compare them with expected calls.
-run|stop|rm|ports|kit|skills)
+# "ports" is deliberately absent: sbx 0.54 deprecated it, so a call that
+# still uses it must fail here rather than pass quietly.
+run|stop|rm|port|kit|skills)
     printf 'mock sbx: %s\n' "$*"
     ;;
 # Use the sbx exit code for an unknown command. An unexpected call must fail.

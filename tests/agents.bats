@@ -54,14 +54,14 @@ modules() {
     # $DRAUGR_AGENT at CALL time, so the value must stay after the load. That
     # is how a real command works. The configuration cascade sets it, and all
     # later code reads it.
-    export DRAUGR_AGENT=gemini
+    export DRAUGR_AGENT=devin
     dr_agent_load
     # The answer of the default. It is the honest one for an agent with no
     # tests.
     run dr_agent_mem_supported
     [ "$status" -eq 1 ]
     run dr_agent_mem_label
-    [ "$output" = gemini ]
+    [ "$output" = devin ]
 }
 
 @test "agents: claude is the default agent, and its layout is known" {
@@ -117,7 +117,7 @@ modules() {
 
     # Return no resume arguments for an unsupported agent. A guessed argument
     # can become the first prompt or an invalid flag.
-    DRAUGR_AGENT=gemini dr_agent_load
+    DRAUGR_AGENT=devin dr_agent_load
     run dr_agent_continue_args
     [ -z "$output" ]
 }
@@ -150,14 +150,14 @@ modules() {
 @test "agents: the config cascade decides which module, not the environment alone" {
     local repo
     repo=$(dr_make_repo)
-    printf 'DRAUGR_AGENT=gemini\n' > "$repo/.draugr.conf"
+    printf 'DRAUGR_AGENT=devin\n' > "$repo/.draugr.conf"
     dr-trust --yes "$repo/.draugr.conf" >/dev/null 2>&1
 
     # dr_load_config sources the project configuration, then loads the module
     # again. Thus the answer must be the configured agent, not the default.
     dr_load_config "$repo"
     run dr_agent_mem_label
-    [ "$output" = gemini ]
+    [ "$output" = devin ]
 }
 
 # --- what dr-mem does with an agent it does not know -------------------------
@@ -168,10 +168,10 @@ modules() {
     local repo
     repo=$(dr_make_win_repo) || skip "no writable Windows drive path"
     cd "$repo"
-    export DRAUGR_AGENT=gemini
+    export DRAUGR_AGENT=devin
     run dr-mem status
     [ "$status" -ne 0 ]
-    [[ "$output" == *"does not know where gemini keeps its memory"* ]]
+    [[ "$output" == *"does not know where devin keeps its memory"* ]]
     # It names the agents that it knows, so that you can act on the message.
     [[ "$output" == *claude* ]]
 }
@@ -182,7 +182,7 @@ modules() {
     cd "$repo"
     # dr-rm calls this before it destroys a mound. A failure here makes "I do
     # not know this agent" into a permanent refusal to remove its mound.
-    export DRAUGR_AGENT=gemini
+    export DRAUGR_AGENT=devin
     run dr-mem check
     [ "$status" -eq 0 ]
 }
@@ -216,7 +216,7 @@ modules() {
 @test "signin: the default advice omits the OAuth flag" {
     # No --oauth for an agent with no tests. sbx supports it for some services,
     # and refuses it for others. Thus a guess brings the bug back.
-    DRAUGR_AGENT=gemini dr_agent_load
+    DRAUGR_AGENT=devin dr_agent_load
     run dr_agent_signin google
     [ "$status" -eq 0 ]
     [[ "$output" != *"--oauth"* ]]
@@ -227,7 +227,7 @@ modules() {
     # dr-doctor reads each line with mapfile and passes it to soft().
     # Each module must give the report something to print under its heading.
     local a
-    for a in claude codex gemini; do
+    for a in claude codex devin; do
         DRAUGR_AGENT=$a dr_agent_load
         [ -n "$(dr_agent_signin somesvc)" ] || { printf 'no hint for %s\n' "$a" >&2; return 1; }
     done

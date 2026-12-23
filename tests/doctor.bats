@@ -489,9 +489,9 @@ wedge_log() {
 @test "dr-doctor: a continue key that no argument can serve is a warning" {
     # The key is on, and nothing reaches the agent. No other output says so,
     # and the remedy is the own flag of that agent.
-    DRAUGR_AGENT=gemini DRAUGR_AGENT_CONTINUE=true run dr-doctor
+    DRAUGR_AGENT=devin DRAUGR_AGENT_CONTINUE=true run dr-doctor
     [[ "$output" == *"! agent continue"* ]]
-    [[ "$output" == *"DRAUGR_AGENT_ARGS_GEMINI"* ]]
+    [[ "$output" == *"DRAUGR_AGENT_ARGS_DEVIN"* ]]
 }
 
 @test "dr-doctor: shell runs no agent, so the continue key is not a warning" {
@@ -691,6 +691,17 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" != *"all Git remotes point to the mound"* ]]
 }
 
+@test "dr-doctor: the clone remote sbx 0.54 writes is recognised by its transport" {
+    # The URL alone is not enough from 0.54. Give this remote a URL that
+    # looks like nothing in particular, so only the uploadpack identifies it.
+    local name="draugr-$(basename "$REPO")"
+    git -C "$REPO" remote add "sandbox-$name" "/elsewhere/$name"
+    git -C "$REPO" config "remote.sandbox-$name.uploadpack" \
+        "env DOCKER_SANDBOXES_API='pipe' 'C:/x/sbx.exe' upload-pack '$name'"
+    run dr-doctor
+    [[ "$output" == *"point to the mound"* ]]
+}
+
 @test "dr-doctor: a remote named draugr that points at GitHub is a normal remote" {
     # Match the URL because a remote named draugr can point to GitHub.
     git -C "$REPO" remote add draugr git@github.com:example/x.git
@@ -722,6 +733,36 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     do
         run dr_remote_is_mound_url "$url"
         [ "$status" -ne 0 ] || { echo "matched by mistake: $url"; return 1; }
+    done
+}
+
+@test "dr_remote_is_mound_url: knows the clone URL that sbx 0.54 writes" {
+    # Measured on 0.57.0: a --clone sandbox gets remote.<name>.url
+    # /sandbox/<name>, which Git never resolves as a path.
+    dr_load_common
+    run dr_remote_is_mound_url "/sandbox/draugr-x"
+    [ "$status" -eq 0 ]
+    # The bare directory is not that URL, and neither is a path below it.
+    run dr_remote_is_mound_url "/sandbox"
+    [ "$status" -ne 0 ]
+    run dr_remote_is_mound_url "/sandbox/"
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_remote_is_mound_uploadpack: reads the transport, not the URL" {
+    # From 0.54 the URL is a placeholder and uploadpack carries the real
+    # transport, so a remote is a mound remote whatever its URL says.
+    dr_load_common
+    run dr_remote_is_mound_uploadpack \
+        "env -u DOCKER_SANDBOXES_APP_NAME DOCKER_SANDBOXES_API='\\\\.\\pipe\\docker_x_sandboxd' 'C:/x/sbx.exe' upload-pack 'draugr-x'"
+    [ "$status" -eq 0 ]
+    run dr_remote_is_mound_uploadpack "/usr/bin/sbx upload-pack draugr-x"
+    [ "$status" -eq 0 ]
+    for value in "" "git-upload-pack" "/usr/lib/git-core/git-upload-pack" \
+        "ssh host git-upload-pack"
+    do
+        run dr_remote_is_mound_uploadpack "$value"
+        [ "$status" -ne 0 ] || { echo "matched by mistake: $value"; return 1; }
     done
 }
 
@@ -812,4 +853,31 @@ codex_lib() {
     codex_lib
     DRAUGR_AGENT=claude run dr-doctor
     [[ "$output" != *"codex plugins"* ]]
+}
+
+# --- the sbx version floor ---------------------------------------------------
+#
+# dr-ports calls "sbx port ls", which sbx 0.54 introduced along with the
+# deprecation of "sbx ports". That makes 0.54 the floor.
+
+@test "dr-doctor: an sbx below the port subcommands is an error" {
+    DR_MOCK_VERSION=0.53.0 run dr-doctor
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"0.53.0 is older than 0.54"* ]]
+    [[ "$output" == *"sbx port"* ]]
+}
+
+@test "dr-doctor: the floor version itself passes" {
+    DR_MOCK_VERSION=0.54.0 run dr-doctor
+    [[ "$output" == *"sbx version"* ]]
+    [[ "$output" != *"older than"* ]]
+}
+
+@test "dr-doctor: the version the mock reports by default clears the floor" {
+    # Every other test in this file runs dr-doctor without setting
+    # DR_MOCK_VERSION. If the mock's default fell below the floor, each of
+    # them would carry a version error that none of them checks for, so the
+    # invariant belongs here rather than in all of them.
+    run dr-doctor
+    [[ "$output" != *"older than"* ]]
 }

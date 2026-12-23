@@ -43,23 +43,34 @@ dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
     "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
 
 # List the ports when the caller supplied none.
+#
+# sbx 0.54 replaced "sbx ports" with the port subcommands and deprecated the
+# old verb, which warns on stderr from 0.56. Measured on 0.57.0, "sbx port ls"
+# returns the same shape the old "--json" did.
 if [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
-    dr_sbx ports "$DRAUGR_SANDBOX"
+    dr_sbx port ls "$DRAUGR_SANDBOX"
     printf '\n  %sThese ports listen on Windows at 127.0.0.1.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sOpen them in a Windows browser.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
     exit 0
 fi
 
-# Send all --publish and --unpublish flags in one sbx call.
-args=(ports "$DRAUGR_SANDBOX")
-for p in "${open[@]+"${open[@]}"}";  do args+=(--publish "$p"); done
-for p in "${close[@]+"${close[@]}"}"; do args+=(--unpublish "$p"); done
-
-dr_sbx "${args[@]}" || dr_die \
-    "could not change published ports" \
-    "Format:  [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" \
-    "Run dr-ports to list the published ports."
+# publish and unpublish are separate subcommands, so one call can no longer
+# carry both. Publish first: a publication that fails leaves the ports the
+# caller asked to close still open, which is the state they can see and
+# retry. Each subcommand takes every spec at once.
+if [ ${#open[@]} -gt 0 ]; then
+    dr_sbx port publish "$DRAUGR_SANDBOX" "${open[@]}" || dr_die \
+        "could not publish ports" \
+        "Format:  [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" \
+        "Run dr-ports to list the published ports."
+fi
+if [ ${#close[@]} -gt 0 ]; then
+    dr_sbx port unpublish "$DRAUGR_SANDBOX" "${close[@]}" || dr_die \
+        "could not remove published ports" \
+        "Format:  [[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]" \
+        "Run dr-ports to list the published ports."
+fi
 
 dr_ok "ports updated"
 printf '  %sConnect from Windows at 127.0.0.1:<host port>.%s\n' "$_DR_DIM" "$_DR_OFF" >&2

@@ -12,7 +12,7 @@
 
 # --- Which agent, and the size of the mound ---------------------------------
 
-# claude | codex | copilot | cursor | docker-agent | droid | gemini | kiro |
+# claude | codex | copilot | cursor | devin | docker-agent | droid | kiro |
 # opencode | shell
 #
 # Draugr supports memory transfer for Claude Code and Codex. See lib/agents/.
@@ -51,7 +51,7 @@
 # Use agent-specific settings for flags that only one agent understands.
 #
 #   DRAUGR_AGENT_ARGS_CLAUDE    DRAUGR_AGENT_ARGS_CODEX     DRAUGR_AGENT_ARGS_COPILOT
-#   DRAUGR_AGENT_ARGS_CURSOR    DRAUGR_AGENT_ARGS_DROID     DRAUGR_AGENT_ARGS_GEMINI
+#   DRAUGR_AGENT_ARGS_CURSOR    DRAUGR_AGENT_ARGS_DEVIN     DRAUGR_AGENT_ARGS_DROID
 #   DRAUGR_AGENT_ARGS_KIRO      DRAUGR_AGENT_ARGS_OPENCODE  DRAUGR_AGENT_ARGS_SHELL
 #   DRAUGR_AGENT_ARGS_DOCKER_AGENT     (the hyphen becomes an underscore)
 #

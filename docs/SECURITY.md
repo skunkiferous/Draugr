@@ -3,7 +3,8 @@
 The version of Docker Sandboxes determines what an agent can read and write.
 The original tests in this guide used sbx `v0.37.1` on Windows 11 with WSL2.
 Tests on sbx `0.53.0` found a read-only skills mount in new Claude Code and Codex
-mounds. The source mount also stayed read-only.
+mounds. The source mount also stayed read-only. Both still hold on `0.57.0`,
+where `sbx create --skills` documents `readonly` as its default.
 [Current agent evidence](AGENT-SUPPORT.md#compatibility-and-evidence)
 
 Codex context transfer selects supported state before it copies files to the host
@@ -341,7 +342,9 @@ Reports still work. You can also use `dr-rm` and `dr-stop`.
 run inside the mound depend on the files and tools in that mound. The host
 makes sure that the copy contains only the allowed types and names.
 In a test with sbx 0.53.0, a link caused the copy from the mound to fail
-with "a required privilege is not held by the client" and status 1.
+with "a required privilege is not held by the client" and status 1. That
+still holds on 0.57.0, where the message names `symlinkat`: the privilege
+is Windows refusing to create the link, not sbx refusing to copy it.
 The host check also covers changes in how future versions of sbx copy links.
 
 On a copy into the mound, sbx 0.53.0 could skip a link, report it on stderr,
