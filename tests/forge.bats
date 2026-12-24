@@ -3359,3 +3359,107 @@ draugr-one	AAAATEST'
     [[ "$output" == *'could not read the authorized keys of the guest'* ]]
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }
+
+# --- what a measured `dr-layer provision --iso` run found --------------------
+#
+# The --iso path was the one thing docs/FORGE.md called untested. A run on
+# AppSandbox 0.1.19 installed Windows correctly and then failed twice, for two
+# reasons that no other path reaches. These tests hold both shut.
+
+# A guest built by --iso trusts only the key the AppSandbox agent deployed.
+# The keys phase is what puts the Draugr admin key beside it. The staging
+# directory used to be created above that phase, with an `exit 2` when it
+# could not connect, so every --iso run stopped there - directly above the
+# fallback written to handle exactly that case.
+@test "provision.ps1: the guest staging directory is created after the keys phase" {
+    local p="$DR_ROOT/lib/forge/provision.ps1" keys gdir
+    keys=$(grep -n "^Say 'keys'" "$p" | cut -d: -f1)
+    gdir=$(grep -n '^\$script:gdir = New-GuestRunDir' "$p" | cut -d: -f1)
+    [ -n "$keys" ]
+    [ -n "$gdir" ]
+    [ "$gdir" -gt "$keys" ]
+}
+
+# A quoted Windows path loses its backslashes on the way from WSL through
+# powershell.exe to ssh.exe, which guestexec.ps1 warns about at the top, so
+# the remote mkdir creates nothing. Appending `2>nul & exit 0` then reports
+# success for it. Measured both ways against a live guest: the quoted form
+# creates nothing and returns 0, the bare form creates the directory.
+@test "the forge scripts never hide the result of a remote command" {
+    local f code hits=
+    # Strip comments per file. The explanation of this bug quotes the
+    # pattern, and a search that read comments would match the warning
+    # against it.
+    for f in "$DR_ROOT"/lib/forge/*.ps1; do
+        code=$(grep -vE '^[[:space:]]*#' "$f")
+        if printf '%s\n' "$code" | grep -qF '2>nul & exit 0'; then
+            hits="$hits $(basename "$f")"
+        fi
+    done
+    [ -z "$hits" ] || { echo "these swallow a remote status:$hits" >&2; return 1; }
+}
+
+@test "the forge scripts make guest directories with the bare mkdir form" {
+    local f code hits=
+    for f in "$DR_ROOT"/lib/forge/*.ps1; do
+        code=$(grep -vE '^[[:space:]]*#' "$f")
+        if printf '%s\n' "$code" | grep -q 'cmd /c mkdir `"'; then
+            hits="$hits $(basename "$f")"
+        fi
+    done
+    [ -z "$hits" ] || { echo "these quote a remote mkdir path:$hits" >&2; return 1; }
+}
+
+# Both scripts copy into a directory of their own under %ProgramData%, and
+# both used the quoted form. They share the helper now.
+@test "vault-access and screen-access use the shared mkdir helper" {
+    local f code
+    for f in vault-access.ps1 screen-access.ps1; do
+        code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/$f")
+        printf '%s\n' "$code" | grep -qF 'Get-GuestMkdirCommand $destWin' || {
+            echo "$f does not use Get-GuestMkdirCommand" >&2
+            return 1
+        }
+        printf '%s\n' "$code" | grep -qF "guestexec.ps1" || {
+            echo "$f does not load the helper it calls" >&2
+            return 1
+        }
+    done
+}
+
+# Every copy into the guest must be able to fail. Without these the scripts
+# ran on after a failed scp and left the caller to guess.
+@test "vault-access and screen-access check every copy into the guest" {
+    local f code n
+    for f in vault-access.ps1 screen-access.ps1; do
+        code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/$f")
+        # One status check for the mkdir and one for each scp.
+        n=$(printf '%s\n' "$code" | grep -c 'LASTEXITCODE -ne 0')
+        [ "$n" -ge 4 ] || {
+            echo "$f has only $n status checks around its copies" >&2
+            return 1
+        }
+    done
+}
+
+# The vault phase printed 'installed' whatever happened, so a run that copied
+# nothing still claimed a vault, and the VS Code phase then failed on a share
+# that was never set up. $LASTEXITCODE describes the last native command, not
+# the script, so the phase has to ask the guest what it has.
+@test "provision.ps1: the vault phase asks the guest before reporting installed" {
+    local p="$DR_ROOT/lib/forge/provision.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qF 'draugr-vault\smb.pass'
+    printf '%s\n' "$code" | grep -qF 'draugr-vault\mount-vault.ps1'
+    printf '%s\n' "$code" | grep -qF "Phase 'vault' 'FAILED'"
+}
+
+# The vault is optional, so a failure in it must not end a run whose earlier
+# phases succeeded. vault-access.ps1 throws, and the phase catches.
+@test "provision.ps1: a vault failure does not end the run" {
+    local p="$DR_ROOT/lib/forge/provision.ps1" code
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    printf '%s\n' "$code" | grep -qF "vault-access.ps1'"
+    # The call sits in a try, and the catch records the message.
+    printf '%s\n' "$code" | grep -qF '$vaultErr = $_.Exception.Message'
+}

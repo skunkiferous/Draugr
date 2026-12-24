@@ -756,23 +756,6 @@ $script:sshPort = $ssh.port
 $script:guestUser = $ssh.user
 Note "ssh: $($ssh.user)@127.0.0.1:$($ssh.port) (sshState=$($ssh.sshState))"
 
-# --- the directory this run owns in the guest ---------------------------------------------
-# Allocate a staging directory after learning the SSH port and account.
-# Use it in every mode so a failed copy cannot pick up another run's
-# files. -VerifyOnly still copies scripts for its checks.
-# See lib/forge/guestexec.ps1.
-$script:gdir = New-GuestRunDir
-$script:gmk = Get-GuestMkdirCommand $script:gdir.Win
-Invoke-Native { & ssh.exe -n -i $AdminKey -p $script:sshPort -o IdentitiesOnly=yes `
-    -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
-    "$($script:guestUser)@127.0.0.1" $script:gmk 2>&1 } | ForEach-Object { Write-Host "  $_" }
-if ($LASTEXITCODE -ne 0) {
-    Fail "could not make $($script:gdir.Win) in the guest (ssh $LASTEXITCODE)."
-    Fail '  Nothing was copied in, so nothing below has run.'
-    exit 2
-}
-Note "guest temp: $($script:gdir.Win)"
-
 # ============================================================== 1. keys on the host
 Say 'keys'
 foreach ($k in @($AdminKey, $TunnelKey)) {
@@ -826,6 +809,33 @@ if ($LASTEXITCODE -ne 0 -or -not $probe) {
     exit 3
 }
 Note "reached the guest: $($probe.Trim())"
+
+# --- the directory this run owns in the guest ---------------------------------------------
+# Allocate a staging directory after learning the SSH port and account,
+# and AFTER the keys phase above.
+#
+# THE ORDER IS THE POINT. A guest just installed by -IsoPath trusts only
+# the key that the AppSandbox agent deployed, and the keys phase is what
+# puts the Draugr admin key beside it. This block ran before that phase
+# and exits 2 when it cannot connect, so every -IsoPath run stopped here
+# with "Permission denied", above the fallback written to handle exactly
+# that case. A measured run reached 17 of 19 phases once the keys were in
+# place first.
+#
+# Use it in every mode so a failed copy cannot pick up another run's
+# files. -VerifyOnly still copies scripts for its checks.
+# See lib/forge/guestexec.ps1.
+$script:gdir = New-GuestRunDir
+$script:gmk = Get-GuestMkdirCommand $script:gdir.Win
+Invoke-Native { & ssh.exe -n -i $AdminKey -p $script:sshPort -o IdentitiesOnly=yes `
+    -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlias=draugr-$Vm `
+    "$($script:guestUser)@127.0.0.1" $script:gmk 2>&1 } | ForEach-Object { Write-Host "  $_" }
+if ($LASTEXITCODE -ne 0) {
+    Fail "could not make $($script:gdir.Win) in the guest (ssh $LASTEXITCODE)."
+    Fail '  Nothing was copied in, so nothing below has run.'
+    exit 2
+}
+Note "guest temp: $($script:gdir.Win)"
 
 # ============================================================== 2. the guest's OS settings
 if ($SkipGuestBase) { Phase 'guest base' 'skipped' } else {
@@ -1104,13 +1114,39 @@ if ($SkipVault) { Phase 'vault' 'skipped' } else {
         Note 'Installing the vault credential and mount script in the guest.'
         # Supply the mandatory -User argument. A live run without it
         # stopped at "Supply values for the following parameters: User:".
-        & (Join-Path $PSScriptRoot 'vault-access.ps1') `
-            -Vm $Vm -User $script:guestUser -AdminKey $AdminKey -SshPort $script:sshPort |
-            ForEach-Object { Note $_ }
+        #
+        # Catch, because the vault is optional. A failure here must not
+        # end a run whose earlier phases succeeded.
+        $vaultErr = $null
+        try {
+            & (Join-Path $PSScriptRoot 'vault-access.ps1') `
+                -Vm $Vm -User $script:guestUser -AdminKey $AdminKey -SshPort $script:sshPort |
+                ForEach-Object { Note $_ }
+        } catch {
+            $vaultErr = $_.Exception.Message
+            Fail "  $vaultErr"
+        }
         # Wait for the reboot because later phases need SSH.
         [void](Wait-GuestBack)
-        Note 'Run mount-vault.ps1 in each guest session that needs the vault.'
-        Phase 'vault' 'installed'
+
+        # ASK THE GUEST WHAT IT HAS. This phase reported 'installed'
+        # whatever happened, so a run that copied nothing still claimed a
+        # vault, and the VS Code phase below then failed on a share that
+        # was never set up. $LASTEXITCODE describes the last native
+        # command, not the script above, so the only honest check is to
+        # look for the two files. The screen phase has always probed for
+        # its service the same way.
+        $have = Invoke-GuestPs (
+            "(Test-Path 'C:\ProgramData\draugr-vault\smb.pass') -and " +
+            "(Test-Path 'C:\ProgramData\draugr-vault\mount-vault.ps1')")
+        if ($have -match 'True') {
+            Note 'Run mount-vault.ps1 in each guest session that needs the vault.'
+            Phase 'vault' 'installed'
+        } else {
+            Fail 'The vault files are not in the guest. The share is not set up.'
+            Fail '  Expect the VS Code phase to fail too, because it reads the installer from the share.'
+            Phase 'vault' 'FAILED'
+        }
     }
 }
 

@@ -48,6 +48,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Get-GuestMkdirCommand. Its unquoted form is the one that survives the
+# trip from WSL through powershell.exe to ssh.exe. See the mkdir below.
+. (Join-Path $PSScriptRoot 'guestexec.ps1')
+
 if (-not (Test-Path $AdminKey)) { throw "Admin SSH key not found at $AdminKey" }
 
 # One pinned build for each supported server. Change all three fields together.
@@ -139,11 +144,25 @@ $opts = @('-o', 'StrictHostKeyChecking=accept-new', '-o', "HostKeyAlias=draugr-$
           '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes')
 $dest = 'C:/ProgramData/draugr-screen'
 
-& ssh.exe -i $AdminKey -p $port @opts "$user@127.0.0.1" "cmd /c mkdir `"$($dest -replace '/','\')`" 2>nul & exit 0"
+$destWin = $dest -replace '/', '\'
+
+# DO NOT QUOTE THE PATH HERE, for the reason given in vault-access.ps1:
+# the quotes cost the backslashes between WSL, powershell.exe and
+# ssh.exe, so mkdir made nothing while the trailing `exit 0` called it a
+# success, and all three copies below then failed with "No such file or
+# directory". Get-GuestMkdirCommand is the bare form that survives.
+& ssh.exe -i $AdminKey -p $port @opts "$user@127.0.0.1" (Get-GuestMkdirCommand $destWin)
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not create $destWin in the guest (ssh $LASTEXITCODE)."
+}
+
 & scp.exe -i $AdminKey -P $port @opts $Msi      "${user}@127.0.0.1:$dest/tightvnc-setup.msi"
+if ($LASTEXITCODE -ne 0) { throw "Could not copy the VNC installer into $destWin (scp $LASTEXITCODE)." }
 & scp.exe -i $AdminKey -P $port @opts $PassFile "${user}@127.0.0.1:$dest/vnc.pass"
+if ($LASTEXITCODE -ne 0) { throw "Could not copy the VNC password into $destWin (scp $LASTEXITCODE)." }
 & scp.exe -i $AdminKey -P $port @opts (Join-Path $PSScriptRoot 'guest\install-screen-server.ps1') `
     "${user}@127.0.0.1:$dest/install-screen-server.ps1"
+if ($LASTEXITCODE -ne 0) { throw "Could not copy install-screen-server.ps1 into $destWin (scp $LASTEXITCODE)." }
 
 & ssh.exe -i $AdminKey -p $port @opts "$user@127.0.0.1" `
     "powershell -NoProfile -ExecutionPolicy Bypass -File $($dest -replace '/','\')\install-screen-server.ps1"

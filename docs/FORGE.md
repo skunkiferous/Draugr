@@ -1267,7 +1267,7 @@ regular Forge workflow.
 
 | Test | Source change |
 |---|---|
-| `dr-layer provision --iso` | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document. Phase 0 uses an ISO to install Windows. |
+| `dr-layer provision --iso` **measured, it works** | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document. Phase 0 uses an ISO to install Windows. See the 0.1.19 section below. |
 | `dr-layer thaw` | *"Preserve Hyper-V VM state files across starts"* changes how AppSandbox handles the files that `thaw` restores. |
 | Gateway network | *"Improve HCS VM startup and HCN switch selection"* and *"Support existing external switches"* change switch selection under `NetworkMode`. |
 | Clipboard behavior in `docs/SECURITY.md` | *"Improve clipboard transfers and add per-VM sharing controls"* and *"Harden clipboard validation"* change the behavior that guide describes. |
@@ -1387,12 +1387,44 @@ Treat a GPU-PV guest as able to take the host's display down at
 any time. Do not leave unsaved work on the host while the forge
 runs.
 
-#### Still untested
+#### `dr-layer provision --iso`, measured on 0.1.19
 
-A full `dr-layer provision --iso` run. That is the only way to
-test the 0.1.14 change that stopped attaching installer ISOs to
-the runtime VM document, and it means a complete unattended
-Windows install into a new layer.
+The ISO change is harmless. A full run built a new layer at
+`gpuMode=0` and Windows installed from the ISO, reaching
+`online` in **7 minutes**. The 0.1.14 change that stopped
+attaching installer ISOs to the runtime VM document does not
+break phase 0.
+
+Two things worth knowing from that run.
+
+`dr-layer provision --help` says the install takes 20 to 60
+minutes. It took 7, because AppSandbox builds from a prepared
+image carrying its own `autounattend.xml` rather than running
+Windows setup interactively.
+
+The ISO claim cannot be checked from the API. A VM object
+carries no image field at all, and `vms.cfg` still records
+`ImagePath=<iso>` for every VM, including ones with
+`InstallComplete=1`, beside a `LastIsoPath` under `[Settings]`.
+The install completing is the evidence.
+
+The run also found two Draugr bugs that only an `--iso` run
+reaches, both now fixed. The staging directory in the guest was
+created before the phase that installs the Draugr admin key, so
+a guest that trusted only the AppSandbox deploy key stopped
+there, immediately above the fallback written for that case.
+And `vault-access.ps1` and `screen-access.ps1` passed a quoted
+Windows path to a remote `mkdir`: the quotes cost the
+backslashes between WSL, `powershell.exe` and `ssh.exe`, so the
+directory was never made, and a trailing `2>nul & exit 0`
+reported success for it. The copies that followed failed, and
+the vault phase still printed `installed`, which then broke the
+VS Code phase because it reads its installer from that share.
+The vault phase now asks the guest whether the files arrived.
+
+Still untested: a run at `gpuMode=1`. This one used `gpuMode=0`
+deliberately, because a GPU-PV guest can take the host's
+display down and the ISO behaviour does not involve the GPU.
 
 ### Getting it: the release zip
 

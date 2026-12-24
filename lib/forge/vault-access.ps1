@@ -32,6 +32,11 @@ param([Parameter(Mandatory)][string]$Vm,
 
 $ErrorActionPreference = 'Stop'
 
+# Get-GuestMkdirCommand. Its unquoted form is the one that survives the
+# trip from WSL through powershell.exe to ssh.exe. See the comment at the
+# mkdir below.
+. (Join-Path $PSScriptRoot 'guestexec.ps1')
+
 foreach ($f in $PassFile, $AdminKey) {
     if (-not (Test-Path $f)) { throw "Cannot find $f." }
 }
@@ -59,10 +64,35 @@ $opts = @('-o', 'StrictHostKeyChecking=accept-new', '-o', "HostKeyAlias=draugr-$
           '-o', 'BatchMode=yes')
 $dest = 'C:/ProgramData/draugr-vault'
 
-& ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" "cmd /c mkdir `"$($dest -replace '/','\')`" 2>nul & exit 0"
+$destWin = $dest -replace '/', '\'
+
+# DO NOT QUOTE THE PATH HERE. This line used to read
+#
+#   "cmd /c mkdir `"$destWin`" 2>nul & exit 0"
+#
+# and the quotes cost the backslashes somewhere between WSL,
+# powershell.exe and ssh.exe, which guestexec.ps1 warns about at the top.
+# mkdir then created nothing, and the trailing `exit 0` reported success
+# for it, so the copies below failed with "No such file or directory"
+# while the caller still recorded the phase as installed. Measured with
+# the same command both ways: the quoted form creates nothing and returns
+# 0, the bare form creates the directory. Get-GuestMkdirCommand is the
+# bare form, and it is already what the staging directory uses.
+& ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" (Get-GuestMkdirCommand $destWin)
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not create $destWin in the guest (ssh $LASTEXITCODE)."
+}
+
 & scp.exe -i $AdminKey -P $port @opts $PassFile "${User}@127.0.0.1:$dest/smb.pass"
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not copy the share password into $destWin (scp $LASTEXITCODE)."
+}
+
 & scp.exe -i $AdminKey -P $port @opts (Join-Path $PSScriptRoot 'guest\mount-vault.ps1') `
     "${User}@127.0.0.1:$dest/mount-vault.ps1"
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not copy mount-vault.ps1 into $destWin (scp $LASTEXITCODE)."
+}
 
 & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
     "powershell -NoProfile -Command `"icacls $dest/smb.pass /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'`""

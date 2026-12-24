@@ -11,6 +11,29 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- `dr-layer provision --iso` can finish. It created the VM and installed
+  Windows, then always stopped at the first guest command with `Permission
+  denied`. A guest built from an ISO trusts only the key that the AppSandbox
+  agent deployed, and the phase that installs the Draugr admin key ran after
+  the step that needed it, so the fallback written for exactly this case sat
+  below an `exit 2` and could never run. The guest staging directory is now
+  created after the keys phase. Measured on AppSandbox 0.1.19: Windows
+  installs from the ISO and reaches `online` in 7 minutes, so the 0.1.14
+  change that stopped attaching installer ISOs to the runtime VM document
+  does not break this path.
+- The vault and screen phases no longer copy into a directory they failed to
+  create. Both sent a quoted Windows path to a remote `mkdir`, and the quotes
+  cost the backslashes between WSL, `powershell.exe` and `ssh.exe`, so the
+  directory was never made. A trailing `2>nul & exit 0` then reported success
+  for it, every copy failed with `No such file or directory`, and the run
+  carried on. Both use the unquoted helper that the staging directory already
+  used, and each copy is checked.
+- `dr-layer provision` reports the vault phase as `FAILED` when the guest did
+  not get the files. It printed `installed` whatever happened, so a run that
+  copied nothing still claimed a vault, and the Visual Studio Code phase then
+  failed on a share that was never set up. The phase now asks the guest
+  whether the two files arrived. A vault failure also no longer ends the run,
+  because the vault is optional.
 - `dr-policy --pending` no longer reports a host as waiting for a decision
   when sbx did not answer the question. `sbx policy check` exits 1 for a
   denial and exits 1 for a query it could not answer, and Draugr read that
