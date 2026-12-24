@@ -12,7 +12,7 @@
 [ -n "${_DR_COMMON_LOADED:-}" ] && return 0
 _DR_COMMON_LOADED=1
 
-DRAUGR_VERSION="0.17.1"
+DRAUGR_VERSION="0.18.0"
 
 # --- Find the Draugr installation -------------------------------------------
 #

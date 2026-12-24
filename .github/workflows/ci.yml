@@ -77,9 +77,16 @@ jobs:
       - name: Run tests
         # Save Bats output for the skip check. pipefail tells the job when
         # Bats fails even if tee succeeds.
+        # --print-output-on-failure prints what the failing test captured.
+        # Without it a failure gives only the assertion that did not hold,
+        # which is not enough to tell why a test that passes on a developer's
+        # machine fails here. One failure cost a session's reproduction
+        # attempts against the runner's bats, jq, bash, CPU count, filesystem
+        # and locale, all of which were ruled out, because the output that
+        # would have answered it in one line was discarded.
         run: |
           set -o pipefail
-          bats -j 8 tests/ | tee bats.log
+          bats -j 8 --print-output-on-failure tests/ | tee bats.log
 
       - name: Fail if any test skipped
         # Allow only the documented reasons that require Windows PowerShell.

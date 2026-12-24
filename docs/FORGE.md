@@ -1184,7 +1184,9 @@ prevents checkpoints on a VM with a GPU partition.
 >
 > At the time of this review, one person maintained AppSandbox.
 > The latest release was 0.1.14, and upstream `main` was twenty
-> commits ahead. The test host ran 0.1.8.
+> commits ahead. The test host ran 0.1.8. The test host now runs
+> 0.1.19, which is the current release, and its guests still run
+> the 0.1.8 components.
 >
 > The upstream pull request template describes contributions as
 > "suggestions and examples of possible solutions" that the author
@@ -1287,6 +1289,111 @@ block and for `thaw` to restore compatible fields. Test which
 fields can be restored first. Copying `Id` back blindly could
 reuse a stale identity.
 
+### AppSandbox 0.1.19: what changed, measured on this host
+
+The host moved from 0.1.14 to 0.1.19. The guests kept their
+0.1.8 components. Everything below was measured on that
+combination, with the gateway mound on sbx 0.57.
+
+#### The forge works, and nothing in Draugr had to change
+
+`dr-forge up` brought up the whole chain: the gateway published
+on 18888, the vault share on 18445, the VM started, the guest
+keys were restored, the SSH test command ran, the tunnel
+supervisor started, and guest egress answered 403 through the
+proxy. `dr-forge doctor --deep` passed ten of its eleven checks.
+`status`, `exec`, `key list`, `key add` and `down` all behaved as
+documented. `dr-layer provision --verify-only` reported
+seventeen of nineteen phases ok.
+
+The eleventh check and the two failed phases are the same guest
+gap: `draugr-exec`, `draugr-job` and `draugr-visible` are not
+installed in that guest. A host upgrade cannot remove commands
+that were never there. `dr-forge init` installs them.
+
+#### What the API gained, and what a 0.1.8 guest answers
+
+`host.json` keeps its eight keys, the API port, and the MCP
+endpoint. `GET /v1/version` reports `fileTransfers` and
+`diskResize` among its capabilities, and `guestOs` gained
+`ubuntu2604lts`. The VM status route gained three fields. On a
+guest running the 0.1.8 components they read:
+
+```json
+"diskResizeSupported":  false,
+"fileTransferSupported":  false,
+"agentVersion":  "unknown"
+```
+
+That is the measured cost of leaving the guests alone. File
+transfer, added in 0.1.15, does not reach the forge, and the
+guest agent version that 0.1.19 displays reads `unknown`.
+
+The Python SDK is additive. `headless-api\README.md` is
+byte-identical to the 0.1.14 one, and `asb.py` only gains
+`file_list`, six `file_transfer_*` methods, a `pty` option on
+`ssh_open`, and `hdr_enabled` on `configure_display`. No method,
+route or argument was removed or renamed.
+
+#### Re-checked, and unchanged
+
+- `src/backend_win/snapshot.c` is byte-identical at 0.1.8,
+  0.1.14 and 0.1.19. Issue
+  [#152](https://github.com/jamesstringer90/appsandbox/issues/152)
+  is open and
+  [#199](https://github.com/jamesstringer90/appsandbox/pull/199)
+  is unmerged. The disk layer workflow stays.
+- A screenshot through the API still answers HTTP 409 while the
+  display is closed, as it did on 0.1.14.
+- Thirty consecutive `dr-forge exec` calls all succeeded, each
+  taking about 1.3 s, with one periodic outlier near 3.4 s and
+  no cumulative slowdown. 0.1.17 *added* interactive SSH
+  terminals to the API rather than fixing a session limit, and
+  Draugr calls none of the API's SSH session routes.
+
+#### Swarm Manager cannot reach Draugr
+
+Swarm Manager is the headline feature of 0.1.19. Its release
+notes say it "requires the App Sandbox desktop app, including
+when you control it through the API or MCP" and that it "is
+unavailable when you launch App Sandbox with `--headless`".
+Draugr always starts the daemon with `--headless`.
+
+#### The host display stack hung during this session
+
+The measurements above are what the forge did. They are not a
+statement that the session was safe. While that session ran, the
+host's display stopped responding and the machine had to be
+power-cycled. This is the same failure that a guest display
+driver update produced on 0.1.14, so a host on 0.1.19 does not
+cure it.
+
+Windows recorded nothing. There is no TDR, no event from
+`Display` or `nvlddmkm`, no event 4101, and no file under
+`C:\Windows\LiveKernelReports`. The stack hangs rather than
+resetting, so an empty event log is not evidence that it did not
+happen.
+
+The guest ran at `gpuMode=1` throughout. The session included the
+provision `shot` phase and one screenshot request through the
+API, which are the display-adjacent paths. Which call did it is
+not established, and the daemon's own record does not help: a
+daemon started with `--headless` writes to
+`C:\ProgramData\AppSandbox\headless.log` and adds nothing to
+`C:\AppSandbox\appsandbox.log`, so the large log is not the one
+to read after an incident.
+
+Treat a GPU-PV guest as able to take the host's display down at
+any time. Do not leave unsaved work on the host while the forge
+runs.
+
+#### Still untested
+
+A full `dr-layer provision --iso` run. That is the only way to
+test the 0.1.14 change that stopped attaching installer ISOs to
+the runtime VM document, and it means a complete unattended
+Windows install into a new layer.
+
 ### Getting it: the release zip
 
 Install from the release zip. It includes the display driver
@@ -1310,6 +1417,14 @@ Keep a source clone for reference. Read `src/` if an API call
 behaves differently from the documentation. Use the clone to
 record the version you tested. `dr-forge` uses the installed
 AppSandbox.
+
+There is no installer, so an upgrade is unpacking the zip over
+the installation directory. Older tags keep their assets, and
+`https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>`
+lists them. Keep the zip of the version you run, because
+unpacking a release overwrites and adds but never deletes: going
+back to an earlier zip leaves the newer version's extra files in
+place. They are inert, and an exact rollback deletes them too.
 
 ---
 ## Network: no adapter, and egress through a gateway

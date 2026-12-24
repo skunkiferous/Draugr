@@ -198,7 +198,8 @@ need sbx to mount a WSL path directly for clone mode to work.
   disk and can leave the captured work behind. The author asked for a
   change that keeps parent disks immutable and can recover after a failure.
   The proposed fix is open. At the time of review, `src/backend_win/snapshot.c`
-  matched across 0.1.8 through 0.1.14 and upstream `main`. That is why
+  matched across 0.1.8 through 0.1.14 and upstream `main`. It still matches
+  byte for byte at 0.1.19, so nothing has changed here. That is why
   `dr-forge base` keeps one baseline. If the fix lands, Draugr can revisit
   that limit. [Issue #152](https://github.com/jamesstringer90/appsandbox/issues/152)
   [Pull request #199](https://github.com/jamesstringer90/appsandbox/pull/199)

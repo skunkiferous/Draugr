@@ -7,7 +7,7 @@ All notable changes to Draugr are recorded here. The format follows
 Semantic versioning applies to the `dr-*` commands, their exit codes,
 `DRAUGR_*` configuration keys, and hook names. `lib/common.sh` is internal.
 
-## [Unreleased]
+## [0.18.0] — 2026-12-23
 
 ### Added
 
@@ -54,6 +54,19 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   mound's Git remote moved off loopback TCP. The 0.56 confirmation for a
   workspace across the Windows/WSL boundary does not fire on the arguments
   Draugr passes, so unattended `dr-up` is unaffected.
+- `docs/FORGE.md` records AppSandbox 0.1.19, measured on a host running it
+  with guests still on the 0.1.8 components. No Draugr code had to change:
+  `dr-forge up`, `status`, `doctor --deep`, `exec`, `key add`, `key list` and
+  `down` all behaved as documented, and the Python SDK only gained methods.
+  The VM status route now reports `fileTransferSupported`,
+  `diskResizeSupported` and `agentVersion`, which a 0.1.8 guest answers with
+  `false`, `false` and `unknown`. The snapshot source is byte-identical at
+  0.1.8, 0.1.14 and 0.1.19, so the open upstream bug and Draugr's disk layer
+  workflow are unchanged. Swarm Manager, the headline feature of 0.1.19, is
+  unavailable under `--headless`, which is how Draugr starts the daemon. The
+  host's display stack hung during that session and the machine had to be
+  power-cycled, so 0.1.19 does not cure the hang a GPU-PV guest can cause.
+  Windows logged no TDR and no display event for it.
 
 ### Fixed
 
@@ -2814,7 +2827,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.18.0
 [0.17.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.1
 [0.17.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.0
 [0.16.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.16.0
