@@ -144,12 +144,22 @@ pending)
         for _entry in "${_mine[@]}"; do
             _h=${_entry%%$'\t'*}
             _p=${_entry#*$'\t'}
-            if dr_policy_allows "$_h${_p:+:$_p}"; then
-                _covered_hosts+=("$_h")
-            else
+            # dr_policy_allows returns 2 when sbx did not answer. Stop there.
+            # A query that failed says nothing about the host, so counting it
+            # as waiting would print a confident list that nothing checked.
+            _rc=0
+            dr_policy_allows "$_h${_p:+:$_p}" || _rc=$?
+            case $_rc in
+            0) _covered_hosts+=("$_h") ;;
+            1)
                 _waiting_hosts+=("$_h")
                 _waiting_ports["$_h"]="${_waiting_ports["$_h"]:+${_waiting_ports["$_h"]}, }${_p:-any}"
-            fi
+                ;;
+            *)
+                dr_die "sbx did not answer whether $_h is allowed." \
+                    "Check that the daemon is running:  sbx daemon status"
+                ;;
+            esac
         done
         # List each host once. Exclude hosts with any blocked port from the
         # list of allowed hosts.
@@ -282,8 +292,22 @@ approve)
     fi
     ;;
 # Show the rule that determines access for this host.
+#
+# sbx exits 1 for a denial and exits 1 for a query it could not answer, so
+# read the answer from the output. A denial IS an answer: this command reports
+# what the policy says, so it succeeds whenever sbx said something. Measured
+# on sbx 0.57: the error text for an unanswered query goes to stderr and
+# stdout stays empty, so stderr is left alone and reaches the operator.
 check)
-    dr_sbx policy check network "$host" --sandbox "$DRAUGR_SANDBOX"
+    _answer=$(dr_sbx policy check network "$host" --sandbox "$DRAUGR_SANDBOX") || :
+    [ -z "$_answer" ] || printf '%s\n' "$_answer"
+    case $_answer in
+    *Allowed:* | *Denied:*) ;;
+    *)
+        dr_die "sbx did not answer whether $host is allowed." \
+            "Check that the daemon is running:  sbx daemon status"
+        ;;
+    esac
     ;;
 
 # Read the defaults that sbx applies across the machine.

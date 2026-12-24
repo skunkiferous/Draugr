@@ -7,6 +7,47 @@ All notable changes to Draugr are recorded here. The format follows
 Semantic versioning applies to the `dr-*` commands, their exit codes,
 `DRAUGR_*` configuration keys, and hook names. `lib/common.sh` is internal.
 
+## [Unreleased]
+
+### Fixed
+
+- `dr-policy --pending` no longer reports a host as waiting for a decision
+  when sbx did not answer the question. `sbx policy check` exits 1 for a
+  denial and exits 1 for a query it could not answer, and Draugr read that
+  status alone, so a sandbox that had gone or a daemon that did not reply
+  became a confident "waiting for an answer" with the reason dropped on the
+  discarded stderr. Draugr now reads the answer from the output, and stops
+  and names the host when sbx answered nothing. `dr_policy_adhoc` and
+  `dr_policy_pending` already separated a failure from an empty answer this
+  way.
+- `dr-policy --check` treats a denial as a successful report, which is what
+  the documentation always described. It previously passed sbx's exit status
+  through, so on a real machine a denial left the command exiting 1. A query
+  sbx cannot answer still fails. The test suite did not catch this because
+  the sbx mock exited 0 on a denial where the real tool exits 1; the mock now
+  matches, and a test holds it there.
+- `dr-reach` no longer treats a policy query that failed as "no rule is in
+  force". Four readers shared that fault, and each turned a failed query into
+  a confident claim: a `--close` removed nothing and reported the port closed,
+  a listing said the mound could reach nothing on that machine, an open
+  replaced rules it had not read, and the file that carries the open ports
+  into the mound was rewritten to say every port was shut. The three readers
+  now return 2 when the query fails, and each caller stops, or warns where the
+  work it reports on had already succeeded. `_close_port` and the open path
+  already wrote `|| dr_die` for this, which could never fire, because the
+  helper had no way to signal a failure.
+- `dr-doctor` says when sbx did not answer the question about the agent's
+  credentials, instead of reporting that no secret is configured and that the
+  agent starts signed out. The sbx mock grew a `secret` branch, without which
+  a host that genuinely has no secret could not be told apart from a query
+  that never ran.
+- The sbx mock answers even when it cannot write the journal of calls that
+  some tests read. It journals each call before answering, under `set -e`, so
+  an append that failed ended it with empty output, and empty output reads as
+  a denial. That is the only mechanism found by which the mock can answer "no"
+  for a host a rule allows, which is how `dr-policy --pending: marks a host a
+  rule already covers` failed twice on CI and never once here.
+
 ## [0.18.0] — 2026-12-23
 
 ### Added

@@ -556,6 +556,85 @@ SPEC
     [ "$output" = 1 ]
 }
 
+# --- dr_policy_allows --------------------------------------------------------
+#
+# sbx gives this answer in its output, and the exit status cannot carry it.
+# Measured on sbx 0.57:
+#
+#   allowed      "  Allowed:  github.com:443"        on stdout, exit 0
+#   denied       "  Denied:   a.example.com:443"     on stdout, exit 1
+#   no answer    "error: ... not found"              on stderr, exit 1,
+#                                                    stdout empty
+#
+# A denial and a failed query share one exit status, so the three answers must
+# come apart here instead. Otherwise a caller cannot tell a host the policy
+# refuses from a host that nothing ever asked about.
+
+# Pin the mock to the real tool. CI only ever runs the mock, so a mock that
+# exits 0 on a denial would let code that trusts the exit status pass here and
+# fail on a real machine. Nothing in Draugr reads that status now, and this
+# test is what keeps it that way honest.
+@test "the sbx mock answers a denial the way sbx 0.57 does: exit 1" {
+    export DR_MOCK_ALLOWED="b.example.com:443"
+    run dr_sbx policy check network a.example.com:443 --sandbox "$DR_MOCK_NAME"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Denied:"* ]]
+    run dr_sbx policy check network b.example.com:443 --sandbox "$DR_MOCK_NAME"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Allowed:"* ]]
+}
+
+# The mock journals every call before it answers, under `set -e`. An append
+# that failed used to end it with empty output, which reads as a denial. This
+# is the only way found to make the mock answer "no" to a host a rule allows,
+# and it is the shape of a test that passed here and failed on the runner.
+@test "the sbx mock answers even when it cannot write its journal" {
+    export DR_MOCK_ALLOWED="a.example.com:443"
+    export DR_MOCK_LOG=/nonexistent-directory-for-this-test/calls.log
+    run dr_sbx policy check network a.example.com:443 --sandbox "$DR_MOCK_NAME"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Allowed:"* ]]
+}
+
+@test "dr_policy_allows: an allowed host returns 0" {
+    export DR_MOCK_ALLOWED="a.example.com:443"
+    run dr_policy_allows a.example.com:443
+    [ "$status" -eq 0 ]
+}
+
+@test "dr_policy_allows: a denied host returns 1" {
+    export DR_MOCK_ALLOWED=
+    run dr_policy_allows a.example.com:443
+    [ "$status" -eq 1 ]
+}
+
+# The case that matters. sbx exits 1 here as well, and the reason is on the
+# stderr this helper discards, so a caller that reads the status alone sees a
+# denial. dr_policy_adhoc and dr_policy_pending both return 2 here.
+@test "dr_policy_allows: a failed query returns 2, not a denial" {
+    export DR_MOCK_FAIL_AT="policy check"
+    run dr_policy_allows a.example.com:443
+    [ "$status" -eq 2 ]
+}
+
+# --- dr-policy --check -------------------------------------------------------
+
+# This command reports what the policy says. A denial is an answer, so the
+# command succeeded. Only a query sbx could not answer is a failure.
+@test "dr-policy --check: a denial is still a successful report" {
+    export DR_MOCK_ALLOWED=
+    run dr-policy --check a.example.com
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Denied:"* ]]
+}
+
+@test "dr-policy --check: a query sbx cannot answer fails" {
+    export DR_MOCK_FAIL_AT="policy check"
+    run dr-policy --check a.example.com
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not answer"* ]]
+}
+
 # --- dr-policy --pending -----------------------------------------------------
 
 @test "dr-policy --pending: lists the hosts waiting for this mound" {
@@ -598,6 +677,20 @@ SPEC
     # The covered host is not in the list of hosts waiting on the operator.
     [[ "$output" == *"1 host(s) waiting"* ]]
     [[ "$output" == *"Retry the operation"* ]]
+}
+
+# A check that did not answer is not a decision waiting for the operator. The
+# list above is only worth reading if every host in it was actually checked,
+# so stop instead of printing a confident list built from failed queries.
+@test "dr-policy --pending: a check sbx cannot answer stops the report" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
+    export DR_MOCK_FAIL_AT="policy check"
+    run dr-policy --pending
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not answer"* ]]
+    [[ "$output" == *a.example.com* ]]
+    # The host must not be reported as waiting on a decision nobody can make.
+    [[ "$output" != *"host(s) waiting"* ]]
 }
 
 # Without a port, policy check assumes 443. A rule for chipsandcheese.com:443

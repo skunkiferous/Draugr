@@ -881,3 +881,28 @@ codex_lib() {
     run dr-doctor
     [[ "$output" != *"older than"* ]]
 }
+
+# --- agent credentials -------------------------------------------------------
+#
+# sbx keeps the agent's token on the host, not in the mound. This check reads
+# the list of secrets, so a list without the service and a query that never
+# ran look alike. Only one of them means the agent starts signed out.
+
+@test "dr-doctor: reports the agent secret that sbx holds" {
+    export DR_MOCK_SECRETS=anthropic
+    run dr-doctor
+    [[ "$output" == *"configured with sbx"* ]]
+}
+
+@test "dr-doctor: a host with no secret says the agent starts signed out" {
+    export DR_MOCK_SECRETS=
+    run dr-doctor
+    [[ "$output" == *"secret. The agent starts signed out"* ]]
+}
+
+@test "dr-doctor: a failed secret query says so, instead of 'no secret'" {
+    export DR_MOCK_FAIL_AT="secret ls"
+    run dr-doctor
+    [[ "$output" == *"sbx did not answer"* ]]
+    [[ "$output" != *"starts signed out"* ]]
+}

@@ -241,6 +241,98 @@ load_helpers() {
     [[ "$output" != *"loopback only"* ]]
 }
 
+# --- a query that failed is not an empty answer ------------------------------
+#
+# Each helper here reads the policy and reports what it found. An empty answer
+# is a claim about the policy: no rule of ours, no open port, nothing to
+# remove. A query that failed read no policy at all, so it must not arrive as
+# one. dr_policy_adhoc has separated the two since dr-rm needed it.
+
+@test "dr_reach_rules: a failed query returns 2, not an empty list" {
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy ls"
+    load_helpers
+    run dr_reach_rules wsl 11434
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_reach_open: a failed query returns 2, not a closed port" {
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy ls"
+    load_helpers
+    run dr_reach_open wsl 11434
+    [ "$status" -eq 2 ]
+}
+
+# The listing prints "no wsl port rules" when it found none. That sentence
+# must never come from a query that read nothing.
+@test "dr-reach: a failed query stops the listing instead of claiming nothing" {
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy ls"
+    run dr-reach wsl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot list"* ]]
+    [[ "$output" != *"no wsl port"* ]]
+}
+
+# Nothing may be removed on the strength of a list that was never read. The
+# old code removed nothing and reported the port closed.
+@test "dr-reach --close: a failed query removes nothing and does not claim success" {
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy ls"
+    run dr-reach wsl --close 11434
+    [ "$status" -ne 0 ]
+    ! grep -q "policy rm" "$DR_MOCK_LOG"
+}
+
+# Opening must not add a rule next to rules it could not read. Name the stop
+# that fired: the check for "is it open already" comes first, and a later
+# check would also stop this, so only the message tells them apart.
+@test "dr-reach: a failed query opens nothing, and stops at the first check" {
+    export DR_MOCK_FAIL_AT="policy ls"
+    run dr-reach wsl 11434
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot read the policy rules"* ]]
+    ! grep -q "policy allow" "$DR_MOCK_LOG"
+}
+
+# These three callers query the policy a second time, after an earlier query
+# succeeded, so DR_MOCK_FAIL_AFTER is what reaches them. The ordinals were
+# measured: a listing queries once per side and then once more to print it;
+# an --only run queries for the port, for the unrequested ports, and for the
+# file it writes into the mound.
+
+# The report loop ran in a process substitution, where a failure is invisible.
+# It would print a heading and then nothing under it.
+@test "dr-reach: a query that fails while printing the listing says the list is short" {
+    export DR_MOCK_ADHOC="172.19.192.26:11434"
+    export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=1
+    run dr-reach wsl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"incomplete"* ]]
+}
+
+# The file carries the open ports into the mound. An empty list there says
+# every port is closed, so a failed query must leave the old file alone. The
+# port itself was opened, so this warns and the command still succeeds.
+@test "dr-reach: a failed query leaves the address file in the mound alone" {
+    export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=2
+    run dr-reach wsl 11434
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"address file in the mound was left as it was"* ]]
+    grep -q "policy allow" "$DR_MOCK_LOG"
+}
+
+# A courtesy report at the end of work that succeeded. Silence here would read
+# as "no unrequested port is open", which nothing checked.
+@test "dr-reach --only: a failed query does not claim there are no extra ports" {
+    export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=2
+    run dr-reach wsl --only 11434
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not check"* ]]
+    [[ "$output" == *"does not ask for"* ]]
+}
+
 # --- listing ----------------------------------------------------------------
 
 @test "dr-reach: reports no rules and names the configuration key" {

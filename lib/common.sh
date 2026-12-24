@@ -3454,6 +3454,21 @@ dr_policy_pending() {
 # dr_policy_allows <host[:port]> asks sbx whether this mound can reach the
 # destination. Let sbx interpret wildcards, ports and rule scope.
 #
+# Read the answer from the output, not from the exit status. Measured on sbx
+# 0.57: `policy check` exits 1 for a denial and also exits 1 for a query it
+# could not answer, so the status alone cannot tell the two apart. A missing
+# sandbox and an invalid target print `error: ...` on stderr and leave
+# stdout empty.
+#
+#   Allowed: on stdout   return 0, this mound can reach the destination
+#   Denied:  on stdout   return 1, a rule or the default refuses it
+#   neither              return 2, sbx did not answer the question
+#
+# Return 2 so a caller can tell a refusal from a broken query, the same as
+# dr_policy_adhoc and dr_policy_pending. Reading an unanswered query as a
+# denial reports a host as waiting for a decision that no rule can give it,
+# and hides the reason, because the error text is on the discarded stderr.
+#
 # An approval can stay in the queue after a rule allows the host. In a test,
 # `sbx policy allow network www.7-cpu.com` left the request pending. The
 # operator still had to retry the operation.
@@ -3461,9 +3476,20 @@ dr_policy_pending() {
 # Include the requested port. Without it, `policy check` tests port 443. A
 # rule for chipsandcheese.com:443 once hid a pending request for port 80.
 dr_policy_allows() {
-    local target=$1
-    dr_sbx policy check network "$target" --sandbox "$DRAUGR_SANDBOX" 2>/dev/null |
-        grep -q '^[[:space:]]*Allowed:'
+    local target=$1 _out
+    # Collect the output first. A pipeline would discard the exit status of
+    # sbx, and under pipefail `grep -q` closing the pipe can report SIGPIPE
+    # from a writer that had already answered.
+    _out=$(dr_sbx policy check network "$target" \
+        --sandbox "$DRAUGR_SANDBOX" 2>/dev/null) || :
+    # Anchor both patterns. A reason line can name a host called "Denied".
+    if printf '%s\n' "$_out" | grep -q '^[[:space:]]*Allowed:'; then
+        return 0
+    fi
+    if printf '%s\n' "$_out" | grep -q '^[[:space:]]*Denied:'; then
+        return 1
+    fi
+    return 2
 }
 
 # dr_policy_pending_count counts requests for this mound. dr-doctor and dr-up
@@ -3650,14 +3676,20 @@ dr_reach_rules() {
         wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
         *)   return 1 ;;
     esac
-    dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null |
+    # Return 2 if the query fails, the same as dr_policy_adhoc. A caller
+    # removes the rules named here, so an empty answer means "nothing to
+    # remove" and a failed query must never arrive as one: the removal would
+    # report success having removed nothing, and the port would stay open.
+    local _json
+    _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
+    printf '%s\n' "$_json" |
         jq -r --arg s "sandbox:$DRAUGR_SANDBOX" --arg re "$re" '
               .. | objects
               | select(.applies_to? == $s and .decision? == "allow")
               | select(.resource_type? == "network" and .editable? == true)
               | select(((.resources? // []) | length) == 1)
               | select(.resources[0] | test($re))
-              | .id? // empty' 2>/dev/null
+              | .id? // empty' 2>/dev/null || return 2
 }
 
 # dr_reach_record <side> <sandbox>: print the path to the list of managed ports.
@@ -3731,12 +3763,21 @@ dr_reach_open() {
         wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
         *)   return 1 ;;
     esac
-    dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null |
+    # Return 2 if the query fails, the same as dr_policy_adhoc. The caller
+    # compares this against the rule it wants, so a failed query arriving as
+    # an empty answer reads as "that port is not open", which is a claim this
+    # function did not establish. Collect before sorting, because sort
+    # accepts empty input and would hide the failure.
+    local _json _res
+    _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
+    _res=$(printf '%s\n' "$_json" |
         jq -r --arg s "sandbox:$DRAUGR_SANDBOX" --arg re "$re" '
               .. | objects
               | select(.applies_to? == $s and .decision? == "allow")
               | select(.resource_type? == "network" and .editable? == true)
-              | .resources[]? | select(test($re))' 2>/dev/null | sort -u
+              | .resources[]? | select(test($re))' 2>/dev/null) || return 2
+    [ -n "$_res" ] || return 0
+    printf '%s\n' "$_res" | sort -u
 }
 
 # dr_kit_allow_list <kit-dir>: read the hosts allowed by the kit.

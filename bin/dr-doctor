@@ -756,7 +756,16 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     # the problem later, as an agent that is not signed in.
     _svc=$(dr_agent_secret) || _svc=
     if [ -n "$_svc" ]; then
-        if dr_sbx secret ls 2>/dev/null | grep -qE "^\(global\)[[:space:]]+service[[:space:]]+$_svc\b"; then
+        # Read the list before searching it. A failed query gives no matching
+        # line, which is the same shape as a secret that is not there, and
+        # this check would then tell you the agent starts signed out when
+        # nothing had asked sbx at all.
+        if ! _secrets=$(dr_sbx secret ls 2>/dev/null); then
+            soft "$DRAUGR_AGENT credentials" "sbx did not answer: could not list secrets." \
+                "Draugr cannot tell whether '$_svc' is configured." \
+                "Check that the daemon is running:  sbx daemon status"
+        elif printf '%s\n' "$_secrets" |
+            grep -qE "^\(global\)[[:space:]]+service[[:space:]]+$_svc\b"; then
             ok "$DRAUGR_AGENT credentials" "$_svc configured with sbx"
         else
             # The instructions come from the agent module, because they differ.
