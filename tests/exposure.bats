@@ -295,3 +295,99 @@ clone_pty() {
         "$BATS_TEST_DIRNAME/../share/ssh-config.snippet"
     [ "$status" -eq 0 ]
 }
+
+# --- the user-global hook directory ------------------------------------------
+#
+# A hook can live next to the user's own configuration as well as in a
+# project. One acceptance then covers every project, including those that
+# already exist. The project hook still runs, after the global one.
+
+@test "hook: dr_hook_path finds the global hook, the project hook, and both" {
+    mkdir -p "$DRAUGR_CONFIG_HOME/hooks" "$DR_TMP/repo/.draugr/hooks"
+    printf '#!/bin/sh\nexit 0\n' > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    printf '#!/bin/sh\nexit 0\n' > "$DR_TMP/repo/.draugr/hooks/post-up"
+    chmod +x "$DRAUGR_CONFIG_HOME/hooks/post-up" "$DR_TMP/repo/.draugr/hooks/post-up"
+
+    # The global one FIRST. A project adds to the setup, it does not
+    # come before it.
+    run dr_hook_path post-up "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$DRAUGR_CONFIG_HOME/hooks/post-up" ]
+    [ "${lines[1]}" = "$DR_TMP/repo/.draugr/hooks/post-up" ]
+    [ "${#lines[@]}" -eq 2 ]
+
+    rm "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    run dr_hook_path post-up "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$DR_TMP/repo/.draugr/hooks/post-up" ]
+    [ "${#lines[@]}" -eq 1 ]
+
+    rm "$DR_TMP/repo/.draugr/hooks/post-up"
+    run dr_hook_path post-up "$DR_TMP/repo"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "hook: dr_hook_exists agrees with dr_hook_path" {
+    # Two callers decide whether to run a hook and whether to advise about
+    # one. They must not be able to disagree.
+    mkdir -p "$DR_TMP/repo/.draugr/hooks"
+    run dr_hook_exists post-up "$DR_TMP/repo"
+    [ "$status" -ne 0 ]
+
+    printf '#!/bin/sh\nexit 0\n' > "$DR_TMP/repo/.draugr/hooks/post-up"
+    chmod +x "$DR_TMP/repo/.draugr/hooks/post-up"
+    run dr_hook_exists post-up "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+
+    # Not executable is not a hook, for the search as well as for the run.
+    chmod -x "$DR_TMP/repo/.draugr/hooks/post-up"
+    run dr_hook_exists post-up "$DR_TMP/repo"
+    [ "$status" -ne 0 ]
+}
+
+@test "hook: the global hook runs, and before the project hook" {
+    mkdir -p "$DRAUGR_CONFIG_HOME/hooks" "$DR_TMP/repo/.draugr/hooks"
+    printf '#!/bin/sh\necho global >> "%s/ORDER"\n' "$DR_TMP" \
+        > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    printf '#!/bin/sh\necho project >> "%s/ORDER"\n' "$DR_TMP" \
+        > "$DR_TMP/repo/.draugr/hooks/post-up"
+    chmod +x "$DRAUGR_CONFIG_HOME/hooks/post-up" "$DR_TMP/repo/.draugr/hooks/post-up"
+    dr_trust_add "$DR_TMP/repo/.draugr/hooks/post-up" >/dev/null 2>&1 || true
+
+    run dr_hook post-up "$DR_TMP/repo"
+    [ -f "$DR_TMP/ORDER" ]
+    run cat "$DR_TMP/ORDER"
+    [ "${lines[0]}" = global ]
+}
+
+@test "hook: the global hook needs no trust entry" {
+    # dr_trust_check accepts anything under the user's own configuration
+    # directory, so the location is the permission. A global hook that
+    # demanded dr-trust would be a second mechanism saying the same thing.
+    mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
+    printf '#!/bin/sh\ntouch "%s/GLOBAL-RAN"\n' "$DR_TMP" \
+        > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    chmod +x "$DRAUGR_CONFIG_HOME/hooks/post-up"
+
+    run dr_hook post-up "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+    [ -f "$DR_TMP/GLOBAL-RAN" ]
+}
+
+@test "hook: the shipped proxy hook exits 0 when there is nothing to start" {
+    # It runs in EVERY project once installed, and dr_hook stops the command
+    # that called it when a hook fails. A project with no local model, or a
+    # machine with no model server, must not lose dr-up.
+    local hook="$DR_ROOT/share/ollama-proxy/post-up.hook"
+    [ -f "$hook" ]
+
+    DRAUGR_MODEL= run bash "$hook" "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+
+    # A model is set but the proxy script is not where it should be.
+    DRAUGR_MODEL=somemodel DRAUGR_SHARE="$DR_TMP/nowhere" \
+        run bash "$hook" "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing was started"* ]]
+}

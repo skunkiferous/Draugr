@@ -12,12 +12,30 @@
 
 # --- Which agent, and the size of the mound ---------------------------------
 
-# claude | codex | copilot | cursor | devin | docker-agent | droid | kiro |
-# opencode | shell
+# claude | codex | copilot | cursor | devin | docker-agent | droid |
+# hermes-local | kiro | opencode | shell
 #
 # Draugr supports memory transfer for Claude Code and Codex. See lib/agents/.
 # dr-mem reports an error for other agents.
 #DRAUGR_AGENT=claude
+
+# hermes-local is Hermes Agent against a model on THIS machine. It is the
+# only agent here with no cloud vendor behind it: it needs no sign-in and
+# holds no key, and it cannot work without the three model settings below.
+# Everything else about it is already configured. The whole block:
+#
+#   DRAUGR_AGENT=hermes-local
+#   DRAUGR_MODEL="qwen3.8-27b-128k"
+#   DRAUGR_MODEL_CTX="131072"
+#   DRAUGR_MODEL_URL="11435"
+#   DRAUGR_WSL_REACH="11435"
+#
+# 11435 is the query-only proxy in share/ollama-proxy, not Ollama's own
+# 11434. If you give the port a name, as the section further down shows,
+# both of those become "@model" and one definition moves it.
+#
+# Then run  dr-init --model-hook  once, so dr-up starts the proxy for you.
+# See docs/AGENT-SUPPORT.md.
 
 # dr-go splits this value on spaces and passes the arguments to the agent.
 # Leave it empty to start the agent without extra arguments. Use the syntax
@@ -54,6 +72,7 @@
 #   DRAUGR_AGENT_ARGS_CURSOR    DRAUGR_AGENT_ARGS_DEVIN     DRAUGR_AGENT_ARGS_DROID
 #   DRAUGR_AGENT_ARGS_KIRO      DRAUGR_AGENT_ARGS_OPENCODE  DRAUGR_AGENT_ARGS_SHELL
 #   DRAUGR_AGENT_ARGS_DOCKER_AGENT     (the hyphen becomes an underscore)
+#   DRAUGR_AGENT_ARGS_HERMES_LOCAL     (the same rule)
 #
 # An agent-specific value replaces the generic value. An empty value
 # clears it. Draugr reads the project settings after this file, so a
@@ -165,6 +184,21 @@
 # The cheap background tier. The default is DRAUGR_MODEL, because two models are
 # faster only if both stay on the card at the same time.
 #DRAUGR_MODEL_FAST="qwen3:8b"
+
+# Ask for a context window, in tokens. Empty lets the agent decide.
+#
+# SET THIS TO THE MODEL'S OWN num_ctx. Ollama allocates the KV cache when it
+# LOADS a model, so this is not a per-request limit: a value that differs
+# from the one the resident model was loaded with reloads it, and that costs
+# the whole load time on the first prompt. Measured on qwen3:8b, the same
+# model took 5.6 GB of VRAM at 4096 and 7.5 GB at 16384.
+#
+# To see what a model was built with:  ollama show <model> --modelfile
+# To see what is loaded right now:     ollama ps
+#
+# The qwen3.8-27b-128k above bakes in 131072, so that is the value to send.
+# Hermes Agent also refuses to use tools below 64000.
+#DRAUGR_MODEL_CTX="131072"
 
 # --- Environment for the agent ----------------------------------------------
 

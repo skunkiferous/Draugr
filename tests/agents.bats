@@ -232,3 +232,317 @@ modules() {
         [ -n "$(dr_agent_signin somesvc)" ] || { printf 'no hint for %s\n' "$a" >&2; return 1; }
     done
 }
+
+# --- the workload reference --------------------------------------------------
+#
+# sbx accepts one of its own agent names OR a kit reference in the same
+# position. Every built-in agent is its own reference, so the mapping is
+# invisible for all of them, and that invisibility is what these test.
+
+@test "agent workload: a built-in agent is its own reference" {
+    local a
+    for a in claude codex devin shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        [ "$(DRAUGR_AGENT=$a dr_agent_workload_ref)" = "$a" ] || {
+            printf '%s mapped to %s\n' "$a" "$(dr_agent_workload_ref)" >&2
+            return 1
+        }
+    done
+}
+
+@test "agent workload: hermes-local names a kit, not its own name" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local ref; ref=$(dr_agent_workload_ref)
+    # Not the agent name: sbx does not know it, and passing it through
+    # fails at creation with a message about an unknown agent.
+    [ "$ref" != hermes-local ]
+    # A reference sbx can resolve. docker.io is in kit.allowedSources, so
+    # no setting has to change for this to load.
+    [[ "$ref" == docker.io/* ]]
+}
+
+@test "agent workload: hermes-local is in the list of agents" {
+    # Without this, dr-config rejects the name and the agent cannot be
+    # selected at all, whatever the module says.
+    printf '%s\n' "${DR_AGENTS[@]}" | grep -qx hermes-local
+}
+
+# --- the agent's own kit -----------------------------------------------------
+
+@test "agent kit: only an agent that needs one names a kit" {
+    local a
+    for a in claude codex devin shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        # Return 1, not an empty line. dr_kit_refs appends what it is given,
+        # so an empty line would become an empty --kit argument.
+        run dr_agent_kit_ref
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+    done
+
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    run dr_agent_kit_ref
+    [ "$status" -eq 0 ]
+    [ -d "$output" ]
+    [ -f "$output/spec.yaml" ]
+}
+
+@test "agent kit: the hermes-local kit closes the cloud model endpoints" {
+    # The workload this agent uses allows sixteen hosts and declares
+    # credentials for four vendors. A mixin cannot remove those rules, so it
+    # denies the model endpoints instead: deny wins over allow in v3, and a
+    # key that cannot reach its host cannot be used. An edit that drops one
+    # of these fails here.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml" host
+    [ -f "$spec" ]
+    for host in api.anthropic.com platform.claude.com api.openai.com \
+                openrouter.ai api.githubcopilot.com copilot.github.com; do
+        grep -qE "^[[:space:]]*-[[:space:]]+\"?$host\"?[[:space:]]*$" "$spec" || {
+            printf 'the kit does not deny %s\n' "$host" >&2
+            return 1
+        }
+    done
+}
+
+@test "agent kit: the hermes-local kit holds nothing but the deny rules" {
+    # It used to write the endpoint into config.yaml from a startup command.
+    # That ran with the address the mound was BUILT with, which goes stale
+    # when WSL restarts, so the writing moved to the attach file. A kit that
+    # writes it again would reintroduce the stale address.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml"
+    run grep -nE '^[^#]*(lifecycle@1|hermes config set)' "$spec"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit configures the agent again:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
+@test "agent kit: the hermes-local kit declares no credential of its own" {
+    # Nothing here reaches a vendor, so there is no key to hold. Adding one
+    # would give the sbx proxy something to inject.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml"
+    run grep -nE '^[^#]*credential@1' "$spec"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit declares a credential:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
+@test "agent kit: the hermes-local kit adds no allow rule" {
+    # The model endpoint's allow belongs in DRAUGR_WSL_REACH, next to every
+    # other rule the project has, where dr-policy shows it. An allow hidden
+    # in the kit would be the one rule dr-policy could not explain.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml"
+    run grep -nE '^[^#]*allow' "$spec"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit adds an allow rule:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
+@test "agent kit: the hermes-local kit leaves the code hosts open" {
+    # They are in the machine-wide sbx defaults, they are not model
+    # endpoints, and denying them would break git inside the mound.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml" host
+    for host in github.com api.github.com raw.githubusercontent.com; do
+        grep -qE "^[[:space:]]*-[[:space:]]+\"?$host\"?[[:space:]]*$" "$spec" && {
+            printf 'the kit denies %s, which would break git\n' "$host" >&2
+            return 1
+        }
+    done
+    return 0
+}
+
+# --- preparing the agent inside the mound ------------------------------------
+#
+# Hermes reads its endpoint only from a configuration file: no flag carries
+# it and the documented environment variable is not implemented. The file has
+# to be written at ATTACH, because a bare DRAUGR_MODEL_URL resolves to this
+# machine's current address and WSL gets a new one when it restarts.
+
+@test "model setup: no agent prepares anything in the mound by default" {
+    local a
+    for a in claude codex devin shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        run dr_agent_model_setup http://example.test:11435 somemodel
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "model setup: hermes-local writes the endpoint it is given" {
+    DRAUGR_AGENT=hermes-local
+    dr_agent_load
+
+    DRAUGR_MODEL_CTX=131072 run dr_agent_model_setup http://example.test:11435 somemodel
+    [ "$status" -eq 0 ]
+    # A shell line for the attach file, not a KEY=value pair.
+    [[ "$output" == *"hermes config set model.base_url"* ]]
+
+    # The provider has to be pinned here and not only passed as a flag. The
+    # workload's own startup command writes whichever vendor secret is bound
+    # into the same file on every start, so a mound with an Anthropic secret
+    # comes up holding provider anthropic. Leaving that in place would make
+    # anything that reads the file rather than the flags follow it.
+    [[ "$output" == *"model.provider custom"* ]]
+    [[ "$output" == *"model.default somemodel"* ]]
+    # The /v1 suffix is added once and not twice.
+    [[ "$output" == *"http://example.test:11435/v1"* ]]
+    [[ "$output" != *"/v1/v1"* ]]
+    [[ "$output" == *"model.ollama_num_ctx"* ]]
+    [[ "$output" == *131072* ]]
+    # EVERY line reports its own failure, checked per line rather than over
+    # the whole output: with one report anywhere, a missing one on another
+    # line passes. Without it the attach runs against whatever the file
+    # already held, which is the stale address this function exists to stop.
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        [[ "$line" == *">&2"* ]] || {
+            printf 'this setup line reports no failure:\n  %s\n' "$line" >&2
+            return 1
+        }
+    done <<< "$output"
+
+    # A URL that already ends in /v1 keeps exactly one.
+    run dr_agent_model_setup http://example.test:11435/v1 somemodel
+    [[ "$output" == *"http://example.test:11435/v1"* ]]
+    [[ "$output" != *"/v1/v1"* ]]
+
+    # No context set: say nothing rather than send a number the model server
+    # would have to reload for.
+    [[ "$output" != *ollama_num_ctx* ]]
+
+    # No endpoint: nothing at all, rather than a line that writes an empty
+    # base_url over a working one.
+    run dr_agent_model_setup "" somemodel
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "model setup: the attach file carries the setup lines" {
+    # dr_attach_rc is what reaches the mound. A function nothing calls would
+    # pass every test above and configure nothing.
+    run grep -nE 'dr_agent_model_setup .\$url' "$DR_ROOT/lib/common.sh"
+    [ "$status" -eq 0 ] || {
+        printf 'nothing puts the setup lines in the attach file\n' >&2
+        return 1
+    }
+}
+
+@test "agent env: hermes-local asks for a context that Hermes accepts" {
+    # Hermes refuses to use tools below 64,000 tokens and says so. A default
+    # under that limit would look configured and not work.
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local example
+    example=$(grep -oE 'DRAUGR_MODEL_CTX="?[0-9]+' "$DR_ROOT/share/config.example" |
+              head -1 | grep -oE '[0-9]+') || skip "no example context in config.example"
+    [ "$example" -ge 64000 ]
+}
+
+@test "agent model: hermes-local pins the provider" {
+    # With no provider, Hermes resolves "auto", which finds no credential
+    # and no endpoint, and the session fails on the first prompt.
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    run dr_agent_model_args http://example.test:11435/v1 somemodel
+    [ "$status" -eq 0 ]
+    [[ "$output" == *custom* ]]
+    [[ "$output" == *somemodel* ]]
+}
+
+@test "agent secret: hermes-local needs none, because the model is local" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    run dr_agent_secret
+    [ "$status" -eq 1 ]
+    # dr-doctor still needs a line to print under the heading.
+    [ -n "$(dr_agent_signin somesvc)" ]
+}
+
+# --- the name sbx records -----------------------------------------------------
+#
+# sbx stores what it installed. For its own agents that is the agent name;
+# for a kit reference it is the kit's name. Every command that compares the
+# two has to know the difference, or an agent Draugr adds looks like the
+# wrong agent in its own mound.
+
+@test "workload name: a built-in agent records its own name" {
+    local a
+    for a in claude codex devin shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        [ "$(DRAUGR_AGENT=$a dr_agent_workload_name)" = "$a" ] || {
+            printf '%s recorded as %s\n' "$a" "$(dr_agent_workload_name)" >&2
+            return 1
+        }
+    done
+}
+
+@test "workload name: a reference is reduced to the kit name" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    # Measured: sbx ls --json reports "hermes-agent" for this workload.
+    [ "$(dr_agent_workload_name)" = hermes-agent ]
+
+    # The three spellings a reference can arrive in.
+    DR_HERMES_WORKLOAD=docker.io/sbx/hermes-agent:latest
+    [ "$(dr_agent_workload_name)" = hermes-agent ]
+    DR_HERMES_WORKLOAD=docker.io/sbx/hermes-agent@sha256:531e5c7d6d0f
+    [ "$(dr_agent_workload_name)" = hermes-agent ]
+    DR_HERMES_WORKLOAD=/mnt/c/Code/Draugr/share/hermes-agent
+    [ "$(dr_agent_workload_name)" = hermes-agent ]
+}
+
+@test "installed agent: the kit name counts as the configured agent" {
+    # dr-go refuses the session and dr-mem loads the wrong layout when this
+    # is wrong, so both the yes and the no cases are tested.
+    #
+    # A plain assignment, not a prefix: the function reads DRAUGR_AGENT at
+    # call time, as every caller does, and a prefix would not survive the
+    # load.
+    DRAUGR_AGENT=hermes-local
+    dr_agent_load
+
+    run dr_agent_installed_is_configured hermes-agent
+    [ "$status" -eq 0 ]
+    run dr_agent_installed_is_configured hermes-local
+    [ "$status" -eq 0 ]
+
+    # A genuinely different agent still has to be caught. That check is the
+    # reason the comparison exists.
+    run dr_agent_installed_is_configured claude
+    [ "$status" -ne 0 ]
+
+    # sbx said nothing. The callers decide what to do, so this is not a match.
+    run dr_agent_installed_is_configured ""
+    [ "$status" -ne 0 ]
+
+    # And still not a match when there is no configured agent to compare it
+    # with. Without the guard, two empty strings are equal, the mound reads
+    # as holding the right agent, and dr-go attaches to one it knows nothing
+    # about. This is the case the guard is for.
+    DRAUGR_AGENT=
+    run dr_agent_installed_is_configured ""
+    [ "$status" -ne 0 ]
+
+    # A built-in agent is unaffected.
+    DRAUGR_AGENT=claude
+    dr_agent_load
+    run dr_agent_installed_is_configured claude
+    [ "$status" -eq 0 ]
+    run dr_agent_installed_is_configured codex
+    [ "$status" -ne 0 ]
+}
+
+@test "known layouts: the list names only agents whose memory is measured" {
+    # dr-mem prints this list in the message that says a layout is unknown.
+    # A module can exist for an agent whose layout is not measured, and
+    # naming it there would contradict the sentence above it.
+    run dr_agent_mem_known
+    [[ "$output" == *claude* ]]
+    [[ "$output" == *codex* ]]
+    [[ "$output" != *hermes-local* ]]
+    [[ "$output" != *default* ]]
+
+    # dr_kit_reserved_names needs every module, so that list is different
+    # and must keep hermes-local in it.
+    run dr_agent_known
+    [[ "$output" == *hermes-local* ]]
+}

@@ -287,8 +287,11 @@ fi
 # Only when sbx SAYS which agent it installed. With no answer, nothing here
 # refuses: unknown is not a reason to stop a session.
 if [ "$DRAUGR_AGENT" != shell ]; then
+    # Compare against the workload, not the name. An agent Draugr adds runs
+    # a kit whose name is not the agent's, so a plain comparison would
+    # refuse every session of such an agent.
     _in_mound=$(dr_sandbox_agent "$DRAUGR_SANDBOX")
-    if [ -n "$_in_mound" ] && [ "$_in_mound" != "$DRAUGR_AGENT" ]; then
+    if [ -n "$_in_mound" ] && ! dr_agent_installed_is_configured "$_in_mound"; then
         dr_die \
             "$DRAUGR_SANDBOX has $_in_mound in it, and you asked for $DRAUGR_AGENT" \
             "sbx installs the agent when it creates a mound, so a changed" \

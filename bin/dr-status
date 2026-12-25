@@ -228,13 +228,23 @@ row remote "$DRAUGR_REMOTE"
 # Show the model endpoint and whether it answers when a model is set.
 if [ -n "${DRAUGR_MODEL:-}" ]; then
     _surl=$(dr_model_url) || _surl=
-    case ${_surl:+$(dr_model_probe "$_surl")} in
+    _sstate=${_surl:+$(dr_model_probe "$_surl")}
+    case $_sstate in
         proxy|alive) row model "$DRAUGR_MODEL at $_surl" ;;
         bare)        row model "$DRAUGR_MODEL at $_surl ${_DR_YELLOW}(no proxy)${_DR_OFF}" ;;
         stalled)     row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(proxy answered, model server did not)${_DR_OFF}" ;;
         dead)        row model "$DRAUGR_MODEL at $_surl ${_DR_RED}(no answer. dr-go will stop.)${_DR_OFF}" ;;
         *)           row model "$DRAUGR_MODEL at ${_surl:-$DRAUGR_MODEL_URL}" ;;
     esac
+
+    # Name the fix under the row, and only while there is one to name.
+    # Pass the state so this does not probe the same endpoint twice.
+    if _sadvice=$(dr_model_hook_advice "$DR_REPO" "$_sstate"); then
+        printf '%s\n' "$_sadvice" | tail -n +2 |
+            while IFS= read -r _sline; do
+                printf '  %s%s%s\n' "$_DR_DIM" "$_sline" "$_DR_OFF"
+            done
+    fi
 fi
 
 # Show the state of each required mound. Use dr-dep for its claims.

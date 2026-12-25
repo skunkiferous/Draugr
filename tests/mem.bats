@@ -1365,3 +1365,29 @@ stop_fakes() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"the memory store path is unsafe"* ]]
 }
+
+@test "mem sync auto: dr-up does not import for an agent with no measured layout" {
+    # dr-mem refuses such a transfer, correctly. That refusal is not a failed
+    # import, and reporting it on every dr-up would train the reader to
+    # ignore the line that reports a real one. So dr-up asks first.
+    #
+    # Checked on the shipped file because the alternative needs a mound built
+    # with an agent whose layout is unknown, which is what the condition is
+    # there to avoid creating.
+    run grep -nE 'DRAUGR_MEM_SYNC. = auto.*dr_agent_mem_supported' "$DR_ROOT/bin/dr-up"
+    [ "$status" -eq 0 ] || {
+        printf 'dr-up imports memory without asking whether the agent has a layout\n' >&2
+        return 1
+    }
+}
+
+@test "mem sync: the unknown-layout message names only measured layouts" {
+    # dr-mem prints this list in the message that says a layout is unknown,
+    # so a module for an agent whose layout is not measured must not appear
+    # in it. dr_agent_known names every module and is a different list.
+    run grep -nE 'Known layouts:.*dr_agent_mem_known' "$DR_ROOT/bin/dr-mem"
+    [ "$status" -eq 0 ] || {
+        printf 'dr-mem lists every module as a known layout\n' >&2
+        return 1
+    }
+}

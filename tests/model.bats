@@ -375,3 +375,95 @@ fake_curl() {
     grep -qF 'UPSTREAM=${OLLAMA_PROXY_UPSTREAM:-127.0.0.1:11434}' \
         "$DR_ROOT/share/ollama-proxy/ollama-proxy"
 }
+
+# --- advice about the proxy hook ---------------------------------------------
+#
+# A mound that uses a local model is useless until the proxy runs, and
+# nobody should start it by hand after each reboot. These tests are about
+# SILENCE as much as about the message: the advice appears on every command
+# while it applies, so a case that should be quiet and is not would be worse
+# than no advice at all.
+#
+# Three conditions, each tested alone. One assertion on the positive case
+# would pass even if the function ignored two of them.
+
+@test "model advice: it names the fix when the endpoint is down and no hook runs" {
+    DRAUGR_MODEL=somemodel
+    # A port nothing listens on, so the probe reports dead without waiting
+    # for a timeout.
+    DRAUGR_MODEL_URL=59997
+    run dr_model_hook_advice "$DR_TMP/repo"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no post-up hook"* ]]
+    # Both ways out: once by hand, and once for good.
+    [[ "$output" == *"ollama-proxy start"* ]]
+    [[ "$output" == *"dr-init --model-hook"* ]]
+}
+
+@test "model advice: it is silent once a hook is installed" {
+    DRAUGR_MODEL=somemodel
+    DRAUGR_MODEL_URL=59997
+    mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
+    printf '#!/bin/sh\nexit 0\n' > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    chmod +x "$DRAUGR_CONFIG_HOME/hooks/post-up"
+
+    run dr_model_hook_advice "$DR_TMP/repo"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "model advice: it is silent when the endpoint answers" {
+    DRAUGR_MODEL=somemodel
+    DRAUGR_MODEL_URL=59997
+    # Pass the state, which is what dr-status does rather than probe twice.
+    local s
+    for s in proxy alive bare stalled unknown; do
+        run dr_model_hook_advice "$DR_TMP/repo" "$s"
+        [ "$status" -ne 0 ] || { printf 'advised for state %s\n' "$s" >&2; return 1; }
+        [ -z "$output" ]
+    done
+}
+
+@test "model advice: it is silent for a project that uses no local model" {
+    DRAUGR_MODEL=
+    DRAUGR_MODEL_URL=59997
+    run dr_model_hook_advice "$DR_TMP/repo" dead
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr-init --model-hook: installs the shipped hook and refuses to clobber" {
+    run dr-init --model-hook
+    [ "$status" -eq 0 ]
+    [ -x "$DRAUGR_CONFIG_HOME/hooks/post-up" ]
+    # The shipped file, not something invented here.
+    run diff "$DR_ROOT/share/ollama-proxy/post-up.hook" \
+        "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    [ "$status" -eq 0 ]
+
+    # A second run must not overwrite a hook the user may have edited or
+    # written themselves.
+    printf '#!/bin/sh\necho mine\n' > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    run dr-init --model-hook
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"already installed"* ]]
+    run cat "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    [[ "$output" == *mine* ]]
+
+    # --force is the way through, and it is named in the refusal.
+    run dr-init --model-hook --force
+    [ "$status" -eq 0 ]
+    run cat "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    [[ "$output" != *mine* ]]
+}
+
+@test "dr-init --model-hook: it touches no project" {
+    # It is set-up for this machine, not for a repository, so it must work
+    # outside one and write nothing into the working directory.
+    mkdir -p "$DR_TMP/notarepo"
+    cd "$DR_TMP/notarepo"
+    run dr-init --model-hook
+    [ "$status" -eq 0 ]
+    [ ! -e "$DR_TMP/notarepo/.draugr.conf" ]
+    [ ! -e "$DR_TMP/notarepo/.draugr" ]
+}

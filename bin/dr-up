@@ -142,7 +142,20 @@ if [ -n "$DRAUGR_WIN_PUBLISH" ]; then
 fi
 
 # Append the agent, repository, and extra workspaces in that order.
-create_args+=("$DRAUGR_AGENT" "$DR_REPO_WIN")
+#
+# sbx takes one of its own agent names OR a kit reference here. An agent
+# that sbx does not know supplies the reference from its module, so ask the
+# module rather than passing the name. A local directory still has to be a
+# path that sbx.exe can read; a registry reference passes through unchanged.
+_workload=$(dr_agent_workload_ref)
+case "$_workload" in
+    /*) _workload=$(dr_path_win_kit "$_workload") || dr_die \
+            "cannot convert the $DRAUGR_AGENT workload to a path that sbx.exe can read" \
+            "The workload is at $(dr_agent_workload_ref)." \
+            "A path outside /mnt/<drive> needs \$WSL_DISTRO_NAME, which WSL sets." \
+            "Put the Draugr checkout on a Windows drive." ;;
+esac
+create_args+=("$_workload" "$DR_REPO_WIN")
 
 # Set aside the access suffix before converting the mount path.
 # Add it back to the Windows path that sbx receives.
@@ -519,7 +532,12 @@ fi
 
 # Restore memory before dr-go attaches. --if-empty keeps the store
 # from overwriting context that the agent already wrote.
-if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ]; then
+#
+# Skip an agent whose memory layout Draugr has not measured. dr-mem refuses
+# such a transfer, correctly, but that refusal is not a failed import, and
+# reporting it on every single dr-up would train the user to ignore the
+# line that reports a real one.
+if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ] && dr_agent_mem_supported; then
     "$_dr_bin/dr-mem" import --if-empty --yes \
         || dr_warn "automatic memory import failed. To retry, run dr-mem import."
 fi
@@ -547,7 +565,7 @@ done
 
 # The hook sets up Samba and can replace smb.conf. Save the list of managed
 # shares before the hook runs. Use it to close connections to removed shares.
-if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
+if [ -n "$DRAUGR_FORGE" ] && dr_hook_exists post-up "$DR_REPO" &&
    [ -f "$DRAUGR_ROOT/lib/forge/gateway-shares.sh" ] && dr_forge_available && dr_forge_publishes_proxy; then
     (
         # Hold the lock while reading shares, running the hook, and applying changes.
@@ -572,6 +590,18 @@ if [ -n "$DRAUGR_FORGE" ] && [ -x "$DR_REPO/.draugr/hooks/post-up" ] &&
     ) 9< "$DR_REPO/.draugr"
 else
     dr_hook post-up "$DR_REPO"
+fi
+
+# Probe the model endpoint only now, after the hook has had its chance to
+# start it. This never refuses: dr-go makes that decision, and a mound that
+# is up is still worth having. It only names the fix for a user who has not
+# set one up yet, and says nothing at all once they have.
+if _advice=$(dr_model_hook_advice "$DR_REPO"); then
+    dr_warn "$(printf '%s' "$_advice" | head -1)"
+    printf '%s\n' "$_advice" | tail -n +2 |
+        while IFS= read -r _line; do
+            printf '  %s%s%s\n' "$_DR_DIM" "$_line" "$_DR_OFF" >&2
+        done
 fi
 
 # A rebuild removes ~/.ssh/draugr_forge and the managed Host *.forge block.

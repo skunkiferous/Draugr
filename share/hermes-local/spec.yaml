@@ -1,0 +1,66 @@
+# syntax=docker/sandbox-kit:3
+#
+# share/hermes-local/spec.yaml: make Hermes Agent use the model server on
+# this machine, and only that. Draugr adds this kit when DRAUGR_AGENT is
+# "hermes-local".
+#
+# The workload is docker.io/sbx/hermes-agent, which Docker publishes and
+# pins by digest. It is built for the cloud: it allows sixteen hosts and
+# declares credentials for Anthropic, OpenAI, OpenRouter and Copilot. This
+# kit closes the model endpoints among those, so there is nothing to build
+# and no kit builder is involved.
+#
+# THE ENDPOINT IS NOT WRITTEN HERE. A kit's startup command runs with what
+# the mound was BUILT with, and a bare DRAUGR_MODEL_URL resolves to this
+# machine's current address, which changes when WSL restarts. So the address
+# would be stale from the next reboot, with nothing to say so. Draugr writes
+# it at attach instead, in dr_agent_model_setup in lib/agents/hermes-local.sh,
+# which is the only moment it knows the current one.
+#
+# IT ADDS NO ALLOW RULE. The model endpoint is an ordinary Draugr resource,
+# so its allow comes from DRAUGR_WSL_REACH, next to every other rule the
+# project has, where dr-policy can show it and dr-up can report that it
+# changed. An allow buried in here would be the one rule those commands
+# could not explain. The deny rules below are different: they are what makes
+# this agent the local one, not a project's choice.
+#
+# Validate after an edit:  sbx kit validate share/hermes-local
+schemaVersion: "3"
+kind: mixin
+
+displayName: Hermes Agent, local model
+description: Closes the cloud model endpoints, so Hermes Agent uses the host's own.
+
+capabilities:
+  # deny wins over allow in v3, and a mixin cannot remove an allow that the
+  # workload declares. So the cloud model endpoints are closed here.
+  #
+  # This is what the agent name promises. The workload also injects a
+  # credential into four of these hosts when a matching sbx secret is bound,
+  # and a key that cannot reach its host cannot be used.
+  #
+  # github.com, api.github.com and raw.githubusercontent.com are left open.
+  # They are in the machine-wide sbx defaults as well, they are not model
+  # endpoints, and closing them would break git inside the mound.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        deny:
+          # The four vendors the workload holds credentials for.
+          - api.anthropic.com
+          - platform.claude.com
+          - api.openai.com
+          - openrouter.ai
+          - "*.openrouter.ai"
+          - api.githubcopilot.com
+          - api.individual.githubcopilot.com
+          - api.business.githubcopilot.com
+          - api.enterprise.githubcopilot.com
+          - copilot.github.com
+          # Model catalogues. The model is on this machine and is not listed
+          # in either of them.
+          - models.dev
+          - opencode.ai
+          # Hermes Agent's own service. Nothing in a local session needs it.
+          - hermes-agent.nousresearch.com
+

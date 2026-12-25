@@ -75,6 +75,26 @@
 #                                 recent session", one on each line, for
 #                                 DRAUGR_AGENT_CONTINUE. Nothing when Draugr
 #                                 does not know them
+#   dr_agent_workload_ref         what to put in sbx's agent position. sbx
+#                                 accepts one of its own built-in names OR a
+#                                 kit reference, and its built-in list is
+#                                 fixed. An agent that sbx does not know
+#                                 returns the reference that supplies it. The
+#                                 default returns the agent's name, which is
+#                                 what every built-in agent needs
+#   dr_agent_kit_ref              a kit this agent ALWAYS needs, beyond the
+#                                 project's own. Return 1 when there is none.
+#                                 dr_kit_refs appends it, as it appends the
+#                                 generated Codex kit, so one list reaches
+#                                 sbx, the build record and the drift report
+#   dr_agent_model_setup          shell lines that prepare the agent for the
+#                                 local endpoint, run in the mound at ATTACH,
+#                                 before the agent starts. For an agent whose
+#                                 endpoint lives in a configuration FILE that
+#                                 no flag and no variable can reach. Attach is
+#                                 the only moment Draugr knows the current
+#                                 address of this machine, so anything written
+#                                 earlier goes stale when WSL gets a new one
 #
 # pack, unpack, and list use the same directory layout. pack writes it,
 # unpack reads it, and list names its files. dr-mem transfers the directory
@@ -179,3 +199,16 @@ dr_agent_session_present() { printf 'unknown\n'; }
 # A guessed argument can become the first prompt or an invalid flag.
 # dr-doctor reports that DRAUGR_AGENT_CONTINUE has no effect for this agent.
 dr_agent_continue_args() { return 0; }
+
+# Every built-in agent is its own reference: sbx reads the name. Only an
+# agent that sbx does not know needs to name a kit instead, so the default
+# is the name itself and nothing changes for claude, codex and the rest.
+dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+
+# Most agents need no kit of their own. Return 1 so dr_kit_refs appends
+# nothing, which is not the same as appending an empty line.
+dr_agent_kit_ref() { return 1; }
+
+# Nothing is prepared in the mound by default. An empty answer adds no line
+# to the attach file, so the session starts exactly as it does today.
+dr_agent_model_setup() { return 0; }

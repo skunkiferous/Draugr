@@ -9,6 +9,45 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ## [Unreleased]
 
+### Added
+
+- `DRAUGR_AGENT=hermes-local` runs Hermes Agent against a model on your own
+  machine. It is the first agent here with no vendor behind it: no sign-in,
+  no key, and the cloud model endpoints closed. Set `DRAUGR_MODEL`,
+  `DRAUGR_MODEL_CTX`, `DRAUGR_MODEL_URL` and a matching reach rule, and the
+  rest is configured. Memory transfer and plugins are not supported, and
+  `dr-mem` says so rather than guessing at the `~/.hermes` layout.
+  [Hermes Agent on a local model](docs/AGENT-SUPPORT.md#hermes-agent-on-a-local-model)
+- Agent modules can prepare the agent inside the mound at attach, through
+  `dr_agent_model_setup`. This is for an agent whose endpoint lives in a
+  configuration file that no flag and no variable reaches: attach is the only
+  moment Draugr knows the current address of this machine, so anything
+  written earlier is stale once WSL restarts. Nothing changes for Claude
+  Code, which uses a variable, or Codex, which uses arguments.
+- Agent modules can name a workload other than their own name. sbx accepts
+  a kit reference wherever it accepts one of its ten built-in agent names,
+  and `kit.shortcuts.<name>` can only be set for those ten, so an agent
+  Draugr adds supplies the reference from `dr_agent_workload_ref`. Nothing
+  changes for the built-in agents, which are their own reference.
+- Hooks can live in `~/.config/draugr/hooks/<name>` as well as in a
+  project. The global hook runs first, then the project's, so a project
+  adds to the setup rather than replacing it. A global hook needs no
+  `dr-trust` entry: it is trusted by sitting in your own configuration
+  directory, which is the same rule that already covers the files beside it.
+- `dr-init --model-hook` installs a `post-up` hook that starts the
+  query-only Ollama proxy, in every project at once. It refuses to
+  overwrite an existing hook without `--force`, and does nothing in a
+  project that sets no `DRAUGR_MODEL`.
+- `DRAUGR_MODEL_CTX` sets the context window to ask the model server for.
+  With Ollama this is a load-time allocation, not a per-request limit: a
+  value that differs from the one the resident model was loaded with
+  reloads it. The same `qwen3:8b` measured 5.6 GB of VRAM at 4096 and
+  7.5 GB at 16384. [`DRAUGR_MODEL_CTX`](docs/CONFIG.md#draugr_model_ctx)
+- `dr-up` and `dr-status` say when the model endpoint is down and no hook
+  starts it, and name both fixes. They say nothing once either one is in
+  place, and `dr-up` never refuses over it: the probe runs after the hook
+  has had its chance.
+
 ### Fixed
 
 - `dr-layer provision --iso` can finish. It created the VM and installed

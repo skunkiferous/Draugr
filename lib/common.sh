@@ -714,11 +714,17 @@ DR_NAMES_FILE="$DR_CONFIG_USER/names"
 # modules under lib/agents/. Other agents use default.sh.
 # Add an agent here to include its argument key in DR_KEYS.
 #
-# This is the list "sbx create --help" printed on 0.57.0. Read it from there
-# again after an sbx upgrade: sbx supplies the agents, Draugr only passes the
-# name through, so a name Draugr invents fails at creation and a name Draugr
-# omits cannot take agent arguments.
-DR_AGENTS=(claude codex copilot cursor devin docker-agent droid kiro opencode shell)
+# Most of this is the list "sbx create --help" printed on 0.57.0. Read it
+# from there again after an sbx upgrade: for those agents Draugr passes the
+# name straight through, so a name sbx does not know fails at creation, and
+# a name Draugr omits cannot take agent arguments.
+#
+# hermes-local is the exception, and the reason dr_agent_workload_ref exists.
+# sbx also accepts a KIT REFERENCE wherever it accepts an agent name, so an
+# agent Draugr adds itself supplies the reference from its module and never
+# reaches sbx as a bare name. Its name cannot be registered with sbx: the
+# kit.shortcuts.<name> settings exist only for sbx's own agents.
+DR_AGENTS=(claude codex copilot cursor devin docker-agent droid hermes-local kiro opencode shell)
 
 # dr_agent_args_key <agent>: build the argument key for one agent.
 # Uppercase the agent name and replace hyphens with underscores.
@@ -736,7 +742,7 @@ DR_KEYS=(
     DRAUGR_AGENT DRAUGR_AGENT_ARGS DRAUGR_AGENT_CONTINUE DRAUGR_ATTACH DRAUGR_SANDBOX DRAUGR_MEMORY DRAUGR_CPUS DRAUGR_CLONE
     DRAUGR_TEMPLATE DRAUGR_KIT DRAUGR_KIT_STORE DRAUGR_MOUNTS
     DRAUGR_WIN_PUBLISH DRAUGR_WIN_REACH DRAUGR_WSL_REACH
-    DRAUGR_MODEL DRAUGR_MODEL_URL DRAUGR_MODEL_FAST
+    DRAUGR_MODEL DRAUGR_MODEL_URL DRAUGR_MODEL_FAST DRAUGR_MODEL_CTX
     DRAUGR_ENV
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_PULL DRAUGR_DATA_DELETE DRAUGR_DATA_CHMOD
     DRAUGR_DATA_DIFF_MAX
@@ -916,9 +922,19 @@ _dr_defaults() {
     # If two models cannot stay in memory, switching between them can
     # cost more time than using the same model for both.
     DRAUGR_MODEL_FAST=
+    # Set the context window the agent asks the model server for, in
+    # tokens. Empty lets the agent decide.
+    #
+    # Ollama allocates the KV cache when it LOADS a model, so this is a
+    # load-time property, not a per-request limit. A value that differs
+    # from the one the resident model was loaded with reloads it, and a
+    # larger window costs more VRAM. Match the model's own num_ctx, which
+    # `ollama show <model> --modelfile` prints.
+    DRAUGR_MODEL_CTX=
     # Set environment variables for the agent as space-separated
-    # NAME=value pairs. Use this for values with no Draugr key,
-    # for example a local model's context limit.
+    # NAME=value pairs. Use this for values with no Draugr key, for example
+    # the point at which an agent compacts a session. The context window
+    # itself now has a key, DRAUGR_MODEL_CTX.
     DRAUGR_ENV=
 
     DRAUGR_DATA=
@@ -1507,6 +1523,28 @@ dr_agent_known() {
         [ -f "$file" ] || continue
         name=$(basename "$file" .sh)
         [ "$name" = default ] && continue
+        out+=" $name"
+    done
+    printf '%s' "${out# }"
+}
+
+# dr_agent_mem_known: the agents whose memory layout Draugr has measured.
+#
+# NOT the same list as dr_agent_known, which names every module and is what
+# dr_kit_reserved_names needs. A module can exist for an agent whose memory
+# layout is unknown, and naming it as a known layout in the message that
+# says the layout is unknown contradicts itself.
+#
+# Each module is sourced in its own subshell, for the reason tests/agents.bats
+# gives: in one shell an earlier module answers for a later one.
+dr_agent_mem_known() {
+    local file name out=''
+    for file in "$DRAUGR_ROOT"/lib/agents/*.sh; do
+        [ -f "$file" ] || continue
+        name=$(basename "$file" .sh)
+        [ "$name" = default ] && continue
+        # shellcheck disable=SC1090  # the path is known only at runtime
+        ( . "$file"; dr_agent_mem_supported ) || continue
         out+=" $name"
     done
     printf '%s' "${out# }"
@@ -2204,6 +2242,38 @@ dr_model_probe() {
     printf 'alive'
 }
 
+# dr_model_hook_advice [repo]: name the fix when the endpoint is down and
+# nothing is set up to bring it up.
+#
+# THREE CONDITIONS, ALL REQUIRED, and the point of the function is that they
+# are written once rather than in each caller.
+#
+#   a model is configured      without one the endpoint is never used
+#   no post-up hook            with one the user has already chosen how the
+#                              proxy starts, and a second opinion would
+#                              appear on every command for the rest of time
+#   the probe says dead        the other five states are either working or
+#                              are already reported with their own wording
+#
+# Prints nothing and returns 1 when there is nothing to say, which is the
+# state a working setup spends all its life in.
+#
+# Pass the state in <state> if the caller has already probed. dr-status has,
+# and a second probe there would cost a second round trip to say what it
+# already knows.
+dr_model_hook_advice() {
+    local repo=${1:-$PWD} state=${2:-} url
+    [ -n "${DRAUGR_MODEL:-}" ] || return 1
+    ! dr_hook_exists post-up "$repo" || return 1
+    url=$(dr_model_url) || return 1
+    [ -n "$state" ] || state=$(dr_model_probe "$url")
+    [ "$state" = dead ] || return 1
+
+    printf 'nothing answers at %s, and no post-up hook starts it\n' "$url"
+    printf 'Start it now:        %s/ollama-proxy/ollama-proxy start\n' "$DRAUGR_SHARE"
+    printf 'Or every dr-up:      dr-init --model-hook\n'
+}
+
 # dr_model_check: stop if the agent or the network cannot use the model.
 #
 # If the adapter does not support a custom endpoint, the agent
@@ -2346,6 +2416,15 @@ dr_attach_rc() {
             native_args+=(${provider_args[0]+"${provider_args[@]}"})
         fi
         cmd=$(dr_shquote "$@" ${native_args[0]+"${native_args[@]}"})
+
+        # Prepare the agent inside the mound, before it starts. For an agent
+        # whose endpoint lives in a configuration file, this is the only
+        # place that can carry the CURRENT address of this machine: a value
+        # written when the mound was built is stale as soon as WSL restarts.
+        #
+        # These are shell lines, not exports, and they run in the attach
+        # file above the agent, so a failure can still be seen.
+        dr_agent_model_setup "$url" "$DRAUGR_MODEL" || return 1
 
         # Use %q for the Bash shell in the mound. Split each pair
         # at the first equals sign so the value can contain more.
@@ -2562,6 +2641,42 @@ dr_sandbox_agent() {
         '(.sandboxes // [])[] | select(.name == $n) | .agent // empty' 2>/dev/null | head -1)
     printf '%s' "$agent"
     return 0
+}
+
+# dr_agent_workload_name: the name sbx records for what this agent runs.
+#
+# sbx stores the name of what it installed. For one of its own agents that
+# is the agent name. For a kit reference it is the kit's name, which is not
+# the name Draugr uses: hermes-local runs docker.io/sbx/hermes-agent, and
+# sbx calls that "hermes-agent".
+#
+#   docker.io/sbx/hermes-agent:latest   -> hermes-agent
+#   .../hermes-agent@sha256:531e...     -> hermes-agent
+#   claude                              -> claude
+dr_agent_workload_name() {
+    local ref
+    ref=$(dr_agent_workload_ref) || return 1
+    ref=${ref%/}            # a directory reference can end in a slash
+    ref=${ref##*/}          # keep the last path component
+    ref=${ref%%@*}          # drop a digest
+    ref=${ref%:*}           # drop a tag. A name without one is unchanged
+    printf '%s' "$ref"
+}
+
+# dr_agent_installed_is_configured <installed>: true when the name sbx
+# recorded names the agent that the configuration asks for.
+#
+# Without this, every command that compares the two reports a mound built
+# from a kit reference as holding a different agent. dr-go refuses the
+# session outright and dr-mem looks for a layout that does not exist.
+#
+# An empty <installed> is false: sbx did not say, and the callers each
+# decide what to do about that.
+dr_agent_installed_is_configured() {
+    local installed=$1
+    [ -n "$installed" ] || return 1
+    [ "$installed" = "$DRAUGR_AGENT" ] && return 0
+    [ "$installed" = "$(dr_agent_workload_name)" ]
 }
 
 # dr_forge_available: load the Forge library when needed.
@@ -3209,6 +3324,14 @@ dr_kit_refs() {
                 rc=0
             fi
         done
+    fi
+
+    # Append the kit the agent itself needs, before the generated one.
+    # An agent whose workload is not one of sbx's own can need a kit to
+    # configure it, and that kit is not the project's choice.
+    if auto=$(dr_agent_kit_ref); then
+        printf '%s\n' "$auto"
+        rc=0
     fi
 
     # Append the generated kit last. The build record, drift report, dr-kit
@@ -5565,9 +5688,42 @@ dr_dep_seconds() {
 # Hooks run in WSL as the host user
 # ---------------------------------------------------------------------------
 
+# dr_hook_path <name> [repo]: print each hook of this name that can run,
+# most general first, one on each line.
+#
+# A hook in the user's configuration directory runs for EVERY project. Use
+# it for a machine-wide service that a project cannot start for itself, such
+# as the local model proxy. The project's own hook runs after it, so a
+# project adds to the machine's behaviour rather than replacing it.
+#
+# This is the only place that knows where hooks live. dr_hook runs them and
+# dr-up and dr-status ask whether one exists. Three readers, one definition.
+dr_hook_path() {
+    local name=$1 repo=${2:-$PWD} hook found=1
+    for hook in "$DR_CONFIG_USER/hooks/$name" "$repo/.draugr/hooks/$name"; do
+        # An unreadable or non-executable file is not a hook. Report
+        # nothing rather than a path that cannot run.
+        [ -x "$hook" ] || continue
+        printf '%s\n' "$hook"
+        found=0
+    done
+    return "$found"
+}
+
+# dr_hook_exists <name> [repo]: success when at least one hook can run.
+dr_hook_exists() { dr_hook_path "$@" >/dev/null; }
+
 dr_hook() {
     local name=$1 repo=${2:-$PWD} hook
-    hook="$repo/.draugr/hooks/$name"
+    while IFS= read -r hook; do
+        [ -n "$hook" ] || continue
+        dr_hook_run "$name" "$repo" "$hook"
+    done < <(dr_hook_path "$name" "$repo")
+}
+
+# dr_hook_run <name> <repo> <hook>: check and run one hook file.
+dr_hook_run() {
+    local name=$1 repo=$2 hook=$3
 
     # Skip a missing hook or one without the executable bit.
     [ -x "$hook" ] || return 0

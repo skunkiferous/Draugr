@@ -8,6 +8,12 @@
 #   dr-init                  set up the current repository
 #   dr-init --agent codex    select Codex for this project
 #   dr-init --force          overwrite the project file and starter kit
+#   dr-init --model-hook     start the local model proxy on every dr-up
+#
+# --model-hook writes one user-global hook and touches no project. It is
+# here because it is set-up, and because a project is the wrong place for
+# it: the proxy is one service on this machine, shared by every project
+# that uses a local model.
 set -euo pipefail
 
 DR_PROG=dr-init
@@ -20,15 +26,47 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # Require an agent name after --agent.
 force=
 agent=
+model_hook=
 while [ $# -gt 0 ]; do
     case "$1" in
         --force|-f) force=1 ;;
         --agent)    agent=${2:?--agent needs a value}; shift ;;
+        --model-hook) model_hook=1 ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
         *) dr_die "Unknown option $1." "Run dr-init --help" ;;
     esac
     shift
 done
+
+# Install the user-global post-up hook and stop. This changes nothing in
+# any project, so it does not need a repository and does not run the rest
+# of the setup. It is trusted by where it sits: dr_trust_check accepts
+# anything under the user's own configuration directory.
+if [ -n "$model_hook" ]; then
+    _src=$DRAUGR_SHARE/ollama-proxy/post-up.hook
+    _dst=$DR_CONFIG_USER/hooks/post-up
+    [ -f "$_src" ] || dr_die "the hook template is missing at $_src" \
+        "This Draugr installation is incomplete. Reinstall it."
+
+    if [ -e "$_dst" ] && [ -z "$force" ]; then
+        dr_die "a post-up hook is already installed at $_dst" \
+            "Read it first: another command or an earlier run may have written it." \
+            "To replace it:  dr-init --model-hook --force"
+    fi
+
+    # Copy rather than symlink. A symlink would change under the user when
+    # Draugr is updated, and a hook is code that runs on this machine.
+    mkdir -p "$DR_CONFIG_USER/hooks"
+    cp "$_src" "$_dst"
+    chmod +x "$_dst"
+
+    # Say what it will now do and how to undo it, because it is global and
+    # nothing in a project will mention it again.
+    dr_ok "Installed $_dst"
+    dr_info "dr-up now starts the model proxy in every project that sets DRAUGR_MODEL."
+    dr_info "It does nothing in a project that does not. To undo it, delete that file."
+    exit 0
+fi
 
 # Use DRAUGR_ON_MISSING_REPO to decide whether to create a repository.
 dr_context_create
@@ -141,6 +179,25 @@ cat >&2 <<EOF
 
   Run dr-doctor or dr-config to check the setup.
 EOF
+
+# Offer the proxy hook when this agent can ONLY run against a local model:
+# it takes a custom endpoint and has no vendor credential to fall back on.
+# Both facts come from the agent's own module, so a later agent of the same
+# kind gets this offer without a list to update here.
+#
+# The offer is global, so one acceptance covers every project, including the
+# ones that already exist. Say nothing when the hook is already installed.
+if ! dr_agent_secret >/dev/null 2>&1 && dr_agent_model_supported &&
+   ! [ -e "$DR_CONFIG_USER/hooks/post-up" ]; then
+    cat >&2 <<EOF
+
+  ${_DR_BOLD}$DRAUGR_AGENT runs on a model on this machine${_DR_OFF}, and nothing starts that
+  model's proxy for you yet. To have dr-up start it from now on, in this
+  project and every other:
+
+    ${_DR_BOLD}dr-init --model-hook${_DR_OFF}
+EOF
+fi
 
 # Show the clean-tree warning only if this run left uncommitted changes.
 if ! dr_repo_is_clean "$repo"; then

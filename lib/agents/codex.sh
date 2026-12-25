@@ -415,6 +415,16 @@ dr_agent_session_env() { printf 'WAYLAND_DISPLAY=none\n'; }
 # pair when it finds no saved session. It keeps the other arguments.
 dr_agent_continue_args() { printf '%s\n' resume --last; }
 
+# sbx knows "codex" as a built-in, so the name is the reference. The
+# generated plugin kit is NOT returned here: dr_kit_refs appends it
+# separately, and returning it twice would put it on the list twice.
+dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+dr_agent_kit_ref() { return 1; }
+
+# Codex takes its endpoint as -c arguments, which dr_agent_model_args puts on
+# the command line of that one launch. So there is nothing to prepare.
+dr_agent_model_setup() { return 0; }
+
 # Let Codex choose the session if Draugr cannot tell which
 # conversation applies to the current directory.
 dr_agent_session_flags()   { return 0; }

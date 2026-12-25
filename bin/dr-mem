@@ -80,7 +80,10 @@ if [ -z "$installed" ] && dr_sandbox_exists "$DRAUGR_SANDBOX"; then
     fi
     dr_die "sbx did not identify the installed agent" "Inspect: sbx ls --json"
 fi
-if [ -n "$installed" ] && [ "$installed" != "$DRAUGR_AGENT" ]; then
+# Compare against the workload, not the name. An agent Draugr adds runs a
+# kit whose name is not the agent's, and switching to that name would load
+# the default adapter and lose this agent's layout.
+if [ -n "$installed" ] && ! dr_agent_installed_is_configured "$installed"; then
     dr_info "$DRAUGR_SANDBOX holds $installed context, and configuration asks for $DRAUGR_AGENT"
     DRAUGR_AGENT=$installed
     dr_agent_load
@@ -93,7 +96,7 @@ if ! dr_agent_mem_supported; then
     [ "$action" = check ] && exit 0
     dr_die "Draugr does not know where $(dr_agent_mem_label) keeps its memory" \
            "Draugr can transfer context only for agents with a tested file layout." \
-           "Known layouts:  $(dr_agent_known)" \
+           "Known layouts:  $(dr_agent_mem_known)" \
            "To turn off automatic transfer, set DRAUGR_MEM_SYNC=off."
 fi
 

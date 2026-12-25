@@ -476,6 +476,16 @@ dr_agent_session_flags() { printf '%s\n' --continue -c; }
 # has no transcript.
 dr_agent_continue_args() { printf '%s\n' --continue; }
 
+# sbx knows "claude" as a built-in, so the name is the reference, and
+# Claude Code needs no kit of its own beyond the project's.
+dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+dr_agent_kit_ref() { return 1; }
+
+# Claude Code reads its endpoint from ANTHROPIC_BASE_URL, which
+# dr_agent_model_env exports into the same attach file. So there is nothing
+# to prepare in the mound.
+dr_agent_model_setup() { return 0; }
+
 # Print the answer because sbx exec can fail on its own. The caller treats
 # an empty result as unknown and keeps the continuation flag.
 dr_agent_session_present() {

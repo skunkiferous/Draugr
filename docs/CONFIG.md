@@ -327,6 +327,7 @@ place of `DRAUGR_AGENT_ARGS`.
 | `DRAUGR_AGENT_ARGS_DEVIN` | `DRAUGR_AGENT_ARGS_DROID` |
 | `DRAUGR_AGENT_ARGS_KIRO` | `DRAUGR_AGENT_ARGS_OPENCODE` |
 | `DRAUGR_AGENT_ARGS_SHELL` | `DRAUGR_AGENT_ARGS_DOCKER_AGENT` |
+| `DRAUGR_AGENT_ARGS_HERMES_LOCAL` | |
 
 Use the agent name in uppercase and replace any hyphen with an underscore.
 For example, `docker-agent` uses `DRAUGR_AGENT_ARGS_DOCKER_AGENT`.
@@ -732,6 +733,28 @@ example, a 17 GB model and a 5 GB model can exceed a 24 GB card once they add
 the cache used for inference. If one model displaces the other, requests
 have to reload them. Make sure that `ollama ps` shows `100% GPU` for both
 models when both are loaded.
+
+### `DRAUGR_MODEL_CTX`
+Empty by default, which leaves the choice to the agent. Set it to the
+context window, in tokens, that the agent should ask the model server for.
+
+**Set it to the model's own `num_ctx`.** With Ollama this is not a
+per-request limit. Ollama allocates the KV cache when it *loads* a model, so
+a value that differs from the one the resident model was loaded with makes
+it reload, and the first prompt of the session pays the whole load time.
+
+The same `qwen3:8b` was measured at 5.6 GB of VRAM with 4096 and at 7.5 GB
+with 16384. The figure to match is in the model's own definition:
+
+```bash
+ollama show qwen3.8-27b-128k --modelfile | grep num_ctx   # what it was built with
+ollama ps                                                 # what is loaded now
+```
+
+Only an agent that configures the window uses this key. Today that is
+`hermes-local`, which has no other way to set it and refuses to use tools
+below 64000 tokens. For any other agent, put the setting the agent itself
+understands in `DRAUGR_ENV`.
 
 ### How it reaches the agent
 

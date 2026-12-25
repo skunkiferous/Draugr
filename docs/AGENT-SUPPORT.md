@@ -5,6 +5,11 @@ handles the agent's own arguments, state, sign-in advice, model providers,
 and plugins. Git, data review, mounts, ports, dependencies, and Forge
 transport are shared. Other sbx agents can use those shared features.
 
+A third adapter, `hermes-local`, runs Hermes Agent against a model on your
+own machine. It supports a smaller set, and it is the only agent here that
+needs no account anywhere.
+[Hermes Agent on a local model](#hermes-agent-on-a-local-model)
+
 | Capability | Claude Code | Codex |
 |---|---|---|
 | Create, attach, shell, and suspend/resume through SSH | Shared workflow | Shared workflow |
@@ -220,6 +225,118 @@ Use the query-only proxy for inference. This provider needs no model
 discovery or administration calls.
 [Local model setup](CONFIG.md#running-the-agent-on-a-local-model)
 [Network limits](SECURITY.md#running-the-agent-on-a-local-model)
+
+## Hermes Agent on a local model
+
+`DRAUGR_AGENT=hermes-local` runs [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+against a model server on your own machine. There is no vendor behind it:
+no sign-in, no key, and the cloud model endpoints are closed. It is also the
+only agent that will not start without `DRAUGR_MODEL`.
+
+The whole configuration:
+
+```bash
+DRAUGR_AGENT=hermes-local
+DRAUGR_MODEL="qwen3.8-27b-128k"   # a model that ollama list shows
+DRAUGR_MODEL_CTX="131072"         # the model's own num_ctx. See CONFIG.md
+DRAUGR_MODEL_URL="11435"          # the query-only proxy, not Ollama's 11434
+DRAUGR_WSL_REACH="11435"          # the rule that lets the mound reach it
+```
+
+Then install the hook that starts the proxy, once for every project:
+
+```bash
+dr-init --model-hook
+```
+
+Without the hook the proxy is not running after a reboot, and `dr-go`
+refuses to attach because nothing answers. `dr-up` and `dr-status` say so
+and name both fixes, and stop saying it once either one is in place.
+
+### What is supported
+
+| Capability | Hermes Agent |
+|---|---|
+| Create, attach, shell, and suspend/resume through SSH | Shared workflow |
+| Native arguments and per-agent defaults | Supported, through `DRAUGR_AGENT_ARGS_HERMES_LOCAL` |
+| Continue on first use | Drops `--continue` only on known absence |
+| Local or custom provider | Required. `provider: custom` against your endpoint |
+| Separate fast model | Uses the main model and warns when you request a separate fast model |
+| Sign-in | None needed, and none offered |
+| Memory transfer | **Not supported.** `dr-mem` reports it rather than guessing |
+| Plugin lifecycle | **Not supported** |
+
+Memory is left out on purpose. Hermes keeps memories, skills, sessions and
+a `SOUL.md` under `~/.hermes`, so `dr-mem` could carry them, but `dr-mem`
+copies the paths the agent module names, and a wrong path moves the wrong
+files or silently moves none. Those paths have not been measured in a live
+mound.
+
+### How it is put together
+
+This agent is the one case where the name Draugr uses is not a name sbx
+knows. sbx has a fixed list of built-in agents, and `kit.shortcuts.<name>`
+can only be set for those, so a custom agent can never have a bare name at
+the sbx level. It does not need one: sbx accepts a **kit reference** in the
+same position, and `dr_agent_workload_ref` in the agent module supplies it.
+
+| Piece | What it is |
+|---|---|
+| The workload | `docker.io/sbx/hermes-agent`, published by Docker. Schema v3, so it composes with the v3 kits `dr-init` writes |
+| `share/hermes-local/` | A Draugr mixin that closes the cloud model endpoints |
+| `share/ollama-proxy/post-up.hook` | The hook `dr-init --model-hook` installs |
+
+The workload is built for the cloud. It allows sixteen hosts and declares
+credentials for Anthropic, OpenAI, OpenRouter and Copilot, each injected by
+the sbx proxy when a matching secret is bound. A mixin cannot remove a rule
+the workload declares, but in v3 a **deny wins over an allow**, so the mixin
+closes the model endpoints among them with deny rules. A key that cannot
+reach its host cannot be used. `github.com`, `api.github.com` and
+`raw.githubusercontent.com` stay open: they are in the machine-wide sbx
+defaults anyway, they are not model endpoints, and closing them would break
+git inside the mound.
+
+Check what a mound really ended up with, rather than trusting this list:
+
+```bash
+dr-policy                      # every rule that applies, defaults included
+dr-policy --check api.openai.com
+```
+
+The mixin adds **no allow rule**. The model endpoint is an ordinary Draugr
+resource, so its allow comes from `DRAUGR_WSL_REACH` along with every other
+rule the project has, where `dr-policy` can show it. An allow hidden in the
+kit would be the one rule those commands could not explain. The deny rules
+are different: they are what makes this agent the local one, not a
+project's choice.
+
+Hermes reads its endpoint from `~/.hermes/config.yaml`. No flag carries it,
+and the documented `CUSTOM_BASE_URL` environment variable is not implemented
+in v1.0.4: with it set and nothing in the file, the agent answers `provider
+'custom' resolved without credentials`.
+
+**So Draugr writes that file at attach, not when the mound is built.** A bare
+`DRAUGR_MODEL_URL` resolves to this machine's current address, and WSL gets a
+new one when it restarts, so a value written at build time is stale from the
+next reboot with nothing to say so. Attach is the only moment Draugr knows
+the current address, which is why `dr_attach_rc` exists. The agent module
+supplies the lines through `dr_agent_model_setup` and they run in the mound
+just before the agent starts.
+
+It writes all four values — provider, endpoint, model and context window —
+and not only the two that have no flag. The workload's own startup command
+resolves whichever vendor secret is bound and pins it in the same file on
+every start, so a mound belonging to someone with an Anthropic secret comes
+up holding `provider: anthropic` and that vendor's base URL. Flags would
+cover one invocation while the file still said otherwise.
+
+Two values matter and are easy to get wrong:
+
+- The provider must be spelled `custom`. `ollama` is an alias for the same
+  thing and works at runtime, but `hermes doctor` does not expand the
+  aliases and calls it unrecognised.
+- The context window must be at least 64000. Below that Hermes refuses to
+  use tools and says so.
 
 ## Native configuration and optional workflows
 
