@@ -95,6 +95,17 @@
 #                                 the only moment Draugr knows the current
 #                                 address of this machine, so anything written
 #                                 earlier goes stale when WSL gets a new one
+#   dr_agent_persona_path         where YOUR copy of this agent's persona file
+#                                 belongs on the host. 1 when the agent keeps
+#                                 no such file. The file need not exist: the
+#                                 path is also what dr-status offers you
+#   dr_agent_persona_setup        shell lines that put that file into the
+#                                 mound, run at ATTACH before the agent
+#                                 starts. A persona is not memory: it is
+#                                 yours, it is meant to be the same in every
+#                                 mound, and nothing a mound did to it should
+#                                 travel back, so this pushes and never reads.
+#                                 Nothing when there is no file to push
 #
 # pack, unpack, and list use the same directory layout. pack writes it,
 # unpack reads it, and list names its files. dr-mem transfers the directory
@@ -212,3 +223,9 @@ dr_agent_kit_ref() { return 1; }
 # Nothing is prepared in the mound by default. An empty answer adds no line
 # to the attach file, so the session starts exactly as it does today.
 dr_agent_model_setup() { return 0; }
+
+# Most agents read their instructions from the repository, where the mount
+# already puts them and Draugr has nothing to push. An agent that keeps a
+# persona in its HOME instead overrides both of these.
+dr_agent_persona_path()  { return 1; }
+dr_agent_persona_setup() { return 0; }

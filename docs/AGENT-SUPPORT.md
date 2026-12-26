@@ -264,6 +264,7 @@ and name both fixes, and stop saying it once either one is in place.
 | Separate fast model | Uses the main model and warns when you request a separate fast model |
 | Sign-in | None needed, and none offered |
 | Memory transfer | Supported, including learned skills and the conversation |
+| Persona | Your own `SOUL.md` is pushed into every mound, if you keep one |
 | Plugin lifecycle | **Not supported.** See below |
 
 #### What `dr-mem` moves
@@ -287,6 +288,37 @@ an old copy would pin an old default; the 3.7 MB of shipped skills, which the
 image already supplies in the mound that receives the import; `plugins/`,
 which is `dr-plugin`'s job; and the gateway's runtime files, locks, caches
 and `.disk_reserve`, none of which mean anything in another mound.
+
+#### Your own persona
+
+Hermes keeps its personality in `~/.hermes/SOUL.md`, and the image ships one.
+That file is the opposite of memory: it is yours, you almost certainly want
+the same one in every mound, and nothing a mound did to it should come back.
+So the memory export leaves it alone and Draugr pushes your copy in instead.
+
+Put yours here:
+
+```
+~/.config/draugr/hermes-local/SOUL.md
+```
+
+Having the file is the only switch. There is no key to set, and with no file
+Draugr writes nothing and the image default stands, so this is invisible to
+anyone who does not want it. `dr-status` names the persona that will be used,
+whichever it is.
+
+The file is pushed at **attach**, before the agent starts, not when the mound
+is built. An edit therefore reaches an existing mound on your next `dr-go`,
+with no rebuild. Measured: Hermes reads `SOUL.md` again on each run, so the
+replacement takes effect immediately and its long-running gateway does not
+need restarting. The push replaces the mound's copy every time, which is what
+makes the personality the same everywhere.
+
+The contents travel base64-encoded, so a persona can contain anything prose
+contains — quotes, backslashes, a line that reads like a heredoc delimiter —
+without breaking the attach file. Draugr refuses a file over 64 KB, because
+the whole thing becomes one command argument, and it ignores an empty file
+rather than blanking the persona the image ships.
 
 #### Why plugins are not supported
 

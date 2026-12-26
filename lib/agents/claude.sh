@@ -486,6 +486,11 @@ dr_agent_kit_ref() { return 1; }
 # to prepare in the mound.
 dr_agent_model_setup() { return 0; }
 
+# This agent reads its instructions from the repository, which the mound
+# already mounts, so it keeps no persona file in its home to push.
+dr_agent_persona_path()  { return 1; }
+dr_agent_persona_setup() { return 0; }
+
 # Print the answer because sbx exec can fail on its own. The caller treats
 # an empty result as unknown and keeps the continuation flag.
 dr_agent_session_present() {

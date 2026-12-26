@@ -425,6 +425,11 @@ dr_agent_kit_ref() { return 1; }
 # the command line of that one launch. So there is nothing to prepare.
 dr_agent_model_setup() { return 0; }
 
+# This agent reads its instructions from the repository, which the mound
+# already mounts, so it keeps no persona file in its home to push.
+dr_agent_persona_path()  { return 1; }
+dr_agent_persona_setup() { return 0; }
+
 # Let Codex choose the session if Draugr cannot tell which
 # conversation applies to the current directory.
 dr_agent_session_flags()   { return 0; }

@@ -525,6 +525,64 @@ dr_agent_mem_status_extra() {
 }
 
 # ---------------------------------------------------------------------------
+# The persona
+#
+# Hermes keeps its persona in ~/.hermes/SOUL.md and the image ships one. It is
+# the opposite of memory. A persona is yours, it is meant to be the same in
+# every mound, and nothing a mound did to it should come back to the host, so
+# the memory export leaves it alone and this pushes your copy in instead.
+#
+# Keep yours at ~/.config/draugr/hermes-local/SOUL.md. Having the file is the
+# only switch. With no file Draugr writes nothing and the image default
+# stands, so this is invisible to anyone who does not want it.
+# ---------------------------------------------------------------------------
+
+# Where your copy belongs. dr-status prints this path whether or not the file
+# is there, so one definition serves the module, the report and the tests.
+dr_agent_persona_path() {
+    printf '%s/hermes-local/SOUL.md' "$DR_CONFIG_USER"
+}
+
+# The whole file becomes one argument of one command, so refuse a size that
+# would make an unreasonable command line. A persona is prose.
+DR_HERMES_PERSONA_MAX=${DR_HERMES_PERSONA_MAX:-65536}
+
+# Print the shell lines that write the persona in the mound. dr_attach_rc
+# runs them before the agent starts.
+#
+# The file travels base64-encoded. A persona is free prose: it can hold
+# quotes, backslashes, a line that reads like a heredoc delimiter, or a %s
+# that a later printf would take for a placeholder. Encoding keeps every one
+# of those out of the generated line, so no persona can break the attach file.
+dr_agent_persona_setup() {
+    local src size b64
+    src=$(dr_agent_persona_path)
+    [ -f "$src" ] || return 0
+
+    size=$(wc -c < "$src") || return 1
+
+    # An empty file is a `touch`, not a persona. Pushing it would blank the
+    # one the image ships, so say so and leave the mound alone.
+    if [ "$size" -eq 0 ]; then
+        dr_warn "$src is empty, so Hermes keeps the persona from its image"
+        return 0
+    fi
+    if [ "$size" -gt "$DR_HERMES_PERSONA_MAX" ]; then
+        dr_error "$src is $size bytes, and Draugr sends the persona as one command argument"
+        printf '  %sIt stops above %s bytes. Shorten the file.%s\n' \
+            "$_DR_DIM" "$DR_HERMES_PERSONA_MAX" "$_DR_OFF" >&2
+        return 1
+    fi
+
+    b64=$(base64 -w0 < "$src") || { dr_error "could not read $src"; return 1; }
+
+    # $HOME is expanded in the mound, by the agent's own user.
+    printf 'mkdir -p "$HOME/.hermes"\n'
+    printf 'printf %%s %s | base64 -d > "$HOME/.hermes/SOUL.md" || printf "%%s\\n" "draugr: could not write the Hermes persona" >&2\n' \
+        "$(dr_shquote "$b64")"
+}
+
+# ---------------------------------------------------------------------------
 # Plugins
 # ---------------------------------------------------------------------------
 #

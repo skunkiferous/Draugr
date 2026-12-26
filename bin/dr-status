@@ -82,6 +82,16 @@ esac
 row name "$DRAUGR_SANDBOX"
 row agent "$DRAUGR_AGENT"
 
+# Name the persona that reaches the mound at attach. The agent behaves
+# differently under each one and nothing else shows which is in force.
+if persona=$(dr_agent_persona_path); then
+    if [ -f "$persona" ]; then
+        row persona "$persona"
+    else
+        row persona "${_DR_DIM}the agent's own. Put yours in $persona${_DR_OFF}"
+    fi
+fi
+
 # Use local refs from the last dr-sync. Querying the mound could start it.
 tracking=$(dr_tracking_ref)
 if git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" >/dev/null; then

@@ -2397,6 +2397,11 @@ dr_attach_rc() {
         printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
     done <<< "$agentenv"
 
+    # Put your persona in the mound before the agent starts. This runs with
+    # or without DRAUGR_MODEL: a persona is not part of the model setup, and
+    # an agent could keep one while using its vendor's endpoint.
+    dr_agent_persona_setup || return 1
+
     # Write the model address at startup. The address can change,
     # and the sbx SSH proxy does not support AcceptEnv.
     if [ -n "${DRAUGR_MODEL:-}" ]; then

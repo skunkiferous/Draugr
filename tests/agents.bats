@@ -815,3 +815,192 @@ hermes_run() {
     [[ "$output" == *claude* ]]
     [[ "$output" == *codex* ]]
 }
+
+# ---------------------------------------------------------------------------
+# The Hermes persona
+#
+# A persona is pushed, never pulled. These tests run the lines the module
+# generates, so they check the bytes that reach the mound and not a
+# description of them.
+# ---------------------------------------------------------------------------
+
+# Write a persona on the host and return the emitted attach lines.
+persona_lines() {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$DR_CONFIG_USER/hermes-local"
+    printf '%s' "$1" > "$DR_CONFIG_USER/hermes-local/SOUL.md"
+    dr_agent_persona_setup
+}
+
+# Run those lines the way the mound would, against a fixture home.
+persona_apply() {
+    local home=$1 lines=$2
+    mkdir -p "$home"
+    HOME="$home" sh -c "$lines"
+    cat "$home/.hermes/SOUL.md"
+}
+
+@test "hermes persona: no file on the host writes nothing in the mound" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+
+    # The file's existence is the only switch, so someone who keeps none must
+    # not get a line in the attach file at all.
+    run dr_agent_persona_setup
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "hermes persona: the file is pushed to the agent's own path" {
+    run persona_lines 'You are terse.'
+    [ "$status" -eq 0 ]
+
+    # ~/.hermes/SOUL.md is where Hermes reads it, and $HOME is left for the
+    # mound to expand, because the host does not share the agent's home.
+    [[ "$output" == *'$HOME/.hermes/SOUL.md'* ]]
+    [[ "$output" == *'base64 -d'* ]]
+}
+
+@test "hermes persona: the mound receives the bytes unchanged" {
+    local lines
+    lines=$(persona_lines 'You are terse.')
+
+    run persona_apply "$DR_TMP/mound" "$lines"
+    [ "$status" -eq 0 ]
+    [ "$output" = 'You are terse.' ]
+}
+
+@test "hermes persona: prose that would break a quoted line survives" {
+    # Every one of these is why the file is encoded rather than quoted: a
+    # single quote ends a quoted string, a %s is read by a later printf, and
+    # a lone delimiter word would end a heredoc early.
+    local awkward="It's \"quoted\" and 100%s sure.
+SOUL_EOF
+A line with a backslash \\ and a backtick \` in it.
+\$HOME should stay written out, not expanded."
+    local lines
+    lines=$(persona_lines "$awkward")
+
+    run persona_apply "$DR_TMP/mound" "$lines"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$awkward" ]
+}
+
+@test "hermes persona: an empty file keeps the persona from the image" {
+    # A `touch` is not a persona. Writing it would blank the shipped one.
+    run persona_lines ''
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'base64 -d'* ]]
+    [[ "$output" == *empty* ]]
+}
+
+@test "hermes persona: an unreasonably large file is refused" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$DR_CONFIG_USER/hermes-local"
+
+    # The whole file becomes one command argument, so there has to be a limit.
+    DR_HERMES_PERSONA_MAX=64
+    printf '%0.sx' $(seq 1 200) > "$DR_CONFIG_USER/hermes-local/SOUL.md"
+
+    run dr_agent_persona_setup
+    [ "$status" -ne 0 ]
+    [[ "$output" != *'base64 -d'* ]]
+}
+
+@test "hermes persona: the memory export still leaves SOUL.md in the mound" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run pack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # Pushed, never pulled: if the export carried it back, one mound's edit
+    # would travel to every other mound on the next import.
+    [ ! -e "$stage/SOUL.md" ]
+    [ -f "$home/.hermes/SOUL.md" ]
+}
+
+@test "agent persona: the agents that read the repository push nothing" {
+    local agent
+    for agent in claude codex; do
+        # Each module in its own shell: a module that omits the function
+        # would otherwise inherit the Hermes one and push a Hermes persona.
+        run bash -c ". '$DR_ROOT/lib/common.sh' >/dev/null 2>&1
+                     DRAUGR_AGENT=$agent dr_agent_load
+                     dr_agent_persona_setup"
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "dr-status: names the persona that will reach the mound" {
+    REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
+    cd "$REPO" || return 1
+
+    # With no file of your own, the report offers the path to put one at,
+    # because an empty answer would look like the feature does not exist.
+    DRAUGR_AGENT=hermes-local run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *persona* ]]
+    [[ "$output" == *"hermes-local/SOUL.md"* ]]
+    [[ "$output" == *"the agent's own"* ]]
+
+    # With one, it names the file that is in force instead.
+    mkdir -p "$DR_CONFIG_USER/hermes-local"
+    printf 'You are terse.\n' > "$DR_CONFIG_USER/hermes-local/SOUL.md"
+    DRAUGR_AGENT=hermes-local run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"hermes-local/SOUL.md"* ]]
+    [[ "$output" != *"the agent's own"* ]]
+
+    # An agent that reads the repository has no persona file, so the row
+    # must not appear at all rather than appear empty.
+    DRAUGR_AGENT=claude run dr-status
+    [ "$status" -eq 0 ]
+    [[ "$output" != *persona* ]]
+}
+
+@test "hermes persona: the attach file carries the persona, with no model set" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$DR_CONFIG_USER/hermes-local"
+    printf 'You are terse.\n' > "$DR_CONFIG_USER/hermes-local/SOUL.md"
+
+    # No DRAUGR_MODEL here on purpose. The persona is not part of the model
+    # setup, so it must reach the mound without one, and the whole feature
+    # depends on dr_attach_rc making the call at all.
+    unset DRAUGR_MODEL
+    run dr_attach_rc hermes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'base64 -d > "$HOME/.hermes/SOUL.md"'* ]]
+
+    # It has to come before the agent's own command, or the agent reads the
+    # persona that was there before.
+    local persona_line agent_line
+    persona_line=$(printf '%s\n' "$output" | grep -n 'base64 -d' | head -1 | cut -d: -f1)
+    agent_line=$(printf '%s\n' "$output" | grep -n '^exec \|^hermes' | tail -1 | cut -d: -f1)
+    if [ -n "$agent_line" ]; then
+        [ "$persona_line" -lt "$agent_line" ]
+    fi
+}
+
+@test "hermes host memory: finds a WSL install, and names where it looked" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+
+    # With no install on the host, the hint has to say where it looked.
+    # Otherwise the failure reads as "you have nothing", which is a
+    # different statement from "nobody looked in the right place".
+    run dr_agent_mem_host_dir /repo
+    [ "$status" -eq 1 ]
+    run dr_agent_mem_host_hint /repo
+    [[ "$output" == *'.hermes/memories'* ]]
+
+    # With one, the directory is found. Hermes keeps memory globally, so the
+    # repository makes no difference to the answer, and two different
+    # repositories must resolve to the same place.
+    mkdir -p "$HOME/.hermes/memories"
+    run dr_agent_mem_host_dir /repo
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/.hermes/memories" ]
+    run dr_agent_mem_host_dir /another/repo
+    [ "$output" = "$HOME/.hermes/memories" ]
+}

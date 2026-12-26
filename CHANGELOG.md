@@ -34,6 +34,17 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   Claude Code and Codex exports; and an import replaces the conversations of
   the mound it lands in, for the same reason. Learned skills are merged into
   the shipped tree, not substituted for it.
+- Draugr pushes your own copy of an agent's persona file into every mound.
+  Hermes Agent keeps its personality in `~/.hermes/SOUL.md` and the image
+  ships one; put yours in `~/.config/draugr/hermes-local/SOUL.md` and it
+  replaces the mound's copy at attach, before the agent starts. Having the
+  file is the only switch, and `dr-status` names the persona in force. A
+  persona is the opposite of memory, so this only ever pushes: the memory
+  export leaves `SOUL.md` in the mound, because one mound's edit should not
+  travel to the next. The file is sent base64-encoded, so any prose survives
+  it; an empty file is ignored rather than blanking the shipped persona, and
+  one over 64 KB is refused. Nothing changes for Claude Code or Codex, which
+  read their instructions from the repository.
 - Agent modules can prepare the agent inside the mound at attach, through
   `dr_agent_model_setup`. This is for an agent whose endpoint lives in a
   configuration file that no flag and no variable reaches: attach is the only
