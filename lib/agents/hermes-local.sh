@@ -49,6 +49,10 @@ DR_HERMES_WORKLOAD=${DR_HERMES_WORKLOAD:-docker.io/sbx/hermes-agent:latest}
 
 dr_agent_workload_ref() { printf '%s' "$DR_HERMES_WORKLOAD"; }
 
+# The program is hermes. Only the Draugr-side name is hermes-local, which
+# separates this setup from a future agent that uses the hosted models.
+dr_agent_command() { printf 'hermes'; }
+
 # The mixin that configures Hermes for the local endpoint. It ships with
 # Draugr rather than being generated, because it never varies by project.
 dr_agent_kit_ref() {
@@ -678,6 +682,86 @@ _dr_place() {
 _dr_sweep() {
     for _d in "$HOME"/.hermes/plugins/*/; do
         [ -f "$_d/.draugr-commit" ] || continue
+        _n=${_d%/}; _n=${_n##*/}
+        case " $1 " in *" $_n "*) continue ;; esac
+        rm -rf "$_d"
+    done
+}
+SH
+}
+
+# The most the whole skill set may take in the attach file. They travel as
+# base64 command arguments, as the persona does, because nothing mounts the
+# Draugr install into the mound. Draugr's own four measured about 24 KB.
+DR_HERMES_SKILLS_MAX=${DR_HERMES_SKILLS_MAX:-262144}
+
+# dr_agent_skills_attach: place Draugr's own skills in ~/.hermes/skills.
+#
+# sbx mounts the shared store for the agents it installs. It does not do so
+# here, so a Hermes mound never saw Draugr's skills at all. Measured in a
+# mound: a directory holding SKILL.md loads as source=local, trust=local and
+# enabled, with nothing to register.
+#
+# Only share/skills is sent. The shared store also holds whatever other
+# agents have written into it, and dr-scan exists to make somebody read that
+# before it reaches an agent as instructions. Copying it wholesale into
+# another agent would route around that review.
+dr_agent_skills_attach() {
+    local dir name total=0 size names='' b64 sum
+    dir=$DRAUGR_SHARE/skills
+    [ -d "$dir" ] || return 0
+
+    # Add up the whole set first. A per-file check would let the total grow
+    # past what one command line takes, which fails far from this code.
+    for name in "$dir"/*/; do
+        [ -f "${name}SKILL.md" ] || continue
+        size=$(wc -c < "${name}SKILL.md") || return 1
+        total=$((total + size))
+    done
+    [ "$total" -gt 0 ] || return 0
+    if [ "$total" -gt "$DR_HERMES_SKILLS_MAX" ]; then
+        dr_error "the skills in $dir are $total bytes, and Draugr sends them as command arguments"
+        printf '  %sIt stops above %s bytes.%s\n' \
+            "$_DR_DIM" "$DR_HERMES_SKILLS_MAX" "$_DR_OFF" >&2
+        return 1
+    fi
+
+    _dr_hermes_skill_helpers
+    for name in "$dir"/*/; do
+        [ -f "${name}SKILL.md" ] || continue
+        b64=$(base64 -w0 < "${name}SKILL.md") || return 1
+        # Stamp with the content, so an edited skill travels and an
+        # unchanged one is not rewritten on every attach.
+        sum=$(sha256sum < "${name}SKILL.md" | cut -d" " -f1) || return 1
+        name=${name%/}; name=${name##*/}
+        dr_simple_name "$name" || { dr_warn "skipping the skill $name: unusable name"; continue; }
+        names="$names $name"
+        printf '_dr_skill %s %s %s\n' \
+            "$(dr_shquote "$name")" "$(dr_shquote "$sum")" "$(dr_shquote "$b64")"
+    done
+    [ -n "$names" ] || return 0
+    printf '_dr_skill_sweep %s\n' "$(dr_shquote "${names# }")"
+}
+
+# The two shell functions the lines above call, written into the attach file
+# once. _dr_skill_sweep reads the stamp and nothing else: the image keeps
+# twelve category directories in this same place, and removing one of those
+# would take skills out of the agent that Draugr never put there.
+_dr_hermes_skill_helpers() {
+    cat <<'SH'
+_dr_skill() {
+    _n=$1; _s=$2; _b=$3; _d="$HOME/.hermes/skills/$_n"
+    if [ -f "$_d/.draugr-skill" ] && [ "$(cat "$_d/.draugr-skill")" = "$_s" ]; then return 0; fi
+    mkdir -p "$_d" || { printf '%s\n' "draugr: could not make $_d" >&2; return 0; }
+    if ! printf %s "$_b" | base64 -d > "$_d/SKILL.md"; then
+        printf '%s\n' "draugr: could not write the Draugr skill $_n" >&2
+        return 0
+    fi
+    printf '%s\n' "$_s" > "$_d/.draugr-skill"
+}
+_dr_skill_sweep() {
+    for _d in "$HOME"/.hermes/skills/*/; do
+        [ -f "$_d/.draugr-skill" ] || continue
         _n=${_d%/}; _n=${_n##*/}
         case " $1 " in *" $_n "*) continue ;; esac
         rm -rf "$_d"

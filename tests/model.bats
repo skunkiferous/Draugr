@@ -467,3 +467,76 @@ fake_curl() {
     [ ! -e "$DR_TMP/notarepo/.draugr.conf" ]
     [ ! -e "$DR_TMP/notarepo/.draugr" ]
 }
+
+
+# --- dr-init offers the hook ------------------------------------------------
+#
+# The offer reads the agent's module, and dr-init applies --agent AFTER the
+# module is loaded from the configuration. Without a reload it asks the wrong
+# module: claude.sh reports an anthropic secret, which suppresses the offer.
+# That shipped once, so the reload has a test of its own.
+#
+# These need a repository under /mnt/<drive>, which the suite's own setup does
+# not build, so each one makes its own and changes into it. The cd has to be
+# in the test body: dr_make_win_repo runs in a command substitution, and a cd
+# inside that subshell would be lost.
+
+@test "dr-init offer: --agent hermes-local reaches the agent's own module" {
+    REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
+    cd "$REPO" || return 1
+    run dr-init --agent hermes-local
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"runs on a model on this machine"* ]]
+    [[ "$output" == *"dr-init --model-hook"* ]]
+}
+
+@test "dr-init offer: it is silent for an agent with a vendor behind it" {
+    # Claude Code signs in to Anthropic, so there is no local proxy to start
+    # and the offer would be noise in every project on the machine.
+    REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
+    cd "$REPO" || return 1
+    run dr-init --agent claude
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"runs on a model on this machine"* ]]
+}
+
+@test "dr-init offer: it is silent once the hook is installed" {
+    REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
+    cd "$REPO" || return 1
+    mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
+    printf '#!/bin/sh\nexit 0\n' > "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    chmod +x "$DRAUGR_CONFIG_HOME/hooks/post-up"
+    run dr-init --agent hermes-local
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"dr-init --model-hook"* ]]
+}
+
+@test "dr-init: a misspelled --agent is refused before anything is written" {
+    REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
+    cd "$REPO" || return 1
+    run dr-init --agent hermer-local
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Did you mean: hermes-local"* ]]
+    # dr_context_create can create a repository, so the check runs first.
+    [ ! -e "$REPO/.draugr.conf" ]
+    [ ! -e "$REPO/.draugr" ]
+}
+
+@test "dr-init: a misspelled --agent creates no repository" {
+    # This is the test for WHERE the check sits. dr_context_create turns a
+    # plain directory into a git repository when DRAUGR_ON_MISSING_REPO says
+    # to, so a name that cannot run has to be refused before that runs. In a
+    # directory that is already a repository the position is invisible, which
+    # is why this one deliberately starts without one.
+    local root dir
+    root=$(dr_win_root) || skip "no writable path under /mnt/<drive> on this machine"
+    dir="$root/draugr-test.${DR_TMP##*/}/fresh"
+    mkdir -p "$dir"
+    cd "$dir" || return 1
+    printf 'hello\n' > README.md
+
+    DRAUGR_ON_MISSING_REPO=create-add-all run dr-init --agent hermer-local
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Did you mean: hermes-local"* ]]
+    [ ! -e "$dir/.git" ]
+}

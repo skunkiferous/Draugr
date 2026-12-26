@@ -403,7 +403,7 @@ if [ "$DRAUGR_ATTACH" = ssh ]; then
         # one empty string. An empty string goes to the agent as a blank
         # argument. It is necessary, because on bash 4.3 `set -u` refuses the
         # expansion of an empty array.
-        dr_ssh_attach "$mound" "$DRAUGR_AGENT" ${agent_args[0]+"${agent_args[@]}"} || rc=$?
+        dr_ssh_attach "$mound" "$(dr_agent_command)" ${agent_args[0]+"${agent_args[@]}"} || rc=$?
     fi
 else
     # The variables of the agent module need the rcfile too. Plain sbx run has
@@ -416,7 +416,7 @@ else
     if [ -n "$DRAUGR_MODEL$DRAUGR_ENV$agentenv" ] || { [ "$DRAUGR_AGENT" = codex ] && [ -n "$DRAUGR_PLUGIN_STORE" ]; }; then
         # Both transports must apply the same provider and environment setup.
         mound=$(dr_path_mound "$DR_REPO")
-        remote=$(dr_attach_remote "$mound" "$DRAUGR_AGENT" ${agent_args[0]+"${agent_args[@]}"})
+        remote=$(dr_attach_remote "$mound" "$(dr_agent_command)" ${agent_args[0]+"${agent_args[@]}"})
         dr_sbx exec -it "$DRAUGR_SANDBOX" -- bash -c "$remote" || rc=$?
     else
         dr_sbx run --name "$DRAUGR_SANDBOX" \

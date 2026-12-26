@@ -89,6 +89,17 @@
 #                                 returns the reference that supplies it. The
 #                                 default returns the agent's name, which is
 #                                 what every built-in agent needs
+#   dr_agent_skills_attach        shell lines that put Draugr's own skills in
+#                                 the mound. sbx mounts the shared store for
+#                                 its own agents, so the default prints
+#                                 nothing. An agent Draugr adds gets no such
+#                                 mount and has to be sent the files
+#   dr_agent_command              the program to run INSIDE the mound. The
+#                                 Draugr name and the program's name are the
+#                                 same word for every built-in agent, so the
+#                                 default returns the name. An agent Draugr
+#                                 adds can ship a program called something
+#                                 else and returns that instead
 #   dr_agent_kit_ref              a kit this agent ALWAYS needs, beyond the
 #                                 project's own. Return 1 when there is none.
 #                                 dr_kit_refs appends it, as it appends the
@@ -226,6 +237,16 @@ dr_agent_continue_args() { return 0; }
 # agent that sbx does not know needs to name a kit instead, so the default
 # is the name itself and nothing changes for claude, codex and the rest.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+
+# The program in the mound carries the agent's own name for every agent
+# sbx installs, so the default is the name. An agent whose program is
+# called something else returns that, or dr-go runs a name that is not
+# there and the session ends with "command not found".
+dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
+
+# sbx mounts the shared skills store into the mound for the agents it
+# installs, at the path each of them reads. Nothing to do here for those.
+dr_agent_skills_attach() { return 0; }
 
 # Most agents need no kit of their own. Return 1 so dr_kit_refs appends
 # nothing, which is not the same as appending an empty line.

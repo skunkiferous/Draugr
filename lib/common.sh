@@ -1528,6 +1528,106 @@ dr_agent_known() {
     printf '%s' "${out# }"
 }
 
+# ---------------------------------------------------------------------------
+# Is this a name that can actually run?
+#
+# DRAUGR_AGENT reaches sbx verbatim, so a misspelling used to fail only at
+# creation, by which time dr-init had written the name into .draugr.conf and
+# the user had committed it. These functions catch it where the value is read.
+#
+# DR_AGENTS is a snapshot of "sbx create --help" and goes stale between sbx
+# releases, so a name it omits is put to sbx itself before it is called wrong.
+# That query runs only for a name DR_AGENTS does not hold, so the usual path
+# costs nothing.
+# ---------------------------------------------------------------------------
+
+# dr_agent_is_kit_ref <value>: is this a kit reference rather than a name?
+#
+# sbx accepts either in the same position, and an agent name holds none of
+# these characters: a path separator, an OCI tag separator, or the dot of a
+# domain or a relative path. Pass such a value through untouched.
+dr_agent_is_kit_ref() {
+    case "$1" in
+        */*|*:*|*.*) return 0 ;;
+    esac
+    return 1
+}
+
+# dr_agent_names_sbx: print sbx's own agent names, one per line.
+#
+# Return 1 when sbx cannot answer. The caller then accepts the name, because
+# a question Draugr could not ask is no reason to block a command, and sbx
+# gives its own clear error moments later.
+#
+# Call sbx through dr_find_sbx rather than dr_sbx. dr_sbx stops the command
+# when sbx.exe is missing, and this lookup must fail quietly instead.
+dr_agent_names_sbx() {
+    local sbx line
+    sbx=$(dr_find_sbx 2>/dev/null) || return 1
+    line=$("$sbx" create --help 2>/dev/null |
+        sed -n 's/^[[:space:]]*Available agents:[[:space:]]*//p' | head -1)
+    [ -n "$line" ] || return 1
+    printf '%s' "$line" | tr ',' '\n' |
+        sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$'
+}
+
+# dr_agent_name_valid <name>: can this value be run on this host?
+#
+# An empty value is accepted. dr_agent_load reads ${DRAUGR_AGENT:-claude},
+# so an unset or empty setting already means Claude Code and is not a typo.
+dr_agent_name_valid() {
+    local name=$1 known
+    [ -n "$name" ] || return 0
+    printf '%s\n' "${DR_AGENTS[@]}" | grep -qxF -- "$name" && return 0
+    dr_agent_is_kit_ref "$name" && return 0
+    known=$(dr_agent_names_sbx) || return 0
+    printf '%s\n' "$known" | grep -qxF -- "$name"
+}
+
+# dr_agent_name_suggest <name>: the known names that look like a slip of
+# this one. Match on the first three characters, which catches a typo such
+# as hermer-local for hermes-local without an edit distance to compute.
+dr_agent_name_suggest() {
+    local name=$1 agent head out=''
+    head=${name:0:3}
+    for agent in "${DR_AGENTS[@]}"; do
+        [ "${agent:0:3}" = "$head" ] && out+=" $agent"
+    done
+    printf '%s' "${out# }"
+}
+
+# dr_agent_model_required: does this agent need DRAUGR_MODEL to work at all?
+#
+# True when the agent can take a model endpoint AND has no vendor secret to
+# fall back on. Such an agent has nothing to talk to until DRAUGR_MODEL is
+# set: it comes up pointed at whatever its image defaults to, with no
+# credential for it. Derived from the module rather than a list of names, so
+# a later agent of the same kind is covered without an edit here.
+#
+# Call it only after dr_agent_load, and note dr_agent_secret reads
+# DRAUGR_MODEL itself for some agents, which is why this asks about the
+# endpoint support first.
+dr_agent_model_required() {
+    dr_agent_model_supported || return 1
+    dr_agent_secret >/dev/null 2>&1 && return 1
+    return 0
+}
+
+# dr_agent_name_check [name]: stop a command given a name that cannot run.
+#
+# dr_config_require_resolved covers every value that comes from the
+# configuration. dr-init needs this because it applies --agent after that
+# gate has already run.
+dr_agent_name_check() {
+    local name=${1:-${DRAUGR_AGENT:-}} near
+    dr_agent_name_valid "$name" && return 0
+    near=$(dr_agent_name_suggest "$name")
+    dr_die "'$name' is not an agent this host can run" \
+        ${near:+"Did you mean: $near"} \
+        "Draugr runs: ${DR_AGENTS[*]}" \
+        "A kit reference also works here. It holds a /, : or . and is passed to sbx as it is."
+}
+
 # dr_agent_mem_known: the agents whose memory layout Draugr has measured.
 #
 # NOT the same list as dr_agent_known, which names every module and is what
@@ -1774,7 +1874,7 @@ dr_context() {
 # See _dr_config_gate_exempt for commands that can continue.
 dr_config_require_resolved() {
     local entry key file shown=() hints=() headline=
-    local problems bad
+    local problems bad near
 
     # Report renamed keys first because Draugr ignores them.
     if [ ${#DR_RETIRED_FROM[@]} -gt 0 ]; then
@@ -1830,6 +1930,21 @@ dr_config_require_resolved() {
         for bad in "${DR_NAME_BAD[@]}"; do printf '    %s\n' "$bad" >&2; done
         hints+=("Fix those lines in the file, or replace a binding with dr-name set <type> <name> <value>.")
         [ -n "$headline" ] || headline="refusing to act on a bindings table Draugr could not read"
+    fi
+
+    # Report an agent name that nothing on this host can run. Put the
+    # suggestion in the error rather than the hints, because an exempt
+    # command prints the errors and not the hints.
+    if ! dr_agent_name_valid "${DRAUGR_AGENT:-}"; then
+        dr_error "DRAUGR_AGENT is set to a name this host cannot run:"
+        printf '    %-22s from %s\n' \
+            "$DRAUGR_AGENT" "${DR_ORIGIN[DRAUGR_AGENT]:-built-in default}" >&2
+        near=$(dr_agent_name_suggest "$DRAUGR_AGENT")
+        [ -z "$near" ] ||
+            printf '      %sdid you mean: %s%s\n' "$_DR_DIM" "$near" "$_DR_OFF" >&2
+        printf '  %sDraugr runs: %s%s\n' "$_DR_DIM" "${DR_AGENTS[*]}" "$_DR_OFF" >&2
+        hints+=("Set DRAUGR_AGENT to a name Draugr runs, then retry.")
+        [ -n "$headline" ] || headline="refusing to act on an agent name this host cannot run"
     fi
 
     # Allow an exempt command to continue after it reports errors.
@@ -2405,6 +2520,10 @@ dr_attach_rc() {
     # Place the plugins, for an agent that cannot be sent to a mounted
     # library. It prints nothing for the agents that can.
     dr_agent_plugin_attach || return 1
+
+    # Place Draugr's own skills, for an agent sbx does not mount the
+    # shared store for. It prints nothing for the agents it does.
+    dr_agent_skills_attach || return 1
 
     # Write the model address at startup. The address can change,
     # and the sbx SSH proxy does not support AcceptEnv.

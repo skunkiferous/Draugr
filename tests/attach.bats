@@ -485,3 +485,28 @@ go_pty() {
     [[ "$output" == *"does not exist"* ]]
     [ -z "$(calls ssh)" ]
 }
+
+
+# --- the program, not the Draugr name ---------------------------------------
+#
+# The same shape as the codex case above, one level deeper: that one attached
+# to a mound holding the wrong agent, this one attaches to the right mound and
+# runs a name that is not installed in it. hermes-local is the Draugr name and
+# hermes is the program, so a session used to end at once with
+# "bash: hermes-local: command not found".
+
+@test "dr-go: starts the agent's program, not its Draugr name" {
+    export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+    go_pty
+    [ -n "$(calls ssh)" ]
+    # Anchor on the line that runs it, not anywhere in the file: the rcfile
+    # names hermes-local in other places, such as the persona path.
+    [[ "$(decode_rc)" == *'_dr_pc; hermes;'* ]]
+    [[ "$(decode_rc)" != *'_dr_pc; hermes-local;'* ]]
+}
+
+@test "dr-go: an agent whose program carries its own name is unchanged" {
+    export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
+    go_pty
+    [[ "$(decode_rc)" == *'_dr_pc; codex'* ]]
+}

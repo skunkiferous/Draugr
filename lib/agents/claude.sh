@@ -479,6 +479,12 @@ dr_agent_continue_args() { printf '%s\n' --continue; }
 # sbx knows "claude" as a built-in, so the name is the reference, and
 # Claude Code needs no kit of its own beyond the project's.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+
+# sbx mounts the shared store at ~/.claude/skills, so Draugr sends nothing.
+dr_agent_skills_attach() { return 0; }
+
+# The program in the mound is called claude, the same as the agent.
+dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
 dr_agent_kit_ref() { return 1; }
 
 # Claude Code reads its endpoint from ANTHROPIC_BASE_URL, which

@@ -615,6 +615,20 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         fi
     fi
 
+    # Report a name that nothing on this host can run. dr-doctor loads the
+    # configuration without dr_config_require_resolved, so the shared gate
+    # never speaks here and this check has to stand on its own. Report it
+    # before the rest of the agent checks: every answer below reads the
+    # module for this name, and an unknown name reads the default module.
+    if ! dr_agent_name_valid "${DRAUGR_AGENT:-}"; then
+        _agent_near=$(dr_agent_name_suggest "${DRAUGR_AGENT:-}")
+        bad "agent name" "$DRAUGR_AGENT is not an agent this host can run" \
+            ${_agent_near:+"Did you mean: $_agent_near"} \
+            "Draugr runs: ${DR_AGENTS[*]}" \
+            "From ${DR_ORIGIN[DRAUGR_AGENT]:-built-in default}." \
+            "A kit reference also works here. It holds a /, : or . and reaches sbx as it is."
+    fi
+
     # A key for one agent REPLACES the general DRAUGR_AGENT_ARGS. The swap
     # comes after Draugr reads ALL the layers, when it knows DRAUGR_AGENT. Thus
     # a DRAUGR_AGENT_ARGS_CLAUDE of the user replaces a DRAUGR_AGENT_ARGS of the
@@ -882,6 +896,20 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
                 esac
             fi
         fi
+    elif dr_agent_model_required; then
+        # Everything above needs a model to check. This agent needs one to
+        # RUN, so with none the mound comes up pointed at whatever its image
+        # defaults to, holding no credential for it. The agent says so only
+        # in its own banner, after a session has started.
+        bad "$DRAUGR_AGENT model" "no DRAUGR_MODEL, and $DRAUGR_AGENT has no vendor to fall back on" \
+            "It starts, and then answers nothing: the session opens on the model" \
+            "its image names, for which there is no credential here." \
+            "Set the model, its context window, and the endpoint:" \
+            "  DRAUGR_MODEL=\"<a model your server holds>\"" \
+            "  DRAUGR_MODEL_CTX=\"<the context the model was built with>\"" \
+            "  DRAUGR_MODEL_URL=\"11435\"" \
+            "  DRAUGR_WSL_REACH=\"11435\"" \
+            "See the $DRAUGR_AGENT block in $DRAUGR_SHARE/config.example."
     fi
 
     # Dependencies. Each failure here also happens at the next dr-up, so find it

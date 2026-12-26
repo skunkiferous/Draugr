@@ -1047,3 +1047,262 @@ A line with a backslash \\ and a backtick \` in it.
     run dr_agent_mem_host_dir /another/repo
     [ "$output" = "$HOME/.hermes/memories" ]
 }
+
+
+# --- is this a name that can run? -------------------------------------------
+#
+# DRAUGR_AGENT reaches sbx verbatim, so a misspelling used to surface only at
+# creation, after dr-init had written it into .draugr.conf and the user had
+# committed it. The cost matters as much as the answer: the sbx query must
+# not run for a name DR_AGENTS already holds.
+
+@test "agent name: every name Draugr lists is accepted" {
+    local agent
+    for agent in "${DR_AGENTS[@]}"; do
+        run dr_agent_name_valid "$agent"
+        [ "$status" -eq 0 ] || { printf 'refused: %s\n' "$agent" >&2; return 1; }
+    done
+}
+
+@test "agent name: a known name costs no sbx query" {
+    # The mock logs every call. A lookup for a name already in the list
+    # would add 200ms to each command for nothing.
+    : > "$DR_MOCK_LOG"
+    run dr_agent_name_valid claude
+    [ "$status" -eq 0 ]
+    run grep -c . "$DR_MOCK_LOG"
+    [ "$output" = 0 ]
+}
+
+@test "agent name: a bare word nothing knows is refused" {
+    run dr_agent_name_valid hermer-local
+    [ "$status" -ne 0 ]
+    # It did ask sbx before calling the name wrong.
+    run grep -c 'create --help' "$DR_MOCK_LOG"
+    [ "$output" -ge 1 ]
+}
+
+@test "agent name: a name only sbx knows is accepted" {
+    # DR_AGENTS is a snapshot of sbx create --help and goes stale between
+    # sbx releases. A new agent must work without a Draugr release.
+    export DR_MOCK_AGENTS="claude, codex, brandnew"
+    run dr_agent_name_valid brandnew
+    [ "$status" -eq 0 ]
+}
+
+@test "agent name: a kit reference passes through" {
+    # sbx accepts a kit reference wherever it accepts an agent name, and
+    # hermes-local works that way itself. None of these may be refused.
+    local ref
+    for ref in docker.io/sbx/hermes-agent:latest ./my-kit ../my-kit.zip \
+               myorg/kit git.example.com/a/b.git; do
+        run dr_agent_name_valid "$ref"
+        [ "$status" -eq 0 ] || { printf 'refused: %s\n' "$ref" >&2; return 1; }
+    done
+}
+
+@test "agent name: a question Draugr cannot ask accepts the name" {
+    # An sbx that cannot answer is no reason to block a command. sbx gives
+    # its own error moments later, and a Draugr that guessed here would
+    # refuse a name that works.
+    export DR_MOCK_AGENTS=
+    run dr_agent_name_valid brandnew
+    [ "$status" -eq 0 ]
+
+    # The same when sbx is not installed at all. Stub the lookup rather than
+    # point DRAUGR_SBX at nothing: dr_find_sbx falls back to PATH and then to
+    # LOCALAPPDATA, so on this machine a bad DRAUGR_SBX still finds real sbx
+    # and the test would pass for the wrong reason.
+    dr_find_sbx() { return 1; }
+    run dr_agent_name_valid brandnew
+    [ "$status" -eq 0 ]
+}
+
+@test "agent name: an empty value is not a typo" {
+    # dr_agent_load reads ${DRAUGR_AGENT:-claude}, so unset and empty
+    # already mean Claude Code.
+    run dr_agent_name_valid ""
+    [ "$status" -eq 0 ]
+}
+
+@test "agent name: the suggestion names the near miss" {
+    run dr_agent_name_suggest hermer-local
+    [ "$output" = hermes-local ]
+
+    # Nothing to suggest rather than a wrong guess.
+    run dr_agent_name_suggest zzzzzz
+    [ -z "$output" ]
+
+    # Too short to match on, so no suggestion instead of every name.
+    run dr_agent_name_suggest ab
+    [ -z "$output" ]
+}
+
+@test "agent name: the check stops the command and names the fix" {
+    run dr_agent_name_check hermer-local
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not an agent this host can run"* ]]
+    [[ "$output" == *"Did you mean: hermes-local"* ]]
+    # The whole list, because a suggestion can be absent.
+    [[ "$output" == *hermes-local* ]]
+    [[ "$output" == *opencode* ]]
+
+    run dr_agent_name_check claude
+    [ "$status" -eq 0 ]
+}
+
+
+# --- the program to run in the mound ----------------------------------------
+#
+# dr-go used to run $DRAUGR_AGENT, which holds only while the Draugr name and
+# the program's name are the same word. hermes-local ships a program called
+# hermes, and the session ended with "bash: hermes-local: command not found".
+
+@test "agent command: hermes-local runs a program with another name" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local cmd; cmd=$(DRAUGR_AGENT=hermes-local dr_agent_command)
+    # The whole point: not the agent's own name.
+    [ "$cmd" != hermes-local ]
+    # The program the published image installs at /usr/local/bin.
+    [ "$cmd" = hermes ]
+}
+
+@test "agent command: every other agent runs its own name" {
+    local agent cmd
+    for agent in claude codex opencode shell; do
+        DRAUGR_AGENT=$agent dr_agent_load
+        cmd=$(DRAUGR_AGENT=$agent dr_agent_command)
+        [ "$cmd" = "$agent" ] || {
+            printf '%s runs %s\n' "$agent" "$cmd" >&2; return 1
+        }
+    done
+}
+
+
+# --- an agent that cannot work without a model ------------------------------
+#
+# dr-doctor checked the model settings only when DRAUGR_MODEL was set, so an
+# agent that needs one and had none was never checked at all. The mound came
+# up pointed at the model its image names, with no credential for it, and the
+# only sign was the agent's own banner once a session had started.
+
+@test "agent model: only an agent with no vendor requires one" {
+    local agent
+    # With a vendor behind it, an unset DRAUGR_MODEL is the normal case.
+    for agent in claude codex opencode shell; do
+        DRAUGR_AGENT=$agent dr_agent_load
+        if DRAUGR_MODEL= DRAUGR_AGENT=$agent dr_agent_model_required; then
+            printf '%s should not require a model\n' "$agent" >&2
+            return 1
+        fi
+    done
+
+    # hermes-local has no sign-in and no key, so without a model there is
+    # nothing for it to talk to.
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    DRAUGR_MODEL= DRAUGR_AGENT=hermes-local dr_agent_model_required
+}
+
+
+# --- Draugr's own skills in the mound ---------------------------------------
+#
+# sbx mounts the shared store for the agents it installs. Measured in a Hermes
+# mound: /home/agent/.claude/skills does not exist, so Draugr's skills never
+# arrived at all. Hermes reads ~/.hermes/skills, where a directory holding
+# SKILL.md loads as source=local and enabled with nothing to register.
+
+skills_fixture() {
+    export DRAUGR_SHARE="$DR_TMP/share"
+    mkdir -p "$DRAUGR_SHARE/skills/draugr" "$DRAUGR_SHARE/skills/draugr-kit"
+    printf -- '---\nname: draugr\n---\n\nbody one\n' \
+        > "$DRAUGR_SHARE/skills/draugr/SKILL.md"
+    printf -- '---\nname: draugr-kit\n---\n\nbody two\n' \
+        > "$DRAUGR_SHARE/skills/draugr-kit/SKILL.md"
+}
+
+@test "agent skills: the agents sbx mounts the store for are sent nothing" {
+    local agent out
+    for agent in claude codex opencode shell; do
+        DRAUGR_AGENT=$agent dr_agent_load
+        out=$(DRAUGR_AGENT=$agent dr_agent_skills_attach) || return 1
+        [ -z "$out" ] || { printf '%s was sent skills\n' "$agent" >&2; return 1; }
+    done
+}
+
+@test "agent skills: hermes-local is sent every shipped skill" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local out; out=$(dr_agent_skills_attach)
+    [ -n "$out" ]
+    # One placement line per skill, each naming it.
+    [[ "$out" == *"_dr_skill draugr "* ]]
+    [[ "$out" == *"_dr_skill draugr-kit "* ]]
+    # The body travels: nothing mounts the Draugr install into the mound.
+    # Compare the encoding of the WHOLE file. base64 works in three-byte
+    # groups from the start, so the encoding of a fragment is not a
+    # substring of the encoding of the file that contains it.
+    local want; want=$(base64 -w0 < "$DRAUGR_SHARE/skills/draugr/SKILL.md")
+    [[ "$out" == *"$want"* ]]
+}
+
+@test "agent skills: the sweep is told which names to keep" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local out; out=$(dr_agent_skills_attach)
+    [[ "$out" == *"_dr_skill_sweep "* ]]
+
+    # Match on whole names, as the sweep's own case statement does. "draugr"
+    # is a prefix of "draugr-kit", so a substring test would pass for one
+    # name while the other was missing.
+    local sweep name
+    sweep=$(printf '%s\n' "$out" | sed -n 's/^_dr_skill_sweep //p' | tr -d '\\')
+    for name in draugr draugr-kit; do
+        case " $sweep " in
+            *" $name "*) ;;
+            *) printf 'not in the keep list: %s\n' "$name" >&2; return 1 ;;
+        esac
+    done
+}
+
+@test "agent skills: the sweep removes only what Draugr stamped" {
+    # The image keeps twelve CATEGORY directories in ~/.hermes/skills. A sweep
+    # that went by name would take skills out of the agent that Draugr never
+    # put there, so it reads the stamp and nothing else.
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local out; out=$(dr_agent_skills_attach)
+    [[ "$out" == *'.draugr-skill" ] || continue'* ]]
+}
+
+@test "agent skills: a set too large to send is refused, not truncated" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    DR_HERMES_SKILLS_MAX=10
+    run dr_agent_skills_attach
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"command arguments"* ]]
+}
+
+@test "agent skills: no skills directory is not a failure" {
+    export DRAUGR_SHARE="$DR_TMP/empty-share"
+    mkdir -p "$DRAUGR_SHARE"
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    run dr_agent_skills_attach
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "hermes skills: the attach file carries them, with no model set" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    skills_fixture
+
+    # No DRAUGR_MODEL on purpose. The skills are not part of the model setup,
+    # so they must reach the mound without one, and the whole feature depends
+    # on dr_attach_rc making the call at all. A test of the function alone
+    # would pass with the call site deleted.
+    unset DRAUGR_MODEL
+    run dr_attach_rc hermes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"_dr_skill draugr "* ]]
+    [[ "$output" == *"_dr_skill_sweep "* ]]
+}

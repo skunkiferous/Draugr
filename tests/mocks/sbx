@@ -425,6 +425,22 @@ EOF
 
 # Create the agent home in the fixture so the first exec can use it.
 create)
+    # "create --help" is where Draugr reads sbx's own agent names, so answer
+    # it the way sbx 0.57 does. Without this branch the lookup fails, Draugr
+    # accepts every name, and a test for a refusal would pass for the wrong
+    # reason.
+    #
+    #   DR_MOCK_AGENTS   Replace the list. Set it empty to print no list at
+    #                    all, which is how a test reaches the path where
+    #                    Draugr cannot ask and accepts the name.
+    if [ "${2:-}" = --help ]; then
+        if [ "${DR_MOCK_AGENTS-unset}" = unset ]; then
+            printf '  Available agents: claude, codex, copilot, cursor, devin, docker-agent, droid, kiro, opencode, shell\n'
+        elif [ -n "$DR_MOCK_AGENTS" ]; then
+            printf '  Available agents: %s\n' "$DR_MOCK_AGENTS"
+        fi
+        exit 0
+    fi
     printf 'mock sbx: %s\n' "$*"
     # If no fixture filesystem is set, create still succeeds.
     if [ -n "${DR_MOCK_MOUND:-}" ]; then

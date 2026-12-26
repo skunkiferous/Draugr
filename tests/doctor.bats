@@ -906,3 +906,54 @@ codex_lib() {
     [[ "$output" == *"sbx did not answer"* ]]
     [[ "$output" != *"starts signed out"* ]]
 }
+
+
+# --- an agent name nothing can run ------------------------------------------
+#
+# dr-doctor loads the configuration without dr_config_require_resolved, so the
+# shared gate never speaks here. This check stands on its own, and a reader
+# needs it before the agent checks below it: every one of those reads the
+# module for the name, and an unknown name reads the default module.
+
+@test "dr-doctor: reports an agent name this host cannot run" {
+    printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    run dr-doctor
+    [[ "$output" == *"agent name"* ]]
+    [[ "$output" == *"not an agent this host can run"* ]]
+    [[ "$output" == *"Did you mean: hermes-local"* ]]
+}
+
+@test "dr-doctor: says nothing about the name for an agent that runs" {
+    printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    run dr-doctor
+    [[ "$output" != *"not an agent this host can run"* ]]
+}
+
+
+@test "dr-doctor: reports an agent that needs a model and has none" {
+    printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    run dr-doctor
+    [[ "$output" == *"no DRAUGR_MODEL"* ]]
+    [[ "$output" == *"no vendor to fall back on"* ]]
+    # The settings themselves, because naming the problem without the four
+    # keys leaves the reader to find them in the documentation.
+    [[ "$output" == *"DRAUGR_MODEL_CTX"* ]]
+    [[ "$output" == *"DRAUGR_WSL_REACH"* ]]
+}
+
+@test "dr-doctor: says nothing about a missing model for an agent with a vendor" {
+    # Claude Code signs in to Anthropic. An unset DRAUGR_MODEL is the normal
+    # case for it, and a fault here would fire in almost every project.
+    printf 'DRAUGR_AGENT=claude\n' > "$DRAUGR_CONFIG_HOME/config"
+    run dr-doctor
+    [[ "$output" != *"no vendor to fall back on"* ]]
+}
+
+@test "dr-doctor: says nothing once the model is configured" {
+    printf 'DRAUGR_AGENT=hermes-local\nDRAUGR_MODEL=somemodel\nDRAUGR_MODEL_URL=59997\nDRAUGR_WSL_REACH=59997\n' \
+        > "$DRAUGR_CONFIG_HOME/config"
+    run dr-doctor
+    # The endpoint checks take over here and report their own result. Only
+    # the "you have no model at all" fault has to be gone.
+    [[ "$output" != *"no vendor to fall back on"* ]]
+}

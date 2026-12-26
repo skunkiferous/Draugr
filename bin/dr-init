@@ -68,10 +68,22 @@ if [ -n "$model_hook" ]; then
     exit 0
 fi
 
+# Check --agent before anything is created. dr_context_create can create a
+# repository, and a name this host cannot run is worth refusing before that
+# happens. The configuration's own value goes through the gate inside
+# dr_context_create instead.
+[ -z "$agent" ] || dr_agent_name_check "$agent"
+
 # Use DRAUGR_ON_MISSING_REPO to decide whether to create a repository.
 dr_context_create
 repo=$DR_REPO
-[ -n "$agent" ] && DRAUGR_AGENT=$agent
+if [ -n "$agent" ]; then
+    DRAUGR_AGENT=$agent
+    # Reload the module. The load inside dr_context_create read the agent
+    # the configuration named, so without this the offer below asks the
+    # wrong module whether this agent runs on a model on this machine.
+    dr_agent_load
+fi
 name=$(dr_sandbox_name "$repo")
 name=${name#draugr-}
 

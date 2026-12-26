@@ -107,6 +107,56 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- Draugr's own skills now reach a `hermes-local` mound. sbx mounts the shared
+  skills store into the mound for the agents it installs, at the path each one
+  reads, and it does not do that for an agent Draugr adds:
+  `/home/agent/.claude/skills` does not exist in a Hermes mound, so `draugr`,
+  `draugr-handoff`, `draugr-kit` and `draugr-recreate` never arrived at all.
+  Every `dr-go` now places them in `~/.hermes/skills`, where Hermes loads them
+  as local skills with nothing to register. An unchanged skill is not
+  rewritten, and an edit under `share/skills/` travels on the next attach.
+
+  Only the skills Draugr ships are sent. The shared store also holds what
+  other agents have written into it, and `dr-scan` exists so that somebody
+  reads those before they reach an agent as instructions; copying the store
+  wholesale into another agent would route around that review. Removal reads
+  a stamp Draugr writes, so the twelve category directories the Hermes image
+  keeps in the same place are never touched.
+- `dr-doctor` now reports an agent that cannot work without `DRAUGR_MODEL` and
+  has none. Every model check sat inside "if `DRAUGR_MODEL` is set", so the one
+  agent that needs the setting to run at all was the one agent never asked
+  about it. A `hermes-local` mound came up pointed at the model its image
+  names, holding no credential for it, and said so only in its own banner once
+  a session had started. The condition comes from the agent's module, not a
+  list of names: an agent that takes a model endpoint and has no vendor secret
+  to fall back on has nothing to talk to until the setting exists.
+- `dr-go` now starts the agent's own program rather than the configured agent
+  name. For every agent sbx installs the two are the same word, but
+  `hermes-local` is a Draugr-side name and the program in the image is
+  `hermes`, so a session ended immediately with
+  `bash: hermes-local: command not found`. The agent module names the program
+  through a new `dr_agent_command`, alongside the `dr_agent_workload_ref` that
+  already names the kit for sbx. Nothing changes for the other agents: the
+  default answer is the agent's own name.
+- Draugr now refuses an agent name it cannot run, instead of passing it to
+  sbx and letting the mound fail at creation. `DRAUGR_AGENT=hermer-local`
+  used to survive `dr-init`, a commit and `dr-status` without a word, and
+  surfaced only as `unknown agent` from sbx two commits later. `dr-init`
+  stops before writing the name, `dr-up` and every command that acts stop
+  before using it, and `dr-status` and `dr-doctor` report it and carry on.
+  Each message names the near miss and the file the value came from.
+
+  Nothing that worked before is refused. The built-in list is a snapshot of
+  `sbx create --help`, so a name missing from it is put to sbx itself, and
+  an agent a newer sbx adds still needs no Draugr release. A value holding a
+  `/`, `:` or `.` is a kit reference and is passed through. If sbx cannot
+  answer, the name is accepted.
+- `dr-init --agent <name>` now reloads the agent's module, so the rest of the
+  command asks the agent that was selected. Without the reload it still held
+  the module for the agent the configuration named, which is why
+  `dr-init --agent hermes-local` never offered the `--model-hook` setup that
+  a local model needs: it asked `claude.sh`, saw an Anthropic sign-in, and
+  stayed quiet.
 - `hermes-local` no longer drops `--continue` from every session. It read
   `~/.hermes/sessions`, which exists in the image and stays empty because
   Hermes keeps every session in `~/.hermes/state.db`, so the check answered

@@ -419,6 +419,12 @@ dr_agent_continue_args() { printf '%s\n' resume --last; }
 # generated plugin kit is NOT returned here: dr_kit_refs appends it
 # separately, and returning it twice would put it on the list twice.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+
+# sbx mounts the shared store at ~/.agents/skills, so Draugr sends nothing.
+dr_agent_skills_attach() { return 0; }
+
+# The program in the mound is called codex, the same as the agent.
+dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
 dr_agent_kit_ref() { return 1; }
 
 # Codex takes its endpoint as -c arguments, which dr_agent_model_args puts on

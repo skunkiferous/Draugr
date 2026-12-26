@@ -449,11 +449,18 @@ can only be set for those, so a custom agent can never have a bare name at
 the sbx level. It does not need one: sbx accepts a **kit reference** in the
 same position, and `dr_agent_workload_ref` in the agent module supplies it.
 
+The name is split in a second place. The program inside the mound is called
+`hermes`, not `hermes-local`, so `dr_agent_command` in the module names it and
+`dr-go` runs that rather than the configured agent name. The two are the same
+word for every agent sbx installs, which is why the distinction did not exist
+until this agent needed it.
+
 | Piece | What it is |
 |---|---|
 | The workload | `docker.io/sbx/hermes-agent`, published by Docker. Schema v3, so it composes with the v3 kits `dr-init` writes |
 | `share/hermes-local/` | A Draugr mixin that closes the cloud model endpoints |
 | `share/ollama-proxy/post-up.hook` | The hook `dr-init --model-hook` installs |
+| `dr_agent_skills_attach` | Places `share/skills/` in `~/.hermes/skills` at every attach |
 
 The workload is built for the cloud. It allows sixteen hosts and declares
 credentials for Anthropic, OpenAI, OpenRouter and Copilot, each injected by

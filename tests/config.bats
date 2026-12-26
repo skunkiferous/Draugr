@@ -775,3 +775,47 @@ retired_fixture() {
     done
     [ "$bad" -eq 0 ]
 }
+
+
+# --- an agent name nothing can run ------------------------------------------
+#
+# The value reaches sbx verbatim, so without this gate a misspelling surfaced
+# only at mound creation, after dr-init had written it and the user had
+# committed it. dr-status and dr-doctor report it and carry on; a command that
+# acts stops.
+
+@test "agent name: the gate stops a command that acts" {
+    printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    dr_load_config
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"a name this host cannot run"* ]]
+    [[ "$output" == *"did you mean: hermes-local"* ]]
+    # The file that supplied it, because the name can come from any layer.
+    [[ "$output" == *"/config"* ]]
+}
+
+@test "agent name: a command that only reports carries on" {
+    printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    dr_load_config
+
+    DR_PROG=dr-status
+    run dr_config_require_resolved
+    [ "$status" -eq 0 ]
+    # Still says so. Reporting is the whole job of these commands, and the
+    # suggestion has to reach them, so it is in the error and not the hints.
+    [[ "$output" == *"a name this host cannot run"* ]]
+    [[ "$output" == *"did you mean: hermes-local"* ]]
+}
+
+@test "agent name: the gate is silent for a name that runs" {
+    printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
+    dr_load_config
+
+    DR_PROG=dr-up
+    run dr_config_require_resolved
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"cannot run"* ]]
+}

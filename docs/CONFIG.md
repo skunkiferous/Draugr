@@ -173,8 +173,17 @@ Keeping shell code out of the file lets `dr-name` rewrite it safely.
 ## The agent and the mound
 
 ### `DRAUGR_AGENT`
-Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`,
-`kiro`, `opencode`, `shell`. Draugr passes it to `sbx create` as the agent name.
+Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `hermes-local`,
+`kiro`, `opencode`, `shell`. Draugr passes it to `sbx create` as the agent name, except for
+`hermes-local`, which has no name at the sbx level and supplies a kit reference instead.
+
+Draugr refuses a name it cannot run. The list above is a snapshot of what
+`sbx create --help` printed, so a name missing from it is put to sbx itself
+before it is called wrong: an agent a newer sbx adds works without a Draugr
+release. A value holding a `/`, `:` or `.` is a kit reference, which sbx
+accepts in the same position, and it is passed through unchanged. What is
+left is a misspelling, and `dr-init` stops before writing it into
+`.draugr.conf` rather than letting it surface at mound creation.
 
 Use the same commands to attach to the mound, move code, and review data
 for each agent. Memory transfers, resume, plugins, and local models depend on
