@@ -15,12 +15,42 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   machine. It is the first agent here with no vendor behind it: no sign-in,
   no key, and the cloud model endpoints closed. Set `DRAUGR_MODEL`,
   `DRAUGR_MODEL_CTX`, `DRAUGR_MODEL_URL` and a matching reach rule, and the
-  rest is configured. Plugins are not supported: a catalog install fails in
-  the published image with a missing plugin-manager runtime, a Git install
-  can be refused by a trust scanner that `--force` does not override, and
-  Hermes has no marketplace for `dr-plugin` to register. The plugins the
-  image bundles are unaffected.
+  rest is configured. The kit also installs `python3`, pip, venv, `sqlite3`,
+  `xz`, `file`, `patch` and `zip`: the published image carries none of them,
+  and the Claude and Codex images carry the first four, so a Hermes mound was
+  not the usable one those are. Plugins work through `dr-plugin`, with the
+  limits the next entry records.
   [Hermes Agent on a local model](docs/AGENT-SUPPORT.md#hermes-agent-on-a-local-model)
+- `dr-plugin` manages Hermes Agent plugins, as far as the published image
+  allows. Hermes carries its own catalog of **3333 plugins** at
+  `/opt/hermes-agent/app/plugin-catalog`, one YAML file each, every entry
+  pinning a full 40-character commit and admitted only by a merged pull
+  request. `dr-plugin search` reads it, `dr-plugin add` clones at that commit
+  into the shared library, and `list`, `enable`, `disable`, `remove`,
+  `update` and `rollback` work as they do for the other agents. The build
+  runs in a temporary mound, so third-party code is never cloned on the host.
+
+  **It works around a broken plugin manager, and gives two things up.** Every
+  verb of the agent's own plugin CLI that publishes or enables a plugin fails
+  with `pm-runtime: packaged PM runtime is missing`, because the image is
+  built with no `pmRuntime` in its install stamp and no runtime to name. A
+  plugin directory placed by hand loads perfectly well, and
+  `hermes config set plugins.enabled` takes effect, so Draugr does those two
+  steps itself. Writing that list skips the step where Hermes asks about
+  declared capabilities, so Draugr **refuses a plugin that declares any** in
+  its own manifest rather than grant them silently; and a plugin that needs a
+  third-party Python package cannot work at all. An install through the
+  agent's CLI also **exits 0 while reporting that it failed**, which is why
+  nothing here reads its status.
+
+  Hermes loads plugins only from `~/.hermes/plugins`, and `HERMES_HOME` would
+  move the memory and the session store with them, so no variable can point
+  it at a mounted library. `dr-up` mounts the library read-only and the
+  attach file copies each enabled plugin in. A placed directory records the
+  commit it came from, so a later attach copies nothing; one that leaves the
+  enabled list is removed, and only directories carrying that record are, so
+  a plugin installed by hand in the mound survives.
+  [Plugins, and the broken plugin manager](docs/AGENT-SUPPORT.md#plugins-and-the-broken-plugin-manager)
 - `dr-mem` transfers Hermes Agent memory. Hermes keeps its state under
   `~/.hermes` and keeps it global to the mound, with no per-project
   directory, so the mound is the project boundary. The export carries the

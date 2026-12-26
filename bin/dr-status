@@ -233,6 +233,17 @@ if _plug_bad=$(dr_codex_mount_conflict); then
     row plugins "${_DR_RED}a configured mount would make the Codex library writable${_DR_OFF}: $_plug_bad"
 fi
 
+# The Hermes library needs no build record. Its plugins are copied in at
+# attach, not installed when the mound is built, so whatever is enabled now is
+# what the next session gets and there is no older mound to report.
+if _plug_root=$(dr_hermes_library_dir); then
+    _plug_n=$(dr_hermes_enabled_rows "$_plug_root" | grep -c . || true)
+    row plugins "$_plug_n enabled in the Hermes library, placed at the next attach."
+fi
+if _plug_bad=$(dr_hermes_mount_conflict); then
+    row plugins "${_DR_RED}a configured mount would make the Hermes library writable${_DR_OFF}: $_plug_bad"
+fi
+
 row remote "$DRAUGR_REMOTE"
 
 # Show the model endpoint and whether it answers when a model is set.

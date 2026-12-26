@@ -4,6 +4,7 @@
 #
 #   dr-plugin                           Show the library and its configuration.
 #   dr-plugin list                      List plugins and their versions.
+#   dr-plugin search <text>             Search the Hermes catalog (hermes-local).
 #   dr-plugin skills                    List skills from installed plugins.
 #   dr-plugin kit [<plugin>@<mkt>...]    Write an install kit for each plugin.
 #   dr-plugin add <owner>/<repo> [<plugin>...]  Register, install, and enable.
@@ -62,9 +63,10 @@ action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
     status|list|skills|kit|add|update|remove|enable|disable|clean|rollback) shift || : ;;
+    search) shift || : ;;
     *) dr_die "unknown action: $action" \
               "One of: status, list, skills, kit, add, update, remove, enable," \
-              "disable, clean, rollback" ;;
+              "disable, clean, rollback, search" ;;
 esac
 
 # Read shared options before the action uses its positional arguments.
@@ -82,6 +84,22 @@ while [ $# -gt 0 ]; do
 done
 
 dr_context
+
+# Hermes keeps its own layout as well, and cannot use its agent's installer
+# at all, so its library is built and delivered differently again.
+if [ "$DRAUGR_AGENT" = hermes-local ]; then
+    # shellcheck source-path=SCRIPTDIR
+    # shellcheck source=../lib/plugins/hermes.sh
+    . "$_dr_bin/../lib/plugins/hermes.sh"
+    dr_hermes_plugins "$action" ${args[0]+"${args[@]}"}
+    exit $?
+fi
+
+# search reaches the catalog in the agent's image, which only Hermes has.
+if [ "$action" = search ]; then
+    dr_die "search is for the Hermes plugin catalog, and this project runs $DRAUGR_AGENT" \
+        "Claude and Codex install from a marketplace you name in dr-plugin add."
+fi
 
 # Codex uses a separate library format and directory layout.
 if [ "$DRAUGR_AGENT" = codex ]; then

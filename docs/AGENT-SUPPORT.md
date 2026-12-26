@@ -265,7 +265,8 @@ and name both fixes, and stop saying it once either one is in place.
 | Sign-in | None needed, and none offered |
 | Memory transfer | Supported, including learned skills and the conversation |
 | Persona | Your own `SOUL.md` is pushed into every mound, if you keep one |
-| Plugin lifecycle | **Not supported.** See below |
+| Plugin lifecycle | Partly supported, from the catalog in the image. See below |
+| The mound itself | `python3`, pip, venv, `sqlite3`, `xz`, `file`, `patch` and `zip` are added by the kit |
 
 #### What `dr-mem` moves
 
@@ -288,6 +289,17 @@ an old copy would pin an old default; the 3.7 MB of shipped skills, which the
 image already supplies in the mound that receives the import; `plugins/`,
 which is `dr-plugin`'s job; and the gateway's runtime files, locks, caches
 and `.disk_reserve`, none of which mean anything in another mound.
+
+Two differences from the other agents are worth knowing before you use it:
+
+- **`DRAUGR_MEM_TRANSCRIPTS=newest` carries the same bytes as `all`.** Hermes
+  keeps every session in one database, and `hermes sessions import` reads
+  only Claude Code and Codex exports, so Draugr can neither move a single
+  session nor put a JSONL export back. `dr-mem export` says so when it runs.
+  `off` still carries the notes and the learned skills and no conversation.
+- **An import replaces the conversations of the mound it lands in**, for the
+  same reason: there is one database, so there is no merge. Learned skills
+  *are* merged into the shipped tree, and the notes are replaced.
 
 #### Your own persona
 
@@ -320,45 +332,114 @@ without breaking the attach file. Draugr refuses a file over 64 KB, because
 the whole thing becomes one command argument, and it ignores an empty file
 rather than blanking the persona the image ships.
 
-#### Why plugins are not supported
+#### What the mound is missing, and what the kit adds
 
-Hermes has plugins and a CLI that manages them, but three things block a
-Draugr plugin library, and the first two were measured in a mound running the
-published workload:
+The published workload is a Docker Hardened Image of Debian 13. It carries
+git, `gh`, curl, `jq`, `rg`, vim, make and the usual coreutils, and it has
+**no `python3` and no pip**, which the Claude and the Codex images both have.
+An agent that cannot write a short script is not working in a development
+environment, so `share/hermes-local/spec.yaml` installs them.
 
-1. **The catalog path does not work in this image.** `hermes plugins install
-   abeyance` cloned the plugin from GitHub and then failed with `pm-runtime:
-   packaged PM runtime is missing - reinstall this application`. The same
-   failure appeared in the default home and in a redirected one, so it comes
-   from the image, not from how Draugr would call it.
-2. **The Git path reaches a trust scanner that can refuse**, and `--force`
-   does not override it: *"--force does not override a dangerous verdict"*.
-   That is the scanner doing its job, but it means an unattended library
-   build cannot assume an install will finish.
-3. **There is no marketplace.** Claude Code registers one and then installs
-   from it, and `dr-plugin` is built on that: its `add` path registers the
-   marketplace first and reads the name back. Hermes installs from one
-   catalog built into the agent, or straight from a Git URL, so there is
-   nothing to register or to list.
+| Package | Why |
+|---|---|
+| `python3`, `python3-pip`, `python3-venv` | Parity with the Claude and Codex images. Debian 13 marks its `python3` as externally managed, so a virtual environment is how a package gets installed |
+| `xz-utils` | Parity. The Codex image has `xz` |
+| `sqlite3` | Hermes keeps its sessions and its kanban board in SQLite, and nothing in the image could read one. `dr-mem` carries `state.db`, so being able to check it matters |
+| `file`, `patch`, `zip` | Ordinary tools, a few hundred kilobytes each |
 
-One piece is ready: `HERMES_HOME` redirects the whole home, and a build mound
-using it created a complete tree with its own `plugins/` directory. It would
-serve as the build variable, though not as the seed variable, because it also
-moves the memory and the session store.
+They are fetched in the kit's **install phase**, which is why the Debian
+archives appear in that phase's egress and nowhere else: reaching them while
+the mound is built grants the running mound nothing.
 
-The bundled plugins the image ships are unaffected and work as they always
-did. This is about Draugr building and sharing a library of your own.
+#### Plugins, and the broken plugin manager
 
-Two differences from the other agents are worth knowing before you use it:
+Hermes has a plugin catalog and a complete CLI for it. In the published image
+most of that CLI is dead, so Draugr does the two steps it cannot.
 
-- **`DRAUGR_MEM_TRANSCRIPTS=newest` carries the same bytes as `all`.** Hermes
-  keeps every session in one database, and `hermes sessions import` reads
-  only Claude Code and Codex exports, so Draugr can neither move a single
-  session nor put a JSONL export back. `dr-mem export` says so when it runs.
-  `off` still carries the notes and the learned skills and no conversation.
-- **An import replaces the conversations of the mound it lands in**, for the
-  same reason: there is one database, so there is no merge. Learned skills
-  *are* merged into the shipped tree, and the notes are replaced.
+**There is a catalog, and it ships in the image.**
+`/opt/hermes-agent/app/plugin-catalog/` holds **3333 YAML files, one per
+plugin**, each with an `https` repository, an exact 40-character commit, an
+optional subdirectory, a tier and a category. 29 entries are official, 23
+verified, the rest community. Entries are added only by a pull request a
+maintainer merges, so presence in that directory is the trust signal. A live
+refresh is published over HTTPS as well, which this agent's mixin denies, so
+a mound reads the copy in its own image.
+
+It is not a marketplace in the Claude Code sense: there is nothing to
+register, so `dr-plugin`'s `market-add` path does not apply and
+`dr_agent_plugin_cli` stays unimplemented. `lib/plugins/hermes.sh` does the
+work directly instead.
+
+**The plugin manager cannot publish or enable anything.** Its runtime is
+resolved from `pmRuntime` in `/opt/hermes-agent/app/install-stamp.json`, and
+that image is built with `distribution: docker` and `payload: bootstrap`,
+carrying no such key and no runtime to point one at. Every verb that
+publishes or admits a plugin ends in `pm-runtime: packaged PM runtime is
+missing - reinstall this application`. This is an upstream fault, reported
+against a Docker image of Hermes 1.1.0, and Draugr cannot repair it: the
+payload is absent rather than unreferenced, and building one needs the
+runtime that is missing. A system `python3` does not satisfy it.
+
+What was measured in a mound running the published workload:
+
+| Command | Result |
+|---|---|
+| `hermes plugins install <name>` | Clones from GitHub, then fails to publish. **It exits 0 while printing that error** |
+| `hermes plugins enable <name>` | Refused by the same check, through `plugins_admission` |
+| a plugin directory placed by hand | Loads with no install record and no `.git` at all. `hermes plugins doctor` reported runtime discovery, import and registration passing, with 15 tools and 4 hooks registered |
+| `hermes config set plugins.enabled` | Writes the list without consulting the plugin manager, and the plugin then loads |
+
+So `dr-plugin` places the directory and writes the enabled list:
+
+```sh
+dr-plugin search lean          # read the catalog in the image
+dr-plugin add proof-finder     # clone at the pinned commit into the library
+dr-plugin list                 # name, version, tier, commit, enabled
+dr-plugin disable proof-finder # stop loading it, keep it in the library
+dr-plugin remove proof-finder  # take it out of the library
+```
+
+`add` runs in a temporary build mound, so third-party code is never cloned
+or unpacked on the host. The clone's `.git` directory is dropped: it is most
+of the bytes, and Draugr records the origin and the commit in `library.json`
+and re-clones to update. The library is published through the same checks as
+the Codex one, keeping the previous copy as `seed.old`.
+
+#### How a Hermes mound receives its plugins
+
+Hermes loads plugins from `~/.hermes/plugins` and from nowhere else.
+`HERMES_HOME` would redirect the whole home, taking the memory and the
+session store with it, so there is no variable that can point the agent at a
+mounted library. `dr-up` therefore mounts the library read-only, and the
+attach file copies each enabled plugin into place.
+
+Each placed directory carries the commit it came from, so an attach that
+finds a match copies nothing. A plugin that leaves the enabled list is
+removed from the mound at the next attach, and only directories carrying
+that stamp are removed, so a plugin installed by hand inside the mound
+survives.
+
+#### What this gives up
+
+Writing `plugins.enabled` skips the step where Hermes asks about declared
+capabilities, which it calls *"a consent and audit layer over host API
+surfaces"*. Draugr therefore **refuses a plugin that declares any** in its
+own `plugin.yaml`, rather than granting them in silence.
+
+That check reads the plugin's manifest, not the catalog entry. The catalog
+has a `capabilities:` block of its own, and 3307 of the 3333 entries carry
+one, but it lists the tools and hooks a plugin provides: a description, not
+a grant. No plugin shipped in the image declares the other kind, so the
+refusal is for the rare exception.
+
+A plugin that needs a third-party Python package cannot work either, because
+installing one is what the missing runtime did. 47 catalog descriptions say
+"No Python dependencies" and 95 discuss them at all, so most entries need
+reading before use.
+
+When upstream ships an image with a working runtime, `add` and the enabled
+list should become calls to the agent's own CLI, and the capability refusal
+should become its consent prompt.
 
 ### How it is put together
 

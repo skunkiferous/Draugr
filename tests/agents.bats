@@ -304,17 +304,44 @@ modules() {
     done
 }
 
-@test "agent kit: the hermes-local kit holds nothing but the deny rules" {
+@test "agent kit: the hermes-local kit never configures the agent" {
     # It used to write the endpoint into config.yaml from a startup command.
     # That ran with the address the mound was BUILT with, which goes stale
     # when WSL restarts, so the writing moved to the attach file. A kit that
     # writes it again would reintroduce the stale address.
+    #
+    # The kit does carry a lifecycle now, to install the packages the image
+    # leaves out. That is the install phase, which runs once and configures
+    # nothing. A startup command is the thing to keep out.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
-    run grep -nE '^[^#]*(lifecycle@1|hermes config set)' "$spec"
+    run grep -nE '^[^#]*(hermes config set|^ *startup:)' "$spec"
     [ "$status" -ne 0 ] || {
         printf 'the kit configures the agent again:\n%s\n' "$output" >&2
         return 1
     }
+}
+
+@test "agent kit: the hermes-local kit installs python3" {
+    # The published image has no python3 and no pip, which both the Claude
+    # and the Codex images carry. An agent without them cannot write a
+    # throwaway script, so a Hermes mound was not a usable one.
+    local spec="$DR_ROOT/share/hermes-local/spec.yaml"
+    run grep -nE '^[^#]*apt-get install' "$spec"
+    [ "$status" -eq 0 ]
+
+    # The command is a folded YAML scalar, so the package names sit on their
+    # own lines. Read the command body, and only that: the lifecycle
+    # description says "Install python3" too, and matching that would let a
+    # test pass for a kit that installs nothing of the sort.
+    run awk '/- command: >-/{c=1; next} /user:/{c=0} c' "$spec"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *python3* ]]
+
+    # The packages are fetched in the install phase, so the archives have to
+    # be reachable then, and only then.
+    run awk '/^ *install:/{p=1} /^ *runtime:/{p=0} p && /deb.debian.org/{found=1}
+             END{exit !found}' "$spec"
+    [ "$status" -eq 0 ]
 }
 
 @test "agent kit: the hermes-local kit declares no credential of its own" {
@@ -328,14 +355,21 @@ modules() {
     }
 }
 
-@test "agent kit: the hermes-local kit adds no allow rule" {
+@test "agent kit: the hermes-local kit adds no runtime allow rule" {
     # The model endpoint's allow belongs in DRAUGR_WSL_REACH, next to every
     # other rule the project has, where dr-policy shows it. An allow hidden
     # in the kit would be the one rule dr-policy could not explain.
+    #
+    # The install phase is different: nothing it reaches is available to the
+    # agent, so dr-policy has nothing to explain about it. The check is
+    # therefore about the runtime phase only, and an allow moved from the
+    # install block into the runtime block still has to fail it.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
-    run grep -nE '^[^#]*allow' "$spec"
+    run awk '/^ *install:/{p="install"} /^ *runtime:/{p="runtime"}
+             p == "runtime" && /^[^#]*allow/{print NR": "$0; found=1}
+             END{exit !found}' "$spec"
     [ "$status" -ne 0 ] || {
-        printf 'the kit adds an allow rule:\n%s\n' "$output" >&2
+        printf 'the kit adds a runtime allow rule:\n%s\n' "$output" >&2
         return 1
     }
 }
@@ -798,22 +832,31 @@ hermes_run() {
     [ "$(dr_agent_mem_transcript_paths)" = conversation ]
 }
 
-@test "hermes plugins: unsupported, and dr-plugin names the agents that work" {
+@test "hermes plugins: supported, but never through the agent's own CLI" {
     DRAUGR_AGENT=hermes-local dr_agent_load
 
-    # Hermes installs from one built-in catalog and from Git URLs. It has no
-    # marketplace to register, and bin/dr-plugin runs market-add first and
-    # reads the registered name back, so the verbs cannot be mapped.
+    # Draugr builds the library itself, so dr-plugin must not refuse.
     run dr_agent_plugin_supported
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
+
+    # The verbs stay unimplemented on purpose. Every one of them ends in the
+    # missing plugin runtime, and an install that fails partway through is
+    # worse than one that never starts. dr-plugin reaches lib/plugins/hermes.sh
+    # instead, which places the directory and writes the enabled list.
     run dr_agent_plugin_cli list
     [ "$status" -ne 0 ]
+    run dr_agent_plugin_cache_var
+    [ "$status" -ne 0 ]
 
-    # The refusal has to name an agent that does work.
-    run grep -n 'For plugins, select' "$DR_ROOT/bin/dr-plugin"
+    # Hermes reads its plugins from one fixed directory, so a read-only
+    # mount cannot deliver them and there is no seed variable to give.
+    run dr_agent_plugin_seed_var
+    [ "$status" -ne 0 ]
+
+    # dr-plugin has to reach that implementation before it reaches the
+    # Claude layout, or a Hermes project falls through to the wrong one.
+    run grep -n 'lib/plugins/hermes.sh' "$DR_ROOT/bin/dr-plugin"
     [ "$status" -eq 0 ]
-    [[ "$output" == *claude* ]]
-    [[ "$output" == *codex* ]]
 }
 
 # ---------------------------------------------------------------------------

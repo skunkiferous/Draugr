@@ -52,6 +52,13 @@
 #                                 the argv for one plugin operation, one word on
 #                                 each line. Verbs: market-add, market-remove,
 #                                 market-update, install, update, uninstall, list
+#   dr_agent_plugin_attach        shell lines that put the enabled plugins in
+#                                 place inside the mound, printed into the
+#                                 attach file. For an agent that reads its
+#                                 plugins from one fixed directory and takes no
+#                                 variable naming another, so a read-only mount
+#                                 alone cannot deliver them. Print nothing when
+#                                 there is nothing to place
 #   dr_agent_model_supported      0 when this agent can use a different endpoint,
 #                                 that is, when DRAUGR_MODEL can work
 #   dr_agent_model_env <url> <model> <fast>
@@ -170,6 +177,10 @@ dr_agent_plugin_supported() { return 1; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }
 dr_agent_plugin_cli()       { return 1; }
+
+# Most agents read a mounted library where it is mounted, so there is
+# nothing to place and this prints nothing.
+dr_agent_plugin_attach()    { return 0; }
 
 # dr_model_check stops before attach if this module cannot configure the model.
 # Without that check, an unsupported agent can keep using its cloud model.

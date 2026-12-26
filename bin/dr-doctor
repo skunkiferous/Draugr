@@ -578,6 +578,43 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         fi
     fi
 
+    # Hermes has fewer states to report than Codex: there is no generated kit
+    # and no build record, because the plugins are copied into the mound at
+    # attach. A mound built before the library existed still receives them.
+    if [ "$DRAUGR_AGENT" = hermes-local ]; then
+        _plug_root=${DRAUGR_PLUGIN_STORE%/}/hermes
+        if [ -z "${DRAUGR_PLUGIN_STORE:-}" ]; then
+            note "hermes plugins" "no DRAUGR_PLUGIN_STORE, so there is no library"
+        elif [ ! -f "$_plug_root/seed/library.json" ]; then
+            note "hermes plugins" "no library at $_plug_root" \
+                "To find a plugin, run dr-plugin search <text>"
+        elif ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
+            note "hermes plugins" "turned off by DRAUGR_PLUGIN_AUTO" \
+                "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." \
+                "No mount is added and nothing is placed in the mound."
+        elif ! dr_path_win "$_plug_root" >/dev/null 2>&1; then
+            bad "hermes plugins" "the library is not on a Windows drive: $_plug_root" \
+                "sbx can only mount Windows paths. Set DRAUGR_PLUGIN_STORE to one."
+        else
+            _plug_n=$(dr_hermes_enabled_rows "$_plug_root" | grep -c . || true)
+            if [ "$_plug_n" -eq 0 ]; then
+                note "hermes plugins" "the library has no enabled plugin" \
+                    "To see the library, run dr-plugin list"
+            else
+                # Only the agent can say which of them it loaded.
+                ok "hermes plugins" "$_plug_n enabled, placed in the mound at the next attach"
+            fi
+        fi
+
+        # Show the mount that blocks dr-up.
+        if _plug_bad=$(dr_hermes_mount_conflict); then
+            bad "hermes plugins" "a configured mount would make the library writable: $_plug_bad" \
+                "A writable mount lets one project change plugins that other projects install." \
+                "dr-up stops until you change the configuration." \
+                "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false."
+        fi
+    fi
+
     # A key for one agent REPLACES the general DRAUGR_AGENT_ARGS. The swap
     # comes after Draugr reads ALL the layers, when it knows DRAUGR_AGENT. Thus
     # a DRAUGR_AGENT_ARGS_CLAUDE of the user replaces a DRAUGR_AGENT_ARGS of the

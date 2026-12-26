@@ -44,6 +44,13 @@ capabilities:
   # endpoints, and closing them would break git inside the mound.
   - type: com.docker.sandbox/network-policy@1
     config:
+      # The Debian archives, for the install phase only. See the toolchain
+      # note below for why this image needs them, and why reaching them
+      # during the install does not widen what the running mound can do.
+      install:
+        allow:
+          - deb.debian.org
+          - dhi.io
       runtime:
         deny:
           # The four vendors the workload holds credentials for.
@@ -64,3 +71,47 @@ capabilities:
           # Hermes Agent's own service. Nothing in a local session needs it.
           - hermes-agent.nousresearch.com
 
+
+  # --- the base image is missing a working Linux ----------------------------
+  #
+  # The published Hermes workload is a Docker Hardened Image of Debian 13.
+  # It ships git, gh, curl, jq, rg, vim, make and the usual coreutils, but
+  # it has NO python3 and no pip, which the Claude and Codex images both
+  # have. A mound without python3 is not a development environment, and
+  # every agent reaches for a short script sooner or later.
+  #
+  # The list below brings this image up to what those two already give, and
+  # adds four things that any Debian would have:
+  #
+  #   python3, python3-pip, python3-venv   parity with claude and codex
+  #   xz-utils                             parity; the codex image has xz
+  #   sqlite3                              Hermes keeps its sessions and its
+  #                                        kanban board in SQLite databases,
+  #                                        and nothing in the image can read
+  #                                        one. dr-mem copies state.db, so
+  #                                        being able to check it matters.
+  #   file, patch, zip                     ordinary tools, each a few hundred
+  #                                        kilobytes
+  #
+  # Debian 13 marks its python3 as externally managed, so pip refuses to
+  # install into it. That is why python3-venv is here: the way to install a
+  # Python package in this mound is a virtual environment.
+  #
+  # THIS DOES NOT FIX HERMES PLUGINS. Its plugin manager wants a packaged
+  # runtime of its own, recorded in the image's install stamp, and a system
+  # python3 does not satisfy it. See lib/plugins/hermes.sh.
+  #
+  # The egress for this runs in the INSTALL PHASE ONLY, and is declared up in
+  # the network policy above, because sbx accepts each capability type once
+  # per kit. It does not reach the agent's session, which is why it can name
+  # the Debian archives without widening what the mound can do once it is
+  # running. The same two hosts appear in share/cpp-kit.example.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: >-
+            apt-get -o APT::Update::Error-Mode=any update &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+            python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+          user: "0"
+          description: Install python3 and the tools the base image leaves out

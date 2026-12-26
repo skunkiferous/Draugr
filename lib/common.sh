@@ -2402,6 +2402,10 @@ dr_attach_rc() {
     # an agent could keep one while using its vendor's endpoint.
     dr_agent_persona_setup || return 1
 
+    # Place the plugins, for an agent that cannot be sent to a mounted
+    # library. It prints nothing for the agents that can.
+    dr_agent_plugin_attach || return 1
+
     # Write the model address at startup. The address can change,
     # and the sbx SSH proxy does not support AcceptEnv.
     if [ -n "${DRAUGR_MODEL:-}" ]; then
@@ -4305,6 +4309,94 @@ dr_codex_auto_mount() {
         dr_path_contained "$path" "$dir" && return 1
     done
     printf '%s:ro' "$dir"
+}
+
+# --- the Hermes plugin library ------------------------------------------------
+#
+# The same shape as the Codex library above, with one difference that runs
+# through all of it: Hermes has no environment variable for a plugin
+# directory, so a mound cannot simply read the library where it is mounted.
+# The agent loads plugins from ~/.hermes/plugins and nowhere else. Draugr
+# therefore mounts the library read-only and copies each enabled plugin into
+# that directory at attach, in dr_agent_plugin_attach.
+#
+# No generated kit, either. A kit installs by running the agent's plugin
+# CLI, and in the published image that CLI cannot publish a plugin at all.
+# See the note at the top of lib/plugins/hermes.sh.
+
+# dr_hermes_library_dir prints the Hermes store root. Return 1 unless this
+# project runs hermes-local, automatic installation is on, and the library
+# holds at least one enabled plugin.
+dr_hermes_library_dir() {
+    local root
+    [ "${DRAUGR_AGENT:-claude}" = hermes-local ] || return 1
+    dr_is_true "${DRAUGR_PLUGIN_AUTO:-}" || return 1
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    root=${DRAUGR_PLUGIN_STORE%/}/hermes
+    [ -f "$root/seed/library.json" ] || return 1
+    [ -n "$(dr_hermes_enabled_rows "$root")" ] || return 1
+    printf '%s' "$root"
+}
+
+# dr_hermes_mount_dir prints the directory for the automatic mount. Exclude
+# the build workspace, the staging tree and the previous publication.
+dr_hermes_mount_dir() {
+    local root
+    root=$(dr_hermes_library_dir) || return 1
+    printf '%s/seed' "$root"
+}
+
+# dr_hermes_enabled_rows <library root> prints one row per enabled plugin as
+# <name> <sha>. Sorted, so anything built from it is stable.
+dr_hermes_enabled_rows() {
+    jq -r '.plugins[] | select(.enabled) | [.name, .sha] | @tsv' \
+        "$1/seed/library.json" 2>/dev/null | sort
+}
+
+# dr_hermes_auto_mount prints the read-only mount for the published library.
+# Return 1 with no output when a read-only mount already covers it.
+#
+# Writable overlap is not checked here. dr-up and dr-plugin status each
+# report that separately, through dr_hermes_mount_conflict.
+dr_hermes_auto_mount() {
+    local dir item path
+    dir=$(dr_hermes_mount_dir) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        case "$item" in *:ro) path=${item%:ro} ;; *) continue ;; esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$path" != "$dir" ] || return 1
+        dr_path_contained "$path" "$dir" && return 1
+    done
+    printf '%s:ro' "$dir"
+}
+
+# dr_hermes_mount_conflict prints a configured mount that would make the
+# library writable. A mound that can write to it changes the plugins of
+# every project that shares it.
+dr_hermes_mount_conflict() {
+    local root item path mode
+    root=$(dr_hermes_library_dir) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        mode=
+        case "$item" in
+            *:ro) mode=ro; path=${item%:ro} ;;
+            *:rw) mode=rw; path=${item%:rw} ;;
+            *)    path=$item ;;
+        esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$mode" != ro ] || continue
+        # Both directions. A mount above the library reaches it, and a mount
+        # of the published directory inside it is the worse of the two.
+        if [ "$path" = "$root" ] \
+            || dr_path_contained "$path" "$root" \
+            || dr_path_contained "$root" "$path"; then
+            printf '%s' "$item"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # dr_codex_kit_dir prints the path for the generated kit. Keep it separate

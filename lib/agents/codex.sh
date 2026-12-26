@@ -430,6 +430,10 @@ dr_agent_model_setup() { return 0; }
 dr_agent_persona_path()  { return 1; }
 dr_agent_persona_setup() { return 0; }
 
+# A generated kit installs this agent's plugins when the mound is built, so
+# there is nothing left to place at attach.
+dr_agent_plugin_attach() { return 0; }
+
 # Let Codex choose the session if Draugr cannot tell which
 # conversation applies to the current directory.
 dr_agent_session_flags()   { return 0; }

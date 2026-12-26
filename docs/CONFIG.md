@@ -1090,11 +1090,19 @@ For Claude Code, set the mount, seed path, and settings file as well.
 Run `dr-plugin` with no arguments to see the lines to add.
 [Claude Code plugin setup](CLAUDE_PLUGINS.md)
 
+Hermes Agent uses `hermes/seed`, with the same build lock and rollback copy
+as Codex. It holds one directory per plugin, cloned at the commit the agent's
+own catalog pins, and a `library.json` recording where each came from. Hermes
+reads plugins only from `~/.hermes/plugins`, so Draugr mounts the library
+read-only and copies the enabled ones in at attach.
+[Hermes plugins](AGENT-SUPPORT.md#plugins-and-the-broken-plugin-manager)
+
 ### `DRAUGR_PLUGIN_AUTO`
 
-The default is `true`. This key applies only to Codex. Claude Code reads
-its library at session start through `DRAUGR_ENV`. Codex needs a kit to
-install packages before the session starts.
+The default is `true`. This key applies to Codex and to Hermes Agent. Claude
+Code reads its library at session start through `DRAUGR_ENV`. Codex needs a
+kit to install packages before the session starts, and Hermes has to be given
+the files in its home because no variable can send it elsewhere.
 
 With `true`, `dr-up` automatically mounts the library and generates a kit
 when it creates a Codex mound. The kit registers each marketplace and
@@ -1108,6 +1116,13 @@ A mount of the parent directory also exposes the build files, staged
 packages and previous publication.
 
 For any mount that overlaps `$DRAUGR_PLUGIN_STORE/codex`, specify `:ro`.
+
+For Hermes Agent the same two rules apply to
+`$DRAUGR_PLUGIN_STORE/hermes/seed`: `dr-up` mounts it read-only unless a
+read-only mount already covers it, and stops if a configured mount would make
+it writable. There is no generated kit, because the plugins are placed at
+attach rather than installed when the mound is built. With `false`, `dr-up`
+mounts nothing and the attach file places nothing.
 Otherwise, one mound can change packages that other projects install.
 With automatic installation active, `dr-up` rejects a `:rw` mount. It also
 rejects a mount with no access suffix, because sbx then chooses the mode.

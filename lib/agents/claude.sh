@@ -491,6 +491,10 @@ dr_agent_model_setup() { return 0; }
 dr_agent_persona_path()  { return 1; }
 dr_agent_persona_setup() { return 0; }
 
+# The plugin seed variable sends this agent to the mounted library, so the
+# plugins need no copying into the mound.
+dr_agent_plugin_attach() { return 0; }
+
 # Print the answer because sbx exec can fail on its own. The caller treats
 # an empty result as unknown and keeps the continuation flag.
 dr_agent_session_present() {

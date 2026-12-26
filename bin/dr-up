@@ -195,6 +195,23 @@ if _auto_mount=$(dr_codex_auto_mount); then
     create_args+=("$_win:ro")
 fi
 
+# The same two checks for the Hermes library. Only one of the two can apply,
+# because each returns 1 unless the project runs its own agent.
+if _bad_mount=$(dr_hermes_mount_conflict); then
+    dr_die "a configured mount can give this mound write access to the Hermes plugin library" \
+        "the mount:   $_bad_mount" \
+        "the library: $(dr_hermes_library_dir)" \
+        "A writable mount lets this mound change plugins that other projects install." \
+        "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false." \
+        "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
+fi
+if _auto_mount=$(dr_hermes_auto_mount); then
+    _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
+        "the Hermes plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
+        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+    create_args+=("$_win:ro")
+fi
+
 # Print the full sbx.exe path because it can be absent from the WSL PATH.
 # Use %q so Bash can read paths with spaces and backslashes when pasted.
 if [ -n "$print" ]; then

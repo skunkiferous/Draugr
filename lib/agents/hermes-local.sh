@@ -593,36 +593,107 @@ dr_agent_persona_setup() {
 #   hermes plugins update [name]          one plugin, or every one with an update
 #   hermes plugins remove <name>          by directory name
 #
-# Three things block support, and the first two were measured in a mound
-# running the published workload:
+# None of them can be used. Every verb that publishes or admits a plugin
+# ends in "pm-runtime: packaged PM runtime is missing", because the image
+# carries no packaged Python runtime for its plugin manager. The whole
+# measurement, and the way around it, is at the top of lib/plugins/hermes.sh.
 #
-# 1. The catalog path does not work in this image. `hermes plugins install
-#    abeyance` cloned the plugin from GitHub and then failed with
-#    "pm-runtime: packaged PM runtime is missing - reinstall this
-#    application", the same in the default home and in a redirected one, so
-#    it is the image and not the home.
-# 2. The Git path reaches a trust scanner that can refuse, and `--force`
-#    does not override it: "--force does not override a dangerous verdict".
-#    That is the scanner working, not a fault, but it means an unattended
-#    library build cannot assume an install will finish.
-# 3. There is no marketplace. Claude Code registers one and installs from
-#    it, and bin/dr-plugin is built on that: its add path runs market-add
-#    first and reads the registered name back out of installed_plugins.json.
-#    Hermes installs from one catalog built into the agent, or from a Git
-#    URL, so there is nothing to register or to list.
+# There IS a catalog: the image carries 3333 entries under
+# /opt/hermes-agent/app/plugin-catalog, one YAML file each, every one pinning
+# a 40-character commit. That is what dr-plugin search reads and what
+# dr-plugin add resolves. It is not a marketplace in the Claude Code sense,
+# so there is nothing for market-add to register, which is why
+# dr_agent_plugin_cli stays unimplemented and lib/plugins/hermes.sh does the
+# work directly.
 #
-# So dr_agent_plugin_cli stays unimplemented. Returning the three install
-# verbs while market-add returns 1 would make `dr-plugin add` fail partway
-# through a build it had already started, which is worse than refusing.
-#
-# HERMES_HOME is the one piece that is ready: it redirects the whole home,
-# and a build mound using it created a complete tree with its own plugins/
-# directory, so it would serve as the cache variable. It cannot be the seed
-# variable, because it also moves the memory and the session store. If the
-# image gains the PM runtime, supporting plugins needs
-# lib/plugins/hermes-local.sh, built the way lib/plugins/codex.sh is, and a
-# branch for it at bin/dr-plugin:87.
-dr_agent_plugin_supported() { return 1; }
+# The cache and seed variables stay unimplemented too. Hermes loads plugins
+# from ~/.hermes/plugins and from nowhere else: HERMES_HOME would redirect
+# the whole home, taking the memory and the session store with it. So a
+# read-only mount cannot deliver a plugin on its own, and dr_agent_plugin_
+# attach below copies them in instead.
+dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }
 dr_agent_plugin_cli()       { return 1; }
+
+# Put the enabled plugins in the mound, and write the enabled list.
+#
+# This runs at every attach, which is also what keeps it cheap: each placed
+# directory carries the commit it came from, and one that already matches is
+# left alone. A plugin dropped from the library is removed from the mound,
+# so the mound follows the library in both directions.
+#
+# Only directories Draugr placed are removed. The stamp file is what marks
+# one, so a plugin installed by hand inside the mound survives.
+dr_agent_plugin_attach() {
+    local root rows name sha mount
+    # Read the library directly rather than through dr_hermes_mount_dir,
+    # which answers 1 once nothing is enabled. That is right for the mount,
+    # and wrong here: a mound still holding the plugin someone has just
+    # disabled is exactly the case the sweep below exists for.
+    dr_is_true "${DRAUGR_PLUGIN_AUTO:-}" || return 0
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 0
+    root=${DRAUGR_PLUGIN_STORE%/}/hermes
+    [ -f "$root/seed/library.json" ] || return 0
+    rows=$(dr_hermes_enabled_rows "$root")
+    if [ -n "$rows" ]; then
+        mount=$(dr_path_mound "$root/seed") \
+            || { dr_error "the Hermes plugin library is not on a Windows drive"; return 1; }
+    fi
+
+    # The placement itself. It reports its own failure, because a session
+    # that silently lost its plugins looks like a broken plugin.
+    _dr_hermes_place_helpers
+    printf 'mkdir -p "$HOME/.hermes/plugins"\n'
+    printf '_dr_keep=""\n'
+    while IFS=$'\t' read -r name sha; do
+        [ -n "$name" ] || continue
+        printf '_dr_keep="$_dr_keep %s"\n' "$(dr_shquote "$name")"
+        printf '_dr_place %s %s %s\n' \
+            "$(dr_shquote "$name")" "$(dr_shquote "$sha")" "$(dr_shquote "$mount/$name")"
+    done <<< "$rows"
+    printf '_dr_sweep "$_dr_keep"\n'
+    printf 'hermes config set plugins.enabled %s >/dev/null || printf "%%s\\n" "draugr: could not enable the Hermes plugins" >&2\n' \
+        "$(dr_shquote "$(_dr_hermes_enabled_json "$rows")")"
+}
+
+# The two shell helpers the lines above call. Kept apart from them so the
+# attach file reads as a list of plugins rather than as a program.
+_dr_hermes_place_helpers() {
+    cat <<'SH'
+_dr_place() {
+    _n=$1; _s=$2; _src=$3; _d="$HOME/.hermes/plugins/$_n"
+    if [ -f "$_d/.draugr-commit" ] && [ "$(cat "$_d/.draugr-commit")" = "$_s" ]; then return 0; fi
+    if [ ! -d "$_src" ]; then
+        printf '%s\n' "draugr: the plugin library has no $_n. Is it mounted?" >&2
+        return 0
+    fi
+    rm -rf "$_d"
+    if ! cp -a "$_src" "$_d"; then
+        printf '%s\n' "draugr: could not place the Hermes plugin $_n" >&2
+        return 0
+    fi
+    printf '%s\n' "$_s" > "$_d/.draugr-commit"
+}
+_dr_sweep() {
+    for _d in "$HOME"/.hermes/plugins/*/; do
+        [ -f "$_d/.draugr-commit" ] || continue
+        _n=${_d%/}; _n=${_n##*/}
+        case " $1 " in *" $_n "*) continue ;; esac
+        rm -rf "$_d"
+    done
+}
+SH
+}
+
+# Build the JSON array that plugins.enabled takes. The names passed the
+# dr_simple_name check before they entered the library, so none of them can
+# carry a quote or a backslash.
+_dr_hermes_enabled_json() {
+    local rows=$1 name sha out=''
+    while IFS=$'\t' read -r name sha; do
+        [ -n "$name" ] || continue
+        out="$out${out:+,}\"$name\""
+    done <<< "$rows"
+    printf '[%s]' "$out"
+}
