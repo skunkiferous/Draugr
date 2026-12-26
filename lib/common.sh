@@ -1628,6 +1628,47 @@ dr_agent_name_check() {
         "A kit reference also works here. It holds a /, : or . and is passed to sbx as it is."
 }
 
+# How long dr_agent_mem_quiesce_wait keeps asking, in seconds. One probe
+# costs about 760 ms against a running mound, so the default is roughly four
+# attempts. Keep it short: a genuinely running agent must not hold the
+# operator at a prompt for the sake of one that is merely closing.
+DR_MEM_QUIESCE_WAIT=${DR_MEM_QUIESCE_WAIT:-5}
+
+# dr_agent_mem_quiesce_wait [repo]: the quiesce probe, with a short wait.
+#
+# Leaving the agent closes the SSH connection before its process has
+# finished exiting, and dr-go exports at once. A single probe then reports
+# the agent's own file as an open writer and the export is refused for a
+# state that clears a moment later. The operator is told to "leave the
+# agent", which they have just done.
+#
+# Only a 1 is worth waiting on. A 2 means the probe could not answer, and
+# asking again does not change that. Keep the three-answer contract: see
+# "Pattern: a reporter with three answers" in docs/HACKING.md.
+#
+# This waits for an agent to GO. It does not make a copy safe on its own:
+# each module still probes again after copying, to catch a write that
+# started in between.
+dr_agent_mem_quiesce_wait() {
+    local repo=${1:-$DR_REPO} rc said= waited=0
+    while : ; do
+        rc=0
+        dr_agent_mem_quiesce "$repo" || rc=$?
+        if [ "$rc" -ne 1 ]; then return "$rc"; fi
+        if [ "$waited" -ge "$DR_MEM_QUIESCE_WAIT" ]; then return 1; fi
+
+        # Say it once. A silent pause of several seconds after a session
+        # reads as a hang, and the usual case ends in a successful export
+        # with nothing else printed.
+        if [ -z "$said" ]; then
+            said=1
+            dr_info "waiting up to ${DR_MEM_QUIESCE_WAIT}s for the agent to finish writing"
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
 # dr_agent_mem_known: the agents whose memory layout Draugr has measured.
 #
 # NOT the same list as dr_agent_known, which names every module and is what

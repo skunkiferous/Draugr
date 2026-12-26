@@ -10,7 +10,7 @@
 #   dr-policy --pending         list requests waiting for your answer
 #   dr-policy --check <host>    check whether a host is allowed and see the rule
 #   dr-policy --allow <host>    add a rule for the running mound
-#   dr-policy --approve <host>  answer the waiting requests for one host
+#   dr-policy --approve <host>[,<host>...]  answer the waiting requests
 #   dr-policy --defaults        list the machine-wide default rules
 #
 # If a build fails, run dr-policy --denied and dr-policy --pending. Allow the
@@ -237,14 +237,36 @@ approve)
             "Check that the daemon is running:  sbx daemon status"
     fi
 
-    # Match the whole host name so a shared prefix cannot grant access to
-    # another host.
-    mapfile -t _ids < <(printf '%s\n' "$_lines" |
-        awk -F'\t' -v s="$DRAUGR_SANDBOX" -v h="$host" '$1 == s && $2 == h { print $4 "\t" $3 }')
+    # Accept the comma-separated list that --allow accepts. --allow never
+    # parses it: sbx splits the string. This branch reads the queue itself,
+    # so it has to split the list here or a list matches no request at all.
+    IFS=, read -ra _hosts <<< "$host"
 
-    # If the host has no pending request, fail and suggest --allow.
+    # Match the whole host name so a shared prefix cannot grant access to
+    # another host. With a list, match against the SET for the same reason:
+    # a loosened comparison would let one named host carry in another.
+    # Carry the host through as a third field, so each line below names the
+    # host it belongs to.
+    mapfile -t _ids < <(printf '%s\n' "$_lines" |
+        awk -F'\t' -v s="$DRAUGR_SANDBOX" -v h="$host" '
+            BEGIN { n = split(h, a, ","); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+            $1 == s && ($2 in want) { print $4 "\t" $3 "\t" $2 }')
+
+    # Name each host that has nothing waiting. With a list, one host without
+    # a request must not hide the others, so this reports and carries on.
+    _missing=()
+    for _h in "${_hosts[@]}"; do
+        [ -n "$_h" ] || continue
+        if ! printf '%s\n' ${_ids[0]+"${_ids[@]}"} | cut -f3 | grep -qxF -- "$_h"; then
+            _missing+=("$_h")
+        fi
+    done
+    for _h in ${_missing[0]+"${_missing[@]}"}; do
+        dr_warn "no request for '$_h' is waiting for $DRAUGR_SANDBOX."
+    done
+
+    # Fail only when nothing at all can be answered.
     if [ ${#_ids[@]} -eq 0 ]; then
-        dr_warn "no request for '$host' is waiting for $DRAUGR_SANDBOX."
         printf '  %sRun dr-policy --pending to see what is waiting.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         printf '  %sTo allow a host that is not waiting, use dr-policy --allow %s%s\n' \
@@ -253,27 +275,31 @@ approve)
     fi
 
     # Explain which ports the rule opens and how long it lasts before asking.
-    dr_warn "This answers ${#_ids[@]} waiting request(s) for $host in $DRAUGR_SANDBOX."
+    # Name the hosts that actually have requests, not everything that was
+    # asked for: the list can hold a host with nothing waiting.
+    _named=$(printf '%s\n' "${_ids[@]}" | cut -f3 | sort -u | tr '\n' ' ')
+    _named=${_named% }
+    dr_warn "This answers ${#_ids[@]} waiting request(s) for $_named in $DRAUGR_SANDBOX."
     # List the ports for these IDs. New requests can arrive after the operator
     # runs --pending.
-    while IFS=$'\t' read -r _id _port; do
+    while IFS=$'\t' read -r _id _port _rhost; do
         [ -n "$_id" ] || continue
-        printf '  %sallows %s:%s%s\n' "$_DR_DIM" "$host" "${_port:-any}" "$_DR_OFF" >&2
+        printf '  %sallows %s:%s%s\n' "$_DR_DIM" "$_rhost" "${_port:-any}" "$_DR_OFF" >&2
     done < <(printf '%s\n' "${_ids[@]}")
     printf '  %sEach approval allows only the requested port.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sdr-policy --allow %s covers every port instead.%s\n' "$_DR_DIM" "$host" "$_DR_OFF" >&2
+    printf '  %sdr-policy --allow %s covers every port instead.%s\n' "$_DR_DIM" "$_named" "$_DR_OFF" >&2
     printf '  %sThe rule applies only to this mound. Removing the mound removes the rule.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    dr_confirm "Approve $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"
+    dr_confirm "Approve $_named for $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
     # Requests can expire. Count only approvals that sbx accepts.
     _done=0
-    while IFS=$'\t' read -r _id _port; do
+    while IFS=$'\t' read -r _id _port _rhost; do
         [ -n "$_id" ] || continue
         if dr_sbx policy approval respond "$_id" --option allow >/dev/null 2>&1; then
-            dr_ok "Approved $host${_port:+:$_port} for $DRAUGR_SANDBOX."
+            dr_ok "Approved $_rhost${_port:+:$_port} for $DRAUGR_SANDBOX."
             _done=$(( _done + 1 ))
         else
-            dr_warn "could not answer the request for $host${_port:+:$_port}."
+            dr_warn "could not answer the request for $_rhost${_port:+:$_port}."
             printf '  %sA request that is no longer pending cannot be answered again.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         fi

@@ -276,7 +276,9 @@ dr_agent_mem_transcript_paths() { printf 'transcripts\n'; }
 # cannot answer. See "Pattern: a reporter with three answers" in docs/HACKING.md.
 dr_agent_mem_pack() {
     local repo=$1 stage=$2 before after rc=0
-    dr_agent_mem_quiesce "$repo" || rc=$?
+    # Wait for an agent that is merely closing. The check after the
+    # copy below stays immediate: it asks a different question.
+    dr_agent_mem_quiesce_wait "$repo" || rc=$?
     if [ "$rc" -ne 0 ]; then
         dr_warn "Export stopped. The previous copy stays in the store"
         if [ "$rc" -eq 1 ]; then

@@ -826,3 +826,48 @@ SPEC
     [[ "$output" == *"can continue without these settings"* ]]
     [[ "$output" == *a.example.com* ]]
 }
+
+
+# --- a list of hosts, as --allow takes ---------------------------------------
+#
+# --allow never parses the commas: it hands the string to sbx, which splits
+# it. --approve reads the queue itself, so it has to split the list or a
+# comma-joined string matches no waiting request at all.
+
+@test "dr-policy --approve: takes a comma-separated list, as --allow does" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/b.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --approve a.example.com,b.example.com -y
+    [ "$status" -eq 0 ]
+    # One answer for each host, not one lookup for the joined string.
+    grep -qF 'approval respond network:mock0 --option allow' "$DR_MOCK_LOG"
+    grep -qF 'approval respond network:mock1 --option allow' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --approve: a list still matches whole names only" {
+    # The reason the match is exact: one named host must not carry in
+    # another that merely shares its prefix.
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com.evil.test:443"
+    run dr-policy --approve a.example.com,b.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no request for 'a.example.com' is waiting"* ]]
+}
+
+@test "dr-policy --approve: one host with nothing waiting does not hide the others" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/b.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --approve a.example.com,b.example.com -y
+    [ "$status" -eq 0 ]
+    # Says so about the one with nothing...
+    [[ "$output" == *"no request for 'a.example.com' is waiting"* ]]
+    # ...and still answers the one that had something.
+    grep -qF 'approval respond network:mock0 --option allow' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --approve: names only the hosts that have requests" {
+    # The prompt must not claim to answer a host with nothing waiting.
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/b.example.com:443"
+    run dr-policy --approve a.example.com,b.example.com -y
+    [[ "$output" == *"waiting request(s) for b.example.com in"* ]]
+    [[ "$output" != *"request(s) for a.example.com,b.example.com"* ]]
+}

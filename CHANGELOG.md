@@ -107,6 +107,30 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- An automatic memory export no longer fails because the agent has only just
+  left. Leaving the agent closes the SSH connection before its process is
+  gone, and `dr-go` exports at once, so the probe found the agent's own file
+  open and refused the export for a state that cleared a second later. The
+  advice it printed was "Leave the agent", which the operator had just done.
+  Each agent now waits up to five seconds for a writer to go before giving
+  up. Reported against a Claude and a Hermes mound; Claude Code, Codex and
+  Hermes Agent all share the check and all three wait.
+
+  A running agent is still refused, which is correct and unchanged: the wait
+  is bounded so that an agent Codex left behind cannot hold the operator at a
+  prompt. The second probe each agent makes *after* copying stays immediate,
+  because it asks a different question -- whether anything wrote during the
+  copy -- and waiting there would defeat it.
+- `dr-policy --approve` now takes the comma-separated host list that
+  `dr-policy --allow` already took. `--allow` never parsed the commas: it
+  hands the string to sbx, which splits it. `--approve` reads the approval
+  queue itself and matched the host literally, so a list matched no waiting
+  request and the command exited 1 reporting that nothing was waiting.
+
+  The match is still on whole names, now against a set, because a shared
+  prefix must not let one named host carry in another. A host in the list
+  with nothing waiting is named and no longer hides the others, and the
+  confirmation names only the hosts that really have requests.
 - Draugr's own skills now reach a `hermes-local` mound. sbx mounts the shared
   skills store into the mound for the agents it installs, at the path each one
   reads, and it does not do that for an agent Draugr adds:

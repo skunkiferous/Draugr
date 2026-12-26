@@ -204,8 +204,9 @@ dr_agent_mem_pack() {
     local stage=$2 home before after packed rc=0
     home=$(_dr_codex_home)
 
-    # Require an idle agent before copying its context.
-    dr_agent_mem_quiesce || rc=$?
+    # Require an idle agent before copying its context. Wait briefly:
+    # a window that has just closed can leave the process for a moment.
+    dr_agent_mem_quiesce_wait || rc=$?
     if [ "$rc" -ne 0 ]; then
         dr_warn "Codex context was not exported. The previous store is unchanged"
         if [ "$rc" -eq 1 ]; then

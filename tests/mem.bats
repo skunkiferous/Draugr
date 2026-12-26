@@ -1391,3 +1391,71 @@ stop_fakes() {
         return 1
     }
 }
+
+
+# --- waiting for an agent that is merely closing -----------------------------
+#
+# Leaving the agent closes the SSH connection before its process is gone, and
+# dr-go exports at once. A single probe then reports the agent's own file as
+# an open writer, and the export is refused for a state that clears a second
+# later. The operator is told to "leave the agent", which they just did.
+
+@test "quiesce wait: a clear answer costs no wait at all" {
+    DR_MEM_QUIESCE_WAIT=5
+    dr_agent_mem_quiesce() { return 0; }
+    local start end
+    start=$(date +%s)
+    run dr_agent_mem_quiesce_wait /repo
+    end=$(date +%s)
+    [ "$status" -eq 0 ]
+    [ $((end - start)) -lt 2 ]
+}
+
+@test "quiesce wait: it asks again while a writer is there" {
+    # Answer 1 twice, then 0, as a closing agent does.
+    DR_MEM_QUIESCE_WAIT=5
+    printf '0\n' > "$DR_TMP/calls"
+    dr_agent_mem_quiesce() {
+        local n; n=$(cat "$DR_TMP/calls"); n=$((n + 1)); printf '%s\n' "$n" > "$DR_TMP/calls"
+        [ "$n" -ge 3 ]
+    }
+    run dr_agent_mem_quiesce_wait /repo
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DR_TMP/calls")" -ge 3 ]
+}
+
+@test "quiesce wait: it gives up, so a running agent is still refused" {
+    # A genuinely running agent must not hold the operator for ever. The
+    # refusal is correct there, and only the waiting is new.
+    DR_MEM_QUIESCE_WAIT=2
+    dr_agent_mem_quiesce() { return 1; }
+    run dr_agent_mem_quiesce_wait /repo
+    [ "$status" -eq 1 ]
+}
+
+@test "quiesce wait: a probe that cannot answer is not retried" {
+    # 2 means the probe could not answer. Asking again does not change that,
+    # and the three-answer contract must survive the wait.
+    DR_MEM_QUIESCE_WAIT=5
+    printf '0\n' > "$DR_TMP/calls"
+    dr_agent_mem_quiesce() {
+        local n; n=$(cat "$DR_TMP/calls"); n=$((n + 1)); printf '%s\n' "$n" > "$DR_TMP/calls"
+        return 2
+    }
+    run dr_agent_mem_quiesce_wait /repo
+    [ "$status" -eq 2 ]
+    [ "$(cat "$DR_TMP/calls")" = 1 ]
+}
+
+@test "quiesce wait: every agent that packs memory goes through it" {
+    # All three modules had the same single probe, and the report named both
+    # a Hermes and a Claude mound. A fix in one module only would leave the
+    # others refusing an export for an agent that had already gone.
+    local module
+    for module in claude codex hermes-local; do
+        grep -q 'dr_agent_mem_quiesce_wait' "$DR_ROOT/lib/agents/$module.sh" || {
+            printf '%s does not wait\n' "$module" >&2
+            return 1
+        }
+    done
+}
