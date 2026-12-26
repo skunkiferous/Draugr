@@ -105,6 +105,83 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   place, and `dr-up` never refuses over it: the probe runs after the hook
   has had its chance.
 
+### Security
+
+A review of the Hermes work found nine weaknesses. All nine are fixed here.
+
+- **A Hermes memory import could replace the agent's settings.** Every name
+  under `conversation/` was copied into `~/.hermes` itself, so an import could
+  write `config.yaml`, which carries `model.provider` and `model.base_url`, or
+  replace the `plugins/` tree. Memory is content the agent is told not to
+  trust, so it must not be able to become configuration or code. An import may
+  now hold only the three shapes an export produces: notes at the root,
+  `skills/<group>/<skill>/`, and `conversation/state.db` with its optional
+  `-wal`. The layout is checked on the host before anything is uploaded and
+  again in the mound before anything is installed, a learned skill may not
+  take the name of one the image ships, and an import carrying no database
+  leaves the mound's sessions alone instead of deleting them.
+- **An agent's own kit could be left off the sbx command line.** `dr-up`
+  entered the kit loop only for a non-empty `DRAUGR_KIT` or a generated Codex
+  kit, while the build record, `dr-kit drift` and `dr-kit apply` all read
+  `dr_kit_refs`, which adds the kit the agent needs whatever `DRAUGR_KIT`
+  holds. `DRAUGR_KIT=` therefore built a `hermes-local` mound without the deny
+  rules that close the published workload's sixteen cloud endpoints, while
+  `.draugr/kit.applied` recorded that the kit had been applied. The condition
+  is gone, so one list serves creation, the record and the drift report, and a
+  missing agent kit now refuses instead of building the cloud configuration.
+  `dr-kit` carried a second copy of the same condition and refused outright
+  with "this project has no kit"; it asks `dr_kit_refs` too.
+- **A failed plugin inspection counted as consent.** The capability check
+  discarded the result of its own `sbx exec`, so a build mound that had gone
+  away read as a plugin that declares nothing, which is the one answer the
+  check exists to refuse. It now fails closed on an inspection error, a
+  package with no manifest, and an answer it cannot read, and the verdict
+  travels on a marked line so a banner on stdout cannot be mistaken for one.
+  The match also accepts `"capabilities":` and `'capabilities':`, which YAML
+  allows and the old pattern missed.
+- **A writable mount reached libraries the project did not use.** The
+  writable-mount check asked whether *this* project installs plugins, so a
+  project running a third agent was never checked against either shared
+  library, and the check went quiet when installation was off or every plugin
+  was disabled. A library is shared by every project on the host, so both
+  libraries are now checked for every project whenever the store is
+  configured. The advice no longer offers `DRAUGR_PLUGIN_AUTO=false`, which
+  silenced the check and left the writable mount in place.
+- **A stale plugin could be recorded as updated.** Publishing a library
+  replaces the directory by renaming it, and a running mound keeps the mount
+  it was created with, so an attach could stamp the new commit onto the
+  previous copy and every later session trusted that stamp. Each published
+  package now carries the commit it was built from, the mound compares it
+  before placing anything, and a package that is missing, unstamped or at
+  another commit stops the attach and names `dr-up --recreate` instead of
+  warning and enabling it anyway.
+- **`dr-merge` could merge commits made after the review.** The documented
+  workflow is `dr-diff` then `dr-merge`, and the fetch inside `dr-merge` swept
+  in whatever the mound had committed in between. It now remembers where the
+  branch stood, and stops and lists the new commits when the fetch moves it.
+  Running it again accepts what that listing showed, so the stop is once per
+  change.
+- **`hermes-local` could start with no model.** Only `dr-doctor` noticed, so
+  the agent started and read whatever endpoint its own settings file still
+  held. `dr-go` now refuses before either attach method runs, and a failed
+  `hermes config set` ends the attach instead of printing a warning and
+  leaving an earlier address in use.
+- **The forge could report a vault it had not installed.** The share password
+  reached the guest two copies before the command that restricted access to
+  it, so a failure in between left it readable, and that command's result was
+  never checked. The directory is restricted first, every access change is
+  checked, the result is read back, and the password is removed again if a
+  later step fails. `provision.ps1` also recorded the phase as installed
+  whenever the two files were present, which files from an earlier run
+  satisfy; a caught error now keeps the phase failed.
+- **A plugin search could delete a build's files.** `dr-plugin search` takes
+  no transaction lock, by design, but it reused the shared `.build` directory
+  and the shared build mound name, so its exit handler removed a workspace
+  that a running `dr-plugin add` was filling. It now uses a private workspace
+  and a private mound name. The cleanup also recorded the mound name before
+  the create, so a failed create asked sbx to force-remove a name that might
+  belong to another command; it records the name only once the mound exists.
+
 ### Fixed
 
 - An automatic memory export no longer fails because the agent has only just

@@ -569,13 +569,6 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             fi
         fi
 
-        # Show the mount that blocks dr-up.
-        if _plug_bad=$(dr_codex_mount_conflict); then
-            bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
-                "A writable mount lets one project change plugins that other projects install." \
-                "dr-up stops until you change the configuration." \
-                "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false."
-        fi
     fi
 
     # Hermes has fewer states to report than Codex: there is no generated kit
@@ -606,13 +599,29 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             fi
         fi
 
-        # Show the mount that blocks dr-up.
-        if _plug_bad=$(dr_hermes_mount_conflict); then
-            bad "hermes plugins" "a configured mount would make the library writable: $_plug_bad" \
-                "A writable mount lets one project change plugins that other projects install." \
-                "dr-up stops until you change the configuration." \
-                "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false."
-        fi
+    fi
+
+    # Show the mount that blocks dr-up. BOTH LIBRARIES, FOR EVERY PROJECT.
+    # These two checks used to sit inside the agent blocks above, so a
+    # project running a third agent was told nothing about a mount that
+    # could rewrite either library. A library is shared by every project on
+    # the host, whichever agent each one runs.
+    #
+    # The advice does not offer DRAUGR_PLUGIN_AUTO=false, which turns off
+    # installation for this project and leaves the writable mount in place.
+    if _plug_bad=$(dr_codex_mount_conflict); then
+        bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
+            "the library: $(dr_plugin_library_root codex)" \
+            "A writable mount lets one project change plugins that other projects install." \
+            "dr-up stops until you change the configuration." \
+            "Give the mount the :ro suffix, or mount a path that does not reach the library."
+    fi
+    if _plug_bad=$(dr_hermes_mount_conflict); then
+        bad "hermes plugins" "a configured mount would make the library writable: $_plug_bad" \
+            "the library: $(dr_plugin_library_root hermes)" \
+            "A writable mount lets one project change plugins that other projects install." \
+            "dr-up stops until you change the configuration." \
+            "Give the mount the :ro suffix, or mount a path that does not reach the library."
     fi
 
     # Report a name that nothing on this host can run. dr-doctor loads the

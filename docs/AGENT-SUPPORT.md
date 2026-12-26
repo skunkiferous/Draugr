@@ -284,6 +284,21 @@ Three things in that tree are worth moving:
 | `skills/` | `skills/<group>/<skill>/` | Only skills Hermes **learned**. `skills/.bundled_manifest` names each skill the image ships, so a skill it does not name is one the agent made, and that is memory in every sense |
 | `state.db` | `conversation/` | Every session, in SQLite, with the `-wal` beside it |
 
+**An import may hold only those three shapes.** A name at the root is a
+note, `skills/<group>/<skill>/` is a learned skill, and `conversation/` holds
+`state.db` with its optional `-wal` and nothing else. Draugr refuses anything
+else, on the host before it uploads and again in the mound before it installs,
+and it refuses a learned skill that takes the name of one the image ships.
+Everything under `conversation/` is copied into `~/.hermes` itself, so without
+that check an import could replace `config.yaml`, which carries
+`model.provider` and `model.base_url`, or the `plugins/` tree. Memory is
+content the agent is told not to trust, so it must not be able to become
+configuration or code.
+
+An import that carries no database leaves the sessions of the mound alone.
+Removing them for an import that replaces nothing destroys what it does not
+carry.
+
 Left behind on purpose: `SOUL.md`, which is the shipped persona, so importing
 an old copy would pin an old default; the 3.7 MB of shipped skills, which the
 image already supplies in the mound that receives the import; `plugins/`,
@@ -413,6 +428,14 @@ session store with it, so there is no variable that can point the agent at a
 mounted library. `dr-up` therefore mounts the library read-only, and the
 attach file copies each enabled plugin into place.
 
+Each published package carries the commit it was built from, and the mound
+compares that stamp with the one the receipt asks for before it places
+anything. A mound keeps the mount it was created with, and publishing a
+library replaces the directory by renaming it, so a running mound can still
+see the previous copy. Without the comparison an update looked applied while
+the old code stayed in place. A package that is missing, unstamped or at
+another commit stops the attach and names `dr-up --recreate`.
+
 Each placed directory carries the commit it came from, so an attach that
 finds a match copies nothing. A plugin that leaves the enabled list is
 removed from the mound at the next attach, and only directories carrying
@@ -425,6 +448,12 @@ Writing `plugins.enabled` skips the step where Hermes asks about declared
 capabilities, which it calls *"a consent and audit layer over host API
 surfaces"*. Draugr therefore **refuses a plugin that declares any** in its
 own `plugin.yaml`, rather than granting them in silence.
+
+The check fails closed. An inspection that cannot run, a package with no
+manifest, and an answer Draugr cannot read all refuse the plugin, because an
+unanswered question about a capability grant is not permission to grant it.
+The match accepts a quoted key as well as a plain one, since YAML allows
+both.
 
 That check reads the plugin's manifest, not the catalog entry. The catalog
 has a `capabilities:` block of its own, and 3307 of the 3333 entries carry

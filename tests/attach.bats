@@ -495,14 +495,47 @@ go_pty() {
 # hermes is the program, so a session used to end at once with
 # "bash: hermes-local: command not found".
 
+# This agent has no cloud credential, so dr-go refuses to launch it without a
+# model. Give these tests one, with a stand-in curl that reports a healthy
+# endpoint, rather than a mound that could reach nothing.
+hermes_model_env() {
+    export DRAUGR_MODEL=qwen3.8:27b
+    export DRAUGR_MODEL_URL=http://127.0.0.1:11435/v1
+    export DR_MOCK_CURL=200
+}
+
 @test "dr-go: starts the agent's program, not its Draugr name" {
     export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+    hermes_model_env
     go_pty
     [ -n "$(calls ssh)" ]
     # Anchor on the line that runs it, not anywhere in the file: the rcfile
     # names hermes-local in other places, such as the persona path.
-    [[ "$(decode_rc)" == *'_dr_pc; hermes;'* ]]
-    [[ "$(decode_rc)" != *'_dr_pc; hermes-local;'* ]]
+    [[ "$(decode_rc)" == *'_dr_pc; hermes '* ]]
+    [[ "$(decode_rc)" != *'_dr_pc; hermes-local'* ]]
+}
+
+# --- an agent that cannot work without a model -------------------------------
+#
+# dr-doctor was the only place that noticed. The agent then started, read
+# whatever endpoint its own settings file still held, and either failed on the
+# first prompt or reached an address configured for something else.
+
+@test "dr-go: refuses an agent that needs a model when none is set" {
+    export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+    DR_MOCK_STATE=running run dr-go
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"needs DRAUGR_MODEL"* ]]
+    # Nothing was attached, so no session ran against a stale endpoint.
+    [ -z "$(calls ssh)" ]
+}
+
+@test "dr-go: an agent with a credential still runs without a model" {
+    # The control. Claude reads its own credential, so a missing model is
+    # not a reason to stop it.
+    export DRAUGR_AGENT=claude DR_MOCK_AGENT=claude
+    go_pty
+    [ -n "$(calls ssh)" ]
 }
 
 @test "dr-go: an agent whose program carries its own name is unchanged" {

@@ -65,10 +65,36 @@ fi
 # tree runs above this, because it costs nothing and a dirty tree ends the
 # command anyway. Quiet, because the list of incoming commits is the part
 # worth reading here.
+#
+# REMEMBER WHERE THE BRANCH STOOD BEFORE THE REFRESH. The documented workflow
+# is dr-diff to review and then dr-merge to accept, and this fetch used to
+# sweep in whatever the mound had committed in between, so the merge could
+# include code nobody had looked at. A mound that is still running commits
+# while you read.
+tracking=$(dr_tracking_ref)
+_reviewed=$(git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" 2>/dev/null) || _reviewed=
 [ -n "$no_sync" ] || dr_auto_sync_quiet
 
 dr_require_tracking_ref
 tracking=$(dr_tracking_ref)
+
+# Stop when the refresh moved the branch. An empty _reviewed means nothing
+# was fetched before, so there was nothing to review and nothing to protect.
+# Running dr-merge again merges what this listing shows, because by then the
+# refresh finds the same commit.
+#
+# Not for --pick. That takes the one commit the operator named, and a branch
+# that moved does not change which commit that is.
+_now=$(git -C "$DR_REPO" rev-parse --verify --quiet "$tracking" 2>/dev/null) || _now=
+if [ -z "$pick" ] && [ -n "$_reviewed" ] && [ -n "$_now" ] && [ "$_reviewed" != "$_now" ]; then
+    dr_die "$tracking moved while dr-merge refreshed it" \
+        "You last saw ${_reviewed:0:12}. The mound has committed since then." \
+        "$(git -C "$DR_REPO" log --oneline "$_reviewed..$_now" | head -10)" \
+        "Draugr merged nothing, because those commits were not in the review." \
+        "Read them:   dr-diff" \
+        "Accept them: dr-merge" \
+        "To take only what you reviewed:  git merge $_reviewed"
+fi
 
 # Use cherry-pick when the user selected one commit.
 if [ -n "$pick" ]; then

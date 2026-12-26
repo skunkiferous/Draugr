@@ -957,3 +957,47 @@ codex_lib() {
     # the "you have no model at all" fault has to be gone.
     [[ "$output" != *"no vendor to fall back on"* ]]
 }
+
+# --- a library another project can write to ----------------------------------
+#
+# These two checks used to sit inside the agent blocks, so a project running
+# a third agent was told nothing about a mount that could rewrite either
+# library. A library is shared by every project on the host.
+
+@test "dr-doctor: reports a writable plugin library for a project of any agent" {
+    local store="$DR_TMP/pstore"
+    mkdir -p "$store/hermes/seed"
+    export DRAUGR_PLUGIN_STORE="$store"
+    export DRAUGR_AGENT=claude
+    export DRAUGR_MOUNTS="$store/hermes:rw"
+
+    run dr-doctor
+    [[ "$output" == *"would make the library writable"* ]]
+    [[ "$output" == *"$store/hermes:rw"* ]]
+}
+
+@test "dr-doctor: says nothing about a read-only mount of the same library" {
+    # The control. A check that fired on any mount would pass the test above.
+    local store="$DR_TMP/pstore"
+    mkdir -p "$store/hermes/seed"
+    export DRAUGR_PLUGIN_STORE="$store"
+    export DRAUGR_AGENT=claude
+    export DRAUGR_MOUNTS="$store/hermes:ro"
+
+    run dr-doctor
+    [[ "$output" != *"would make the library writable"* ]]
+}
+
+@test "dr-doctor: does not offer to turn the library check off" {
+    # DRAUGR_PLUGIN_AUTO=false silences the check and leaves the writable
+    # mount in place, so offering it as the fix made the advice wrong.
+    local store="$DR_TMP/pstore"
+    mkdir -p "$store/hermes/seed"
+    export DRAUGR_PLUGIN_STORE="$store"
+    export DRAUGR_AGENT=claude
+    export DRAUGR_MOUNTS="$store/hermes:rw"
+
+    run dr-doctor
+    [[ "$output" == *"would make the library writable"* ]]
+    [[ "$output" == *"does not reach the library"* ]]
+}

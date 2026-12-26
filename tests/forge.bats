@@ -3463,3 +3463,52 @@ draugr-one	AAAATEST'
     # The call sits in a try, and the catch records the message.
     printf '%s\n' "$code" | grep -qF '$vaultErr = $_.Exception.Message'
 }
+
+# The password used to land in the guest two copies before the access change
+# ran, so any throw in between left it readable for as long as the guest was
+# up, and whether other accounts could read it depended on what the guest
+# already had.
+@test "vault-access.ps1: restricts the directory before the password arrives" {
+    local code first_icacls first_pass
+    code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/vault-access.ps1")
+    first_icacls=$(printf '%s\n' "$code" | grep -n 'icacls' | head -1 | cut -d: -f1)
+    # The copy into the guest, not the parameter default that names the file
+    # on the host.
+    first_pass=$(printf '%s\n' "$code" | grep -n 'scp.exe.*PassFile' | head -1 | cut -d: -f1)
+    [ -n "$first_icacls" ]
+    [ -n "$first_pass" ]
+    [ "$first_icacls" -lt "$first_pass" ]
+}
+
+@test "vault-access.ps1: checks and reads back every access change" {
+    local code
+    code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/vault-access.ps1")
+    # The directory, the file, and the read-back.
+    [ "$(printf '%s\n' "$code" | grep -c 'icacls')" -ge 3 ]
+    printf '%s\n' "$code" | grep -qF 'Could not restrict access'
+    printf '%s\n' "$code" | grep -qF 'read back the access list'
+    # The read-back asserts the one thing that matters.
+    printf '%s\n' "$code" | grep -qE 'Everyone|Authenticated Users'
+}
+
+@test "vault-access.ps1: takes the password away when a later step fails" {
+    local code
+    code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/vault-access.ps1")
+    printf '%s\n' "$code" | grep -qF 'del /f /q'
+    # In a catch that rethrows, so the caller still records a failure.
+    printf '%s\n' "$code" | grep -qF '} catch {'
+}
+
+@test "provision.ps1: a caught vault error keeps the phase failed" {
+    # The probe asks only whether the two files are there, and files left by
+    # an earlier installation answer yes, so a run whose copy failed used to
+    # be recorded as installed.
+    local p="$DR_ROOT/lib/forge/provision.ps1" code errline haveline
+    code=$(grep -vE '^[[:space:]]*#' "$p")
+    errline=$(printf '%s\n' "$code" | grep -n 'if ($vaultErr)' | head -1 | cut -d: -f1)
+    haveline=$(printf '%s\n' "$code" | grep -n 'have -match' | head -1 | cut -d: -f1)
+    [ -n "$errline" ]
+    [ -n "$haveline" ]
+    # The error decides before the probe is consulted.
+    [ "$errline" -lt "$haveline" ]
+}

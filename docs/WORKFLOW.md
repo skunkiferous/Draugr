@@ -13,9 +13,15 @@ dr-go                    # preflight, mound, agent
 
 dr-sync                  # fetch its commits onto draugr/main (dr-merge does this for you)
 dr-diff                  # review what it actually did
-dr-merge                 # accept it
+dr-merge                 # accept what you reviewed
 git push                 # publish, exactly as you always did
 ```
+
+`dr-merge` fetches again before it merges, so that a stale view cannot
+report "nothing to merge" while the mound holds new commits. If that fetch
+moves the branch, the review you did no longer covers what would be merged,
+so `dr-merge` stops and lists the new commits instead of taking them. Read
+them and run it again.
 
 `dr-go` checks the daemon and scans for files that may hold credentials.
 It creates the mound with your kit if needed, imports memory, and attaches

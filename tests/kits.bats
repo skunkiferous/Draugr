@@ -1424,3 +1424,67 @@ apply_fixture() {
     fill=$(grep -c '_kit_dirs+=("$_ref")' "$DR_ROOT/bin/dr-up")
     [ "$fill" -eq 1 ]
 }
+
+# --- the kit the agent itself needs ------------------------------------------
+#
+# dr-up entered the kit loop only for a nonempty DRAUGR_KIT or a generated
+# Codex kit. dr_kit_refs appends the agent's own kit whatever those hold, and
+# the build record and dr-kit drift both read dr_kit_refs, so DRAUGR_KIT=
+# left that kit off the sbx command line while the record still claimed it
+# had been applied. For hermes-local the kit carries the deny rules.
+
+@test "dr-up: an empty DRAUGR_KIT still passes the kit the agent needs" {
+    DRAUGR_AGENT=hermes-local DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    line=$(calls create)
+    [[ "$line" == *"--kit"* ]]
+    [[ "$line" == *"hermes-local"* ]]
+}
+
+@test "dr-up: an empty DRAUGR_KIT passes nothing for an agent that needs none" {
+    DRAUGR_AGENT=claude DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    # The control. Removing the condition must not invent a kit argument.
+    [[ "$(calls create)" != *"--kit"* ]]
+}
+
+@test "dr-up: the command line and the build record name the same kits" {
+    export DRAUGR_AGENT=hermes-local DRAUGR_KIT=
+    DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$(calls create)" == *"--kit"* ]]
+    # The record is what dr-kit drift compares against. It used to list the
+    # agent's kit for a mound that never received it, and dr-kit itself
+    # refused outright with "this project has no kit".
+    run dr-kit drift
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"matches the record"* ]]
+}
+
+@test "dr-up: a missing agent kit is a refusal, not a quiet cloud build" {
+    # A real install tree with the kit taken out. DRAUGR_SHARE cannot be
+    # overridden from the environment: lib/common.sh derives it from the path
+    # of the file itself, after resolving links, so the copy has to be real.
+    local fake="$DR_TMP/install"
+    mkdir -p "$fake"
+    cp -a "$DRAUGR_ROOT/bin" "$DRAUGR_ROOT/lib" "$DRAUGR_ROOT/share" "$fake/"
+    rm -rf "$fake/share/hermes-local"
+
+    DRAUGR_AGENT=hermes-local DRAUGR_KIT= DR_MOCK_STATE=absent run "$fake/bin/dr-up"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"kit that configures hermes-local is missing"* ]]
+    # Nothing was created, so no mound exists with the workload's own rules.
+    [ -z "$(calls create)" ]
+}
+
+@test "dr-up: a missing agent kit does not stop an agent that needs none" {
+    local fake="$DR_TMP/install"
+    mkdir -p "$fake"
+    cp -a "$DRAUGR_ROOT/bin" "$DRAUGR_ROOT/lib" "$DRAUGR_ROOT/share" "$fake/"
+    rm -rf "$fake/share/hermes-local"
+
+    # The control for the test above. A check that fires for every agent
+    # would pass that one and break every project on the host.
+    DRAUGR_AGENT=claude DRAUGR_KIT= DR_MOCK_STATE=absent run "$fake/bin/dr-up"
+    [ "$status" -eq 0 ]
+}

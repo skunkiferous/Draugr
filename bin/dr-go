@@ -232,6 +232,18 @@ fi
 # state machine, and `dr-up --print` shows correctly what dr-go does.
 "$_dr_bin/dr-up" ${DR_ASSUME_YES:+--yes}
 
+# An agent whose only model is a local one cannot work without one. Refuse
+# here, where both attach methods pass, rather than leaving dr-doctor as the
+# only place that notices. Without this the agent started, read whatever
+# endpoint its own settings file still held, and either failed on the first
+# prompt or reached an address configured for something else.
+if [ -z "${DRAUGR_MODEL:-}" ] && dr_agent_model_required; then
+    dr_die "$DRAUGR_AGENT needs DRAUGR_MODEL, and nothing set it" \
+        "This agent has no cloud credential to fall back on, which is the point of it." \
+        "Without a model it keeps whatever endpoint its own settings still hold." \
+        "Run dr-doctor. It prints the keys this agent needs and where to put them."
+fi
+
 # Test the model before starting the agent so an unavailable server stops
 # the attach. Run dr-up first because the post-up hook can start the proxy.
 # Report a model failure before checking for an interactive terminal.

@@ -135,10 +135,16 @@ _dr_hp_start() {
     if [ "${1:-}" != nokit ] && kit=$(dr_agent_kit_ref); then
         create+=(--kit "$(dr_path_win_kit "$kit")") || dr_die "cannot convert the $DRAUGR_AGENT kit path"
     fi
-    _DR_HP_MOUND=$_hp_mound
+    # RECORD THE NAME ONLY ONCE THE MOUND EXISTS. The cleanup trap removes
+    # what this variable names, and it used to be set before the create, so
+    # a failed create still asked sbx to force-remove that name. Between the
+    # existence check above and the create, another command can take it.
     dr_sbx create --name "$_hp_mound" --memory "${DRAUGR_MEMORY:-4g}" \
         ${create[0]+"${create[@]}"} "$workload" "$(dr_path_win "$_hp_build")" \
-        || dr_die "could not create the Hermes plugin build mound"
+        || dr_die "could not create the Hermes plugin build mound" \
+            "Draugr removed nothing, because it does not know whether $_hp_mound is its own." \
+            "Look for that name with dr-ls, and remove it only if it is a leftover build mound."
+    _DR_HP_MOUND=$_hp_mound
     dr_sbx exec "$_hp_mound" -- test -d "$DR_HERMES_CATALOG" || dr_die \
         "this Hermes image carries no plugin catalog at $DR_HERMES_CATALOG" \
         "Set DR_HERMES_CATALOG if the image moved it."
@@ -174,21 +180,64 @@ _dr_hp_catalog() {
 #
 # It runs on the clone, after the fetch, so a refused plugin is never
 # copied out of the build mound.
+# THE CHECK FAILS CLOSED. An unanswered question about a capability grant is
+# not permission to grant it. The exec result used to be discarded with
+# `|| return 0`, so a build mound that had gone away read as "declares
+# nothing", which is the one answer this function exists to refuse.
+#
+# The answer travels on a marked line, so a banner on stdout cannot be read
+# as a verdict. list_mound in bin/dr-mem accepts only hash lines for the
+# same reason.
+#
+# The match is deliberately generous: an optional quote either side of the
+# key, because YAML allows "capabilities": and 'capabilities': as well. It
+# is anchored at column 0, because an indented capabilities: belongs to a
+# nested block, and over-matching here only ever refuses a plugin.
+# The payload that reads the manifest in the build mound, kept apart from the
+# host side so a test can run it against a fixture. lib/agents/hermes-local.sh
+# separates _dr_hermes_state_script for the same reason: a test that matched
+# the text of a check would pass for a check that cannot work.
+_dr_hp_consent_script() {
+    cat <<'SH'
+f="$1/out/$2/plugin.yaml"
+if [ ! -f "$f" ]; then printf 'draugr-capabilities:nomanifest\n'; exit 0; fi
+if grep -Eq '^.?capabilities.?[[:space:]]*:' "$f"; then
+    printf 'draugr-capabilities:declared\n'
+else
+    printf 'draugr-capabilities:clean\n'
+fi
+SH
+}
+
 _dr_hp_consent_check() {
-    local name=$1 declared
-    declared=$(dr_sbx exec "$_hp_mound" -- sh -c '
-        w=$1; n=$2; f="$w/out/$n/plugin.yaml"
-        if [ ! -f "$f" ]; then exit 0; fi
-        grep -c "^capabilities:" "$f" || true
-    ' sh "$_hp_work" "$name" </dev/null) || return 0
-    case "$declared" in
-        ''|0) return 0 ;;
+    local name=$1 out verdict rc=0
+    out=$(dr_sbx exec "$_hp_mound" -- sh -c "$(_dr_hp_consent_script)" \
+        sh "$_hp_work" "$name" </dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        dr_die "could not read the manifest of $name in the build mound (sbx exec gave $rc)" \
+            "Draugr refuses a plugin whose capabilities it could not check." \
+            "See the note at the top of lib/plugins/hermes.sh."
+    fi
+    # Take the marked line and nothing else. An empty verdict falls to the
+    # last arm, because no answer is not a clean answer.
+    verdict=$(printf '%s\n' "$out" | sed -n 's/^draugr-capabilities://p' | tail -1)
+    case "$verdict" in
+        clean) return 0 ;;
+        declared)
+            dr_die "$name declares capabilities in its manifest, and Draugr cannot grant them" \
+                "Hermes grants a capability in the step its plugin manager runs, and that" \
+                "manager is broken in the published image, so the question cannot reach you." \
+                "Enabling it by writing the configuration would grant it in silence." \
+                "See the note at the top of lib/plugins/hermes.sh." ;;
+        nomanifest)
+            dr_die "$name has no plugin.yaml, so Draugr cannot check what it asks for" \
+                "Every Hermes plugin carries a manifest. Draugr cannot admit one without it," \
+                "because nothing in the package says which capabilities it wants." ;;
+        *)
+            dr_die "the capability check for $name gave no usable answer" \
+                "Draugr expected clean, declared or nomanifest, and refuses on anything else." \
+                "See the note at the top of lib/plugins/hermes.sh." ;;
     esac
-    dr_die "$name declares capabilities in its manifest, and Draugr cannot grant them" \
-        "Hermes grants a capability in the step its plugin manager runs, and that" \
-        "manager is broken in the published image, so the question cannot reach you." \
-        "Enabling it by writing the configuration would grant it in silence." \
-        "See the note at the top of lib/plugins/hermes.sh."
 }
 
 # Clone at the pinned commit inside the build mound, drop the Git directory,
@@ -261,6 +310,16 @@ _dr_hp_install() {
     dr_sbx cp "$_hp_mound:$_hp_work/out/$name" "$(dr_path_win "$_hp_stage/seed")" \
         || dr_die "could not export $name from the build mound"
     dr_incoming_validate_tree "$dest" || dr_die "the plugin contains links or unsupported files: $name"
+
+    # Stamp the package with the commit it was built from, so a mound can
+    # check what arrived rather than trusting what the receipt asked for. A
+    # mound keeps the mount it was created with, and _dr_hp_commit publishes
+    # by renaming a directory, so an existing mount can still show the
+    # previous copy. Without the stamp an update looked applied while the
+    # old code stayed in place. The mound refuses to place a package whose
+    # stamp does not match. See _dr_place in lib/agents/hermes-local.sh.
+    printf '%s\n' "$sha" > "$dest/.draugr-sha" || dr_die \
+        "could not stamp the staged copy of $name with its commit"
 
     # Keep whatever the entry already said about being enabled.
     tmp="$_hp_json.next"
@@ -425,6 +484,13 @@ dr_hermes_plugins() {
 # touching the library, so it must not take the transaction lock.
 _dr_hp_start_standalone() {
     local text=$1
+    # A PRIVATE WORKSPACE AND A PRIVATE NAME. Search takes no transaction
+    # lock, so it can run while an add holds one. It used to reuse the shared
+    # .build directory and the shared build mound name, and its exit handler
+    # then removed a workspace that the add was still filling. Both names
+    # carry the process id, so two searches do not collide either.
+    local _hp_build="$_hp_root/.search-$$"
+    local _hp_mound="$DRAUGR_SANDBOX-plugin-search-hermes-$$"
     _DR_HP_SCRATCH=$_hp_build
     trap _dr_hp_cleanup EXIT
     mkdir -p "$_hp_build"

@@ -1613,6 +1613,21 @@ dr_agent_model_required() {
     return 0
 }
 
+# dr_agent_kit_required: does this agent need the kit its module names?
+#
+# True when the workload is not one of sbx's own agent names. sbx configures
+# the agents it builds itself; an agent that runs a published workload is
+# configured by a kit that Draugr ships, and for hermes-local that kit also
+# carries the deny rules that close the workload's cloud endpoints. Treat the
+# kit as mandatory for that whole class, so a broken install refuses rather
+# than building a mound that can reach a vendor.
+#
+# Derived rather than declared per module, so a new agent of that shape is
+# covered the day it is added instead of the day someone remembers to say so.
+dr_agent_kit_required() {
+    [ "$(dr_agent_workload_ref)" != "${DRAUGR_AGENT:-claude}" ]
+}
+
 # dr_agent_name_check [name]: stop a command given a name that cannot run.
 #
 # dr_config_require_resolved covers every value that comes from the
@@ -1650,7 +1665,7 @@ DR_MEM_QUIESCE_WAIT=${DR_MEM_QUIESCE_WAIT:-5}
 # each module still probes again after copying, to catch a write that
 # started in between.
 dr_agent_mem_quiesce_wait() {
-    local repo=${1:-$DR_REPO} rc said= waited=0
+    local repo=${1:-$DR_REPO} rc said='' waited=0
     while : ; do
         rc=0
         dr_agent_mem_quiesce "$repo" || rc=$?
@@ -4366,6 +4381,25 @@ dr_codex_plugin_skills() {
 # Set DRAUGR_PLUGIN_AUTO=false to skip automatic installation for a project or
 # the whole host.
 
+# dr_plugin_library_root <agent>: print the shared library root for one agent
+# if it is there, whatever this project runs.
+#
+# This answers "where is the library", which is a different question from
+# "should THIS project mount and install from it". dr_codex_library_dir and
+# dr_hermes_library_dir answer the second, and say no for a project running
+# another agent, with automatic installation off, or with every plugin
+# disabled. None of those stop a project from WRITING to a library that other
+# projects install from, so the writable-mount checks ask this one. They used
+# to ask the other, and a project running a third agent was never checked
+# against either library.
+dr_plugin_library_root() {
+    local root
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    root=${DRAUGR_PLUGIN_STORE%/}/$1
+    [ -d "$root" ] || return 1
+    printf '%s' "$root"
+}
+
 # dr_codex_library_dir prints the Codex store root. Return 1 unless this
 # project uses Codex, automatic installation is on and the receipt lists an
 # enabled plugin. Use dr_codex_mount_dir for the published files.
@@ -4430,7 +4464,7 @@ dr_codex_library_digest() {
 # next publication.
 dr_codex_mount_conflict() {
     local root item path mode
-    root=$(dr_codex_library_dir) || return 1
+    root=$(dr_plugin_library_root codex) || return 1
     for item in ${DRAUGR_MOUNTS:-}; do
         mode=
         case "$item" in
@@ -4536,7 +4570,7 @@ dr_hermes_auto_mount() {
 # every project that shares it.
 dr_hermes_mount_conflict() {
     local root item path mode
-    root=$(dr_hermes_library_dir) || return 1
+    root=$(dr_plugin_library_root hermes) || return 1
     for item in ${DRAUGR_MOUNTS:-}; do
         mode=
         case "$item" in

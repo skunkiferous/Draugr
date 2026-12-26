@@ -28,10 +28,20 @@ publication in `seed.old`. If you mount the parent directory yourself,
 the mound can read those files too.
 
 A writable mount can let one project change the packages that other
-projects install. When automatic installation applies, `dr-up` requires
-`:ro` on any entry in `DRAUGR_MOUNTS` that covers the Codex directory,
-a parent or a subdirectory. With no suffix, sbx chooses the access mode,
-so Draugr rejects that entry too.
+projects install. `dr-up` requires `:ro` on any entry in `DRAUGR_MOUNTS`
+that covers a plugin library, a parent or a subdirectory. With no suffix,
+sbx chooses the access mode, so Draugr rejects that entry too.
+
+**Both libraries, for every project.** A library is shared by every project
+on the host, so the agent a project happens to run says nothing about whose
+plugins its mounts could rewrite. The check runs whenever
+`DRAUGR_PLUGIN_STORE` is set, including when automatic installation is off
+and when every plugin is disabled: neither of those stops a mound writing.
+It once asked whether *this* project installs plugins, which left a project
+running a third agent free to mount either library writable.
+
+`DRAUGR_PLUGIN_AUTO=false` is not the fix for such a mount. It stops this
+project installing and leaves the mount exactly as it was.
 
 `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
 library access. If Draugr skips an untrusted file that sets one of these
@@ -478,6 +488,15 @@ Import leaves the shared kit store alone because a kit can change other projects
 
 Import leaves any plugin library in the archive. The receipt can print a command to extract it.
 The library is shared across projects on the target host.
+
+An agent adapter decides what shape a context import may have, and refuses
+anything else before it uploads. For Hermes Agent that is notes at the root,
+`skills/<group>/<skill>/`, and `conversation/state.db` with its optional
+`-wal`, because everything under `conversation/` lands in `~/.hermes` itself:
+without the check an import could write `config.yaml`, which carries the
+model endpoint, or replace the `plugins/` tree. The mound checks the same
+shapes again before installing. Memory is content the agent is told not to
+trust, so it must not be able to become configuration or code.
 
 Read the project configuration after import. Run `dr-trust` to approve it. Then run `dr-name check` in the target repository.
 While the configuration is untrusted, the command can only report an incomplete result or a problem it already found.

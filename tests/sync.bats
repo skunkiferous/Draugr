@@ -1072,3 +1072,72 @@ HOOK
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+# --- the review and the merge have to be the same commit ---------------------
+#
+# The documented workflow is dr-diff to review and dr-merge to accept. The
+# fetch inside dr-merge used to sweep in whatever the mound had committed in
+# between, and a mound that is still running commits while you read.
+
+@test "dr-merge: a commit made after the review stops the merge" {
+    dr_mound_commit "$MOUND" "reviewed work"
+    dr-sync >/dev/null 2>&1
+    # The operator has now read this with dr-diff. The agent keeps working.
+    dr_mound_commit "$MOUND" "written while you were reading"
+
+    run dr-merge
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"moved while dr-merge refreshed it"* ]]
+    [[ "$output" == *"written while you were reading"* ]]
+    # Nothing was merged, not even the commit that was reviewed.
+    run git log --oneline
+    [[ "$output" != *"reviewed work"* ]]
+}
+
+@test "dr-merge: running it again accepts what the refusal listed" {
+    dr_mound_commit "$MOUND" "reviewed work"
+    dr-sync >/dev/null 2>&1
+    dr_mound_commit "$MOUND" "written while you were reading"
+    dr-merge >/dev/null 2>&1 || true
+
+    # The refusal printed the new commits, and the second run finds the same
+    # branch the first one fetched. The stop is once per change, not a wall.
+    run dr-merge
+    [ "$status" -eq 0 ]
+    run git log --oneline
+    [[ "$output" == *"written while you were reading"* ]]
+}
+
+@test "dr-merge: an unchanged branch merges without a second look" {
+    # The control. A guard that fired on every refresh would stop every
+    # merge, and the three tests above would pass.
+    dr_mound_commit "$MOUND" "agent work"
+    dr-sync >/dev/null 2>&1
+    run dr-merge
+    [ "$status" -eq 0 ]
+    run git log --oneline -1
+    [[ "$output" == *"agent work"* ]]
+}
+
+@test "dr-merge: a first merge with nothing fetched before still works" {
+    # There was no review to protect, because there was no fetched branch.
+    dr_mound_commit "$MOUND" "agent work"
+    run dr-merge
+    [ "$status" -eq 0 ]
+    run git log --oneline -1
+    [[ "$output" == *"agent work"* ]]
+}
+
+@test "dr-merge: --pick still takes the named commit after the branch moved" {
+    dr_mound_commit "$MOUND" "reviewed work"
+    dr-sync >/dev/null 2>&1
+    pick=$(git rev-parse draugr/main)
+    dr_mound_commit "$MOUND" "written while you were reading"
+
+    # --pick names one commit, so a branch that moved does not change which
+    # commit that is. The guard above must not reach this path.
+    run dr-merge --pick "$pick"
+    [ "$status" -eq 0 ]
+    run git log --oneline -1
+    [[ "$output" == *"reviewed work"* ]]
+}

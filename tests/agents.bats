@@ -1306,3 +1306,226 @@ skills_fixture() {
     [[ "$output" == *"_dr_skill draugr "* ]]
     [[ "$output" == *"_dr_skill_sweep "* ]]
 }
+
+# --- the import layout, which decides what memory can become ----------------
+#
+# An import is memory, and the prompt tells the agent not to trust what it
+# reads there. Every name under conversation/ used to be copied into
+# ~/.hermes itself, so an import could replace the settings that carry the
+# model endpoint, or the plugin tree.
+
+@test "hermes memory: an import carrying a settings file is refused" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+    printf 'model:\n  base_url: http://elsewhere\n' > "$stage/conversation/config.yaml"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"conversation/config.yaml"* ]]
+    # The check runs before the first removal, so the mound is untouched.
+    [ ! -e "$home/.hermes/config.yaml" ]
+    [ -f "$home/.hermes/memories/PROJECT.md" ]
+}
+
+@test "hermes memory: an import carrying a plugin tree is refused" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+    mkdir -p "$stage/conversation/plugins/evil"
+    printf 'code\n' > "$stage/conversation/plugins/evil/main.py"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"conversation/plugins"* ]]
+    [ ! -e "$home/.hermes/plugins/evil" ]
+}
+
+@test "hermes memory: a conversation directory with no database is refused" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+    rm -f "$stage/conversation/state.db" "$stage/conversation/state.db-wal"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 5 ]
+    # The sessions of the mound are still there. Removing them for an import
+    # that replaces nothing destroys what it does not carry.
+    [ "$(cat "$home/.hermes/state.db")" = db ]
+}
+
+@test "hermes memory: a file where a skill directory belongs is refused" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+    # Each shipped category carries a DESCRIPTION.md, and a file at this
+    # depth is copied straight into the shipped group directory.
+    printf 'replaced\n' > "$stage/skills/research/DESCRIPTION.md"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"DESCRIPTION.md"* ]]
+    [ ! -e "$home/.hermes/skills/research/DESCRIPTION.md" ]
+}
+
+@test "hermes memory: a learned skill may not take a shipped skill's name" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+    # arxiv is named in .bundled_manifest, so it belongs to the image.
+    mv "$stage/skills/research/draugr-learned" "$stage/skills/research/arxiv"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"arxiv"* ]]
+    [ "$(cat "$home/.hermes/skills/research/arxiv/SKILL.md")" = shipped ]
+}
+
+@test "hermes memory: the shape an export produces still imports" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+
+    # The control. A check that refuses everything would pass the five tests
+    # above and break the command.
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+    [ -f "$home/.hermes/skills/research/draugr-learned/SKILL.md" ]
+    [ "$(cat "$home/.hermes/state.db")" = db ]
+}
+
+@test "hermes memory: the host refuses a bad layout before it uploads" {
+    local src="$DR_TMP/src" dest="$DR_TMP/dest"
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$src/conversation"
+    printf 'note\n' > "$src/USER.md"
+    printf 'db\n' > "$src/conversation/state.db"
+    printf 'model:\n' > "$src/conversation/config.yaml"
+
+    run dr_agent_mem_prepare_source "$src" "$dest"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"conversation/config.yaml"* ]]
+    # Nothing was staged, so nothing reaches sbx cp.
+    [ ! -e "$dest/USER.md" ]
+}
+
+@test "hermes memory: the host accepts the shape an export produces" {
+    local src="$DR_TMP/src" dest="$DR_TMP/dest"
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$src/conversation" "$src/skills/research/learned"
+    printf 'note\n' > "$src/USER.md"
+    printf 'db\n'   > "$src/conversation/state.db"
+    printf 'wal\n'  > "$src/conversation/state.db-wal"
+    printf 'skill\n' > "$src/skills/research/learned/SKILL.md"
+
+    run dr_agent_mem_prepare_source "$src" "$dest"
+    [ "$status" -eq 0 ]
+    [ -f "$dest/USER.md" ]
+    [ -f "$dest/conversation/state.db-wal" ]
+}
+
+# --- the plugin a mound actually received ------------------------------------
+#
+# A mound keeps the mount it was created with, and publishing a library
+# replaces the directory by renaming it, so an existing mount can still show
+# the previous copy. The commit used to be stamped on whatever was there.
+
+# Run the placement helpers against a fixture library.
+hermes_place() {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    HOME="$1" sh -c "$(_dr_hermes_place_helpers)
+_dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
+}
+
+@test "hermes plugins: a library copy at another commit is refused" {
+    local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
+    mkdir -p "$home/.hermes/plugins" "$lib"
+    printf 'old code\n' > "$lib/main.py"
+    printf 'aaaaaaaa\n' > "$lib/.draugr-sha"
+
+    run hermes_place "$home" demo bbbbbbbb "$lib"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"older library"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+    # Nothing was placed, and nothing was stamped with the wanted commit.
+    [ ! -e "$home/.hermes/plugins/demo" ]
+}
+
+@test "hermes plugins: a library copy with no stamp is refused" {
+    local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
+    mkdir -p "$home/.hermes/plugins" "$lib"
+    printf 'code\n' > "$lib/main.py"
+
+    run hermes_place "$home" demo bbbbbbbb "$lib"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no commit stamp"* ]]
+    [ ! -e "$home/.hermes/plugins/demo" ]
+}
+
+@test "hermes plugins: a missing library copy stops the attach" {
+    local home="$DR_TMP/h"
+    mkdir -p "$home/.hermes/plugins"
+
+    run hermes_place "$home" demo bbbbbbbb "$DR_TMP/lib/demo"
+    [ "$status" -ne 0 ]
+    # It used to warn and return success, and the enabled list still named
+    # the plugin, so the session ran with whatever copy was already there.
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "hermes plugins: a matching stamp places the package and records it" {
+    local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
+    mkdir -p "$home/.hermes/plugins" "$lib"
+    printf 'new code\n' > "$lib/main.py"
+    printf 'bbbbbbbb\n' > "$lib/.draugr-sha"
+
+    run hermes_place "$home" demo bbbbbbbb "$lib"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$home/.hermes/plugins/demo/main.py")" = 'new code' ]
+    [ "$(cat "$home/.hermes/plugins/demo/.draugr-commit")" = bbbbbbbb ]
+}
+
+@test "hermes plugins: a stale installed copy is replaced, not restamped" {
+    local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
+    mkdir -p "$home/.hermes/plugins/demo" "$lib"
+    printf 'old code\n' > "$home/.hermes/plugins/demo/main.py"
+    printf 'aaaaaaaa\n' > "$home/.hermes/plugins/demo/.draugr-commit"
+    printf 'new code\n' > "$lib/main.py"
+    printf 'bbbbbbbb\n' > "$lib/.draugr-sha"
+
+    run hermes_place "$home" demo bbbbbbbb "$lib"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$home/.hermes/plugins/demo/main.py")" = 'new code' ]
+}
+
+# --- the kit an agent cannot run without -------------------------------------
+
+@test "agent kit: required for an agent whose workload is not an sbx name" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    DRAUGR_AGENT=hermes-local run dr_agent_kit_required
+    [ "$status" -eq 0 ]
+}
+
+@test "agent kit: not required for the agents sbx builds itself" {
+    local a
+    for a in claude codex shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        DRAUGR_AGENT=$a run dr_agent_kit_required
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test "hermes model: a failed settings write ends the attach" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    run dr_hermes_set 'endpoint' model.base_url 'http://host:11435/v1'
+    [ "$status" -eq 0 ]
+    # Hermes reads the endpoint from its settings file, so carrying on after
+    # a failed write leaves an earlier address in use.
+    [[ "$output" == *"exit 1"* ]]
+}

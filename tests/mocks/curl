@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A stand-in for curl, used only by a test that sets DR_MOCK_CURL.
+#
+# Without that variable this runs the real curl, so adding this file changes
+# nothing for the tests that reach the network on purpose. tests/mocks is on
+# PATH for every suite, so a mock that always answered would quietly replace
+# curl everywhere.
+#
+# DR_MOCK_CURL holds the HTTP status code to report. dr_model_probe asks for
+# /healthz and then /api/version, and reads the code from -w '%{http_code}'.
+# Give 200 for an endpoint that answers, or 000 for one that does not.
+set -u
+
+if [ -z "${DR_MOCK_CURL:-}" ]; then
+    real=$(PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "/tests/mocks\$" | paste -sd:) \
+        command -v curl) || exit 127
+    exec "$real" "$@"
+fi
+
+printf '%s' "$DR_MOCK_CURL"
+exit 0

@@ -78,61 +78,78 @@ fi
 #
 # Convert local directory paths for sbx.exe. Pass other kit
 # references through unchanged.
+# NO CONDITION AROUND THIS LOOP. dr_kit_refs is the one list of kits, and the
+# build record, the drift report and dr-kit apply all read the same function.
+# A condition here used to ask about DRAUGR_KIT and the generated Codex kit
+# only, so DRAUGR_KIT= left the kit the AGENT needs off the command line while
+# the build record still said it had been applied. For hermes-local that kit
+# carries the deny rules, and without them the published workload still allows
+# its sixteen cloud hosts. The loop over an empty list does nothing, so the
+# condition bought nothing and could only drift.
 _kit_dirs=()
-if [ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null; then
-    while IFS= read -r _ref; do
-        if [ -d "$_ref" ]; then
-            # The default kit store can be on the WSL filesystem.
-            # sbx reads the kit on the host without mounting it, so
-            # dr_path_win_kit can supply a UNC path without a drive letter.
-            if [ "$_ref" = "$(dr_codex_kit_dir)" ]; then
-                # Give instructions for the generated kit, which has its own
-                # path.
-                create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
-                    "cannot convert Draugr's Codex plugin kit to a path that sbx.exe can read" \
-                    "The kit is at $_ref." \
-                    "A path outside /mnt/<drive> needs \$WSL_DISTRO_NAME, which WSL sets." \
-                    "Put DRAUGR_CONFIG_HOME on a Windows drive, or set DRAUGR_PLUGIN_AUTO=false."
-            else
-                create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
-                    "cannot convert $_ref to a path that sbx.exe can read" \
-                    "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
-                    "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
-            fi
-            # Save the directory so we can look for it after dependencies
-            # start.
-            _kit_dirs+=("$_ref")
+while IFS= read -r _ref; do
+    if [ -d "$_ref" ]; then
+        # The default kit store can be on the WSL filesystem.
+        # sbx reads the kit on the host without mounting it, so
+        # dr_path_win_kit can supply a UNC path without a drive letter.
+        if [ "$_ref" = "$(dr_codex_kit_dir)" ]; then
+            # Give instructions for the generated kit, which has its own
+            # path.
+            create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
+                "cannot convert Draugr's Codex plugin kit to a path that sbx.exe can read" \
+                "The kit is at $_ref." \
+                "A path outside /mnt/<drive> needs \$WSL_DISTRO_NAME, which WSL sets." \
+                "Put DRAUGR_CONFIG_HOME on a Windows drive, or set DRAUGR_PLUGIN_AUTO=false."
         else
-            create_args+=(--kit "$_ref")
+            create_args+=(--kit "$(dr_path_win_kit "$_ref")") || dr_die \
+                "cannot convert $_ref to a path that sbx.exe can read" \
+                "Kits outside /mnt/<drive> need \$WSL_DISTRO_NAME, which WSL sets." \
+                "Move the kit onto a Windows drive, or set DRAUGR_KIT_STORE to one."
         fi
-    done < <(dr_kit_refs)
-
-    # Stop if a configured kit is missing. Without it, the mound could
-    # keep machine-wide allow rules and lose the project's deny rules.
-    # The default kit location is optional.
-    #
-    # Do this before removing a mound during --recreate. A bad kit
-    # reference must not take away the existing mound. dr-rm does not
-    # resolve kits.
-    _missing_kits=()
-    while IFS= read -r _miss; do
-        [ -n "$_miss" ] || continue
-        if [ "${DR_ORIGIN[DRAUGR_KIT]}" = "built-in default" ]; then
-            # Skip the warning for the built-in default location.
-            dr_debug "no kit at $_miss (default location, none configured)"
-        else
-            _missing_kits+=("$_miss")
-        fi
-    done < <(dr_kit_missing)
-
-    # Report all missing references together, as written in the configuration.
-    if [ ${#_missing_kits[@]} -gt 0 ]; then
-        dr_die "missing configured kits (${#_missing_kits[@]})" \
-            "$(printf '%s ' "${_missing_kits[@]}")" \
-            "Draugr stopped because a missing kit can leave out the project's deny rules." \
-            "Draugr searched $DR_REPO and the kit store at $(dr_kit_store)." \
-            "DRAUGR_KIT came from ${DR_ORIGIN[DRAUGR_KIT]}. Run dr-kit list to see saved kits."
+        # Save the directory so we can look for it after dependencies
+        # start.
+        _kit_dirs+=("$_ref")
+    else
+        create_args+=(--kit "$_ref")
     fi
+done < <(dr_kit_refs)
+
+# Stop if the kit this agent needs is not there. It is not the project's
+# choice and no configuration names it, so a missing one is a broken install
+# rather than a typo. Refuse, because the workload without it is the cloud
+# build.
+if dr_agent_kit_required && ! dr_agent_kit_ref >/dev/null; then
+    dr_die "the kit that configures $DRAUGR_AGENT is missing" \
+        "Draugr looked in $DRAUGR_SHARE." \
+        "Without it the mound keeps the workload's own rules, which allow the vendor hosts." \
+        "Reinstall Draugr, or set DRAUGR_SHARE to the share directory of this checkout."
+fi
+
+# Stop if a configured kit is missing. Without it, the mound could
+# keep machine-wide allow rules and lose the project's deny rules.
+# The default kit location is optional.
+#
+# Do this before removing a mound during --recreate. A bad kit
+# reference must not take away the existing mound. dr-rm does not
+# resolve kits.
+_missing_kits=()
+while IFS= read -r _miss; do
+    [ -n "$_miss" ] || continue
+    if [ "${DR_ORIGIN[DRAUGR_KIT]}" = "built-in default" ]; then
+        # Skip the warning for the built-in default location.
+        dr_debug "no kit at $_miss (default location, none configured)"
+    else
+        _missing_kits+=("$_miss")
+    fi
+done < <(dr_kit_missing)
+
+# Report all missing references together, as written in the configuration.
+if [ ${#_missing_kits[@]} -gt 0 ]; then
+    dr_die "missing configured kits (${#_missing_kits[@]})" \
+        "$(printf '%s ' "${_missing_kits[@]}")" \
+        "Draugr stopped because a missing kit can leave out the project's deny rules." \
+        "Draugr searched $DR_REPO and the kit store at $(dr_kit_store)." \
+        "DRAUGR_KIT came from ${DR_ORIGIN[DRAUGR_KIT]}. Run dr-kit list to see saved kits."
 fi
 
 # Split the configured ports on whitespace and pass one -p for each port.
@@ -176,13 +193,23 @@ fi
 
 # A writable mount lets one mound change packages and enable plugins for every
 # project that uses the library. Require explicit read-only access.
+#
+# BOTH LIBRARIES, WHATEVER THIS PROJECT RUNS. A library is shared by every
+# project on the host, so the agent that this project happens to use says
+# nothing about whose plugins the mount could rewrite. These two checks were
+# once conditioned on the project's own agent, which left a project running a
+# third agent free to mount either library writable.
+#
+# The advice does not offer DRAUGR_PLUGIN_AUTO=false. That setting turns off
+# installation for this project and leaves the writable mount in place, so it
+# silences the check without removing what the check is about.
 if _bad_mount=$(dr_codex_mount_conflict); then
     dr_die "a configured mount can give this mound write access to the Codex plugin library" \
         "the mount:   $_bad_mount" \
-        "the library: $(dr_codex_library_dir)" \
-        "Codex projects can share this library." \
+        "the library: $(dr_plugin_library_root codex)" \
+        "Projects on this host share that library, whichever agent each one runs." \
         "A writable mount lets this mound change plugins that other projects install." \
-        "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false." \
+        "Give the mount the :ro suffix, or mount a path that does not reach the library." \
         "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
 fi
 
@@ -195,14 +222,16 @@ if _auto_mount=$(dr_codex_auto_mount); then
     create_args+=("$_win:ro")
 fi
 
-# The same two checks for the Hermes library. Only one of the two can apply,
-# because each returns 1 unless the project runs its own agent.
+# The same two checks for the Hermes library. The conflict check runs for
+# every project, as the Codex one above does. Only the automatic mount below
+# is the project's own business.
 if _bad_mount=$(dr_hermes_mount_conflict); then
     dr_die "a configured mount can give this mound write access to the Hermes plugin library" \
         "the mount:   $_bad_mount" \
-        "the library: $(dr_hermes_library_dir)" \
+        "the library: $(dr_plugin_library_root hermes)" \
+        "Projects on this host share that library, whichever agent each one runs." \
         "A writable mount lets this mound change plugins that other projects install." \
-        "Give the mount the :ro suffix, or set DRAUGR_PLUGIN_AUTO=false." \
+        "Give the mount the :ro suffix, or mount a path that does not reach the library." \
         "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
 fi
 if _auto_mount=$(dr_hermes_auto_mount); then

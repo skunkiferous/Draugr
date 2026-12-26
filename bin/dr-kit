@@ -141,8 +141,13 @@ dr_codex_kit_sync || dr_die \
     "The warning above names what failed." \
     "To work without the library, set DRAUGR_PLUGIN_AUTO=false."
 
-[ -n "$DRAUGR_KIT" ] || dr_codex_kit_ref >/dev/null || dr_die \
-    "DRAUGR_KIT is empty, so this project has no kit" \
+# Ask the same function that produces the list, not a copy of the conditions
+# that used to build it. This gate once named DRAUGR_KIT and the generated
+# Codex kit only, so a project with an empty DRAUGR_KIT and an agent that
+# brings its own kit was told it had no kit at all, while dr-up applied one.
+dr_kit_refs >/dev/null || dr_die \
+    "no kit applies to this project" \
+    "DRAUGR_KIT is '$DRAUGR_KIT', from ${DR_ORIGIN[DRAUGR_KIT]}, and nothing else adds one." \
     "Make a starter kit with:  dr-init"
 
 # Use the same kit resolution as dr-up.

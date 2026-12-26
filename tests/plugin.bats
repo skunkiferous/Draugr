@@ -714,6 +714,10 @@ setup_hermes_store() {
     mkdir -p "$HROOT/seed/alpha" "$HROOT/seed/beta"
     printf 'alpha\n' > "$HROOT/seed/alpha/plugin.yaml"
     printf 'beta\n' > "$HROOT/seed/beta/plugin.yaml"
+    # dr-plugin stamps each published package with the commit it was built
+    # from, and the mound refuses to place one whose stamp does not match.
+    printf '1111111111111111111111111111111111111111\n' > "$HROOT/seed/alpha/.draugr-sha"
+    printf '2222222222222222222222222222222222222222\n' > "$HROOT/seed/beta/.draugr-sha"
     cat > "$HROOT/seed/library.json" <<'JSON'
 {"format":1,"plugins":[
  {"name":"alpha","repo":"https://github.com/x/alpha","sha":"1111111111111111111111111111111111111111","subdir":"","tier":"official","version":"1.0.0","enabled":true},
@@ -852,12 +856,37 @@ SH
     hermes_attach_apply
     [ -f "$DR_TMP/mhome/.hermes/plugins/alpha/WITNESS" ]
 
-    # A changed commit in the library does replace it.
+    # A changed commit in the library does replace it. dr-plugin add rewrites
+    # the package and its stamp together, so move both: the receipt alone
+    # would be the stale-mount case, which the next test covers.
     jq '(.plugins[] | select(.name=="alpha")).sha = "3333333333333333333333333333333333333333"' \
         "$HROOT/seed/library.json" > "$HROOT/seed/l.next"
     mv "$HROOT/seed/l.next" "$HROOT/seed/library.json"
+    printf '3333333333333333333333333333333333333333\n' > "$HROOT/seed/alpha/.draugr-sha"
     hermes_attach_apply
     [ ! -f "$DR_TMP/mhome/.hermes/plugins/alpha/WITNESS" ]
+}
+
+@test "hermes plugins: a receipt ahead of the mounted package stops the attach" {
+    setup_hermes_store
+    hermes_attach_apply
+    touch "$DR_TMP/mhome/.hermes/plugins/alpha/WITNESS"
+
+    # The stale-mount case. Publishing replaces seed by renaming a directory,
+    # so a running mound can still see the previous copy while the host
+    # receipt names the new commit. The old code stamped the new commit on
+    # the old bytes, and every later session trusted that stamp.
+    jq '(.plugins[] | select(.name=="alpha")).sha = "3333333333333333333333333333333333333333"' \
+        "$HROOT/seed/library.json" > "$HROOT/seed/l.next"
+    mv "$HROOT/seed/l.next" "$HROOT/seed/library.json"
+
+    run hermes_attach_apply
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"older library"* ]]
+    # The old copy is still the old copy, and nothing claims otherwise.
+    [ -f "$DR_TMP/mhome/.hermes/plugins/alpha/WITNESS" ]
+    [ "$(cat "$DR_TMP/mhome/.hermes/plugins/alpha/.draugr-commit")" = \
+      1111111111111111111111111111111111111111 ]
 }
 
 @test "hermes plugins: disabling one takes it out of the mound" {
@@ -982,7 +1011,8 @@ hermes_install_guard() {
     # entries carry one, because it lists the tools a plugin provides. Reading
     # that instead of the plugin's manifest would refuse almost everything.
     local body
-    body=$(sed -n '/^_dr_hp_consent_check()/,/^}/p' "$DR_ROOT/lib/plugins/hermes.sh")
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    body=$(_dr_hp_consent_script)
     [ -n "$body" ]
     [[ "$body" == *plugin.yaml* ]]
     run grep -F 'DR_HERMES_CATALOG' <<< "$body"
@@ -1032,4 +1062,283 @@ hermes_install_guard() {
     [ "$status" -eq 0 ]
     run grep -n 'dr_hermes_mount_conflict' "$DR_ROOT/bin/dr-doctor"
     [ "$status" -eq 0 ]
+}
+
+# --- the capability check, which has to fail closed --------------------------
+#
+# Draugr writes the enabled list itself, because the published image's plugin
+# manager cannot ask for consent. An unanswered question about a capability
+# grant is not permission to grant it, and the check used to discard the exec
+# result with `|| return 0`.
+
+# Run the mound-side payload against a fixture manifest.
+hermes_consent_payload() {
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    mkdir -p "$DR_TMP/w/out/demo"
+    if [ -n "${1:-}" ]; then printf '%s\n' "$1" > "$DR_TMP/w/out/demo/plugin.yaml"; fi
+    sh -c "$(_dr_hp_consent_script)" sh "$DR_TMP/w" demo
+}
+
+# Run the host side with a stubbed sbx that gives a chosen answer and status.
+hermes_consent_host() {
+    local _out=$1 _rc=$2
+    setup_hermes_store
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    local _hp_work=/home/agent/draugr-plugins _hp_mound=stub
+    dr_sbx() { [ -z "$_out" ] || printf '%s\n' "$_out"; return "$_rc"; }
+    _dr_hp_consent_check demo
+}
+
+@test "hermes consent: a plain declaration is found" {
+    run hermes_consent_payload 'capabilities:
+  - fs'
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:declared' ]
+}
+
+@test "hermes consent: a quoted declaration is found too" {
+    # YAML allows either quote around a key. The check matched only the plain
+    # spelling, so this one read as a plugin that asks for nothing.
+    run hermes_consent_payload '"capabilities":
+  - fs'
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:declared' ]
+
+    run hermes_consent_payload "'capabilities':
+  - fs"
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:declared' ]
+}
+
+@test "hermes consent: a manifest that declares nothing is clean" {
+    # The control. A match that fired on everything would pass the two tests
+    # above and refuse every plugin in the catalog.
+    run hermes_consent_payload 'name: demo
+description: does a thing'
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:clean' ]
+}
+
+@test "hermes consent: an indented capabilities block is not a declaration" {
+    # The catalog entry and the plugin manifest both have a capabilities
+    # block. A nested one lists what the plugin provides, not what it asks
+    # for, and reading it would refuse almost every entry.
+    run hermes_consent_payload 'tools:
+  capabilities:
+    - fs'
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:clean' ]
+}
+
+@test "hermes consent: a missing manifest says so rather than nothing" {
+    run hermes_consent_payload ''
+    [ "$status" -eq 0 ]
+    [ "$output" = 'draugr-capabilities:nomanifest' ]
+}
+
+@test "hermes consent: a failed inspection refuses the plugin" {
+    # This is the one that mattered. The exec status used to be discarded,
+    # so a build mound that had gone away read as "declares nothing".
+    run hermes_consent_host '' 1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"could not read the manifest"* ]]
+}
+
+@test "hermes consent: a missing manifest refuses the plugin" {
+    run hermes_consent_host 'draugr-capabilities:nomanifest' 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no plugin.yaml"* ]]
+}
+
+@test "hermes consent: an answer Draugr cannot read refuses the plugin" {
+    run hermes_consent_host 'sbx: starting sandbox' 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no usable answer"* ]]
+}
+
+@test "hermes consent: a banner above the answer does not hide it" {
+    # The verdict travels on a marked line, so extra stdout is not a verdict.
+    run hermes_consent_host 'sbx: starting sandbox
+draugr-capabilities:clean' 0
+    [ "$status" -eq 0 ]
+}
+
+@test "hermes consent: a declared capability refuses the plugin" {
+    run hermes_consent_host 'draugr-capabilities:declared' 0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"declares capabilities"* ]]
+}
+
+# --- the library another project can write to --------------------------------
+#
+# A library is shared by every project on the host. The conflict check asked
+# whether THIS project installs plugins, so a project running a third agent
+# was never checked against either library.
+
+@test "hermes library: a writable mount is a conflict for any agent" {
+    setup_hermes_store
+    DRAUGR_AGENT=claude
+    DRAUGR_MOUNTS="$HROOT:rw"
+    run dr_hermes_mount_conflict
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HROOT:rw" ]
+}
+
+@test "hermes library: a writable mount is a conflict with installation off" {
+    setup_hermes_store
+    DRAUGR_PLUGIN_AUTO=false
+    DRAUGR_MOUNTS="$HROOT:rw"
+    # Turning installation off stops this project installing. It does not
+    # stop it writing, and the advice used to offer it as the fix.
+    run dr_hermes_mount_conflict
+    [ "$status" -eq 0 ]
+}
+
+@test "hermes library: a writable mount is a conflict with everything disabled" {
+    setup_hermes_store
+    jq '.plugins |= map(.enabled = false)' "$HROOT/seed/library.json" > "$HROOT/seed/l.next"
+    mv "$HROOT/seed/l.next" "$HROOT/seed/library.json"
+    DRAUGR_MOUNTS="$HROOT/seed"
+    run dr_hermes_mount_conflict
+    [ "$status" -eq 0 ]
+}
+
+@test "hermes library: a read-only mount of the same path is not a conflict" {
+    # The control, for all three above.
+    setup_hermes_store
+    DRAUGR_AGENT=claude
+    DRAUGR_MOUNTS="$HROOT:ro"
+    run dr_hermes_mount_conflict
+    [ "$status" -ne 0 ]
+}
+
+@test "codex library: a writable mount is a conflict for any agent" {
+    setup_store
+    DRAUGR_AGENT=hermes-local
+    DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw"
+    mkdir -p "$DRAUGR_PLUGIN_STORE/codex"
+    run dr_codex_mount_conflict
+    [ "$status" -eq 0 ]
+}
+
+@test "plugin library root: names the directory without asking who runs" {
+    setup_hermes_store
+    DRAUGR_AGENT=claude
+    DRAUGR_PLUGIN_AUTO=false
+    run dr_plugin_library_root hermes
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HROOT" ]
+
+    # Still nothing when there is no library of that name at all.
+    run dr_plugin_library_root nosuchagent
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "plugin advice: dr-up does not offer to turn the check off" {
+    # DRAUGR_PLUGIN_AUTO=false silences the check and leaves the writable
+    # mount in place, so offering it as the fix made the message wrong.
+    run grep -n 'DRAUGR_PLUGIN_AUTO=false' "$DR_ROOT/bin/dr-up"
+    [[ "$output" != *":ro suffix"* ]]
+    run sed -n '/write access to the Codex plugin library/,/^fi/p' "$DR_ROOT/bin/dr-up"
+    [[ "$output" != *"DRAUGR_PLUGIN_AUTO=false"* ]]
+    run sed -n '/write access to the Hermes plugin library/,/^fi/p' "$DR_ROOT/bin/dr-up"
+    [[ "$output" != *"DRAUGR_PLUGIN_AUTO=false"* ]]
+}
+
+# --- search must not disturb a build -----------------------------------------
+
+@test "hermes search: uses its own workspace, not the shared build directory" {
+    setup_hermes_store
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    local _hp_root="$HROOT" _hp_build="$HROOT/.build"
+    local _hp_mound="$DR_MOCK_NAME-plugin-build-hermes"
+    local seen_build='' seen_mound=''
+    mkdir -p "$_hp_build"
+    printf 'a build in progress\n' > "$_hp_build/marker"
+
+    # Record what the search would build in, then stop before sbx is called.
+    _dr_hp_start() { seen_build=$_hp_build; seen_mound=$_hp_mound; return 1; }
+    dr_sbx() { return 0; }
+    _dr_hp_start_standalone text || true
+
+    [ -n "$seen_build" ]
+    [ "$seen_build" != "$HROOT/.build" ]
+    [ "$seen_mound" != "$DR_MOCK_NAME-plugin-build-hermes" ]
+    # The work of a build that holds the lock is still there.
+    [ -f "$HROOT/.build/marker" ]
+}
+
+@test "hermes search: the cleanup removes only its own workspace" {
+    setup_hermes_store
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    local _hp_root="$HROOT"
+    mkdir -p "$HROOT/.build"
+    printf 'a build in progress\n' > "$HROOT/.build/marker"
+
+    _dr_hp_start() { return 0; }
+    dr_sbx() { return 0; }
+    _dr_hp_start_standalone text >/dev/null 2>&1 || true
+    _dr_hp_cleanup
+
+    [ -f "$HROOT/.build/marker" ]
+}
+
+@test "hermes plugins: a failed creation removes no mound" {
+    setup_hermes_store
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    local _hp_build="$DR_TMP/build" _hp_mound=taken-by-someone-else
+    local removed="$DR_TMP/removed"
+    mkdir -p "$_hp_build"
+
+    dr_sandbox_exists() { return 1; }
+    dr_sbx() {
+        case "$1" in
+            create) return 1 ;;
+            rm) printf '%s\n' "$3" >> "$removed" ;;
+        esac
+        return 0
+    }
+    # dr_die exits, so the create has to run in a subshell, and the cleanup
+    # has to run in that same subshell to see what the create recorded. That
+    # is the real shape: the trap is registered before the create. The record
+    # therefore crosses back on disk, because a variable would not.
+    ( trap _dr_hp_cleanup EXIT; _dr_hp_start ) >/dev/null 2>&1 || true
+    # The name used to be recorded before the create, so cleanup asked sbx to
+    # force-remove a mound this command had not made.
+    [ ! -f "$removed" ]
+}
+
+@test "hermes plugins: publication stamps the package with its commit" {
+    # The producer side of the check above. Without the stamp every mound
+    # would refuse every plugin, so this and the refusal tests hold each
+    # other honest.
+    setup_hermes_store
+    . "$DR_ROOT/lib/plugins/hermes.sh"
+    local _hp_root="$HROOT" _hp_seed="$HROOT/seed" _hp_stage="$DR_TMP/stage"
+    local _hp_build="$DR_TMP/build" _hp_json="$DR_TMP/stage/seed/library.json"
+    local _hp_work=/home/agent/draugr-plugins _hp_mound=stub
+    # Not named sha: _dr_hp_install declares a local of that name, which
+    # would shadow this one by the time the stub below runs.
+    local guard_sha=4444444444444444444444444444444444444444
+    mkdir -p "$_hp_stage/seed"
+    printf '{"format":1,"plugins":[]}\n' > "$_hp_json"
+
+    _dr_hp_start() { return 0; }
+    _dr_hp_catalog() {
+        printf 'repo\thttps://github.com/x/gamma\nsha\t%s\ntier\tofficial\nversion\t1.0.0\n' "$guard_sha"
+    }
+    _dr_hp_fetch() { return 0; }
+    _dr_hp_consent_check() { return 0; }
+    # Stand in for the export out of the build mound.
+    dr_sbx() {
+        case "$1" in
+            cp) mkdir -p "$_hp_stage/seed/gamma"
+                printf 'code\n' > "$_hp_stage/seed/gamma/main.py" ;;
+        esac
+        return 0
+    }
+    run _dr_hp_install gamma
+    [ "$status" -eq 0 ]
+    [ "$(cat "$_hp_stage/seed/gamma/.draugr-sha")" = "$guard_sha" ]
 }

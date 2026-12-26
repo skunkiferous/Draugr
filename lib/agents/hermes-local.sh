@@ -104,8 +104,15 @@ dr_agent_model_setup() {
 #
 # Quiet on success, because the agent prints its own banner next and four
 # lines of configuration above it would read as a problem.
+#
+# A FAILED WRITE ENDS THE ATTACH. Hermes reads the endpoint from its own
+# settings file, so a write that fails leaves whatever was there before in
+# use, which can be an endpoint from an earlier configuration. It used to
+# warn and carry on, and the agent then started against the old address. The
+# attach file is the rcfile of an interactive Bash that ends in exec, so
+# exiting here stops before the agent runs and the message stays on screen.
 dr_hermes_set() {
-    printf 'hermes config set %s %s >/dev/null || printf "%%s\\n" "draugr: could not set the Hermes %s" >&2\n' \
+    printf 'hermes config set %s %s >/dev/null || { printf "%%s\\n" "draugr: could not set the Hermes %s" >&2; exit 1; }\n' \
         "$2" "$(dr_shquote "$3")" "$1"
 }
 
@@ -374,6 +381,62 @@ pack)
 unpack)
     mkdir -p "$H"
 
+    # CHECK THE WHOLE LAYOUT FIRST, before anything is removed or copied.
+    # An import is memory, and the agent is told not to trust what it reads
+    # there, so memory must not be able to become configuration or code.
+    # An export produces exactly three shapes:
+    #
+    #   <file>                  a note, which lands inside memories/
+    #   skills/<group>/<skill>  a learned skill directory
+    #   conversation/state.db   the session store, with its -wal
+    #
+    # Every name under conversation/ used to be copied into ~/.hermes
+    # itself, so conversation/config.yaml replaced the settings that carry
+    # model.provider and model.base_url, and conversation/plugins replaced
+    # the plugin tree. The host checks the same shapes before it uploads
+    # anything. This check repeats them because only the mound can read the
+    # bundled manifest, and because the staged copy is what is about to be
+    # installed.
+    if [ -d "$stage/conversation" ]; then
+        bad=$(cd "$stage/conversation" && find . -mindepth 1 \
+            ! -path './state.db' ! -path './state.db-wal' -printf '%P\n' |
+            head -1)
+        if [ -n "$bad" ]; then
+            printf 'The import holds conversation/%s. Only the session store belongs there.\n' \
+                "$bad" >&2
+            exit 5
+        fi
+        if [ ! -f "$stage/conversation/state.db" ]; then
+            printf 'The import has a conversation directory with no state.db.\n' >&2
+            exit 5
+        fi
+    fi
+    if [ -d "$stage/skills" ]; then
+        # A group holds skill directories. A file at either level would be
+        # copied over the shipped tree, and each shipped category carries a
+        # DESCRIPTION.md that an import must not replace.
+        bad=$(cd "$stage/skills" && find . -mindepth 1 -maxdepth 2 \
+            ! -type d -printf '%P\n' | head -1)
+        if [ -n "$bad" ]; then
+            printf 'The import holds skills/%s outside a skill directory.\n' "$bad" >&2
+            exit 5
+        fi
+        if [ -f "$man" ]; then
+            for g in "$stage"/skills/*/; do
+                if [ ! -d "$g" ]; then continue; fi
+                for s in "$g"*/; do
+                    if [ ! -d "$s" ]; then continue; fi
+                    sn=${s%/}; sn=${sn##*/}
+                    if cut -d: -f1 "$man" | grep -qx "$sn"; then
+                        printf 'The import holds a learned skill named %s, which the image ships.\n' \
+                            "$sn" >&2
+                        exit 5
+                    fi
+                done
+            done
+        fi
+    fi
+
     # Replace the notes. Anything the export does not carry was written by
     # the agent that is being replaced, so it does not survive the import.
     rm -rf "$mem"; mkdir -p "$mem"
@@ -395,7 +458,13 @@ unpack)
     # so an import of a conversation replaces the conversations of the mound
     # it lands in. Drop a stale -wal and -shm: they belong to the database
     # that was there before, and SQLite would read them against the new one.
-    if [ -d "$stage/conversation" ]; then
+    #
+    # Name the database, not the directory. Removing the mound's sessions for
+    # an import that replaces nothing destroys them for no gain, and an export
+    # made with DRAUGR_MEM_TRANSCRIPTS=off carries no database at all. The
+    # layout check above already refuses a conversation/ without a state.db,
+    # so this says what the condition means rather than adding a second one.
+    if [ -f "$stage/conversation/state.db" ]; then
         rm -f "$H/state.db" "$H/state.db-wal" "$H/state.db-shm"
         (cd "$stage/conversation" && find . -maxdepth 1 -mindepth 1 \
             -exec cp -a {} "$H/" \;)
@@ -483,10 +552,43 @@ dr_agent_mem_unpack() {
     _dr_hermes_state unpack "$repo" "$stage"
 }
 
+# _dr_hermes_layout_check <tree>: refuse an import that is not shaped like an
+# export. See the comment at the top of the unpack branch for the three
+# shapes and for what a stray name under conversation/ could replace.
+#
+# This runs on the host, before anything is uploaded. The mound checks again
+# before it installs, because only the mound can read the bundled manifest.
+_dr_hermes_layout_check() {
+    local tree=$1 bad
+    if [ -d "$tree/conversation" ]; then
+        bad=$(cd "$tree/conversation" && find . -mindepth 1 \
+            ! -path './state.db' ! -path './state.db-wal' -printf '%P\n' | head -1)
+        if [ -n "$bad" ]; then
+            dr_error "The import holds conversation/$bad. Only the session store belongs there."
+            return 1
+        fi
+        if [ ! -f "$tree/conversation/state.db" ]; then
+            dr_error "The import has a conversation directory with no state.db."
+            return 1
+        fi
+    fi
+    if [ -d "$tree/skills" ]; then
+        bad=$(cd "$tree/skills" && find . -mindepth 1 -maxdepth 2 \
+            ! -type d -printf '%P\n' | head -1)
+        if [ -n "$bad" ]; then
+            dr_error "The import holds skills/$bad outside a skill directory."
+            return 1
+        fi
+    fi
+    return 0
+}
+
 # Reject links before copying a host tree into staging, which the mound can
-# see through the source mount.
+# see through the source mount. Reject an unexpected layout in the same
+# place, so a refused import is never uploaded.
 dr_agent_mem_prepare_source() {
     dr_incoming_validate_tree "$1" || return 1
+    _dr_hermes_layout_check "$1" || return 1
     mkdir -p "$2"
     cp -a "$1/." "$2/"
 }
@@ -669,15 +771,33 @@ _dr_hermes_place_helpers() {
     cat <<'SH'
 _dr_place() {
     _n=$1; _s=$2; _src=$3; _d="$HOME/.hermes/plugins/$_n"
-    if [ -f "$_d/.draugr-commit" ] && [ "$(cat "$_d/.draugr-commit")" = "$_s" ]; then return 0; fi
     if [ ! -d "$_src" ]; then
-        printf '%s\n' "draugr: the plugin library has no $_n. Is it mounted?" >&2
-        return 0
+        printf '%s\n' "draugr: the plugin library has no $_n, so Draugr cannot place it." >&2
+        printf '%s\n' "draugr: this mound's library mount is older than the library." >&2
+        printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
+        exit 1
     fi
+    # CHECK THE BYTES THAT ARRIVED, not the host's intention. A mound keeps
+    # the mount it was created with, and publishing a library replaces the
+    # directory by renaming it, so an existing mount can still show the
+    # previous copy. The commit used to be stamped on whatever was there, so
+    # a security update looked applied while the old code ran.
+    if [ ! -f "$_src/.draugr-sha" ]; then
+        printf '%s\n' "draugr: $_n in the library carries no commit stamp." >&2
+        printf '%s\n' "draugr: publish it again:  dr-plugin add $_n" >&2
+        exit 1
+    fi
+    if [ "$(cat "$_src/.draugr-sha")" != "$_s" ]; then
+        printf '%s\n' "draugr: the library copy of $_n is at $(cat "$_src/.draugr-sha"), not $_s." >&2
+        printf '%s\n' "draugr: this mound sees an older library." >&2
+        printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
+        exit 1
+    fi
+    if [ -f "$_d/.draugr-commit" ] && [ "$(cat "$_d/.draugr-commit")" = "$_s" ]; then return 0; fi
     rm -rf "$_d"
     if ! cp -a "$_src" "$_d"; then
         printf '%s\n' "draugr: could not place the Hermes plugin $_n" >&2
-        return 0
+        exit 1
     fi
     printf '%s\n' "$_s" > "$_d/.draugr-commit"
 }

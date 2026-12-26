@@ -83,19 +83,66 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not create $destWin in the guest (ssh $LASTEXITCODE)."
 }
 
+# RESTRICT THE DIRECTORY BEFORE THE PASSWORD ARRIVES. The password used to
+# land first and the access change ran two copies later, so any throw in
+# between left it readable for as long as the guest stayed up. Restricting
+# the directory first also means the file inherits the restriction the
+# moment it is written, rather than being corrected afterwards.
+#
+# $User is granted too, and that is not a weakening. ProgramData lets any
+# account create a subdirectory and own it, so the old order needed no
+# administrator rights: an owner can always change the permissions of its
+# own file. Writing INTO an Administrators-only directory does need them, so
+# without this grant the reordering could break the copy on a guest whose
+# account is not an administrator. That account is also the one that runs
+# mount-vault.ps1 and has to read the file.
+& ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
+    "powershell -NoProfile -Command `"icacls $dest /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-18:(OI)(CI)F' /grant '${User}:(OI)(CI)F'`""
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not restrict access to $destWin in the guest (icacls $LASTEXITCODE)."
+}
+
 & scp.exe -i $AdminKey -P $port @opts $PassFile "${User}@127.0.0.1:$dest/smb.pass"
 if ($LASTEXITCODE -ne 0) {
     throw "Could not copy the share password into $destWin (scp $LASTEXITCODE)."
 }
 
-& scp.exe -i $AdminKey -P $port @opts (Join-Path $PSScriptRoot 'guest\mount-vault.ps1') `
-    "${User}@127.0.0.1:$dest/mount-vault.ps1"
-if ($LASTEXITCODE -ne 0) {
-    throw "Could not copy mount-vault.ps1 into $destWin (scp $LASTEXITCODE)."
-}
+# Everything below can fail, and the password is already in the guest. Take
+# it away again rather than leaving a credential behind for a run that the
+# caller will record as failed.
+try {
+    # Restrict the file itself as well. Inheritance should already cover it,
+    # and this says so rather than assuming it.
+    & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
+        "powershell -NoProfile -Command `"icacls $dest/smb.pass /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not restrict access to the share password (icacls $LASTEXITCODE)."
+    }
 
-& ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
-    "powershell -NoProfile -Command `"icacls $dest/smb.pass /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'`""
+    # READ THE RESULT BACK. The access change used to go unchecked, so
+    # whether other accounts could read the password depended on whatever
+    # the guest already had. This script cannot audit a full ACL over SSH,
+    # so it asserts the one thing that matters: no broad identity is listed.
+    $acl = & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
+        "powershell -NoProfile -Command `"icacls $dest/smb.pass`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not read back the access list of the share password (icacls $LASTEXITCODE)."
+    }
+    if ("$acl" -match '(?i)(Everyone|\\Users:|Authenticated Users|\\Everyone)') {
+        throw "The share password is still readable by other accounts in the guest. icacls reported: $acl"
+    }
+
+    & scp.exe -i $AdminKey -P $port @opts (Join-Path $PSScriptRoot 'guest\mount-vault.ps1') `
+        "${User}@127.0.0.1:$dest/mount-vault.ps1"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not copy mount-vault.ps1 into $destWin (scp $LASTEXITCODE)."
+    }
+} catch {
+    # Do not quote the path, for the reason given above the mkdir.
+    & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
+        "cmd /c del /f /q $destWin\smb.pass"
+    throw
+}
 
 & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
     "powershell -NoProfile -Command `"Stop-Service LanmanServer -Force; Set-Service LanmanServer -StartupType Disabled`""

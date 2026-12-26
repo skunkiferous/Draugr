@@ -1139,7 +1139,15 @@ if ($SkipVault) { Phase 'vault' 'skipped' } else {
         $have = Invoke-GuestPs (
             "(Test-Path 'C:\ProgramData\draugr-vault\smb.pass') -and " +
             "(Test-Path 'C:\ProgramData\draugr-vault\mount-vault.ps1')")
-        if ($have -match 'True') {
+        if ($vaultErr) {
+            # A CAUGHT ERROR KEEPS THE PHASE FAILED. The probe below asks
+            # only whether the two files are there, and files left by an
+            # earlier run answer yes, so a run whose copy failed used to be
+            # recorded as installed.
+            Fail 'The vault step failed, so this phase is not installed.'
+            Fail '  Any files in the guest are from an earlier run, not from this one.'
+            Phase 'vault' 'FAILED'
+        } elseif ($have -match 'True') {
             Note 'Run mount-vault.ps1 in each guest session that needs the vault.'
             Phase 'vault' 'installed'
         } else {
