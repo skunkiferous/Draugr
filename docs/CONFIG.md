@@ -1020,6 +1020,11 @@ the memory.
 | `newest` | Memory, the newest transcript, and its session files. Claude Code uses that transcript for `--continue`. |
 | `all` | Memory and every project transcript |
 
+`hermes-local` is the exception: Hermes keeps every session in one SQLite
+database, so `newest` carries the same bytes as `all`, and `dr-mem export`
+says so when it runs. `off` still carries the notes and the learned skills.
+See [Hermes Agent on a local model](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
+
 On the test project, Markdown memory used 184 KB and one transcript used
 180 MB. With `all`, the store grows as more sessions are exported. Deleting
 files in WSL does not automatically shrink its virtual disk.

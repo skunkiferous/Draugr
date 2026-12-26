@@ -15,9 +15,25 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   machine. It is the first agent here with no vendor behind it: no sign-in,
   no key, and the cloud model endpoints closed. Set `DRAUGR_MODEL`,
   `DRAUGR_MODEL_CTX`, `DRAUGR_MODEL_URL` and a matching reach rule, and the
-  rest is configured. Memory transfer and plugins are not supported, and
-  `dr-mem` says so rather than guessing at the `~/.hermes` layout.
+  rest is configured. Plugins are not supported: a catalog install fails in
+  the published image with a missing plugin-manager runtime, a Git install
+  can be refused by a trust scanner that `--force` does not override, and
+  Hermes has no marketplace for `dr-plugin` to register. The plugins the
+  image bundles are unaffected.
   [Hermes Agent on a local model](docs/AGENT-SUPPORT.md#hermes-agent-on-a-local-model)
+- `dr-mem` transfers Hermes Agent memory. Hermes keeps its state under
+  `~/.hermes` and keeps it global to the mound, with no per-project
+  directory, so the mound is the project boundary. The export carries the
+  notes from `memories/`, the skills Hermes **learned** rather than the 3.7 MB
+  the image ships, and the session store. `skills/.bundled_manifest` names
+  every shipped skill, so a skill it does not name is one the agent made.
+  `SOUL.md` stays behind: it is the shipped persona, and importing an old
+  copy would pin an old default. Two differences from the other agents:
+  `DRAUGR_MEM_TRANSCRIPTS=newest` carries the same bytes as `all`, because
+  every session is in one database and `hermes sessions import` reads only
+  Claude Code and Codex exports; and an import replaces the conversations of
+  the mound it lands in, for the same reason. Learned skills are merged into
+  the shipped tree, not substituted for it.
 - Agent modules can prepare the agent inside the mound at attach, through
   `dr_agent_model_setup`. This is for an agent whose endpoint lives in a
   configuration file that no flag and no variable reaches: attach is the only
@@ -49,6 +65,13 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   has had its chance.
 
 ### Fixed
+
+- `hermes-local` no longer drops `--continue` from every session. It read
+  `~/.hermes/sessions`, which exists in the image and stays empty because
+  Hermes keeps every session in `~/.hermes/state.db`, so the check answered
+  "no session" for a mound that held a conversation. It now asks the session
+  store. Released in the same version that added the agent, so no setup that
+  worked before is affected.
 
 - `dr-layer provision --iso` can finish. It created the VM and installed
   Windows, then always stopped at the first guest command with `Permission

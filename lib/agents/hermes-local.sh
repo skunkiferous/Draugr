@@ -20,8 +20,9 @@
 # Hermes reads its endpoint from config.yaml, not from the environment.
 # A bare `provider: custom` with CUSTOM_BASE_URL in the environment is
 # documented upstream but not implemented in 1.0.4: it answers "provider
-# 'custom' resolved without credentials". So Draugr passes the values into
-# the mound with dr_agent_sandbox_env and the kit writes them to config.
+# 'custom' resolved without credentials". So dr_agent_model_setup writes
+# them to config at attach, which is the only moment Draugr knows the
+# current address of this machine.
 #
 # The model is the user's own, so there is no vendor credential at all.
 #
@@ -139,11 +140,22 @@ dr_agent_continue_args() { printf '%s\n' --continue; }
 
 # Print the answer because sbx exec can fail on its own. The caller treats
 # an empty result as unknown and keeps the continuation flag.
+#
+# Ask the session store, not the ~/.hermes/sessions directory. That
+# directory exists in the image and stays empty: Hermes keeps every session
+# in the SQLite database ~/.hermes/state.db. A directory test there reports
+# "none" for a mound that holds a conversation, which would drop --continue
+# from every session this agent ever starts.
+#
+# `hermes sessions stats` prints "Total sessions: <n>" and counts the whole
+# store. `hermes sessions list` is not the check: it answered "No sessions
+# found." in a mound whose store held three sessions.
 dr_agent_session_present() {
-    dr_mound_sh 'if [ ! -d "$1" ]; then printf "none\n"; exit 0; fi
-                 if [ -n "$(ls -A "$1" 2>/dev/null)" ]; then printf "present\n"
-                 else printf "none\n"; fi' \
-        "${HERMES_LOCAL_HOME:-/home/agent/.hermes}/sessions"
+    dr_mound_sh 'n=$(hermes sessions stats 2>/dev/null |
+                     sed -n "s/^Total sessions: *\([0-9][0-9]*\).*/\1/p" | head -1)
+                 if [ -z "$n" ]; then printf "unknown\n"
+                 elif [ "$n" -gt 0 ]; then printf "present\n"
+                 else printf "none\n"; fi'
 }
 
 # shellcheck disable=SC2034  # dr-go reads the prepared array and explanation.
@@ -173,41 +185,385 @@ dr_agent_signin() {
 }
 
 # ---------------------------------------------------------------------------
-# Memory and plugins: not supported yet, on purpose
-# ---------------------------------------------------------------------------
+# Memory, skills and conversations
 #
-# Hermes keeps memories, skills, sessions and a SOUL.md under ~/.hermes, so
-# dr-mem could carry them. None of those paths has been measured in a live
-# mound, and dr-mem copies what this module names: a wrong directory moves
-# the wrong files or silently moves nothing. Measure first, then implement.
-# The same applies to its plugins and the CLI that manages them.
+# Hermes keeps all of its state under ~/.hermes, and it is GLOBAL: there is
+# no per-project directory, unlike Claude Code's ~/.claude/projects/<key>.
+# Each mound has its own home, so the mound is the project boundary. dr-mem
+# still keys its host store by repository, which is what lets one project's
+# memory be imported into another.
+#
+# Three things in that tree are worth moving, and the rest is not:
+#
+#   memories/        the notes Hermes writes. Measured: a prompt asking it to
+#                    remember a fact produced memories/USER.md
+#   skills/          a tree of skills. Most are shipped in the image, and
+#                    skills/.bundled_manifest names each shipped one as
+#                    "<skill>:<hash>". A skill that Hermes learned is one the
+#                    manifest does not name, and that is memory in every
+#                    sense, so the export carries those and leaves the 3.7 MB
+#                    of shipped skills behind
+#   state.db         every session, in SQLite, with a -wal beside it
+#
+# Deliberately NOT moved: SOUL.md, which is the shipped persona, so importing
+# an old copy would pin an old default; the shipped skills; plugins/, which
+# is dr-plugin's job; and the gateway's runtime files, locks, caches and
+# .disk_reserve, none of which mean anything in another mound.
+#
+# The packed tree follows the same shape as the Claude Code export, so that
+# dr-mem treats both the same way:
+#
+#   <packed>/*.md                      from memories/
+#   <packed>/skills/<group>/<skill>/   learned skills only
+#   <packed>/conversation/state.db     the session store, with its -wal
+#
+# Packing refuses a memory file named "skills" or "conversation", because an
+# import would read it as one of those trees.
+# ---------------------------------------------------------------------------
 
-# Each one is defined here rather than left out. A module is sourced on its
-# own, so a missing function would be filled in by whichever module Bash
-# sourced before this one, and dr-mem would then use that agent's layout.
-dr_agent_mem_supported() { return 1; }
+dr_agent_mem_supported() { return 0; }
 dr_agent_mem_label() { printf '%s' 'Hermes Agent'; }
-dr_agent_mem_dir()    { return 1; }
 
-# The survey falls back to the home directory, which is where the files are.
-# It costs nothing and gives dr-mem something true to report.
-dr_agent_mem_survey() { printf '%s' "$DR_MOUND_HOME"; }
-dr_agent_mem_present() { return 1; }
-dr_agent_mem_list()    { return 0; }
-dr_agent_mem_pack()    { return 1; }
-dr_agent_mem_unpack()  { return 1; }
-dr_agent_mem_prepare_source() { return 1; }
-dr_agent_mem_import_ready() { return 0; }
-dr_agent_mem_init() { return 0; }
-dr_agent_mem_status_extra() { return 0; }
-dr_agent_mem_transcript_paths() { return 0; }
-dr_agent_mem_host_dir()  { return 1; }
-dr_agent_mem_host_hint() {
-    printf 'Draugr does not transfer Hermes memory yet. Its layout under ~/.hermes is not measured.'
+# dr-mem creates the PARENT of this directory and copies into it, so naming
+# memories/ here keeps ~/.hermes itself, with its config and its database.
+dr_agent_mem_dir() { printf '%s/.hermes/memories' "$DR_MOUND_HOME"; }
+
+# List ~/.hermes when memories/ is missing, so a wrong path is visible.
+dr_agent_mem_survey() { printf '%s/.hermes' "$DR_MOUND_HOME"; }
+
+# These operations share one script that runs in the mound under POSIX sh.
+_dr_hermes_state_script() {
+    cat <<'SH'
+set -eu
+action=$1; mode=$2; home=$3; stage=${4:-}
+H="$home/.hermes"
+mem="$H/memories"
+man="$H/skills/.bundled_manifest"
+
+# Name each learned skill as "<group>/<skill>", relative to skills/.
+#
+# Without the manifest every shipped skill would look learned and the export
+# would carry the whole tree, so name nothing at all in that case. Skip names
+# with characters outside the allowed set, as the Claude Code export does.
+learned() {
+    if [ ! -d "$H/skills" ] || [ ! -f "$man" ]; then return 0; fi
+    for g in "$H"/skills/*/; do
+        if [ ! -d "$g" ]; then continue; fi
+        gn=${g%/}; gn=${gn##*/}
+        case "$gn" in .*|*[!A-Za-z0-9_.-]*) continue ;; esac
+        for s in "$g"*/; do
+            if [ ! -d "$s" ]; then continue; fi
+            sn=${s%/}; sn=${sn##*/}
+            case "$sn" in .*|*[!A-Za-z0-9_.-]*) continue ;; esac
+            if cut -d: -f1 "$man" | grep -qx "$sn"; then continue; fi
+            printf '%s/%s\n' "$gn" "$sn"
+        done
+    done
 }
 
-# Hermes has plugins and a CLI that manages them. Neither has been measured
-# here, so Draugr says it does not support them rather than half-support them.
+# Name the session store and the files SQLite keeps beside it. The -wal holds
+# writes that are not in the database yet, so copying state.db alone can lose
+# a whole conversation: a mound measured 544 KB of database behind 1.2 MB of
+# -wal. The -shm is rebuilt from the -wal and is not copied.
+#
+# Hermes keeps every session in this one file and `hermes sessions import`
+# reads only Claude Code and Codex exports, so Draugr cannot move one session
+# or put a JSONL export back. "newest" therefore carries the same bytes as
+# "all"; dr_agent_mem_pack says so.
+dbs() {
+    if [ "$mode" = off ]; then return 0; fi
+    for f in state.db state.db-wal; do
+        if [ -f "$H/$f" ]; then printf '%s\n' "$f"; fi
+    done
+}
+
+# Name the memory files, relative to memories/. The lock files are empty and
+# belong to the running agent, so they are left behind.
+notes() {
+    if [ ! -d "$mem" ]; then return 0; fi
+    (cd "$mem" && find . -type f ! -name '*.lock' -printf '%P\n' | sort)
+}
+
+case "$action" in
+quiesce)
+    # A running gateway holds state.db open, so one scan of the open files
+    # answers for the database and the notes together. Measured in a mound
+    # with no agent running: nothing held either.
+    if [ ! -d /proc/self/fd ]; then exit 2; fi
+    found=0
+    for d in /proc/[0-9]*/fd; do
+        for f in "$d"/*; do
+            if [ ! -e "$f" ]; then continue; fi
+            t=$(readlink "$f" 2>/dev/null) || continue
+            case "$t" in
+                "$H"/state.db*) found=1 ;;
+                "$mem"/*)       found=1 ;;
+            esac
+        done
+    done
+    if [ "$found" = 0 ]; then exit 0; fi
+    exit 1
+    ;;
+present)
+    if [ -n "$(notes)" ]; then exit 0; fi
+    if [ -n "$(learned)" ]; then exit 0; fi
+    if [ -n "$(dbs)" ]; then exit 0; fi
+    exit 1
+    ;;
+list)
+    notes | while IFS= read -r n; do
+        if [ -z "$n" ]; then continue; fi
+        printf '%s  %s\n' "$(sha256sum < "$mem/$n" | cut -d' ' -f1)" "$n"
+    done
+    learned | while IFS= read -r n; do
+        if [ -z "$n" ]; then continue; fi
+        (cd "$H/skills/$n" && find . -type f -printf '%P\n' | sort) |
+        while IFS= read -r p; do
+            printf '%s  skills/%s/%s\n' \
+                "$(sha256sum < "$H/skills/$n/$p" | cut -d' ' -f1)" "$n" "$p"
+        done
+    done
+    dbs | while IFS= read -r f; do
+        if [ -z "$f" ]; then continue; fi
+        printf '%s  conversation/%s\n' \
+            "$(sha256sum < "$H/$f" | cut -d' ' -f1)" "$f"
+    done
+    ;;
+pack)
+    rm -rf "$stage"; mkdir -p "$stage"
+
+    # Refuse symbolic links before copying. In tests with sbx 0.53.0, a link
+    # stopped extraction with "a required privilege is not held by the
+    # client" and status 1, after copying a varying number of files.
+    if [ -d "$mem" ] && [ -n "$(find "$mem" -type l 2>/dev/null | head -1)" ]; then
+        printf 'Memory contains a symbolic link. Copying stops at the link.\n' >&2
+        exit 4
+    fi
+    for n in skills conversation; do
+        if [ -e "$mem/$n" ]; then
+            printf 'Memory contains an entry named %s. That name holds another tree in the export.\n' \
+                "$n" >&2
+            exit 3
+        fi
+    done
+
+    notes | while IFS= read -r n; do
+        if [ -z "$n" ]; then continue; fi
+        mkdir -p "$stage/$(dirname "$n")"
+        cp -a "$mem/$n" "$stage/$n"
+    done
+    learned | while IFS= read -r n; do
+        if [ -z "$n" ]; then continue; fi
+        if [ -n "$(find "$H/skills/$n" -type l 2>/dev/null | head -1)" ]; then
+            printf 'A learned skill contains a symbolic link. Copying stops at the link.\n' >&2
+            exit 4
+        fi
+        mkdir -p "$stage/skills/${n%/*}"
+        cp -a "$H/skills/$n" "$stage/skills/${n%/*}/"
+    done
+    dbs | while IFS= read -r f; do
+        if [ -z "$f" ]; then continue; fi
+        mkdir -p "$stage/conversation"
+        cp -a "$H/$f" "$stage/conversation/$f"
+    done
+    ;;
+unpack)
+    mkdir -p "$H"
+
+    # Replace the notes. Anything the export does not carry was written by
+    # the agent that is being replaced, so it does not survive the import.
+    rm -rf "$mem"; mkdir -p "$mem"
+    (cd "$stage" && find . -maxdepth 1 -mindepth 1 \
+        ! -name skills ! -name conversation -exec cp -a {} "$mem/" \;)
+
+    # Merge the learned skills into the shipped tree rather than replacing
+    # it: the shipped skills belong to the image, not to the export.
+    if [ -d "$stage/skills" ]; then
+        (cd "$stage/skills" && find . -maxdepth 1 -mindepth 1 -type d |
+         while IFS= read -r g; do
+            mkdir -p "$H/skills/${g#./}"
+            (cd "$g" && find . -maxdepth 1 -mindepth 1 \
+                -exec cp -a {} "$H/skills/${g#./}/" \;)
+         done)
+    fi
+
+    # Replace the session store. Hermes keeps every session in this one file,
+    # so an import of a conversation replaces the conversations of the mound
+    # it lands in. Drop a stale -wal and -shm: they belong to the database
+    # that was there before, and SQLite would read them against the new one.
+    if [ -d "$stage/conversation" ]; then
+        rm -f "$H/state.db" "$H/state.db-wal" "$H/state.db-shm"
+        (cd "$stage/conversation" && find . -maxdepth 1 -mindepth 1 \
+            -exec cp -a {} "$H/" \;)
+    fi
+    ;;
+*) exit 64 ;;
+esac
+SH
+}
+
+# Reject an unknown value before the transfer, as the Claude Code module does.
+_dr_hermes_mode() {
+    case "${DRAUGR_MEM_TRANSCRIPTS:-newest}" in
+        off|newest|all) printf '%s' "${DRAUGR_MEM_TRANSCRIPTS:-newest}" ;;
+        *) dr_error "DRAUGR_MEM_TRANSCRIPTS is \"$DRAUGR_MEM_TRANSCRIPTS\". Use off, newest, or all."
+           return 1 ;;
+    esac
+}
+
+# Pass the action, the conversation mode and the mound home to the script.
+# The repository argument is accepted and not used: this agent's memory is
+# global to the mound, and the comment above the section says why.
+_dr_hermes_state() {
+    local action=$1 mode
+    shift 2
+    mode=$(_dr_hermes_mode) || return 1
+    dr_mound_sh "$(_dr_hermes_state_script)" \
+        "$action" "$mode" "$DR_MOUND_HOME" "$@"
+}
+
+# Return 0 when no writer is found, 1 when one is found, or 2 when the probe
+# cannot answer. See "Pattern: a reporter with three answers" in docs/HACKING.md.
+dr_agent_mem_quiesce() { _dr_hermes_state quiesce "$1"; }
+
+dr_agent_mem_present() { _dr_hermes_state present "$1"; }
+dr_agent_mem_list()    { _dr_hermes_state list "$1"; }
+
+# Name the directory that dr-mem puts in its host cleanup command.
+dr_agent_mem_transcript_paths() { printf 'conversation\n'; }
+
+# dr_agent_mem_pack <repo> <stage> checks for a writer before and after the
+# copy, then compares the hashes to catch a write between the two checks.
+# Return 0 for a complete copy, 1 when it is unsafe, or 2 when a step cannot
+# answer.
+dr_agent_mem_pack() {
+    local repo=$1 stage=$2 before after rc=0
+    dr_agent_mem_quiesce "$repo" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        dr_warn "Export stopped. The previous copy stays in the store"
+        if [ "$rc" -eq 1 ]; then
+            printf '  %sHermes Agent is running in %s, or its gateway has the session store open.%s\n' \
+                "$_DR_DIM" "$DRAUGR_SANDBOX" "$_DR_OFF" >&2
+            printf '  %sLeave the agent. Then run dr-mem export.%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+        else
+            printf '  %sDraugr could not tell whether a process was writing to the session store.%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+        fi
+        return "$rc"
+    fi
+
+    # Say this once per export, where the size is about to be paid for.
+    if [ "$(_dr_hermes_mode)" = newest ]; then
+        dr_info "Hermes keeps every session in one database, so the export carries all of them."
+    fi
+
+    # Hash the files, copy them, then hash them again. A step that cannot
+    # answer returns 2, which the caller tells apart from an unsafe copy.
+    before=$(dr_agent_mem_list "$repo") || return 2
+    _dr_hermes_state pack "$repo" "$stage" || return 2
+    dr_agent_mem_quiesce "$repo" || return $?
+    after=$(dr_agent_mem_list "$repo") || return 2
+    if [ "$before" != "$after" ]; then
+        dr_error "Memory or the session store changed during export. The store keeps the previous copy"
+        return 1
+    fi
+}
+
+# dr_agent_mem_unpack <repo> <stage> imports the prepared files.
+dr_agent_mem_unpack() {
+    local repo=$1 stage=$2
+    dr_agent_mem_import_ready "$repo" || return $?
+    _dr_hermes_state unpack "$repo" "$stage"
+}
+
+# Reject links before copying a host tree into staging, which the mound can
+# see through the source mount.
+dr_agent_mem_prepare_source() {
+    dr_incoming_validate_tree "$1" || return 1
+    mkdir -p "$2"
+    cp -a "$1/." "$2/"
+}
+
+# Stop an import while the agent is writing what the import would replace.
+dr_agent_mem_import_ready() { dr_agent_mem_quiesce "${1:-$DR_REPO}"; }
+dr_agent_mem_init() { return 0; }
+
+# Find a host install of Hermes. Its memory is global, so the repository
+# makes no difference to where it sits, and there is one place to look in
+# each of WSL and the Windows profile.
+dr_agent_mem_host_dir() {
+    local userprofile candidate
+
+    # Ask Windows for the profile directory rather than assuming its name.
+    if command -v cmd.exe >/dev/null 2>&1; then
+        userprofile=$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r\n')
+        if [ -n "$userprofile" ] && [ "$userprofile" != '%USERPROFILE%' ]; then
+            candidate="$(dr_path_from_win "$userprofile")/.hermes/memories"
+            [ -d "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+        fi
+    fi
+
+    candidate="$HOME/.hermes/memories"
+    [ -d "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+
+    return 1
+}
+
+# Name both places the search used, so an install somewhere else is visible.
+dr_agent_mem_host_hint() {
+    printf 'Looked in ~/.hermes/memories in WSL and in the Windows profile.'
+}
+
+# Say that this agent's memory is not divided by project, because every other
+# agent dr-mem supports divides it that way and the store does too.
+dr_agent_mem_status_extra() {
+    printf '\n%sscope%s\n' "$_DR_BOLD" "$_DR_OFF"
+    printf '  %-12s %s\n' mound "$DR_MOUND_HOME/.hermes"
+    printf '  %-12s %s\n' memory 'global to the mound, not per project'
+    printf '  %-12s %s\n' sessions 'all in state.db, so an import replaces them'
+}
+
+# ---------------------------------------------------------------------------
+# Plugins
+# ---------------------------------------------------------------------------
+#
+# Hermes has plugins and a CLI that manages them, and the shapes are measured:
+#
+#   hermes plugins list --json            machine readable
+#   hermes plugins install <identifier>   a catalog name, a Git URL or owner/repo
+#   hermes plugins update [name]          one plugin, or every one with an update
+#   hermes plugins remove <name>          by directory name
+#
+# Three things block support, and the first two were measured in a mound
+# running the published workload:
+#
+# 1. The catalog path does not work in this image. `hermes plugins install
+#    abeyance` cloned the plugin from GitHub and then failed with
+#    "pm-runtime: packaged PM runtime is missing - reinstall this
+#    application", the same in the default home and in a redirected one, so
+#    it is the image and not the home.
+# 2. The Git path reaches a trust scanner that can refuse, and `--force`
+#    does not override it: "--force does not override a dangerous verdict".
+#    That is the scanner working, not a fault, but it means an unattended
+#    library build cannot assume an install will finish.
+# 3. There is no marketplace. Claude Code registers one and installs from
+#    it, and bin/dr-plugin is built on that: its add path runs market-add
+#    first and reads the registered name back out of installed_plugins.json.
+#    Hermes installs from one catalog built into the agent, or from a Git
+#    URL, so there is nothing to register or to list.
+#
+# So dr_agent_plugin_cli stays unimplemented. Returning the three install
+# verbs while market-add returns 1 would make `dr-plugin add` fail partway
+# through a build it had already started, which is worse than refusing.
+#
+# HERMES_HOME is the one piece that is ready: it redirects the whole home,
+# and a build mound using it created a complete tree with its own plugins/
+# directory, so it would serve as the cache variable. It cannot be the seed
+# variable, because it also moves the memory and the session store. If the
+# image gains the PM runtime, supporting plugins needs
+# lib/plugins/hermes-local.sh, built the way lib/plugins/codex.sh is, and a
+# branch for it at bin/dr-plugin:87.
 dr_agent_plugin_supported() { return 1; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }

@@ -538,11 +538,280 @@ modules() {
     run dr_agent_mem_known
     [[ "$output" == *claude* ]]
     [[ "$output" == *codex* ]]
-    [[ "$output" != *hermes-local* ]]
+    [[ "$output" == *hermes-local* ]]
     [[ "$output" != *default* ]]
 
     # dr_kit_reserved_names needs every module, so that list is different
     # and must keep hermes-local in it.
     run dr_agent_known
     [[ "$output" == *hermes-local* ]]
+}
+
+# ---------------------------------------------------------------------------
+# Hermes Agent memory
+#
+# The script that runs in the mound is run here directly against a fixture
+# home, under the same POSIX sh the mound uses. That tests the rules it
+# applies, rather than a stand-in for them.
+# ---------------------------------------------------------------------------
+
+# Build a home that looks like a mound's: notes, one shipped skill, one
+# learned skill, a lock file, and a session store with a write-ahead log.
+hermes_fixture() {
+    local h="$1/.hermes"
+    mkdir -p "$h/memories" "$h/skills/research/arxiv" \
+             "$h/skills/research/draugr-learned" "$h/plugins"
+    printf 'Favourite colour is ultramarine.\n' > "$h/memories/USER.md"
+    printf 'Second note.\n'                     > "$h/memories/PROJECT.md"
+    : > "$h/memories/USER.md.lock"
+    printf 'shipped\n' > "$h/skills/research/arxiv/SKILL.md"
+    printf 'learned\n' > "$h/skills/research/draugr-learned/SKILL.md"
+    printf 'arxiv:e2bc7f5d4f7893eed99f1a400cc87aa9\n' > "$h/skills/.bundled_manifest"
+    printf 'the shipped persona\n' > "$h/SOUL.md"
+    printf 'db\n'  > "$h/state.db"
+    printf 'wal\n' > "$h/state.db-wal"
+    printf 'shm\n' > "$h/state.db-shm"
+}
+
+# Run one action of the mound script against that fixture.
+hermes_run() {
+    local action=$1 mode=$2 home=$3 stage=${4:-}
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    sh -c "$(_dr_hermes_state_script)" sh "$action" "$mode" "$home" "$stage"
+}
+
+@test "hermes memory: the packed tree keeps notes, learned skills and the store apart" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run pack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # Notes at the root, which is the layout dr-mem already uses for Claude.
+    [ -f "$stage/USER.md" ]
+    [ -f "$stage/PROJECT.md" ]
+    # The learned skill keeps its group, so unpack can put it back.
+    [ -f "$stage/skills/research/draugr-learned/SKILL.md" ]
+    # The store and its write-ahead log travel together.
+    [ -f "$stage/conversation/state.db" ]
+    [ -f "$stage/conversation/state.db-wal" ]
+}
+
+@test "hermes memory: the export leaves the shipped skills behind" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run pack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # arxiv is named in .bundled_manifest, so the image supplies it in the
+    # mound that receives the import. Carrying it would move 3.7 MB of files
+    # that are already there.
+    [ ! -e "$stage/skills/research/arxiv" ]
+    run find "$stage/skills" -mindepth 2 -maxdepth 2 -type d
+    [ "$(printf '%s\n' "$output" | grep -c .)" -eq 1 ]
+}
+
+@test "hermes memory: without the manifest no skill is carried at all" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    rm -f "$home/.hermes/skills/.bundled_manifest"
+
+    run hermes_run pack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # Every skill looks learned when nothing says which were shipped. Naming
+    # none is the safe answer; naming all of them would move the whole tree.
+    [ ! -e "$stage/skills" ]
+}
+
+@test "hermes memory: the lock files and the shipped persona stay in the mound" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run pack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # A lock belongs to the agent that is running, not to the memory.
+    [ ! -e "$stage/USER.md.lock" ]
+    # SOUL.md is shipped, so an old copy would pin an old default.
+    [ ! -e "$stage/SOUL.md" ]
+    # The -shm is rebuilt from the -wal.
+    [ ! -e "$stage/conversation/state.db-shm" ]
+}
+
+@test "hermes memory: off carries the notes and no conversation" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run pack off "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    [ -f "$stage/USER.md" ]
+    [ ! -e "$stage/conversation" ]
+}
+
+@test "hermes memory: a note named like one of the trees stops the export" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage" name
+    for name in skills conversation; do
+        rm -rf "$home" "$stage"
+        mkdir -p "$home"
+        hermes_fixture "$home"
+        printf 'not a tree\n' > "$home/.hermes/memories/$name"
+
+        run hermes_run pack newest "$home" "$stage"
+        # An import reads those two names as trees, so the file would be
+        # treated as one. Refuse rather than move it into the wrong place.
+        [ "$status" -eq 3 ]
+        [[ "$output" == *"$name"* ]]
+    done
+}
+
+@test "hermes memory: the listed hashes name the packed paths, not the mound paths" {
+    local home="$DR_TMP/mound"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+
+    run hermes_run list newest "$home"
+    [ "$status" -eq 0 ]
+
+    # dr-mem compares this list before and after the copy, so the names have
+    # to match the packed tree for the comparison to mean anything.
+    [[ "$output" == *"  USER.md"* ]]
+    [[ "$output" == *"  skills/research/draugr-learned/SKILL.md"* ]]
+    [[ "$output" == *"  conversation/state.db"* ]]
+    [[ "$output" != *"/home/agent"* ]]
+    # Five files: two notes, one learned skill, the store and its log.
+    [ "$(printf '%s\n' "$output" | grep -c .)" -eq 5 ]
+}
+
+@test "hermes memory: import merges learned skills into the shipped tree" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+
+    # A mound that has the image's skills but none of the exported state.
+    rm -rf "$home/.hermes/skills/research/draugr-learned"
+    rm -f "$home/.hermes/memories/PROJECT.md"
+    printf 'overwritten\n' > "$home/.hermes/memories/USER.md"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # The learned skill returns and the shipped one survives: the import adds
+    # to the skill tree, it does not replace it.
+    [ -f "$home/.hermes/skills/research/draugr-learned/SKILL.md" ]
+    [ -f "$home/.hermes/skills/research/arxiv/SKILL.md" ]
+    # The notes are replaced by the export's copy.
+    [ "$(cat "$home/.hermes/memories/USER.md")" = 'Favourite colour is ultramarine.' ]
+    [ -f "$home/.hermes/memories/PROJECT.md" ]
+}
+
+@test "hermes memory: import drops the write-ahead log of the store it replaces" {
+    local home="$DR_TMP/mound" stage="$DR_TMP/stage"
+    mkdir -p "$home"
+    hermes_fixture "$home"
+    hermes_run pack newest "$home" "$stage"
+
+    # A -shm and a -wal left from the database that was there before.
+    printf 'stale\n' > "$home/.hermes/state.db-shm"
+
+    run hermes_run unpack newest "$home" "$stage"
+    [ "$status" -eq 0 ]
+
+    # SQLite reads a -shm against the database beside it, so one left from
+    # another database would be read against the imported one.
+    [ ! -e "$home/.hermes/state.db-shm" ]
+    [ "$(cat "$home/.hermes/state.db-wal")" = wal ]
+}
+
+@test "hermes memory: present answers for notes, learned skills or a store" {
+    local home="$DR_TMP/mound"
+    mkdir -p "$home/.hermes"
+
+    # An empty home holds nothing to export.
+    run hermes_run present newest "$home"
+    [ "$status" -ne 0 ]
+
+    # Each of the three on its own is enough.
+    mkdir -p "$home/.hermes/memories"
+    printf 'note\n' > "$home/.hermes/memories/USER.md"
+    run hermes_run present newest "$home"
+    [ "$status" -eq 0 ]
+
+    rm -f "$home/.hermes/memories/USER.md"
+    printf 'db\n' > "$home/.hermes/state.db"
+    run hermes_run present newest "$home"
+    [ "$status" -eq 0 ]
+
+    # With the conversation switched off, the store alone is not enough.
+    run hermes_run present off "$home"
+    [ "$status" -ne 0 ]
+}
+
+@test "hermes sessions: presence reads the store, not the empty directory" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+
+    # ~/.hermes/sessions exists in the image and stays empty: every session
+    # is in state.db. A directory test there answers "none" for a mound that
+    # holds a conversation, and dr-go would then drop --continue from every
+    # session this agent starts.
+    run grep -nE '^[^#]*hermes/sessions' "$DR_ROOT/lib/agents/hermes-local.sh"
+    [ "$status" -ne 0 ]
+
+    # Run the script the mound would run, against a stand-in for the agent,
+    # so the three answers come out of the real parsing and not a stub of it.
+    mkdir -p "$DR_TMP/bin"
+    dr_mound_sh() { PATH="$DR_TMP/bin:$PATH" sh -c "$1" sh; }
+
+    hermes_stub() {
+        printf '#!/bin/sh\n%s\n' "$1" > "$DR_TMP/bin/hermes"
+        chmod +x "$DR_TMP/bin/hermes"
+    }
+
+    # The real output of `hermes sessions stats` in a mound with a session.
+    hermes_stub 'printf "Total sessions: 3\nTotal messages: 10\nDatabase size: 0.6 MB\n"'
+    [ "$(dr_agent_session_present)" = present ]
+
+    hermes_stub 'printf "Total sessions: 0\nTotal messages: 0\n"'
+    [ "$(dr_agent_session_present)" = none ]
+
+    # A failed call must not read as "there is no session".
+    hermes_stub 'exit 1'
+    [ "$(dr_agent_session_present)" = unknown ]
+}
+
+@test "hermes memory: the directories it names are the ones Hermes uses" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    DR_MOUND_HOME=/home/agent
+
+    # dr-mem creates the PARENT of mem_dir and copies into it, so naming
+    # ~/.hermes itself there would replace the config and the store with it.
+    [ "$(dr_agent_mem_dir /repo)" = /home/agent/.hermes/memories ]
+    [ "$(dr_agent_mem_survey)" = /home/agent/.hermes ]
+    [ "$(dr_agent_mem_transcript_paths)" = conversation ]
+}
+
+@test "hermes plugins: unsupported, and dr-plugin names the agents that work" {
+    DRAUGR_AGENT=hermes-local dr_agent_load
+
+    # Hermes installs from one built-in catalog and from Git URLs. It has no
+    # marketplace to register, and bin/dr-plugin runs market-add first and
+    # reads the registered name back, so the verbs cannot be mapped.
+    run dr_agent_plugin_supported
+    [ "$status" -ne 0 ]
+    run dr_agent_plugin_cli list
+    [ "$status" -ne 0 ]
+
+    # The refusal has to name an agent that does work.
+    run grep -n 'For plugins, select' "$DR_ROOT/bin/dr-plugin"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *claude* ]]
+    [[ "$output" == *codex* ]]
 }

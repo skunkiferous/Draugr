@@ -263,14 +263,70 @@ and name both fixes, and stop saying it once either one is in place.
 | Local or custom provider | Required. `provider: custom` against your endpoint |
 | Separate fast model | Uses the main model and warns when you request a separate fast model |
 | Sign-in | None needed, and none offered |
-| Memory transfer | **Not supported.** `dr-mem` reports it rather than guessing |
-| Plugin lifecycle | **Not supported** |
+| Memory transfer | Supported, including learned skills and the conversation |
+| Plugin lifecycle | **Not supported.** See below |
 
-Memory is left out on purpose. Hermes keeps memories, skills, sessions and
-a `SOUL.md` under `~/.hermes`, so `dr-mem` could carry them, but `dr-mem`
-copies the paths the agent module names, and a wrong path moves the wrong
-files or silently moves none. Those paths have not been measured in a live
-mound.
+#### What `dr-mem` moves
+
+Hermes keeps all of its state under `~/.hermes`, and that state is **global
+to the mound**: there is no per-project directory, unlike Claude Code's
+`~/.claude/projects/<key>`. Each mound has its own home, so the mound is the
+project boundary. `dr-mem` still keys its host store by repository, which is
+what lets one project's memory be imported into another.
+
+Three things in that tree are worth moving:
+
+| In the mound | In the export | Why |
+|---|---|---|
+| `memories/` | the root of the packed tree | The notes Hermes writes. Asking it to remember a fact produced `memories/USER.md` |
+| `skills/` | `skills/<group>/<skill>/` | Only skills Hermes **learned**. `skills/.bundled_manifest` names each skill the image ships, so a skill it does not name is one the agent made, and that is memory in every sense |
+| `state.db` | `conversation/` | Every session, in SQLite, with the `-wal` beside it |
+
+Left behind on purpose: `SOUL.md`, which is the shipped persona, so importing
+an old copy would pin an old default; the 3.7 MB of shipped skills, which the
+image already supplies in the mound that receives the import; `plugins/`,
+which is `dr-plugin`'s job; and the gateway's runtime files, locks, caches
+and `.disk_reserve`, none of which mean anything in another mound.
+
+#### Why plugins are not supported
+
+Hermes has plugins and a CLI that manages them, but three things block a
+Draugr plugin library, and the first two were measured in a mound running the
+published workload:
+
+1. **The catalog path does not work in this image.** `hermes plugins install
+   abeyance` cloned the plugin from GitHub and then failed with `pm-runtime:
+   packaged PM runtime is missing - reinstall this application`. The same
+   failure appeared in the default home and in a redirected one, so it comes
+   from the image, not from how Draugr would call it.
+2. **The Git path reaches a trust scanner that can refuse**, and `--force`
+   does not override it: *"--force does not override a dangerous verdict"*.
+   That is the scanner doing its job, but it means an unattended library
+   build cannot assume an install will finish.
+3. **There is no marketplace.** Claude Code registers one and then installs
+   from it, and `dr-plugin` is built on that: its `add` path registers the
+   marketplace first and reads the name back. Hermes installs from one
+   catalog built into the agent, or straight from a Git URL, so there is
+   nothing to register or to list.
+
+One piece is ready: `HERMES_HOME` redirects the whole home, and a build mound
+using it created a complete tree with its own `plugins/` directory. It would
+serve as the build variable, though not as the seed variable, because it also
+moves the memory and the session store.
+
+The bundled plugins the image ships are unaffected and work as they always
+did. This is about Draugr building and sharing a library of your own.
+
+Two differences from the other agents are worth knowing before you use it:
+
+- **`DRAUGR_MEM_TRANSCRIPTS=newest` carries the same bytes as `all`.** Hermes
+  keeps every session in one database, and `hermes sessions import` reads
+  only Claude Code and Codex exports, so Draugr can neither move a single
+  session nor put a JSONL export back. `dr-mem export` says so when it runs.
+  `off` still carries the notes and the learned skills and no conversation.
+- **An import replaces the conversations of the mound it lands in**, for the
+  same reason: there is one database, so there is no merge. Learned skills
+  *are* merged into the shipped tree, and the notes are replaced.
 
 ### How it is put together
 
