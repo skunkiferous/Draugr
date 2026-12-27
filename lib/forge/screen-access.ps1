@@ -49,8 +49,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Get-GuestMkdirCommand. Its unquoted form is the one that survives the
-# trip from WSL through powershell.exe to ssh.exe. See the mkdir below.
+# Load Get-GuestMkdirCommand to preserve backslashes in the remote path.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
 
 if (-not (Test-Path $AdminKey)) { throw "Admin SSH key not found at $AdminKey" }
@@ -146,11 +145,10 @@ $dest = 'C:/ProgramData/draugr-screen'
 
 $destWin = $dest -replace '/', '\'
 
-# DO NOT QUOTE THE PATH HERE, for the reason given in vault-access.ps1:
-# the quotes cost the backslashes between WSL, powershell.exe and
-# ssh.exe, so mkdir made nothing while the trailing `exit 0` called it a
-# success, and all three copies below then failed with "No such file or
-# directory". Get-GuestMkdirCommand is the bare form that survives.
+# Use the unquoted path from Get-GuestMkdirCommand. Quotes stripped the
+# backslashes between WSL, powershell.exe and ssh.exe. The old exit 0 hid
+# the mkdir failure. All three copies then failed with "No such file or
+# directory". See vault-access.ps1.
 & ssh.exe -i $AdminKey -p $port @opts "$user@127.0.0.1" (Get-GuestMkdirCommand $destWin)
 if ($LASTEXITCODE -ne 0) {
     throw "Could not create $destWin in the guest (ssh $LASTEXITCODE)."

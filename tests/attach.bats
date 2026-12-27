@@ -487,41 +487,30 @@ go_pty() {
 }
 
 
-# --- the program, not the Draugr name ---------------------------------------
-#
-# The same shape as the codex case above, one level deeper: that one attached
-# to a mound holding the wrong agent, this one attaches to the right mound and
-# runs a name that is not installed in it. hermes-local is the Draugr name and
-# hermes is the program, so a session used to end at once with
-# "bash: hermes-local: command not found".
+# Test the program that dr-go starts. Using the Draugr name once ended the
+# session with "bash: hermes-local: command not found".
 
-# This agent has no cloud credential, so dr-go refuses to launch it without a
-# model. Give these tests one, with a stand-in curl that reports a healthy
-# endpoint, rather than a mound that could reach nothing.
+# Hermes requires a model. Use a mock curl that reports a healthy server.
 hermes_model_env() {
     export DRAUGR_MODEL=qwen3.8:27b
     export DRAUGR_MODEL_URL=http://127.0.0.1:11435/v1
     export DR_MOCK_CURL=200
 }
 
-@test "dr-go: starts the agent's program, not its Draugr name" {
+@test "dr-go: runs hermes for the hermes-local agent" {
     export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
     hermes_model_env
     go_pty
     [ -n "$(calls ssh)" ]
-    # Anchor on the line that runs it, not anywhere in the file: the rcfile
-    # names hermes-local in other places, such as the persona path.
+    # Match the launch line. The persona path also contains hermes-local.
     [[ "$(decode_rc)" == *'_dr_pc; hermes '* ]]
     [[ "$(decode_rc)" != *'_dr_pc; hermes-local'* ]]
 }
 
-# --- an agent that cannot work without a model -------------------------------
-#
-# dr-doctor was the only place that noticed. The agent then started, read
-# whatever endpoint its own settings file still held, and either failed on the
-# first prompt or reached an address configured for something else.
+# dr-go must stop before Hermes can reuse an old address. A warning in
+# dr-doctor alone leaves both ways to attach open.
 
-@test "dr-go: refuses an agent that needs a model when none is set" {
+@test "dr-go: stops if the agent requires a model and none is set" {
     export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
@@ -538,7 +527,7 @@ hermes_model_env() {
     [ -n "$(calls ssh)" ]
 }
 
-@test "dr-go: an agent whose program carries its own name is unchanged" {
+@test "dr-go: starts built-in agents by name" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=codex
     go_pty
     [[ "$(decode_rc)" == *'_dr_pc; codex'* ]]

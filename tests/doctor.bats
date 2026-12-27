@@ -691,9 +691,8 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [[ "$output" != *"all Git remotes point to the mound"* ]]
 }
 
-@test "dr-doctor: the clone remote sbx 0.54 writes is recognised by its transport" {
-    # The URL alone is not enough from 0.54. Give this remote a URL that
-    # looks like nothing in particular, so only the uploadpack identifies it.
+@test "dr-doctor: identifies an sbx 0.54 clone remote by its transport" {
+    # Use an unrelated URL so only uploadpack identifies the mound remote.
     local name="draugr-$(basename "$REPO")"
     git -C "$REPO" remote add "sandbox-$name" "/elsewhere/$name"
     git -C "$REPO" config "remote.sandbox-$name.uploadpack" \
@@ -736,9 +735,8 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     done
 }
 
-@test "dr_remote_is_mound_url: knows the clone URL that sbx 0.54 writes" {
-    # Measured on 0.57.0: a --clone sandbox gets remote.<name>.url
-    # /sandbox/<name>, which Git never resolves as a path.
+@test "dr_remote_is_mound_url: recognizes the sbx 0.54 clone URL" {
+    # In sbx 0.57.0 a clone uses /sandbox/<name> as a placeholder URL.
     dr_load_common
     run dr_remote_is_mound_url "/sandbox/draugr-x"
     [ "$status" -eq 0 ]
@@ -749,9 +747,9 @@ mound_url() { printf 'ssh://draugr-%s.sbx/mnt/c/x\n' "$(basename "$REPO")"; }
     [ "$status" -ne 0 ]
 }
 
-@test "dr_remote_is_mound_uploadpack: reads the transport, not the URL" {
-    # From 0.54 the URL is a placeholder and uploadpack carries the real
-    # transport, so a remote is a mound remote whatever its URL says.
+@test "dr_remote_is_mound_uploadpack: identifies a mound from the uploadpack command" {
+    # Since sbx 0.54, uploadpack identifies the actual transport regardless
+    # of the URL.
     dr_load_common
     run dr_remote_is_mound_uploadpack \
         "env -u DOCKER_SANDBOXES_APP_NAME DOCKER_SANDBOXES_API='\\\\.\\pipe\\docker_x_sandboxd' 'C:/x/sbx.exe' upload-pack 'draugr-x'"
@@ -855,52 +853,43 @@ codex_lib() {
     [[ "$output" != *"codex plugins"* ]]
 }
 
-# --- the sbx version floor ---------------------------------------------------
-#
-# dr-ports calls "sbx port ls", which sbx 0.54 introduced along with the
-# deprecation of "sbx ports". That makes 0.54 the floor.
+# dr-ports requires sbx 0.54 or later for sbx port ls.
 
-@test "dr-doctor: an sbx below the port subcommands is an error" {
+@test "dr-doctor: rejects sbx versions that lack port subcommands" {
     DR_MOCK_VERSION=0.53.0 run dr-doctor
     [ "$status" -ne 0 ]
     [[ "$output" == *"0.53.0 is older than 0.54"* ]]
     [[ "$output" == *"sbx port"* ]]
 }
 
-@test "dr-doctor: the floor version itself passes" {
+@test "dr-doctor: accepts the minimum sbx version" {
     DR_MOCK_VERSION=0.54.0 run dr-doctor
     [[ "$output" == *"sbx version"* ]]
     [[ "$output" != *"older than"* ]]
 }
 
-@test "dr-doctor: the version the mock reports by default clears the floor" {
-    # Every other test in this file runs dr-doctor without setting
-    # DR_MOCK_VERSION. If the mock's default fell below the floor, each of
-    # them would carry a version error that none of them checks for, so the
-    # invariant belongs here rather than in all of them.
+@test "dr-doctor: the default mock version meets the minimum" {
+    # The other tests rely on the default mock version meeting the minimum.
     run dr-doctor
     [[ "$output" != *"older than"* ]]
 }
 
-# --- agent credentials -------------------------------------------------------
-#
-# sbx keeps the agent's token on the host, not in the mound. This check reads
-# the list of secrets, so a list without the service and a query that never
-# ran look alike. Only one of them means the agent starts signed out.
+# Agent credentials. A failed query for host secrets cannot tell us whether
+# the agent can sign in.
 
-@test "dr-doctor: reports the agent secret that sbx holds" {
+@test "dr-doctor: reports whether sbx has the agent secret" {
     export DR_MOCK_SECRETS=anthropic
     run dr-doctor
     [[ "$output" == *"configured with sbx"* ]]
 }
 
-@test "dr-doctor: a host with no secret says the agent starts signed out" {
+@test "dr-doctor: reports a signed-out agent when the host lacks a secret" {
     export DR_MOCK_SECRETS=
     run dr-doctor
     [[ "$output" == *"secret. The agent starts signed out"* ]]
 }
 
-@test "dr-doctor: a failed secret query says so, instead of 'no secret'" {
+@test "dr-doctor: reports a failed secret query" {
     export DR_MOCK_FAIL_AT="secret ls"
     run dr-doctor
     [[ "$output" == *"sbx did not answer"* ]]
@@ -908,12 +897,8 @@ codex_lib() {
 }
 
 
-# --- an agent name nothing can run ------------------------------------------
-#
-# dr-doctor loads the configuration without dr_config_require_resolved, so the
-# shared gate never speaks here. This check stands on its own, and a reader
-# needs it before the agent checks below it: every one of those reads the
-# module for the name, and an unknown name reads the default module.
+# dr-doctor skips dr_config_require_resolved. It needs to report an unknown
+# name itself.
 
 @test "dr-doctor: reports an agent name this host cannot run" {
     printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
@@ -923,48 +908,42 @@ codex_lib() {
     [[ "$output" == *"Did you mean: hermes-local"* ]]
 }
 
-@test "dr-doctor: says nothing about the name for an agent that runs" {
+@test "dr-doctor: skips the name warning for a supported agent" {
     printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
     run dr-doctor
     [[ "$output" != *"not an agent this host can run"* ]]
 }
 
 
-@test "dr-doctor: reports an agent that needs a model and has none" {
+@test "dr-doctor: reports a missing required model" {
     printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
     run dr-doctor
     [[ "$output" == *"no DRAUGR_MODEL"* ]]
-    [[ "$output" == *"no vendor to fall back on"* ]]
-    # The settings themselves, because naming the problem without the four
-    # keys leaves the reader to find them in the documentation.
+    [[ "$output" == *"requires a local model"* ]]
+    # Include the four keys the user needs to set.
     [[ "$output" == *"DRAUGR_MODEL_CTX"* ]]
     [[ "$output" == *"DRAUGR_WSL_REACH"* ]]
 }
 
-@test "dr-doctor: says nothing about a missing model for an agent with a vendor" {
-    # Claude Code signs in to Anthropic. An unset DRAUGR_MODEL is the normal
-    # case for it, and a fault here would fire in almost every project.
+@test "dr-doctor: skips the model warning for an agent with a cloud provider" {
+    # Claude Code normally signs in to Anthropic without DRAUGR_MODEL.
     printf 'DRAUGR_AGENT=claude\n' > "$DRAUGR_CONFIG_HOME/config"
     run dr-doctor
-    [[ "$output" != *"no vendor to fall back on"* ]]
+    [[ "$output" != *"requires a local model"* ]]
 }
 
-@test "dr-doctor: says nothing once the model is configured" {
+@test "dr-doctor: skips the missing model warning when a model is set" {
     printf 'DRAUGR_AGENT=hermes-local\nDRAUGR_MODEL=somemodel\nDRAUGR_MODEL_URL=59997\nDRAUGR_WSL_REACH=59997\n' \
         > "$DRAUGR_CONFIG_HOME/config"
     run dr-doctor
-    # The endpoint checks take over here and report their own result. Only
-    # the "you have no model at all" fault has to be gone.
-    [[ "$output" != *"no vendor to fall back on"* ]]
+    # With a model set, the endpoint tests report any connection problems.
+    [[ "$output" != *"requires a local model"* ]]
 }
 
-# --- a library another project can write to ----------------------------------
-#
-# These two checks used to sit inside the agent blocks, so a project running
-# a third agent was told nothing about a mount that could rewrite either
-# library. A library is shared by every project on the host.
+# A project can write to a shared library even when it runs a different
+# agent. Test both stores.
 
-@test "dr-doctor: reports a writable plugin library for a project of any agent" {
+@test "dr-doctor: reports writable plugin libraries for every agent" {
     local store="$DR_TMP/pstore"
     mkdir -p "$store/hermes/seed"
     export DRAUGR_PLUGIN_STORE="$store"
@@ -976,7 +955,7 @@ codex_lib() {
     [[ "$output" == *"$store/hermes:rw"* ]]
 }
 
-@test "dr-doctor: says nothing about a read-only mount of the same library" {
+@test "dr-doctor: accepts a read-only mount of the same library" {
     # The control. A check that fired on any mount would pass the test above.
     local store="$DR_TMP/pstore"
     mkdir -p "$store/hermes/seed"
@@ -988,9 +967,9 @@ codex_lib() {
     [[ "$output" != *"would make the library writable"* ]]
 }
 
-@test "dr-doctor: does not offer to turn the library check off" {
-    # DRAUGR_PLUGIN_AUTO=false silences the check and leaves the writable
-    # mount in place, so offering it as the fix made the advice wrong.
+@test "dr-doctor: keeps write protection in the suggested fix" {
+    # Turning off installation leaves the mount writable. Never suggest it
+    # as a fix.
     local store="$DR_TMP/pstore"
     mkdir -p "$store/hermes/seed"
     export DRAUGR_PLUGIN_STORE="$store"

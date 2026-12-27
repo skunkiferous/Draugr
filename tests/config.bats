@@ -777,14 +777,10 @@ retired_fixture() {
 }
 
 
-# --- an agent name nothing can run ------------------------------------------
-#
-# The value reaches sbx verbatim, so without this gate a misspelling surfaced
-# only at mound creation, after dr-init had written it and the user had
-# committed it. dr-status and dr-doctor report it and carry on; a command that
-# acts stops.
+# Reject unknown names before the user saves a typo and tries to create a
+# mound.
 
-@test "agent name: the gate stops a command that acts" {
+@test "agent name: an unknown agent stops commands that make changes" {
     printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
 
@@ -797,20 +793,20 @@ retired_fixture() {
     [[ "$output" == *"/config"* ]]
 }
 
-@test "agent name: a command that only reports carries on" {
+@test "agent name: reporting commands continue after an unknown agent warning" {
     printf 'DRAUGR_AGENT=hermer-local\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
 
     DR_PROG=dr-status
     run dr_config_require_resolved
     [ "$status" -eq 0 ]
-    # Still says so. Reporting is the whole job of these commands, and the
-    # suggestion has to reach them, so it is in the error and not the hints.
+    # Reporting commands must show the error and the suggested spelling even
+    # when they skip other hints.
     [[ "$output" == *"a name this host cannot run"* ]]
     [[ "$output" == *"did you mean: hermes-local"* ]]
 }
 
-@test "agent name: the gate is silent for a name that runs" {
+@test "agent name: accepts a supported agent without a warning" {
     printf 'DRAUGR_AGENT=hermes-local\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config
 

@@ -43,10 +43,9 @@ dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
     "$DRAUGR_SANDBOX does not exist" "Create it with:  dr-up"
 
 # List the ports when the caller supplied none.
-#
-# sbx 0.54 replaced "sbx ports" with the port subcommands and deprecated the
-# old verb, which warns on stderr from 0.56. Measured on 0.57.0, "sbx port ls"
-# returns the same shape the old "--json" did.
+# sbx 0.54 replaced "sbx ports" with "sbx port" subcommands. The old command
+# warns on stderr since 0.56. In 0.57.0, "sbx port ls" returns the same JSON
+# format.
 if [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
     dr_sbx port ls "$DRAUGR_SANDBOX"
     printf '\n  %sThese ports listen on Windows at 127.0.0.1.%s\n' \
@@ -55,10 +54,8 @@ if [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
     exit 0
 fi
 
-# publish and unpublish are separate subcommands, so one call can no longer
-# carry both. Publish first: a publication that fails leaves the ports the
-# caller asked to close still open, which is the state they can see and
-# retry. Each subcommand takes every spec at once.
+# Publish the new ports first. If that fails, keep the old ports open so the
+# user can retry. Each command accepts several ports.
 if [ ${#open[@]} -gt 0 ]; then
     dr_sbx port publish "$DRAUGR_SANDBOX" "${open[@]}" || dr_die \
         "could not publish ports" \

@@ -1,44 +1,32 @@
 #!/usr/bin/env bash
-# post-up: start the query-only proxy in front of the local model server.
+# post-up starts the query-only proxy for the local model server. Run
+# dr-init --model-hook to install it in ~/.config/draugr/hooks/post-up for
+# all projects.
 #
-# Install this as a USER-GLOBAL hook, which dr-init --model-hook does:
-#
-#   ~/.config/draugr/hooks/post-up
-#
-# Draugr runs it after every dr-up, in every project. A mound that uses a
-# local model is useless without the proxy, and nobody should have to start
-# it by hand after each reboot.
-#
-# BECAUSE IT RUNS FOR EVERY PROJECT, IT MUST NEVER FAIL. dr_hook stops the
-# command that called it when a hook exits non-zero, so a fault here would
-# break dr-up in projects that have nothing to do with a local model. Every
-# path below ends in exit 0, and the one that cannot start the proxy says so
-# rather than failing.
-#
-# Draugr passes the repository path as $1 and sets the project's
-# configuration in the environment.
+# dr_hook stops the caller when a hook fails. Report problems and exit 0 so
+# a proxy failure cannot stop dr-up. Draugr passes the repository path as $1
+# and exports the project configuration.
 
 # Nothing to start for a project that uses a cloud model.
 [ -n "${DRAUGR_MODEL:-}" ] || exit 0
 
 proxy=${DRAUGR_SHARE:-$HOME/draugr/share}/ollama-proxy/ollama-proxy
 [ -x "$proxy" ] || {
-    echo "post-up: no ollama-proxy at $proxy, so nothing was started"
+    echo "post-up: cannot find an executable proxy at $proxy. The proxy did not start."
     exit 0
 }
 
-# The model server itself is not this hook's job. Without it the proxy would
-# start and answer with nothing behind it, which reads as "stalled" and is
-# harder to understand than "dead".
+# Start the proxy only if the model server responds. Otherwise the proxy
+# appears stalled. The user starts the model server separately.
 if ! curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
-    echo "post-up: no model server on 127.0.0.1:11434, so the proxy was not started"
-    echo "         Start it:  ollama serve"
+    echo "post-up: no model server answered at 127.0.0.1:11434. The proxy did not start."
+    echo "         To start the model server, run ollama serve"
     exit 0
 fi
 
 # start is safe to run again and waits for the listener before returning.
 if ! "$proxy" start; then
-    echo "post-up: the proxy did not start. Run it by hand to see why:"
+    echo "post-up: the proxy did not start. Run this command to see the error."
     echo "         $proxy start"
 fi
 exit 0

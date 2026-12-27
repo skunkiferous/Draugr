@@ -1184,9 +1184,8 @@ prevents checkpoints on a VM with a GPU partition.
 >
 > At the time of this review, one person maintained AppSandbox.
 > The latest release was 0.1.14, and upstream `main` was twenty
-> commits ahead. The test host ran 0.1.8. The test host now runs
-> 0.1.19, which is the current release, and its guests still run
-> the 0.1.8 components.
+> commits ahead. The test host originally ran 0.1.8. It now runs 0.1.19.
+> The guests still use the 0.1.8 components.
 >
 > The upstream pull request template describes contributions as
 > "suggestions and examples of possible solutions" that the author
@@ -1267,7 +1266,7 @@ regular Forge workflow.
 
 | Test | Source change |
 |---|---|
-| `dr-layer provision --iso` **measured, it works** | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document. Phase 0 uses an ISO to install Windows. See the 0.1.19 section below. |
+| `dr-layer provision --iso` | *"Stop attaching installer ISOs to Hyper-V VMs"* removes the ISO from the runtime VM document. Phase 0 still installed Windows from the ISO in the 0.1.19 test below. |
 | `dr-layer thaw` | *"Preserve Hyper-V VM state files across starts"* changes how AppSandbox handles the files that `thaw` restores. |
 | Gateway network | *"Improve HCS VM startup and HCN switch selection"* and *"Support existing external switches"* change switch selection under `NetworkMode`. |
 | Clipboard behavior in `docs/SECURITY.md` | *"Improve clipboard transfers and add per-VM sharing controls"* and *"Harden clipboard validation"* change the behavior that guide describes. |
@@ -1289,35 +1288,31 @@ block and for `thaw` to restore compatible fields. Test which
 fields can be restored first. Copying `Id` back blindly could
 reuse a stale identity.
 
-### AppSandbox 0.1.19: what changed, measured on this host
+### Tests on AppSandbox 0.1.19
 
-The host moved from 0.1.14 to 0.1.19. The guests kept their
-0.1.8 components. Everything below was measured on that
-combination, with the gateway mound on sbx 0.57.
+The host moved from 0.1.14 to 0.1.19. The guests kept their 0.1.8
+components. The gateway mound used sbx 0.57.
 
-#### The forge works, and nothing in Draugr had to change
+#### Forge startup and commands
 
-`dr-forge up` brought up the whole chain: the gateway published
-on 18888, the vault share on 18445, the VM started, the guest
-keys were restored, the SSH test command ran, the tunnel
-supervisor started, and guest egress answered 403 through the
-proxy. `dr-forge doctor --deep` passed ten of its eleven checks.
-`status`, `exec`, `key list`, `key add` and `down` all behaved as
-documented. `dr-layer provision --verify-only` reported
-seventeen of nineteen phases ok.
+`dr-forge up` started the gateway on port 18888 and the vault share on
+port 18445. It started the VM, restored the guest keys, ran the SSH test
+and started the tunnel supervisor. The proxy returned HTTP 403 for the
+outbound request from the guest. The `status`, `exec`, `key list`,
+`key add` and `down` commands worked as documented.
 
-The eleventh check and the two failed phases are the same guest
-gap: `draugr-exec`, `draugr-job` and `draugr-visible` are not
-installed in that guest. A host upgrade cannot remove commands
-that were never there. `dr-forge init` installs them.
+`dr-forge doctor --deep` passed 10 of 11 checks.
+`dr-layer provision --verify-only` passed 17 of 19 phases.
+All three failures had the same cause. The guest lacked `draugr-exec`,
+`draugr-job` and `draugr-visible` before the upgrade.
+To install them, run `dr-forge init`.
 
-#### What the API gained, and what a 0.1.8 guest answers
+#### API support with a 0.1.8 guest
 
-`host.json` keeps its eight keys, the API port, and the MCP
-endpoint. `GET /v1/version` reports `fileTransfers` and
-`diskResize` among its capabilities, and `guestOs` gained
-`ubuntu2604lts`. The VM status route gained three fields. On a
-guest running the 0.1.8 components they read:
+`host.json` kept its eight keys, API port and MCP endpoint.
+`GET /v1/version` now lists `fileTransfers` and `diskResize`.
+`guestOs` now accepts `ubuntu2604lts`. The VM status response included
+three new fields with these values for the 0.1.8 guest.
 
 ```json
 "diskResizeSupported":  false,
@@ -1325,106 +1320,81 @@ guest running the 0.1.8 components they read:
 "agentVersion":  "unknown"
 ```
 
-That is the measured cost of leaving the guests alone. File
-transfer, added in 0.1.15, does not reach the forge, and the
-guest agent version that 0.1.19 displays reads `unknown`.
+The older guest cannot use the file transfer feature from 0.1.15.
+The host also cannot identify the guest agent version.
 
-The Python SDK is additive. `headless-api\README.md` is
-byte-identical to the 0.1.14 one, and `asb.py` only gains
-`file_list`, six `file_transfer_*` methods, a `pty` option on
-`ssh_open`, and `hdr_enabled` on `configure_display`. No method,
-route or argument was removed or renamed.
+The Python SDK kept all existing methods, routes and arguments.
+`headless-api\README.md` matches the 0.1.14 file byte for byte.
+`asb.py` adds `file_list`, six `file_transfer_*` methods, a `pty` option
+for `ssh_open` and `hdr_enabled` for `configure_display`.
 
-#### Re-checked, and unchanged
+#### Disk layers, screenshots and SSH
 
 - `src/backend_win/snapshot.c` is byte-identical at 0.1.8,
   0.1.14 and 0.1.19. Issue
   [#152](https://github.com/jamesstringer90/appsandbox/issues/152)
   is open and
   [#199](https://github.com/jamesstringer90/appsandbox/pull/199)
-  is unmerged. The disk layer workflow stays.
-- A screenshot through the API still answers HTTP 409 while the
-  display is closed, as it did on 0.1.14.
-- Thirty consecutive `dr-forge exec` calls all succeeded, each
-  taking about 1.3 s, with one periodic outlier near 3.4 s and
-  no cumulative slowdown. 0.1.17 *added* interactive SSH
-  terminals to the API rather than fixing a session limit, and
-  Draugr calls none of the API's SSH session routes.
+  is unmerged. Draugr still uses disk layers.
+- As in 0.1.14, the screenshot API returned HTTP 409 with the display closed.
+- All 30 consecutive `dr-forge exec` calls succeeded. Most took about
+  1.3 seconds. One took about 3.4 seconds. The calls did not slow down
+  over time. Version 0.1.17 added interactive SSH terminals to the API.
+  Draugr uses none of the SSH session routes.
 
-#### Swarm Manager cannot reach Draugr
+#### Swarm Manager requires the desktop app
 
-Swarm Manager is the headline feature of 0.1.19. Its release
+The AppSandbox 0.1.19 release
 notes say it "requires the App Sandbox desktop app, including
 when you control it through the API or MCP" and that it "is
 unavailable when you launch App Sandbox with `--headless`".
 Draugr always starts the daemon with `--headless`.
 
-#### The host display stack hung during this session
+#### The host display stopped responding
 
-The measurements above are what the forge did. They are not a
-statement that the session was safe. While that session ran, the
-host's display stopped responding and the machine had to be
-power-cycled. This is the same failure that a guest display
-driver update produced on 0.1.14, so a host on 0.1.19 does not
-cure it.
+Save your work on the host before you run a Forge with GPU-PV.
+The host display can stop responding. In this test, the operator had
+to turn the host off and on again. A guest display driver update on
+0.1.14 produced the same failure.
 
-Windows recorded nothing. There is no TDR, no event from
-`Display` or `nvlddmkm`, no event 4101, and no file under
-`C:\Windows\LiveKernelReports`. The stack hangs rather than
-resetting, so an empty event log is not evidence that it did not
-happen.
+Windows recorded no display reset, no events from `Display` or
+`nvlddmkm`, no event 4101 and no file in `C:\Windows\LiveKernelReports`.
+An empty event log does not rule out a display failure.
 
-The guest ran at `gpuMode=1` throughout. The session included the
-provision `shot` phase and one screenshot request through the
-API, which are the display-adjacent paths. Which call did it is
-not established, and the daemon's own record does not help: a
-daemon started with `--headless` writes to
-`C:\ProgramData\AppSandbox\headless.log` and adds nothing to
-`C:\AppSandbox\appsandbox.log`, so the large log is not the one
-to read after an incident.
+The guest used `gpuMode=1` throughout the test. The session included the
+`shot` phase of provisioning and one API screenshot request.
+The cause remains unknown. For a daemon that runs with `--headless`,
+read `C:\ProgramData\AppSandbox\headless.log`.
+The daemon leaves `C:\AppSandbox\appsandbox.log` unchanged.
 
-Treat a GPU-PV guest as able to take the host's display down at
-any time. Do not leave unsaved work on the host while the forge
-runs.
 
 #### `dr-layer provision --iso`, measured on 0.1.19
 
-The ISO change is harmless. A full run built a new layer at
-`gpuMode=0` and Windows installed from the ISO, reaching
-`online` in **7 minutes**. The 0.1.14 change that stopped
-attaching installer ISOs to the runtime VM document does not
-break phase 0.
+With `gpuMode=0`, phase 0 installed Windows from the ISO on a new
+layer. The guest reached `online` in seven minutes. The change to the
+runtime VM document in 0.1.14 did not prevent installation.
+The test excluded `gpuMode=1` because of the risk to the host display.
 
-Two things worth knowing from that run.
+`dr-layer provision --help` estimates 20 to 60 minutes. AppSandbox used
+a prepared image with its own `autounattend.xml`, so this installation
+needed no interactive setup.
 
-`dr-layer provision --help` says the install takes 20 to 60
-minutes. It took 7, because AppSandbox builds from a prepared
-image carrying its own `autounattend.xml` rather than running
-Windows setup interactively.
+The completed installation provided the evidence. The API returns no
+image field for a VM. In `vms.cfg`, every VM retains `ImagePath=<iso>`,
+even with `InstallComplete=1`. The `[Settings]` section also keeps
+`LastIsoPath`.
 
-The ISO claim cannot be checked from the API. A VM object
-carries no image field at all, and `vms.cfg` still records
-`ImagePath=<iso>` for every VM, including ones with
-`InstallComplete=1`, beside a `LastIsoPath` under `[Settings]`.
-The install completing is the evidence.
+The test exposed two problems that Draugr now handles.
 
-The run also found two Draugr bugs that only an `--iso` run
-reaches, both now fixed. The staging directory in the guest was
-created before the phase that installs the Draugr admin key, so
-a guest that trusted only the AppSandbox deploy key stopped
-there, immediately above the fallback written for that case.
-And `vault-access.ps1` and `screen-access.ps1` passed a quoted
-Windows path to a remote `mkdir`: the quotes cost the
-backslashes between WSL, `powershell.exe` and `ssh.exe`, so the
-directory was never made, and a trailing `2>nul & exit 0`
-reported success for it. The copies that followed failed, and
-the vault phase still printed `installed`, which then broke the
-VS Code phase because it reads its installer from that share.
-The vault phase now asks the guest whether the files arrived.
-
-Still untested: a run at `gpuMode=1`. This one used `gpuMode=0`
-deliberately, because a GPU-PV guest can take the host's
-display down and the ISO behaviour does not involve the GPU.
+1. A new guest trusted only the AppSandbox deployment key. Draugr tried
+   to create the staging directory before it installed its own admin
+   key. SSH refused the connection. Draugr now installs the key first.
+2. In `vault-access.ps1` and `screen-access.ps1`, a quoted Windows path
+   lost its backslashes between WSL, `powershell.exe` and `ssh.exe`.
+   The remote `mkdir` failed, but `2>nul & exit 0` hid the error.
+   The copies failed and the vault phase reported `installed`.
+   VS Code then lacked its installer on the share. Draugr now uses the
+   unquoted directory command and inspects the vault files in the guest.
 
 ### Getting it: the release zip
 
@@ -1450,13 +1420,12 @@ behaves differently from the documentation. Use the clone to
 record the version you tested. `dr-forge` uses the installed
 AppSandbox.
 
-There is no installer, so an upgrade is unpacking the zip over
-the installation directory. Older tags keep their assets, and
-`https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>`
-lists them. Keep the zip of the version you run, because
-unpacking a release overwrites and adds but never deletes: going
-back to an earlier zip leaves the newer version's extra files in
-place. They are inert, and an exact rollback deletes them too.
+Keep the ZIP file for your current version. To upgrade, extract the new
+ZIP file into the installation directory. Older releases keep their files
+at the URLs that `https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>`
+lists. Extracting a ZIP file adds or replaces files. A rollback leaves
+unused files from the newer release in place. For an exact rollback,
+remove those extra files too.
 
 ---
 ## Network: no adapter, and egress through a gateway

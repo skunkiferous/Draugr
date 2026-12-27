@@ -145,8 +145,7 @@ cp_line() { grep '^cp ' "$DR_MOCK_LOG" | tail -1; }
     [[ "$output" == *"not found in container"* ]]
     # An error out of the mound can leave files at the destination.
     [[ "$output" == *"Check the destination for files that already arrived"* ]]
-    # The hint offers -L, which copies each link's target as a file on
-    # sbx 0.57.0, and says that it returned HTTP 500 on 0.53.
+    # The advice describes -L on sbx 0.57.0 and the HTTP 500 error on 0.53.
     [[ "$output" == *"Try -L"* ]]
     [[ "$output" == *"HTTP 500"* ]]
 }

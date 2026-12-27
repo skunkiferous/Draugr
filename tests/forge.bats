@@ -299,9 +299,8 @@ EOF
     local ps="$DR_ROOT/lib/forge/guest.ps1"
     grep -F -- "\$replaceArg = if (\$ReplaceOnly) { ' -ReplaceOnly' }" "$ps"
     grep -F -- '-ReplaceComment draugr-mound:$KeyComment$replaceArg' "$ps"
-    # The variable may not differ from the switch in its case alone.
-    # PowerShell would then assign the switch, and the string would not
-    # convert to SwitchParameter. tests/repo.bats checks the lint itself.
+    # PowerShell ignores case. A variable that differs from a switch only in
+    # case refers to that switch.
     "$DR_ROOT/tests/lint-param-case.sh" "$ps"
 }
 
@@ -3360,18 +3359,12 @@ draugr-one	AAAATEST'
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
 }
 
-# --- what a measured `dr-layer provision --iso` run found --------------------
-#
-# The --iso path was the one thing docs/FORGE.md called untested. A run on
-# AppSandbox 0.1.19 installed Windows correctly and then failed twice, for two
-# reasons that no other path reaches. These tests hold both shut.
+# The first dr-layer provision --iso test exposed failures in key setup and
+# guest directory creation.
 
-# A guest built by --iso trusts only the key the AppSandbox agent deployed.
-# The keys phase is what puts the Draugr admin key beside it. The staging
-# directory used to be created above that phase, with an `exit 2` when it
-# could not connect, so every --iso run stopped there - directly above the
-# fallback written to handle exactly that case.
-@test "provision.ps1: the guest staging directory is created after the keys phase" {
+# A new guest trusts only the AppSandbox deployment key. Install the Draugr
+# admin key before creating the staging directory.
+@test "provision.ps1: creates the guest staging directory after installing keys" {
     local p="$DR_ROOT/lib/forge/provision.ps1" keys gdir
     keys=$(grep -n "^Say 'keys'" "$p" | cut -d: -f1)
     gdir=$(grep -n '^\$script:gdir = New-GuestRunDir' "$p" | cut -d: -f1)
@@ -3380,16 +3373,11 @@ draugr-one	AAAATEST'
     [ "$gdir" -gt "$keys" ]
 }
 
-# A quoted Windows path loses its backslashes on the way from WSL through
-# powershell.exe to ssh.exe, which guestexec.ps1 warns about at the top, so
-# the remote mkdir creates nothing. Appending `2>nul & exit 0` then reports
-# success for it. Measured both ways against a live guest: the quoted form
-# creates nothing and returns 0, the bare form creates the directory.
-@test "the forge scripts never hide the result of a remote command" {
+# Quoting this path stripped backslashes between WSL, powershell.exe and
+# ssh.exe. The final exit 0 hid the failed mkdir.
+@test "Forge scripts report failures of remote commands" {
     local f code hits=
-    # Strip comments per file. The explanation of this bug quotes the
-    # pattern, and a search that read comments would match the warning
-    # against it.
+    # Ignore comments that quote the faulty command.
     for f in "$DR_ROOT"/lib/forge/*.ps1; do
         code=$(grep -vE '^[[:space:]]*#' "$f")
         if printf '%s\n' "$code" | grep -qF '2>nul & exit 0'; then
@@ -3399,7 +3387,7 @@ draugr-one	AAAATEST'
     [ -z "$hits" ] || { echo "these swallow a remote status:$hits" >&2; return 1; }
 }
 
-@test "the forge scripts make guest directories with the bare mkdir form" {
+@test "Forge scripts use unquoted paths for remote mkdir" {
     local f code hits=
     for f in "$DR_ROOT"/lib/forge/*.ps1; do
         code=$(grep -vE '^[[:space:]]*#' "$f")
@@ -3410,8 +3398,8 @@ draugr-one	AAAATEST'
     [ -z "$hits" ] || { echo "these quote a remote mkdir path:$hits" >&2; return 1; }
 }
 
-# Both scripts copy into a directory of their own under %ProgramData%, and
-# both used the quoted form. They share the helper now.
+# Both scripts create directories under %ProgramData%. Use the same helper
+# for each.
 @test "vault-access and screen-access use the shared mkdir helper" {
     local f code
     for f in vault-access.ps1 screen-access.ps1; do
@@ -3427,8 +3415,7 @@ draugr-one	AAAATEST'
     done
 }
 
-# Every copy into the guest must be able to fail. Without these the scripts
-# ran on after a failed scp and left the caller to guess.
+# Report each failed scp command to the caller.
 @test "vault-access and screen-access check every copy into the guest" {
     local f code n
     for f in vault-access.ps1 screen-access.ps1; do
@@ -3442,11 +3429,9 @@ draugr-one	AAAATEST'
     done
 }
 
-# The vault phase printed 'installed' whatever happened, so a run that copied
-# nothing still claimed a vault, and the VS Code phase then failed on a share
-# that was never set up. $LASTEXITCODE describes the last native command, not
-# the script, so the phase has to ask the guest what it has.
-@test "provision.ps1: the vault phase asks the guest before reporting installed" {
+# The vault phase once reported success after failed copies. VS Code then
+# lacked access to its installer on the share.
+@test "provision.ps1: inspects the guest files before reporting vault installation" {
     local p="$DR_ROOT/lib/forge/provision.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
     printf '%s\n' "$code" | grep -qF 'draugr-vault\smb.pass'
@@ -3454,8 +3439,8 @@ draugr-one	AAAATEST'
     printf '%s\n' "$code" | grep -qF "Phase 'vault' 'FAILED'"
 }
 
-# The vault is optional, so a failure in it must not end a run whose earlier
-# phases succeeded. vault-access.ps1 throws, and the phase catches.
+# A vault failure must leave the other phases running. Catch the error from
+# vault-access.ps1.
 @test "provision.ps1: a vault failure does not end the run" {
     local p="$DR_ROOT/lib/forge/provision.ps1" code
     code=$(grep -vE '^[[:space:]]*#' "$p")
@@ -3464,11 +3449,9 @@ draugr-one	AAAATEST'
     printf '%s\n' "$code" | grep -qF '$vaultErr = $_.Exception.Message'
 }
 
-# The password used to land in the guest two copies before the access change
-# ran, so any throw in between left it readable for as long as the guest was
-# up, and whether other accounts could read it depended on what the guest
-# already had.
-@test "vault-access.ps1: restricts the directory before the password arrives" {
+# Restrict the guest directory before copying the password. A later error
+# must never leave the password unprotected.
+@test "vault-access.ps1: restricts the directory before copying the password" {
     local code first_icacls first_pass
     code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/vault-access.ps1")
     first_icacls=$(printf '%s\n' "$code" | grep -n 'icacls' | head -1 | cut -d: -f1)
@@ -3491,7 +3474,7 @@ draugr-one	AAAATEST'
     printf '%s\n' "$code" | grep -qE 'Everyone|Authenticated Users'
 }
 
-@test "vault-access.ps1: takes the password away when a later step fails" {
+@test "vault-access.ps1: removes the password if a later step fails" {
     local code
     code=$(grep -vE '^[[:space:]]*#' "$DR_ROOT/lib/forge/vault-access.ps1")
     printf '%s\n' "$code" | grep -qF 'del /f /q'
@@ -3499,10 +3482,9 @@ draugr-one	AAAATEST'
     printf '%s\n' "$code" | grep -qF '} catch {'
 }
 
-@test "provision.ps1: a caught vault error keeps the phase failed" {
-    # The probe asks only whether the two files are there, and files left by
-    # an earlier installation answer yes, so a run whose copy failed used to
-    # be recorded as installed.
+@test "provision.ps1: records a vault failure even if old files exist" {
+    # Files from a previous installation can survive a failed copy. Their
+    # presence cannot cancel a failure.
     local p="$DR_ROOT/lib/forge/provision.ps1" code errline haveline
     code=$(grep -vE '^[[:space:]]*#' "$p")
     errline=$(printf '%s\n' "$code" | grep -n 'if ($vaultErr)' | head -1 | cut -d: -f1)

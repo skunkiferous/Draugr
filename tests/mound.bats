@@ -483,7 +483,8 @@ codex_lib() {
     DRAUGR_MOUNTS="$LIB_ROOT:rw" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
     [[ "$output" == *"write access to the Codex plugin library"* ]]
-    [[ "$output" == *"DRAUGR_PLUGIN_AUTO=false"* ]]
+    [[ "$output" == *":ro suffix"* ]]
+    [[ "$output" != *"DRAUGR_PLUGIN_AUTO=false"* ]]
 }
 
 @test "dr-up: refuses a writable mount above the library" {

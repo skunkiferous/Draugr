@@ -52,13 +52,9 @@
 #                                 the argv for one plugin operation, one word on
 #                                 each line. Verbs: market-add, market-remove,
 #                                 market-update, install, update, uninstall, list
-#   dr_agent_plugin_attach        shell lines that put the enabled plugins in
-#                                 place inside the mound, printed into the
-#                                 attach file. For an agent that reads its
-#                                 plugins from one fixed directory and takes no
-#                                 variable naming another, so a read-only mount
-#                                 alone cannot deliver them. Print nothing when
-#                                 there is nothing to place
+#   dr_agent_plugin_attach        Print commands to copy enabled plugins into
+#                                 the agent's fixed plugin directory. Print
+#                                 nothing if the agent reads the mount directly.
 #   dr_agent_model_supported      0 when this agent can use a different endpoint,
 #                                 that is, when DRAUGR_MODEL can work
 #   dr_agent_model_env <url> <model> <fast>
@@ -82,48 +78,23 @@
 #                                 recent session", one on each line, for
 #                                 DRAUGR_AGENT_CONTINUE. Nothing when Draugr
 #                                 does not know them
-#   dr_agent_workload_ref         what to put in sbx's agent position. sbx
-#                                 accepts one of its own built-in names OR a
-#                                 kit reference, and its built-in list is
-#                                 fixed. An agent that sbx does not know
-#                                 returns the reference that supplies it. The
-#                                 default returns the agent's name, which is
-#                                 what every built-in agent needs
-#   dr_agent_skills_attach        shell lines that put Draugr's own skills in
-#                                 the mound. sbx mounts the shared store for
-#                                 its own agents, so the default prints
-#                                 nothing. An agent Draugr adds gets no such
-#                                 mount and has to be sent the files
-#   dr_agent_command              the program to run INSIDE the mound. The
-#                                 Draugr name and the program's name are the
-#                                 same word for every built-in agent, so the
-#                                 default returns the name. An agent Draugr
-#                                 adds can ship a program called something
-#                                 else and returns that instead
-#   dr_agent_kit_ref              a kit this agent ALWAYS needs, beyond the
-#                                 project's own. Return 1 when there is none.
-#                                 dr_kit_refs appends it, as it appends the
-#                                 generated Codex kit, so one list reaches
-#                                 sbx, the build record and the drift report
-#   dr_agent_model_setup          shell lines that prepare the agent for the
-#                                 local endpoint, run in the mound at ATTACH,
-#                                 before the agent starts. For an agent whose
-#                                 endpoint lives in a configuration FILE that
-#                                 no flag and no variable can reach. Attach is
-#                                 the only moment Draugr knows the current
-#                                 address of this machine, so anything written
-#                                 earlier goes stale when WSL gets a new one
-#   dr_agent_persona_path         where YOUR copy of this agent's persona file
-#                                 belongs on the host. 1 when the agent keeps
-#                                 no such file. The file need not exist: the
-#                                 path is also what dr-status offers you
-#   dr_agent_persona_setup        shell lines that put that file into the
-#                                 mound, run at ATTACH before the agent
-#                                 starts. A persona is not memory: it is
-#                                 yours, it is meant to be the same in every
-#                                 mound, and nothing a mound did to it should
-#                                 travel back, so this pushes and never reads.
-#                                 Nothing when there is no file to push
+#   dr_agent_workload_ref         Return the agent name or kit reference for
+#                                 sbx create. Built-in agents use their names.
+#   dr_agent_skills_attach        Print commands to copy Draugr skills if sbx
+#                                 does not mount the shared store.
+#   dr_agent_command              Return the program name inside the mound.
+#                                 It can differ from the Draugr agent name.
+#   dr_agent_kit_ref              Print the required agent kit or return 1.
+#                                 dr_kit_refs uses it for creation, the build
+#                                 record and the drift report.
+#   dr_agent_model_setup          Print commands to set the current model URL
+#                                 before the agent starts. The WSL address
+#                                 can change after a restart.
+#   dr_agent_persona_path         Print the host path even if the file is
+#                                 missing. Return 1 for agents without a persona.
+#   dr_agent_persona_setup        Print commands to copy the host persona to
+#                                 the mound if the file exists. Never copy
+#                                 changes back to the host.
 #
 # pack, unpack, and list use the same directory layout. pack writes it,
 # unpack reads it, and list names its files. dr-mem transfers the directory
@@ -189,8 +160,7 @@ dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }
 dr_agent_plugin_cli()       { return 1; }
 
-# Most agents read a mounted library where it is mounted, so there is
-# nothing to place and this prints nothing.
+# Most agents read the mounted library directly.
 dr_agent_plugin_attach()    { return 0; }
 
 # dr_model_check stops before attach if this module cannot configure the model.
@@ -233,31 +203,23 @@ dr_agent_session_present() { printf 'unknown\n'; }
 # dr-doctor reports that DRAUGR_AGENT_CONTINUE has no effect for this agent.
 dr_agent_continue_args() { return 0; }
 
-# Every built-in agent is its own reference: sbx reads the name. Only an
-# agent that sbx does not know needs to name a kit instead, so the default
-# is the name itself and nothing changes for claude, codex and the rest.
+# Return the built-in agent name. A custom agent can supply a kit reference.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
 
-# The program in the mound carries the agent's own name for every agent
-# sbx installs, so the default is the name. An agent whose program is
-# called something else returns that, or dr-go runs a name that is not
-# there and the session ends with "command not found".
+# Built-in agents use the same name for the agent and its program.
 dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
 
-# sbx mounts the shared skills store into the mound for the agents it
-# installs, at the path each of them reads. Nothing to do here for those.
+# sbx mounts the shared skills store for built-in agents.
 dr_agent_skills_attach() { return 0; }
 
-# Most agents need no kit of their own. Return 1 so dr_kit_refs appends
-# nothing, which is not the same as appending an empty line.
+# Return 1 when the agent needs no extra kit. An empty line adds a blank
+# entry to dr_kit_refs.
 dr_agent_kit_ref() { return 1; }
 
-# Nothing is prepared in the mound by default. An empty answer adds no line
-# to the attach file, so the session starts exactly as it does today.
+# By default the agent needs no setup commands in the startup file.
 dr_agent_model_setup() { return 0; }
 
-# Most agents read their instructions from the repository, where the mount
-# already puts them and Draugr has nothing to push. An agent that keeps a
-# persona in its HOME instead overrides both of these.
+# Most agents read instructions from the repository. An agent with a
+# separate persona file overrides these functions.
 dr_agent_persona_path()  { return 1; }
 dr_agent_persona_setup() { return 0; }

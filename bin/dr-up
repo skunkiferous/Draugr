@@ -78,14 +78,9 @@ fi
 #
 # Convert local directory paths for sbx.exe. Pass other kit
 # references through unchanged.
-# NO CONDITION AROUND THIS LOOP. dr_kit_refs is the one list of kits, and the
-# build record, the drift report and dr-kit apply all read the same function.
-# A condition here used to ask about DRAUGR_KIT and the generated Codex kit
-# only, so DRAUGR_KIT= left the kit the AGENT needs off the command line while
-# the build record still said it had been applied. For hermes-local that kit
-# carries the deny rules, and without them the published workload still allows
-# its sixteen cloud hosts. The loop over an empty list does nothing, so the
-# condition bought nothing and could only drift.
+# Always read dr_kit_refs, even when DRAUGR_KIT is empty. The list also
+# includes required agent kits. Skipping it once left Hermes without its
+# cloud deny rules even though the build record listed the kit.
 _kit_dirs=()
 while IFS= read -r _ref; do
     if [ -d "$_ref" ]; then
@@ -114,24 +109,18 @@ while IFS= read -r _ref; do
     fi
 done < <(dr_kit_refs)
 
-# Stop if the kit this agent needs is not there. It is not the project's
-# choice and no configuration names it, so a missing one is a broken install
-# rather than a typo. Refuse, because the workload without it is the cloud
-# build.
+# Stop if the installation lacks the required agent kit. Without the Hermes
+# kit, the workload still allows cloud model services.
 if dr_agent_kit_required && ! dr_agent_kit_ref >/dev/null; then
     dr_die "the kit that configures $DRAUGR_AGENT is missing" \
         "Draugr looked in $DRAUGR_SHARE." \
-        "Without it the mound keeps the workload's own rules, which allow the vendor hosts." \
+        "Without this kit, the workload allows access to cloud model services." \
         "Reinstall Draugr, or set DRAUGR_SHARE to the share directory of this checkout."
 fi
 
-# Stop if a configured kit is missing. Without it, the mound could
-# keep machine-wide allow rules and lose the project's deny rules.
-# The default kit location is optional.
-#
-# Do this before removing a mound during --recreate. A bad kit
-# reference must not take away the existing mound. dr-rm does not
-# resolve kits.
+# Stop before --recreate removes an existing mound. A missing kit can leave
+# machine-wide allow rules in place without the project's deny rules. Only
+# the default location is optional. dr-rm skips kit resolution.
 _missing_kits=()
 while IFS= read -r _miss; do
     [ -n "$_miss" ] || continue
@@ -159,11 +148,8 @@ if [ -n "$DRAUGR_WIN_PUBLISH" ]; then
 fi
 
 # Append the agent, repository, and extra workspaces in that order.
-#
-# sbx takes one of its own agent names OR a kit reference here. An agent
-# that sbx does not know supplies the reference from its module, so ask the
-# module rather than passing the name. A local directory still has to be a
-# path that sbx.exe can read; a registry reference passes through unchanged.
+# Ask the module for the built-in agent name or kit reference. Convert local
+# paths for sbx.exe and keep registry references unchanged.
 _workload=$(dr_agent_workload_ref)
 case "$_workload" in
     /*) _workload=$(dr_path_win_kit "$_workload") || dr_die \
@@ -193,21 +179,14 @@ fi
 
 # A writable mount lets one mound change packages and enable plugins for every
 # project that uses the library. Require explicit read-only access.
-#
-# BOTH LIBRARIES, WHATEVER THIS PROJECT RUNS. A library is shared by every
-# project on the host, so the agent that this project happens to use says
-# nothing about whose plugins the mount could rewrite. These two checks were
-# once conditioned on the project's own agent, which left a project running a
-# third agent free to mount either library writable.
-#
-# The advice does not offer DRAUGR_PLUGIN_AUTO=false. That setting turns off
-# installation for this project and leaves the writable mount in place, so it
-# silences the check without removing what the check is about.
+# Protect both libraries in every project. A project that uses another agent
+# can still change plugins through a writable mount. Turning off automatic
+# installation leaves that access in place.
 if _bad_mount=$(dr_codex_mount_conflict); then
     dr_die "a configured mount can give this mound write access to the Codex plugin library" \
         "the mount:   $_bad_mount" \
         "the library: $(dr_plugin_library_root codex)" \
-        "Projects on this host share that library, whichever agent each one runs." \
+        "Projects on this host share the library even if they use different agents." \
         "A writable mount lets this mound change plugins that other projects install." \
         "Give the mount the :ro suffix, or mount a path that does not reach the library." \
         "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
@@ -222,14 +201,13 @@ if _auto_mount=$(dr_codex_auto_mount); then
     create_args+=("$_win:ro")
 fi
 
-# The same two checks for the Hermes library. The conflict check runs for
-# every project, as the Codex one above does. Only the automatic mount below
-# is the project's own business.
+# Test all projects for writable mounts. Add the read-only library mount
+# only for Hermes projects that use it.
 if _bad_mount=$(dr_hermes_mount_conflict); then
     dr_die "a configured mount can give this mound write access to the Hermes plugin library" \
         "the mount:   $_bad_mount" \
         "the library: $(dr_plugin_library_root hermes)" \
-        "Projects on this host share that library, whichever agent each one runs." \
+        "Projects on this host share the library even if they use different agents." \
         "A writable mount lets this mound change plugins that other projects install." \
         "Give the mount the :ro suffix, or mount a path that does not reach the library." \
         "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
@@ -578,11 +556,8 @@ fi
 
 # Restore memory before dr-go attaches. --if-empty keeps the store
 # from overwriting context that the agent already wrote.
-#
-# Skip an agent whose memory layout Draugr has not measured. dr-mem refuses
-# such a transfer, correctly, but that refusal is not a failed import, and
-# reporting it on every single dr-up would train the user to ignore the
-# line that reports a real one.
+# Skip automatic imports for agents with an unknown memory layout. Reserve
+# failure messages for transfers that Draugr actually tried.
 if [ "$DRAUGR_MEM_SYNC" = auto ] && [ -x "$_dr_bin/dr-mem" ] && dr_agent_mem_supported; then
     "$_dr_bin/dr-mem" import --if-empty --yes \
         || dr_warn "automatic memory import failed. To retry, run dr-mem import."
@@ -638,10 +613,8 @@ else
     dr_hook post-up "$DR_REPO"
 fi
 
-# Probe the model endpoint only now, after the hook has had its chance to
-# start it. This never refuses: dr-go makes that decision, and a mound that
-# is up is still worth having. It only names the fix for a user who has not
-# set one up yet, and says nothing at all once they have.
+# Give the hook time to start the proxy before testing the model server.
+# Only dr-go can stop an attach. Here, show how to start the proxy.
 if _advice=$(dr_model_hook_advice "$DR_REPO"); then
     dr_warn "$(printf '%s' "$_advice" | head -1)"
     printf '%s\n' "$_advice" | tail -n +2 |

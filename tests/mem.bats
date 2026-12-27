@@ -1366,14 +1366,9 @@ stop_fakes() {
     [[ "$output" == *"the memory store path is unsafe"* ]]
 }
 
-@test "mem sync auto: dr-up does not import for an agent with no measured layout" {
-    # dr-mem refuses such a transfer, correctly. That refusal is not a failed
-    # import, and reporting it on every dr-up would train the reader to
-    # ignore the line that reports a real one. So dr-up asks first.
-    #
-    # Checked on the shipped file because the alternative needs a mound built
-    # with an agent whose layout is unknown, which is what the condition is
-    # there to avoid creating.
+@test "mem sync auto: dr-up skips agents with unsupported memory layouts" {
+    # Skip automatic imports for unsupported agents so real failures remain
+    # visible.
     run grep -nE 'DRAUGR_MEM_SYNC. = auto.*dr_agent_mem_supported' "$DR_ROOT/bin/dr-up"
     [ "$status" -eq 0 ] || {
         printf 'dr-up imports memory without asking whether the agent has a layout\n' >&2
@@ -1381,10 +1376,8 @@ stop_fakes() {
     }
 }
 
-@test "mem sync: the unknown-layout message names only measured layouts" {
-    # dr-mem prints this list in the message that says a layout is unknown,
-    # so a module for an agent whose layout is not measured must not appear
-    # in it. dr_agent_known names every module and is a different list.
+@test "mem sync: the error lists only supported layouts" {
+    # dr-mem must list only the agents whose memory layouts it supports.
     run grep -nE 'Known layouts:.*dr_agent_mem_known' "$DR_ROOT/bin/dr-mem"
     [ "$status" -eq 0 ] || {
         printf 'dr-mem lists every module as a known layout\n' >&2
@@ -1393,14 +1386,10 @@ stop_fakes() {
 }
 
 
-# --- waiting for an agent that is merely closing -----------------------------
-#
-# Leaving the agent closes the SSH connection before its process is gone, and
-# dr-go exports at once. A single probe then reports the agent's own file as
-# an open writer, and the export is refused for a state that clears a second
-# later. The operator is told to "leave the agent", which they just did.
+# SSH can disconnect before the agent closes its files. Give it time to exit
+# before refusing the export.
 
-@test "quiesce wait: a clear answer costs no wait at all" {
+@test "quiesce wait: returns immediately when the agent is idle" {
     DR_MEM_QUIESCE_WAIT=5
     dr_agent_mem_quiesce() { return 0; }
     local start end
@@ -1411,7 +1400,7 @@ stop_fakes() {
     [ $((end - start)) -lt 2 ]
 }
 
-@test "quiesce wait: it asks again while a writer is there" {
+@test "quiesce wait: repeats the probe while a writer is active" {
     # Answer 1 twice, then 0, as a closing agent does.
     DR_MEM_QUIESCE_WAIT=5
     printf '0\n' > "$DR_TMP/calls"
@@ -1424,18 +1413,16 @@ stop_fakes() {
     [ "$(cat "$DR_TMP/calls")" -ge 3 ]
 }
 
-@test "quiesce wait: it gives up, so a running agent is still refused" {
-    # A genuinely running agent must not hold the operator for ever. The
-    # refusal is correct there, and only the waiting is new.
+@test "quiesce wait: refuses the transfer if the agent stays busy" {
+    # Limit the wait for an agent that stays busy.
     DR_MEM_QUIESCE_WAIT=2
     dr_agent_mem_quiesce() { return 1; }
     run dr_agent_mem_quiesce_wait /repo
     [ "$status" -eq 1 ]
 }
 
-@test "quiesce wait: a probe that cannot answer is not retried" {
-    # 2 means the probe could not answer. Asking again does not change that,
-    # and the three-answer contract must survive the wait.
+@test "quiesce wait: stops immediately if the probe fails" {
+    # Status 2 means the probe failed. Return it immediately.
     DR_MEM_QUIESCE_WAIT=5
     printf '0\n' > "$DR_TMP/calls"
     dr_agent_mem_quiesce() {
@@ -1447,10 +1434,8 @@ stop_fakes() {
     [ "$(cat "$DR_TMP/calls")" = 1 ]
 }
 
-@test "quiesce wait: every agent that packs memory goes through it" {
-    # All three modules had the same single probe, and the report named both
-    # a Hermes and a Claude mound. A fix in one module only would leave the
-    # others refusing an export for an agent that had already gone.
+@test "quiesce wait: all agents wait for writers before export" {
+    # Test all three adapters. Each needs to wait for the agent to exit.
     local module
     for module in claude codex hermes-local; do
         grep -q 'dr_agent_mem_quiesce_wait' "$DR_ROOT/lib/agents/$module.sh" || {

@@ -17,11 +17,10 @@ dr-merge                 # accept what you reviewed
 git push                 # publish, exactly as you always did
 ```
 
-`dr-merge` fetches again before it merges, so that a stale view cannot
-report "nothing to merge" while the mound holds new commits. If that fetch
-moves the branch, the review you did no longer covers what would be merged,
-so `dr-merge` stops and lists the new commits instead of taking them. Read
-them and run it again.
+By default, `dr-merge` fetches again before it merges. If this fetch
+changes the branch you reviewed, `dr-merge` stops and lists up to ten
+new commits. Run `dr-diff` to review the changes. If you accept them,
+run `dr-merge` again.
 
 `dr-go` checks the daemon and scans for files that may hold credentials.
 It creates the mound with your kit if needed, imports memory, and attaches

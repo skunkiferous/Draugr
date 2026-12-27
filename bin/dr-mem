@@ -80,9 +80,8 @@ if [ -z "$installed" ] && dr_sandbox_exists "$DRAUGR_SANDBOX"; then
     fi
     dr_die "sbx did not identify the installed agent" "Inspect: sbx ls --json"
 fi
-# Compare against the workload, not the name. An agent Draugr adds runs a
-# kit whose name is not the agent's, and switching to that name would load
-# the default adapter and lose this agent's layout.
+# Match the workload name that sbx records. Switching to that name can
+# select the default adapter and lose the agent's memory layout.
 if [ -n "$installed" ] && ! dr_agent_installed_is_configured "$installed"; then
     dr_info "$DRAUGR_SANDBOX holds $installed context, and configuration asks for $DRAUGR_AGENT"
     DRAUGR_AGENT=$installed

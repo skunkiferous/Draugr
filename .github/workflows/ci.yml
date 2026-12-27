@@ -49,10 +49,8 @@ jobs:
         run: ./tests/lint-pkill-scope.sh
 
       - name: Assignments that collide with a parameter switch
-        # PowerShell matches variable names without case, so a local that
-        # differs from a [switch] parameter only in case assigns the
-        # parameter, and the value does not convert to its type.
-        # See tests/lint-param-case.sh.
+        # PowerShell ignores case. A local variable can accidentally
+        # overwrite a [switch] parameter. See tests/lint-param-case.sh.
         run: ./tests/lint-param-case.sh
 
   test:
@@ -77,13 +75,8 @@ jobs:
       - name: Run tests
         # Save Bats output for the skip check. pipefail tells the job when
         # Bats fails even if tee succeeds.
-        # --print-output-on-failure prints what the failing test captured.
-        # Without it a failure gives only the assertion that did not hold,
-        # which is not enough to tell why a test that passes on a developer's
-        # machine fails here. One failure cost a session's reproduction
-        # attempts against the runner's bats, jq, bash, CPU count, filesystem
-        # and locale, all of which were ruled out, because the output that
-        # would have answered it in one line was discarded.
+        # Include the captured output when a test fails. An assertion alone
+        # can hide the cause of a failure that occurs only on the runner.
         run: |
           set -o pipefail
           bats -j 8 --print-output-on-failure tests/ | tee bats.log

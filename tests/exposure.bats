@@ -296,13 +296,10 @@ clone_pty() {
     [ "$status" -eq 0 ]
 }
 
-# --- the user-global hook directory ------------------------------------------
-#
-# A hook can live next to the user's own configuration as well as in a
-# project. One acceptance then covers every project, including those that
-# already exist. The project hook still runs, after the global one.
+# User hooks. A hook in the user's configuration directory applies to every
+# project.
 
-@test "hook: dr_hook_path finds the global hook, the project hook, and both" {
+@test "hook: dr_hook_path finds user and project hooks alone or together" {
     mkdir -p "$DRAUGR_CONFIG_HOME/hooks" "$DR_TMP/repo/.draugr/hooks"
     printf '#!/bin/sh\nexit 0\n' > "$DRAUGR_CONFIG_HOME/hooks/post-up"
     printf '#!/bin/sh\nexit 0\n' > "$DR_TMP/repo/.draugr/hooks/post-up"
@@ -329,8 +326,7 @@ clone_pty() {
 }
 
 @test "hook: dr_hook_exists agrees with dr_hook_path" {
-    # Two callers decide whether to run a hook and whether to advise about
-    # one. They must not be able to disagree.
+    # Use the same hook search for execution and startup advice.
     mkdir -p "$DR_TMP/repo/.draugr/hooks"
     run dr_hook_exists post-up "$DR_TMP/repo"
     [ "$status" -ne 0 ]
@@ -346,7 +342,7 @@ clone_pty() {
     [ "$status" -ne 0 ]
 }
 
-@test "hook: the global hook runs, and before the project hook" {
+@test "hook: the user hook runs before the project hook" {
     mkdir -p "$DRAUGR_CONFIG_HOME/hooks" "$DR_TMP/repo/.draugr/hooks"
     printf '#!/bin/sh\necho global >> "%s/ORDER"\n' "$DR_TMP" \
         > "$DRAUGR_CONFIG_HOME/hooks/post-up"
@@ -362,9 +358,8 @@ clone_pty() {
 }
 
 @test "hook: the global hook needs no trust entry" {
-    # dr_trust_check accepts anything under the user's own configuration
-    # directory, so the location is the permission. A global hook that
-    # demanded dr-trust would be a second mechanism saying the same thing.
+    # dr_trust_check trusts files in the user's configuration directory. A
+    # user hook needs no separate project approval.
     mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
     printf '#!/bin/sh\ntouch "%s/GLOBAL-RAN"\n' "$DR_TMP" \
         > "$DRAUGR_CONFIG_HOME/hooks/post-up"
@@ -375,10 +370,9 @@ clone_pty() {
     [ -f "$DR_TMP/GLOBAL-RAN" ]
 }
 
-@test "hook: the shipped proxy hook exits 0 when there is nothing to start" {
-    # It runs in EVERY project once installed, and dr_hook stops the command
-    # that called it when a hook fails. A project with no local model, or a
-    # machine with no model server, must not lose dr-up.
+@test "hook: the proxy hook returns 0 when startup is unnecessary or unavailable" {
+    # The hook runs for every project. A missing local model or a stopped
+    # server must not stop dr-up.
     local hook="$DR_ROOT/share/ollama-proxy/post-up.hook"
     [ -f "$hook" ]
 
@@ -389,5 +383,5 @@ clone_pty() {
     DRAUGR_MODEL=somemodel DRAUGR_SHARE="$DR_TMP/nowhere" \
         run bash "$hook" "$DR_TMP/repo"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing was started"* ]]
+    [[ "$output" == *"The proxy did not start"* ]]
 }

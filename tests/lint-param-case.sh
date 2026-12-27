@@ -1,28 +1,21 @@
 #!/usr/bin/env bash
-# lint-param-case.sh: find assignments that collide with a parameter switch.
-#
-# PowerShell matches variable names without case. A script that declares
-# [switch]$ReplaceOnly and then writes
+# lint-param-case.sh finds assignments that differ from a [switch] parameter
+# only in case. PowerShell treats $replaceOnly and $ReplaceOnly as the same
+# variable. This assignment tries to store a string in a switch.
 #
 #     $replaceOnly = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
 #
-# assigns to the parameter, not to a new variable. The parameter carries the
-# SwitchParameter type for the rest of the script, so the string does not
-# convert and PowerShell reports
+# PowerShell reports the following error.
 #
 #     Cannot convert value "System.String" to type
 #     "System.Management.Automation.SwitchParameter".
 #
-# With $ErrorActionPreference = 'Continue' the script then runs on with the
-# switch still in the variable, and the value lands in a command line as
-# "True" or "False". guest.ps1 sent a mound key comment with "False" on the
-# end, and dr-forge key add reported success.
+# With $ErrorActionPreference = 'Continue', the script keeps running. The
+# command line then contains "True" or "False". In guest.ps1, a key comment
+# ended in "False" even though dr-forge key add reported success.
 #
-# Give the variable a name that differs in more than its case.
-#
-# The check covers parameter switches only. A string parameter takes a
-# string, so a collision there changes no type, and a local variable of
-# that name inside a function is a separate variable in any case.
+# Use a distinct variable name. This test covers only switch parameters. A
+# string parameter already accepts a string.
 #
 #   ./tests/lint-param-case.sh                     check the same files as CI
 #   ./tests/lint-param-case.sh lib/forge/x.ps1     check one file

@@ -3,8 +3,8 @@
 The version of Docker Sandboxes determines what an agent can read and write.
 The original tests in this guide used sbx `v0.37.1` on Windows 11 with WSL2.
 Tests on sbx `0.53.0` found a read-only skills mount in new Claude Code and Codex
-mounds. The source mount also stayed read-only. Both still hold on `0.57.0`,
-where `sbx create --skills` documents `readonly` as its default.
+mounds. The source mount also stayed read-only. Tests on 0.57.0 gave
+the same results. `sbx create --skills` lists `readonly` as the default.
 [Current agent evidence](AGENT-SUPPORT.md#compatibility-and-evidence)
 
 Codex context transfer selects supported state before it copies files to the host
@@ -32,16 +32,11 @@ projects install. `dr-up` requires `:ro` on any entry in `DRAUGR_MOUNTS`
 that covers a plugin library, a parent or a subdirectory. With no suffix,
 sbx chooses the access mode, so Draugr rejects that entry too.
 
-**Both libraries, for every project.** A library is shared by every project
-on the host, so the agent a project happens to run says nothing about whose
-plugins its mounts could rewrite. The check runs whenever
-`DRAUGR_PLUGIN_STORE` is set, including when automatic installation is off
-and when every plugin is disabled: neither of those stops a mound writing.
-It once asked whether *this* project installs plugins, which left a project
-running a third agent free to mount either library writable.
-
-`DRAUGR_PLUGIN_AUTO=false` is not the fix for such a mount. It stops this
-project installing and leaves the mount exactly as it was.
+When you set `DRAUGR_PLUGIN_STORE`, `dr-up` protects both the Codex and
+Hermes libraries in every project. This rule applies even if the project
+uses another agent or all plugins are disabled. `DRAUGR_PLUGIN_AUTO=false`
+stops automatic installation. It leaves access through your own mounts
+unchanged.
 
 `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
 library access. If Draugr skips an untrusted file that sets one of these
@@ -352,9 +347,9 @@ Reports still work. You can also use `dr-rm` and `dr-stop`.
 run inside the mound depend on the files and tools in that mound. The host
 makes sure that the copy contains only the allowed types and names.
 In a test with sbx 0.53.0, a link caused the copy from the mound to fail
-with "a required privilege is not held by the client" and status 1. That
-still holds on 0.57.0, where the message names `symlinkat`: the privilege
-is Windows refusing to create the link, not sbx refusing to copy it.
+with "a required privilege is not held by the client" and status 1.
+On 0.57.0 the same error mentions `symlinkat`. Windows refused to
+create the link.
 The host check also covers changes in how future versions of sbx copy links.
 
 On a copy into the mound, sbx 0.53.0 could skip a link, report it on stderr,
@@ -489,14 +484,14 @@ Import leaves the shared kit store alone because a kit can change other projects
 Import leaves any plugin library in the archive. The receipt can print a command to extract it.
 The library is shared across projects on the target host.
 
-An agent adapter decides what shape a context import may have, and refuses
-anything else before it uploads. For Hermes Agent that is notes at the root,
-`skills/<group>/<skill>/`, and `conversation/state.db` with its optional
-`-wal`, because everything under `conversation/` lands in `~/.hermes` itself:
-without the check an import could write `config.yaml`, which carries the
-model endpoint, or replace the `plugins/` tree. The mound checks the same
-shapes again before installing. Memory is content the agent is told not to
-trust, so it must not be able to become configuration or code.
+Each agent adapter inspects the import before upload. Hermes accepts
+notes at the root, learned skills in `skills/<group>/<skill>/` and the
+session database in `conversation/state.db` with its optional `state.db-wal`.
+The mound inspects the layout again before installation.
+
+Draugr copies the contents of `conversation/` into `~/.hermes`. It rejects
+other entries there because they can replace `config.yaml`, change the
+model server or overwrite plugins.
 
 Read the project configuration after import. Run `dr-trust` to approve it. Then run `dr-name check` in the target repository.
 While the configuration is untrusted, the command can only report an incomplete result or a problem it already found.

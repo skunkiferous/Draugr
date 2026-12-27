@@ -133,9 +133,8 @@ _all_rules() {
         wsl) re='^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:[0-9]+$' ;;
         *)   return 0 ;;
     esac
-    # Return 2 if the query fails. Every caller treats an empty answer as
-    # "no port is open on that machine", which is a statement about the
-    # policy, so a query that did not read the policy must not produce it.
+    # Return 2 on failure. An empty list means the query succeeded and found
+    # no open ports.
     local _json _res
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
     _res=$(printf '%s\n' "$_json" |
@@ -177,13 +176,11 @@ _write_host_env() {
 
     # The WSL side only: this file exists to carry an address the mound cannot
     # work out, and the win side has no address to carry.
-    # Read the rules before building the list. A failed query would otherwise
-    # arrive as an empty list and write DRAUGR_WSL_REACH="" into the mound,
-    # which says every port was closed. The file exists to tell the agent what
-    # is true, so leave the old one in place and say why.
+    # If the query fails, keep the previous address file. An empty
+    # DRAUGR_WSL_REACH tells the agent that all ports are closed.
     _rules=$(_all_rules wsl) || {
         dr_warn "could not read the port rules of $DRAUGR_SANDBOX"
-        printf '  %sThe address file in the mound was left as it was.%s\n' \
+        printf '  %sDraugr left the address file in the mound unchanged.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         return 0
     }
@@ -226,14 +223,12 @@ if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
     _sides=${side:-win wsl}
     rules=
     for _s in $_sides; do
-        # A command substitution drops the exit status of what ran inside it.
-        # Without this, a failed query joins the listing as no rules at all,
-        # and the report below states that the mound can reach nothing on this
-        # machine. That is the invented claim the comment above refuses.
+        # Keep the query status. A failed query must not look like an empty
+        # list of rules.
         _one=$(_all_rules "$_s") || dr_die \
             "cannot list the $_s policy rules of $DRAUGR_SANDBOX" \
             "Draugr cannot say which ports the mound can reach." \
-            "Look at it yourself with:  dr-policy"
+            "Run dr-policy to see the rules."
         rules="$rules$_one"$'\n'
     done
     rules=$(printf '%s' "$rules" | grep '[^[:space:]]') || rules=
@@ -258,13 +253,12 @@ if [ -z "$only" ] && [ ${#open[@]} -eq 0 ] && [ ${#close[@]} -eq 0 ]; then
 
     dr_heading "ports $DRAUGR_SANDBOX can reach:"
     for _s in $_sides; do
-        # Read before the loop, not in a process substitution. A failure there
-        # is invisible to the loop, which would print nothing for this side
-        # under a heading that promises its rules.
+        # Read the rules before the loop. Process substitution hides the
+        # exit status and can leave one side of the report empty.
         _side_rules=$(_all_rules "$_s") || dr_die \
             "cannot list the $_s policy rules of $DRAUGR_SANDBOX" \
             "The list above this line is incomplete." \
-            "Look at it yourself with:  dr-policy"
+            "Run dr-policy to see the rules."
         while IFS= read -r r; do
             [ -n "$r" ] || continue
             # EVERY LINE SAYS WHICH MACHINE. A bare address:port was clear when
@@ -381,13 +375,12 @@ for port in "${open[@]+"${open[@]}"}"; do
     # Already correct, so do nothing, and say little. This runs at each dr-up.
     # You stop reading the output of a command that changes the machine at each
     # start.
-    # A failed query compares unequal to $want, which reads as "not open yet"
-    # and sends this command on to replace rules it never read. Stop instead:
-    # nothing has been changed at this point.
+    # Stop if the query fails. Otherwise the comparison with $want can
+    # replace rules that Draugr never read.
     _already=$(dr_reach_open "$side" "$port") || dr_die \
         "cannot read the policy rules of $DRAUGR_SANDBOX for port $port" \
         "Nothing was changed. Draugr cannot tell whether the port is open." \
-        "Look at it yourself with:  dr-policy"
+        "Run dr-policy to see the rules."
     if [ "$_already" = "$want" ]; then
         dr_info "$side $port already open at $want"
         _warn_if_loopback_only "$port"
@@ -464,14 +457,12 @@ if [ -n "$only" ]; then
 
     # Report rules for unrequested ports. Reuse _all_rules so this
     # report agrees with the no-argument listing and _write_host_env.
-    # This report is a courtesy at the end of work that already succeeded, and
-    # dr-up runs this command at each start, so a failed query warns here
-    # rather than failing the whole command. Saying nothing would read as
-    # "no unrequested port is open", which nothing checked.
+    # The changes succeeded. Warn if the final report fails so dr-up can
+    # continue without implying that all other ports are closed.
     _others=
     if ! _unrequested=$(_all_rules); then
         dr_warn "could not check $DRAUGR_SANDBOX for ports this project does not ask for"
-        printf '  %sThe ports opened above are unaffected. Look with:  dr-policy%s\n' \
+        printf '  %sThe ports listed above remain open. Run dr-policy to see the rules.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
         _unrequested=
     fi

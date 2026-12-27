@@ -232,16 +232,13 @@ fi
 # state machine, and `dr-up --print` shows correctly what dr-go does.
 "$_dr_bin/dr-up" ${DR_ASSUME_YES:+--yes}
 
-# An agent whose only model is a local one cannot work without one. Refuse
-# here, where both attach methods pass, rather than leaving dr-doctor as the
-# only place that notices. Without this the agent started, read whatever
-# endpoint its own settings file still held, and either failed on the first
-# prompt or reached an address configured for something else.
+# Require a model for both ways to attach. Otherwise the agent can reuse a
+# server address from an earlier session.
 if [ -z "${DRAUGR_MODEL:-}" ] && dr_agent_model_required; then
-    dr_die "$DRAUGR_AGENT needs DRAUGR_MODEL, and nothing set it" \
-        "This agent has no cloud credential to fall back on, which is the point of it." \
-        "Without a model it keeps whatever endpoint its own settings still hold." \
-        "Run dr-doctor. It prints the keys this agent needs and where to put them."
+    dr_die "$DRAUGR_AGENT needs DRAUGR_MODEL" \
+        "This agent requires a local model." \
+        "Without a model name, the agent can reuse an old server address." \
+        "Run dr-doctor to see which values to set and where to put them."
 fi
 
 # Test the model before starting the agent so an unavailable server stops
@@ -253,14 +250,14 @@ if [ -n "$DRAUGR_MODEL" ]; then
         "The mound needs it to connect to port $DRAUGR_MODEL_URL."
 
     case $(dr_model_probe "$model_url") in
-        # Both are refusals, because a partial session is not possible. Start
-        # the service, or say that you want to use the cloud once.
+        # Stop if the agent cannot reach the model. Only agents with a
+        # cloud provider can run without DRAUGR_MODEL.
         dead)
             dr_die "nothing answers at $model_url" \
                 "DRAUGR_MODEL is \"$DRAUGR_MODEL\", so each prompt fails with a" \
                 "dial error that names only that address." \
                 "Start it:  $DRAUGR_SHARE/ollama-proxy/ollama-proxy start" \
-                "Or run this one session on the cloud:  DRAUGR_MODEL= dr-go" ;;
+                "If your agent supports a cloud provider, run DRAUGR_MODEL= dr-go for one cloud session." ;;
         stalled)
             dr_die "the proxy at $model_url answers, but no server is behind it" \
                 "Its /healthz answers and /api/version does not. Thus the proxy" \
@@ -299,9 +296,8 @@ fi
 # Only when sbx SAYS which agent it installed. With no answer, nothing here
 # refuses: unknown is not a reason to stop a session.
 if [ "$DRAUGR_AGENT" != shell ]; then
-    # Compare against the workload, not the name. An agent Draugr adds runs
-    # a kit whose name is not the agent's, so a plain comparison would
-    # refuse every session of such an agent.
+    # sbx records the workload name. A custom agent can use a different name
+    # in Draugr.
     _in_mound=$(dr_sandbox_agent "$DRAUGR_SANDBOX")
     if [ -n "$_in_mound" ] && ! dr_agent_installed_is_configured "$_in_mound"; then
         dr_die \

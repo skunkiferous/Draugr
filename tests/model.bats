@@ -376,18 +376,10 @@ fake_curl() {
         "$DR_ROOT/share/ollama-proxy/ollama-proxy"
 }
 
-# --- advice about the proxy hook ---------------------------------------------
-#
-# A mound that uses a local model is useless until the proxy runs, and
-# nobody should start it by hand after each reboot. These tests are about
-# SILENCE as much as about the message: the advice appears on every command
-# while it applies, so a case that should be quiet and is not would be worse
-# than no advice at all.
-#
-# Three conditions, each tested alone. One assertion on the positive case
-# would pass even if the function ignored two of them.
+# Test each condition for the proxy advice separately. A working
+# configuration must not trigger the same advice on every command.
 
-@test "model advice: it names the fix when the endpoint is down and no hook runs" {
+@test "model advice: explains how to start a stopped proxy when no hook exists" {
     DRAUGR_MODEL=somemodel
     # A port nothing listens on, so the probe reports dead without waiting
     # for a timeout.
@@ -400,7 +392,7 @@ fake_curl() {
     [[ "$output" == *"dr-init --model-hook"* ]]
 }
 
-@test "model advice: it is silent once a hook is installed" {
+@test "model advice: skips advice when a hook exists" {
     DRAUGR_MODEL=somemodel
     DRAUGR_MODEL_URL=59997
     mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
@@ -412,7 +404,7 @@ fake_curl() {
     [ -z "$output" ]
 }
 
-@test "model advice: it is silent when the endpoint answers" {
+@test "model advice: skips advice when the server responds" {
     DRAUGR_MODEL=somemodel
     DRAUGR_MODEL_URL=59997
     # Pass the state, which is what dr-status does rather than probe twice.
@@ -424,7 +416,7 @@ fake_curl() {
     done
 }
 
-@test "model advice: it is silent for a project that uses no local model" {
+@test "model advice: skips advice for projects without a local model" {
     DRAUGR_MODEL=
     DRAUGR_MODEL_URL=59997
     run dr_model_hook_advice "$DR_TMP/repo" dead
@@ -432,7 +424,7 @@ fake_curl() {
     [ -z "$output" ]
 }
 
-@test "dr-init --model-hook: installs the shipped hook and refuses to clobber" {
+@test "dr-init --model-hook: installs the hook and protects existing files" {
     run dr-init --model-hook
     [ "$status" -eq 0 ]
     [ -x "$DRAUGR_CONFIG_HOME/hooks/post-up" ]
@@ -457,9 +449,9 @@ fake_curl() {
     [[ "$output" != *mine* ]]
 }
 
-@test "dr-init --model-hook: it touches no project" {
-    # It is set-up for this machine, not for a repository, so it must work
-    # outside one and write nothing into the working directory.
+@test "dr-init --model-hook: leaves project files unchanged" {
+    # The hook applies to all projects. Installation must work outside a
+    # repository and leave the working directory unchanged.
     mkdir -p "$DR_TMP/notarepo"
     cd "$DR_TMP/notarepo"
     run dr-init --model-hook
@@ -469,38 +461,33 @@ fake_curl() {
 }
 
 
-# --- dr-init offers the hook ------------------------------------------------
+# dr-init loads the configured module before it applies --agent. Reload the
+# selected module so a Claude secret cannot hide the offer for Hermes.
 #
-# The offer reads the agent's module, and dr-init applies --agent AFTER the
-# module is loaded from the configuration. Without a reload it asks the wrong
-# module: claude.sh reports an anthropic secret, which suppresses the offer.
-# That shipped once, so the reload has a test of its own.
-#
-# These need a repository under /mnt/<drive>, which the suite's own setup does
-# not build, so each one makes its own and changes into it. The cd has to be
-# in the test body: dr_make_win_repo runs in a command substitution, and a cd
-# inside that subshell would be lost.
+# Create a repository under /mnt/<drive> for each test. Change directories
+# in the test itself. A cd in the dr_make_win_repo subshell cannot change
+# the caller's directory.
 
-@test "dr-init offer: --agent hermes-local reaches the agent's own module" {
+@test "dr-init offer: --agent hermes-local loads the Hermes module" {
     REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$REPO" || return 1
     run dr-init --agent hermes-local
     [ "$status" -eq 0 ]
-    [[ "$output" == *"runs on a model on this machine"* ]]
+    [[ "$output" == *"uses a local model"* ]]
     [[ "$output" == *"dr-init --model-hook"* ]]
 }
 
-@test "dr-init offer: it is silent for an agent with a vendor behind it" {
+@test "dr-init offer: skips the hook offer for a cloud provider" {
     # Claude Code signs in to Anthropic, so there is no local proxy to start
     # and the offer would be noise in every project on the machine.
     REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$REPO" || return 1
     run dr-init --agent claude
     [ "$status" -eq 0 ]
-    [[ "$output" != *"runs on a model on this machine"* ]]
+    [[ "$output" != *"uses a local model"* ]]
 }
 
-@test "dr-init offer: it is silent once the hook is installed" {
+@test "dr-init offer: skips the offer when the hook already exists" {
     REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$REPO" || return 1
     mkdir -p "$DRAUGR_CONFIG_HOME/hooks"
@@ -511,7 +498,7 @@ fake_curl() {
     [[ "$output" != *"dr-init --model-hook"* ]]
 }
 
-@test "dr-init: a misspelled --agent is refused before anything is written" {
+@test "dr-init: rejects an unknown agent before writing files" {
     REPO=$(dr_make_win_repo) || skip "no writable path under /mnt/<drive> on this machine"
     cd "$REPO" || return 1
     run dr-init --agent hermer-local
@@ -523,11 +510,9 @@ fake_curl() {
 }
 
 @test "dr-init: a misspelled --agent creates no repository" {
-    # This is the test for WHERE the check sits. dr_context_create turns a
-    # plain directory into a git repository when DRAUGR_ON_MISSING_REPO says
-    # to, so a name that cannot run has to be refused before that runs. In a
-    # directory that is already a repository the position is invisible, which
-    # is why this one deliberately starts without one.
+    # Start outside a repository. If DRAUGR_ON_MISSING_REPO permits
+    # creation, dr_context_create can create a repository. Reject an unknown
+    # agent first.
     local root dir
     root=$(dr_win_root) || skip "no writable path under /mnt/<drive> on this machine"
     dir="$root/draugr-test.${DR_TMP##*/}/fresh"

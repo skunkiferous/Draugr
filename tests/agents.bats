@@ -233,13 +233,10 @@ modules() {
     done
 }
 
-# --- the workload reference --------------------------------------------------
-#
-# sbx accepts one of its own agent names OR a kit reference in the same
-# position. Every built-in agent is its own reference, so the mapping is
-# invisible for all of them, and that invisibility is what these test.
+# Workload references. sbx accepts a built-in agent name or a kit reference.
+# Custom agents supply their own references.
 
-@test "agent workload: a built-in agent is its own reference" {
+@test "agent workload: uses the built-in agent name as the reference" {
     local a
     for a in claude codex devin shell; do
         DRAUGR_AGENT=$a dr_agent_load
@@ -250,31 +247,28 @@ modules() {
     done
 }
 
-@test "agent workload: hermes-local names a kit, not its own name" {
+@test "agent workload: passes a kit reference for hermes-local" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     local ref; ref=$(dr_agent_workload_ref)
-    # Not the agent name: sbx does not know it, and passing it through
-    # fails at creation with a message about an unknown agent.
+    # sbx rejects the Draugr name hermes-local at creation.
     [ "$ref" != hermes-local ]
-    # A reference sbx can resolve. docker.io is in kit.allowedSources, so
-    # no setting has to change for this to load.
+    # docker.io is already in kit.allowedSources.
     [[ "$ref" == docker.io/* ]]
 }
 
 @test "agent workload: hermes-local is in the list of agents" {
-    # Without this, dr-config rejects the name and the agent cannot be
-    # selected at all, whatever the module says.
+    # dr-config must recognize the agent name before it can load the module.
     printf '%s\n' "${DR_AGENTS[@]}" | grep -qx hermes-local
 }
 
 # --- the agent's own kit -----------------------------------------------------
 
-@test "agent kit: only an agent that needs one names a kit" {
+@test "agent kit: lists a kit only for agents that require one" {
     local a
     for a in claude codex devin shell; do
         DRAUGR_AGENT=$a dr_agent_load
-        # Return 1, not an empty line. dr_kit_refs appends what it is given,
-        # so an empty line would become an empty --kit argument.
+        # Return 1 when no kit applies. An empty line gives sbx an empty
+        # --kit argument.
         run dr_agent_kit_ref
         [ "$status" -eq 1 ]
         [ -z "$output" ]
@@ -287,12 +281,10 @@ modules() {
     [ -f "$output/spec.yaml" ]
 }
 
-@test "agent kit: the hermes-local kit closes the cloud model endpoints" {
-    # The workload this agent uses allows sixteen hosts and declares
-    # credentials for four vendors. A mixin cannot remove those rules, so it
-    # denies the model endpoints instead: deny wins over allow in v3, and a
-    # key that cannot reach its host cannot be used. An edit that drops one
-    # of these fails here.
+@test "agent kit: the hermes-local kit blocks cloud model services" {
+    # The workload allows 16 hosts and declares credentials for four
+    # vendors. The mixin must block the cloud model services with deny
+    # rules.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml" host
     [ -f "$spec" ]
     for host in api.anthropic.com platform.claude.com api.openai.com \
@@ -304,15 +296,9 @@ modules() {
     done
 }
 
-@test "agent kit: the hermes-local kit never configures the agent" {
-    # It used to write the endpoint into config.yaml from a startup command.
-    # That ran with the address the mound was BUILT with, which goes stale
-    # when WSL restarts, so the writing moved to the attach file. A kit that
-    # writes it again would reintroduce the stale address.
-    #
-    # The kit does carry a lifecycle now, to install the packages the image
-    # leaves out. That is the install phase, which runs once and configures
-    # nothing. A startup command is the thing to keep out.
+@test "agent kit: the hermes-local kit leaves model setup to the startup file" {
+    # A kit startup command keeps the address from creation. WSL can change
+    # that address at the next boot. Set the address when the user attaches.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
     run grep -nE '^[^#]*(hermes config set|^ *startup:)' "$spec"
     [ "$status" -ne 0 ] || {
@@ -322,31 +308,26 @@ modules() {
 }
 
 @test "agent kit: the hermes-local kit installs python3" {
-    # The published image has no python3 and no pip, which both the Claude
-    # and the Codex images carry. An agent without them cannot write a
-    # throwaway script, so a Hermes mound was not a usable one.
+    # The published image lacks python3 and pip. The kit supplies them.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
     run grep -nE '^[^#]*apt-get install' "$spec"
     [ "$status" -eq 0 ]
 
-    # The command is a folded YAML scalar, so the package names sit on their
-    # own lines. Read the command body, and only that: the lifecycle
-    # description says "Install python3" too, and matching that would let a
-    # test pass for a kit that installs nothing of the sort.
+    # Read the entire folded YAML command. Package names span several lines
+    # and can also appear in comments.
     run awk '/- command: >-/{c=1; next} /user:/{c=0} c' "$spec"
     [ "$status" -eq 0 ]
     [[ "$output" == *python3* ]]
 
-    # The packages are fetched in the install phase, so the archives have to
-    # be reachable then, and only then.
+    # Allow package downloads only during installation.
     run awk '/^ *install:/{p=1} /^ *runtime:/{p=0} p && /deb.debian.org/{found=1}
              END{exit !found}' "$spec"
     [ "$status" -eq 0 ]
 }
 
-@test "agent kit: the hermes-local kit declares no credential of its own" {
-    # Nothing here reaches a vendor, so there is no key to hold. Adding one
-    # would give the sbx proxy something to inject.
+@test "agent kit: the hermes-local kit declares no credentials" {
+    # A credential declaration lets the proxy supply a key. The local agent
+    # needs none.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
     run grep -nE '^[^#]*credential@1' "$spec"
     [ "$status" -ne 0 ] || {
@@ -356,14 +337,8 @@ modules() {
 }
 
 @test "agent kit: the hermes-local kit adds no runtime allow rule" {
-    # The model endpoint's allow belongs in DRAUGR_WSL_REACH, next to every
-    # other rule the project has, where dr-policy shows it. An allow hidden
-    # in the kit would be the one rule dr-policy could not explain.
-    #
-    # The install phase is different: nothing it reaches is available to the
-    # agent, so dr-policy has nothing to explain about it. The check is
-    # therefore about the runtime phase only, and an allow moved from the
-    # install block into the runtime block still has to fail it.
+    # DRAUGR_WSL_REACH controls access to the model server. Keep that rule
+    # visible to dr-policy and dr-up.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml"
     run awk '/^ *install:/{p="install"} /^ *runtime:/{p="runtime"}
              p == "runtime" && /^[^#]*allow/{print NR": "$0; found=1}
@@ -375,8 +350,7 @@ modules() {
 }
 
 @test "agent kit: the hermes-local kit leaves the code hosts open" {
-    # They are in the machine-wide sbx defaults, they are not model
-    # endpoints, and denying them would break git inside the mound.
+    # Git needs these hosts. The machine-wide defaults already allow them.
     local spec="$DR_ROOT/share/hermes-local/spec.yaml" host
     for host in github.com api.github.com raw.githubusercontent.com; do
         grep -qE "^[[:space:]]*-[[:space:]]+\"?$host\"?[[:space:]]*$" "$spec" && {
@@ -387,14 +361,10 @@ modules() {
     return 0
 }
 
-# --- preparing the agent inside the mound ------------------------------------
-#
-# Hermes reads its endpoint only from a configuration file: no flag carries
-# it and the documented environment variable is not implemented. The file has
-# to be written at ATTACH, because a bare DRAUGR_MODEL_URL resolves to this
-# machine's current address and WSL gets a new one when it restarts.
+# Hermes reads the model server address only from config.yaml. Set it before
+# each session to use the current WSL address.
 
-@test "model setup: no agent prepares anything in the mound by default" {
+@test "model setup: the default adapter generates no setup commands" {
     local a
     for a in claude codex devin shell; do
         DRAUGR_AGENT=$a dr_agent_load
@@ -404,7 +374,7 @@ modules() {
     done
 }
 
-@test "model setup: hermes-local writes the endpoint it is given" {
+@test "model setup: hermes-local writes the specified server address" {
     DRAUGR_AGENT=hermes-local
     dr_agent_load
 
@@ -413,11 +383,8 @@ modules() {
     # A shell line for the attach file, not a KEY=value pair.
     [[ "$output" == *"hermes config set model.base_url"* ]]
 
-    # The provider has to be pinned here and not only passed as a flag. The
-    # workload's own startup command writes whichever vendor secret is bound
-    # into the same file on every start, so a mound with an Anthropic secret
-    # comes up holding provider anthropic. Leaving that in place would make
-    # anything that reads the file rather than the flags follow it.
+    # The workload can write a vendor provider at startup. A command flag
+    # alone leaves that provider in the file.
     [[ "$output" == *"model.provider custom"* ]]
     [[ "$output" == *"model.default somemodel"* ]]
     # The /v1 suffix is added once and not twice.
@@ -425,10 +392,8 @@ modules() {
     [[ "$output" != *"/v1/v1"* ]]
     [[ "$output" == *"model.ollama_num_ctx"* ]]
     [[ "$output" == *131072* ]]
-    # EVERY line reports its own failure, checked per line rather than over
-    # the whole output: with one report anywhere, a missing one on another
-    # line passes. Without it the attach runs against whatever the file
-    # already held, which is the stale address this function exists to stop.
+    # Each write must report its own failure. A single warning elsewhere
+    # cannot cover a failed endpoint change.
     local line
     while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -447,16 +412,14 @@ modules() {
     # would have to reload for.
     [[ "$output" != *ollama_num_ctx* ]]
 
-    # No endpoint: nothing at all, rather than a line that writes an empty
-    # base_url over a working one.
+    # An empty address must leave the existing base_url intact.
     run dr_agent_model_setup "" somemodel
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
 
-@test "model setup: the attach file carries the setup lines" {
-    # dr_attach_rc is what reaches the mound. A function nothing calls would
-    # pass every test above and configure nothing.
+@test "model setup: the startup file includes the model commands" {
+    # Test dr_attach_rc too. This is the file the mound receives.
     run grep -nE 'dr_agent_model_setup .\$url' "$DR_ROOT/lib/common.sh"
     [ "$status" -eq 0 ] || {
         printf 'nothing puts the setup lines in the attach file\n' >&2
@@ -464,9 +427,9 @@ modules() {
     }
 }
 
-@test "agent env: hermes-local asks for a context that Hermes accepts" {
-    # Hermes refuses to use tools below 64,000 tokens and says so. A default
-    # under that limit would look configured and not work.
+@test "agent env: the example context size meets the Hermes minimum" {
+    # Hermes requires a context window of at least 64,000 tokens to run
+    # tools.
     DRAUGR_AGENT=hermes-local dr_agent_load
     local example
     example=$(grep -oE 'DRAUGR_MODEL_CTX="?[0-9]+' "$DR_ROOT/share/config.example" |
@@ -475,8 +438,8 @@ modules() {
 }
 
 @test "agent model: hermes-local pins the provider" {
-    # With no provider, Hermes resolves "auto", which finds no credential
-    # and no endpoint, and the session fails on the first prompt.
+    # Without a provider, Hermes selects "auto". The first prompt fails
+    # because it lacks both an address and credentials.
     DRAUGR_AGENT=hermes-local dr_agent_load
     run dr_agent_model_args http://example.test:11435/v1 somemodel
     [ "$status" -eq 0 ]
@@ -484,7 +447,7 @@ modules() {
     [[ "$output" == *somemodel* ]]
 }
 
-@test "agent secret: hermes-local needs none, because the model is local" {
+@test "agent secret: hermes-local needs no vendor credentials" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     run dr_agent_secret
     [ "$status" -eq 1 ]
@@ -492,14 +455,10 @@ modules() {
     [ -n "$(dr_agent_signin somesvc)" ]
 }
 
-# --- the name sbx records -----------------------------------------------------
-#
-# sbx stores what it installed. For its own agents that is the agent name;
-# for a kit reference it is the kit's name. Every command that compares the
-# two has to know the difference, or an agent Draugr adds looks like the
-# wrong agent in its own mound.
+# sbx records the installed workload name. Built-in agents keep their names.
+# A custom agent can use a different kit name.
 
-@test "workload name: a built-in agent records its own name" {
+@test "workload name: sbx records the built-in agent name" {
     local a
     for a in claude codex devin shell; do
         DRAUGR_AGENT=$a dr_agent_load
@@ -510,7 +469,7 @@ modules() {
     done
 }
 
-@test "workload name: a reference is reduced to the kit name" {
+@test "workload name: extracts the kit name from a reference" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     # Measured: sbx ls --json reports "hermes-agent" for this workload.
     [ "$(dr_agent_workload_name)" = hermes-agent ]
@@ -525,12 +484,8 @@ modules() {
 }
 
 @test "installed agent: the kit name counts as the configured agent" {
-    # dr-go refuses the session and dr-mem loads the wrong layout when this
-    # is wrong, so both the yes and the no cases are tested.
-    #
-    # A plain assignment, not a prefix: the function reads DRAUGR_AGENT at
-    # call time, as every caller does, and a prefix would not survive the
-    # load.
+    # Test both outcomes. A mismatch can block dr-go or select the wrong
+    # memory layout in dr-mem.
     DRAUGR_AGENT=hermes-local
     dr_agent_load
 
@@ -539,8 +494,7 @@ modules() {
     run dr_agent_installed_is_configured hermes-local
     [ "$status" -eq 0 ]
 
-    # A genuinely different agent still has to be caught. That check is the
-    # reason the comparison exists.
+    # Reject a different agent.
     run dr_agent_installed_is_configured claude
     [ "$status" -ne 0 ]
 
@@ -548,10 +502,7 @@ modules() {
     run dr_agent_installed_is_configured ""
     [ "$status" -ne 0 ]
 
-    # And still not a match when there is no configured agent to compare it
-    # with. Without the guard, two empty strings are equal, the mound reads
-    # as holding the right agent, and dr-go attaches to one it knows nothing
-    # about. This is the case the guard is for.
+    # Two empty strings must never count as a match.
     DRAUGR_AGENT=
     run dr_agent_installed_is_configured ""
     [ "$status" -ne 0 ]
@@ -565,32 +516,25 @@ modules() {
     [ "$status" -ne 0 ]
 }
 
-@test "known layouts: the list names only agents whose memory is measured" {
-    # dr-mem prints this list in the message that says a layout is unknown.
-    # A module can exist for an agent whose layout is not measured, and
-    # naming it there would contradict the sentence above it.
+@test "known layouts: lists only agents with supported memory layouts" {
+    # List only supported memory layouts in the dr-mem error.
     run dr_agent_mem_known
     [[ "$output" == *claude* ]]
     [[ "$output" == *codex* ]]
     [[ "$output" == *hermes-local* ]]
     [[ "$output" != *default* ]]
 
-    # dr_kit_reserved_names needs every module, so that list is different
-    # and must keep hermes-local in it.
+    # dr_kit_reserved_names needs the full list of modules, including
+    # hermes-local.
     run dr_agent_known
     [[ "$output" == *hermes-local* ]]
 }
 
-# ---------------------------------------------------------------------------
-# Hermes Agent memory
-#
-# The script that runs in the mound is run here directly against a fixture
-# home, under the same POSIX sh the mound uses. That tests the rules it
-# applies, rather than a stand-in for them.
-# ---------------------------------------------------------------------------
+# Hermes memory. Run the mound's script under POSIX sh with a temporary home
+# directory.
 
-# Build a home that looks like a mound's: notes, one shipped skill, one
-# learned skill, a lock file, and a session store with a write-ahead log.
+# Create notes, one bundled skill, one learned skill, a lock file and a
+# session database with a write-ahead log.
 hermes_fixture() {
     local h="$1/.hermes"
     mkdir -p "$h/memories" "$h/skills/research/arxiv" \
@@ -614,7 +558,7 @@ hermes_run() {
     sh -c "$(_dr_hermes_state_script)" sh "$action" "$mode" "$home" "$stage"
 }
 
-@test "hermes memory: the packed tree keeps notes, learned skills and the store apart" {
+@test "hermes memory: exports notes, learned skills and sessions separately" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -632,7 +576,7 @@ hermes_run() {
     [ -f "$stage/conversation/state.db-wal" ]
 }
 
-@test "hermes memory: the export leaves the shipped skills behind" {
+@test "hermes memory: excludes bundled skills from the export" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -640,15 +584,14 @@ hermes_run() {
     run hermes_run pack newest "$home" "$stage"
     [ "$status" -eq 0 ]
 
-    # arxiv is named in .bundled_manifest, so the image supplies it in the
-    # mound that receives the import. Carrying it would move 3.7 MB of files
-    # that are already there.
+    # The bundled manifest lists arxiv. The destination image already
+    # includes it.
     [ ! -e "$stage/skills/research/arxiv" ]
     run find "$stage/skills" -mindepth 2 -maxdepth 2 -type d
     [ "$(printf '%s\n' "$output" | grep -c .)" -eq 1 ]
 }
 
-@test "hermes memory: without the manifest no skill is carried at all" {
+@test "hermes memory: skips all skills if the manifest is missing" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -657,8 +600,8 @@ hermes_run() {
     run hermes_run pack newest "$home" "$stage"
     [ "$status" -eq 0 ]
 
-    # Every skill looks learned when nothing says which were shipped. Naming
-    # none is the safe answer; naming all of them would move the whole tree.
+    # If the manifest is missing, skip all skills. Otherwise the export can
+    # include the entire bundled collection.
     [ ! -e "$stage/skills" ]
 }
 
@@ -678,7 +621,7 @@ hermes_run() {
     [ ! -e "$stage/conversation/state.db-shm" ]
 }
 
-@test "hermes memory: off carries the notes and no conversation" {
+@test "hermes memory: off exports notes without conversations" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -690,7 +633,7 @@ hermes_run() {
     [ ! -e "$stage/conversation" ]
 }
 
-@test "hermes memory: a note named like one of the trees stops the export" {
+@test "hermes memory: a reserved note name stops the export" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage" name
     for name in skills conversation; do
         rm -rf "$home" "$stage"
@@ -699,14 +642,13 @@ hermes_run() {
         printf 'not a tree\n' > "$home/.hermes/memories/$name"
 
         run hermes_run pack newest "$home" "$stage"
-        # An import reads those two names as trees, so the file would be
-        # treated as one. Refuse rather than move it into the wrong place.
+        # Reject these names because imports reserve them for directories.
         [ "$status" -eq 3 ]
         [[ "$output" == *"$name"* ]]
     done
 }
 
-@test "hermes memory: the listed hashes name the packed paths, not the mound paths" {
+@test "hermes memory: lists hashes with the paths used in the export" {
     local home="$DR_TMP/mound"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -714,8 +656,8 @@ hermes_run() {
     run hermes_run list newest "$home"
     [ "$status" -eq 0 ]
 
-    # dr-mem compares this list before and after the copy, so the names have
-    # to match the packed tree for the comparison to mean anything.
+    # The list and the export must use the same paths. dr-mem compares the
+    # lists before and after the copy.
     [[ "$output" == *"  USER.md"* ]]
     [[ "$output" == *"  skills/research/draugr-learned/SKILL.md"* ]]
     [[ "$output" == *"  conversation/state.db"* ]]
@@ -724,7 +666,7 @@ hermes_run() {
     [ "$(printf '%s\n' "$output" | grep -c .)" -eq 5 ]
 }
 
-@test "hermes memory: import merges learned skills into the shipped tree" {
+@test "hermes memory: adds learned skills and keeps bundled skills" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -738,8 +680,7 @@ hermes_run() {
     run hermes_run unpack newest "$home" "$stage"
     [ "$status" -eq 0 ]
 
-    # The learned skill returns and the shipped one survives: the import adds
-    # to the skill tree, it does not replace it.
+    # Import learned skills without removing bundled skills.
     [ -f "$home/.hermes/skills/research/draugr-learned/SKILL.md" ]
     [ -f "$home/.hermes/skills/research/arxiv/SKILL.md" ]
     # The notes are replaced by the export's copy.
@@ -747,7 +688,7 @@ hermes_run() {
     [ -f "$home/.hermes/memories/PROJECT.md" ]
 }
 
-@test "hermes memory: import drops the write-ahead log of the store it replaces" {
+@test "hermes memory: removes the old write-ahead log when replacing the database" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -759,13 +700,12 @@ hermes_run() {
     run hermes_run unpack newest "$home" "$stage"
     [ "$status" -eq 0 ]
 
-    # SQLite reads a -shm against the database beside it, so one left from
-    # another database would be read against the imported one.
+    # Remove the old -shm before SQLite can use it with the new database.
     [ ! -e "$home/.hermes/state.db-shm" ]
     [ "$(cat "$home/.hermes/state.db-wal")" = wal ]
 }
 
-@test "hermes memory: present answers for notes, learned skills or a store" {
+@test "hermes memory: detects notes, learned skills or a session database" {
     local home="$DR_TMP/mound"
     mkdir -p "$home/.hermes"
 
@@ -789,18 +729,15 @@ hermes_run() {
     [ "$status" -ne 0 ]
 }
 
-@test "hermes sessions: presence reads the store, not the empty directory" {
+@test "hermes sessions: reads the database to find sessions" {
     DRAUGR_AGENT=hermes-local dr_agent_load
 
-    # ~/.hermes/sessions exists in the image and stays empty: every session
-    # is in state.db. A directory test there answers "none" for a mound that
-    # holds a conversation, and dr-go would then drop --continue from every
-    # session this agent starts.
+    # Hermes stores sessions in state.db. Even with active sessions,
+    # ~/.hermes/sessions stays empty.
     run grep -nE '^[^#]*hermes/sessions' "$DR_ROOT/lib/agents/hermes-local.sh"
     [ "$status" -ne 0 ]
 
-    # Run the script the mound would run, against a stand-in for the agent,
-    # so the three answers come out of the real parsing and not a stub of it.
+    # Run the actual parser with a stub for Hermes. Test all three results.
     mkdir -p "$DR_TMP/bin"
     dr_mound_sh() { PATH="$DR_TMP/bin:$PATH" sh -c "$1" sh; }
 
@@ -821,51 +758,44 @@ hermes_run() {
     [ "$(dr_agent_session_present)" = unknown ]
 }
 
-@test "hermes memory: the directories it names are the ones Hermes uses" {
+@test "hermes memory: reports the Hermes memory and home directories" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     DR_MOUND_HOME=/home/agent
 
-    # dr-mem creates the PARENT of mem_dir and copies into it, so naming
-    # ~/.hermes itself there would replace the config and the store with it.
+    # dr-mem copies files into the parent of mem_dir. Keep the notes under
+    # memories/ to protect the configuration and database.
     [ "$(dr_agent_mem_dir /repo)" = /home/agent/.hermes/memories ]
     [ "$(dr_agent_mem_survey)" = /home/agent/.hermes ]
     [ "$(dr_agent_mem_transcript_paths)" = conversation ]
 }
 
-@test "hermes plugins: supported, but never through the agent's own CLI" {
+@test "hermes plugins: uses the Draugr installer for plugins" {
     DRAUGR_AGENT=hermes-local dr_agent_load
 
     # Draugr builds the library itself, so dr-plugin must not refuse.
     run dr_agent_plugin_supported
     [ "$status" -eq 0 ]
 
-    # The verbs stay unimplemented on purpose. Every one of them ends in the
-    # missing plugin runtime, and an install that fails partway through is
-    # worse than one that never starts. dr-plugin reaches lib/plugins/hermes.sh
-    # instead, which places the directory and writes the enabled list.
+    # The image lacks the plugin manager runtime. Even a failed installation
+    # can return 0. Keep the native commands disabled.
     run dr_agent_plugin_cli list
     [ "$status" -ne 0 ]
     run dr_agent_plugin_cache_var
     [ "$status" -ne 0 ]
 
-    # Hermes reads its plugins from one fixed directory, so a read-only
-    # mount cannot deliver them and there is no seed variable to give.
+    # Hermes reads plugins from one fixed directory. No environment variable
+    # can redirect it to the mount.
     run dr_agent_plugin_seed_var
     [ "$status" -ne 0 ]
 
-    # dr-plugin has to reach that implementation before it reaches the
-    # Claude layout, or a Hermes project falls through to the wrong one.
+    # Dispatch Hermes before the Claude Code branch so each uses its own
+    # layout.
     run grep -n 'lib/plugins/hermes.sh' "$DR_ROOT/bin/dr-plugin"
     [ "$status" -eq 0 ]
 }
 
-# ---------------------------------------------------------------------------
-# The Hermes persona
-#
-# A persona is pushed, never pulled. These tests run the lines the module
-# generates, so they check the bytes that reach the mound and not a
-# description of them.
-# ---------------------------------------------------------------------------
+# Hermes persona. Test the generated commands in a temporary home. The host
+# supplies the persona. The mound must never export it.
 
 # Write a persona on the host and return the emitted attach lines.
 persona_lines() {
@@ -883,22 +813,21 @@ persona_apply() {
     cat "$home/.hermes/SOUL.md"
 }
 
-@test "hermes persona: no file on the host writes nothing in the mound" {
+@test "hermes persona: skips the copy if the host file is missing" {
     DRAUGR_AGENT=hermes-local dr_agent_load
 
-    # The file's existence is the only switch, so someone who keeps none must
-    # not get a line in the attach file at all.
+    # Without a host file, the module must emit no commands.
     run dr_agent_persona_setup
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
 
-@test "hermes persona: the file is pushed to the agent's own path" {
+@test "hermes persona: copies the persona to the Hermes home directory" {
     run persona_lines 'You are terse.'
     [ "$status" -eq 0 ]
 
-    # ~/.hermes/SOUL.md is where Hermes reads it, and $HOME is left for the
-    # mound to expand, because the host does not share the agent's home.
+    # Leave $HOME for the mound to expand. Hermes reads ~/.hermes/SOUL.md
+    # there.
     [[ "$output" == *'$HOME/.hermes/SOUL.md'* ]]
     [[ "$output" == *'base64 -d'* ]]
 }
@@ -912,10 +841,9 @@ persona_apply() {
     [ "$output" = 'You are terse.' ]
 }
 
-@test "hermes persona: prose that would break a quoted line survives" {
-    # Every one of these is why the file is encoded rather than quoted: a
-    # single quote ends a quoted string, a %s is read by a later printf, and
-    # a lone delimiter word would end a heredoc early.
+@test "hermes persona: preserves quotes and shell syntax" {
+    # Include quotes, percent signs and shell syntax to test that encoding
+    # preserves the text exactly.
     local awkward="It's \"quoted\" and 100%s sure.
 SOUL_EOF
 A line with a backslash \\ and a backtick \` in it.
@@ -936,7 +864,7 @@ A line with a backslash \\ and a backtick \` in it.
     [[ "$output" == *empty* ]]
 }
 
-@test "hermes persona: an unreasonably large file is refused" {
+@test "hermes persona: rejects files above the size limit" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$DR_CONFIG_USER/hermes-local"
 
@@ -949,7 +877,7 @@ A line with a backslash \\ and a backtick \` in it.
     [[ "$output" != *'base64 -d'* ]]
 }
 
-@test "hermes persona: the memory export still leaves SOUL.md in the mound" {
+@test "hermes persona: excludes SOUL.md from memory exports" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -957,17 +885,17 @@ A line with a backslash \\ and a backtick \` in it.
     run hermes_run pack newest "$home" "$stage"
     [ "$status" -eq 0 ]
 
-    # Pushed, never pulled: if the export carried it back, one mound's edit
-    # would travel to every other mound on the next import.
+    # Keep edits in one mound from reaching other mounds through memory
+    # exports.
     [ ! -e "$stage/SOUL.md" ]
     [ -f "$home/.hermes/SOUL.md" ]
 }
 
-@test "agent persona: the agents that read the repository push nothing" {
+@test "agent persona: agents that use repository instructions copy no persona" {
     local agent
     for agent in claude codex; do
-        # Each module in its own shell: a module that omits the function
-        # would otherwise inherit the Hermes one and push a Hermes persona.
+        # Load each module in its own shell so a missing function cannot
+        # inherit the Hermes implementation.
         run bash -c ". '$DR_ROOT/lib/common.sh' >/dev/null 2>&1
                      DRAUGR_AGENT=$agent dr_agent_load
                      dr_agent_persona_setup"
@@ -976,17 +904,16 @@ A line with a backslash \\ and a backtick \` in it.
     done
 }
 
-@test "dr-status: names the persona that will reach the mound" {
+@test "dr-status: shows the persona path for the next session" {
     REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
     cd "$REPO" || return 1
 
-    # With no file of your own, the report offers the path to put one at,
-    # because an empty answer would look like the feature does not exist.
+    # If the file is absent, show the user where to save it.
     DRAUGR_AGENT=hermes-local run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *persona* ]]
     [[ "$output" == *"hermes-local/SOUL.md"* ]]
-    [[ "$output" == *"the agent's own"* ]]
+    [[ "$output" == *"No host file"* ]]
 
     # With one, it names the file that is in force instead.
     mkdir -p "$DR_CONFIG_USER/hermes-local"
@@ -994,30 +921,26 @@ A line with a backslash \\ and a backtick \` in it.
     DRAUGR_AGENT=hermes-local run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" == *"hermes-local/SOUL.md"* ]]
-    [[ "$output" != *"the agent's own"* ]]
+    [[ "$output" != *"No host file"* ]]
 
-    # An agent that reads the repository has no persona file, so the row
-    # must not appear at all rather than appear empty.
+    # Omit the row for agents without a persona file.
     DRAUGR_AGENT=claude run dr-status
     [ "$status" -eq 0 ]
     [[ "$output" != *persona* ]]
 }
 
-@test "hermes persona: the attach file carries the persona, with no model set" {
+@test "hermes persona: includes the persona in the startup file even without a model" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$DR_CONFIG_USER/hermes-local"
     printf 'You are terse.\n' > "$DR_CONFIG_USER/hermes-local/SOUL.md"
 
-    # No DRAUGR_MODEL here on purpose. The persona is not part of the model
-    # setup, so it must reach the mound without one, and the whole feature
-    # depends on dr_attach_rc making the call at all.
+    # Leave DRAUGR_MODEL empty to test persona setup independently.
     unset DRAUGR_MODEL
     run dr_attach_rc hermes
     [ "$status" -eq 0 ]
     [[ "$output" == *'base64 -d > "$HOME/.hermes/SOUL.md"'* ]]
 
-    # It has to come before the agent's own command, or the agent reads the
-    # persona that was there before.
+    # Set the persona before starting the agent so it reads the new file.
     local persona_line agent_line
     persona_line=$(printf '%s\n' "$output" | grep -n 'base64 -d' | head -1 | cut -d: -f1)
     agent_line=$(printf '%s\n' "$output" | grep -n '^exec \|^hermes' | tail -1 | cut -d: -f1)
@@ -1026,20 +949,16 @@ A line with a backslash \\ and a backtick \` in it.
     fi
 }
 
-@test "hermes host memory: finds a WSL install, and names where it looked" {
+@test "hermes host memory: finds WSL notes and reports the search paths" {
     DRAUGR_AGENT=hermes-local dr_agent_load
 
-    # With no install on the host, the hint has to say where it looked.
-    # Otherwise the failure reads as "you have nothing", which is a
-    # different statement from "nobody looked in the right place".
+    # If the search fails, show both locations that Draugr tried.
     run dr_agent_mem_host_dir /repo
     [ "$status" -eq 1 ]
     run dr_agent_mem_host_hint /repo
     [[ "$output" == *'.hermes/memories'* ]]
 
-    # With one, the directory is found. Hermes keeps memory globally, so the
-    # repository makes no difference to the answer, and two different
-    # repositories must resolve to the same place.
+    # Hermes uses the same host directory for every repository.
     mkdir -p "$HOME/.hermes/memories"
     run dr_agent_mem_host_dir /repo
     [ "$status" -eq 0 ]
@@ -1049,14 +968,9 @@ A line with a backslash \\ and a backtick \` in it.
 }
 
 
-# --- is this a name that can run? -------------------------------------------
-#
-# DRAUGR_AGENT reaches sbx verbatim, so a misspelling used to surface only at
-# creation, after dr-init had written it into .draugr.conf and the user had
-# committed it. The cost matters as much as the answer: the sbx query must
-# not run for a name DR_AGENTS already holds.
+# Agent names. Reject spelling errors before dr-init saves the name.
 
-@test "agent name: every name Draugr lists is accepted" {
+@test "agent name: accepts every name in the Draugr list" {
     local agent
     for agent in "${DR_AGENTS[@]}"; do
         run dr_agent_name_valid "$agent"
@@ -1064,9 +978,9 @@ A line with a backslash \\ and a backtick \` in it.
     done
 }
 
-@test "agent name: a known name costs no sbx query" {
-    # The mock logs every call. A lookup for a name already in the list
-    # would add 200ms to each command for nothing.
+@test "agent name: skips the sbx query for known names" {
+    # The mock records every call. An unnecessary lookup adds about 200 ms
+    # to each command.
     : > "$DR_MOCK_LOG"
     run dr_agent_name_valid claude
     [ "$status" -eq 0 ]
@@ -1074,7 +988,7 @@ A line with a backslash \\ and a backtick \` in it.
     [ "$output" = 0 ]
 }
 
-@test "agent name: a bare word nothing knows is refused" {
+@test "agent name: rejects a name unknown to Draugr and sbx" {
     run dr_agent_name_valid hermer-local
     [ "$status" -ne 0 ]
     # It did ask sbx before calling the name wrong.
@@ -1082,17 +996,15 @@ A line with a backslash \\ and a backtick \` in it.
     [ "$output" -ge 1 ]
 }
 
-@test "agent name: a name only sbx knows is accepted" {
-    # DR_AGENTS is a snapshot of sbx create --help and goes stale between
-    # sbx releases. A new agent must work without a Draugr release.
+@test "agent name: accepts a new name that sbx recognizes" {
+    # A newer sbx release can support an agent missing from DR_AGENTS.
     export DR_MOCK_AGENTS="claude, codex, brandnew"
     run dr_agent_name_valid brandnew
     [ "$status" -eq 0 ]
 }
 
 @test "agent name: a kit reference passes through" {
-    # sbx accepts a kit reference wherever it accepts an agent name, and
-    # hermes-local works that way itself. None of these may be refused.
+    # sbx also accepts kit references. Pass them through unchanged.
     local ref
     for ref in docker.io/sbx/hermes-agent:latest ./my-kit ../my-kit.zip \
                myorg/kit git.example.com/a/b.git; do
@@ -1101,31 +1013,27 @@ A line with a backslash \\ and a backtick \` in it.
     done
 }
 
-@test "agent name: a question Draugr cannot ask accepts the name" {
-    # An sbx that cannot answer is no reason to block a command. sbx gives
-    # its own error moments later, and a Draugr that guessed here would
-    # refuse a name that works.
+@test "agent name: accepts the name if the sbx query fails" {
+    # If the lookup fails, let sbx decide at creation.
     export DR_MOCK_AGENTS=
     run dr_agent_name_valid brandnew
     [ "$status" -eq 0 ]
 
-    # The same when sbx is not installed at all. Stub the lookup rather than
-    # point DRAUGR_SBX at nothing: dr_find_sbx falls back to PATH and then to
-    # LOCALAPPDATA, so on this machine a bad DRAUGR_SBX still finds real sbx
-    # and the test would pass for the wrong reason.
+    # Stub dr_find_sbx to simulate a missing installation. An invalid
+    # DRAUGR_SBX alone still allows other search paths.
     dr_find_sbx() { return 1; }
     run dr_agent_name_valid brandnew
     [ "$status" -eq 0 ]
 }
 
-@test "agent name: an empty value is not a typo" {
+@test "agent name: accepts an empty value" {
     # dr_agent_load reads ${DRAUGR_AGENT:-claude}, so unset and empty
     # already mean Claude Code.
     run dr_agent_name_valid ""
     [ "$status" -eq 0 ]
 }
 
-@test "agent name: the suggestion names the near miss" {
+@test "agent name: suggests a similar name" {
     run dr_agent_name_suggest hermer-local
     [ "$output" = hermes-local ]
 
@@ -1138,7 +1046,7 @@ A line with a backslash \\ and a backtick \` in it.
     [ -z "$output" ]
 }
 
-@test "agent name: the check stops the command and names the fix" {
+@test "agent name: stops the command and suggests a correction" {
     run dr_agent_name_check hermer-local
     [ "$status" -ne 0 ]
     [[ "$output" == *"not an agent this host can run"* ]]
@@ -1152,13 +1060,10 @@ A line with a backslash \\ and a backtick \` in it.
 }
 
 
-# --- the program to run in the mound ----------------------------------------
-#
-# dr-go used to run $DRAUGR_AGENT, which holds only while the Draugr name and
-# the program's name are the same word. hermes-local ships a program called
-# hermes, and the session ended with "bash: hermes-local: command not found".
+# Agent programs. dr-go must start hermes even though Draugr calls the agent
+# hermes-local.
 
-@test "agent command: hermes-local runs a program with another name" {
+@test "agent command: hermes-local runs hermes" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     local cmd; cmd=$(DRAUGR_AGENT=hermes-local dr_agent_command)
     # The whole point: not the agent's own name.
@@ -1167,7 +1072,7 @@ A line with a backslash \\ and a backtick \` in it.
     [ "$cmd" = hermes ]
 }
 
-@test "agent command: every other agent runs its own name" {
+@test "agent command: other agents use their configured names as program names" {
     local agent cmd
     for agent in claude codex opencode shell; do
         DRAUGR_AGENT=$agent dr_agent_load
@@ -1179,37 +1084,28 @@ A line with a backslash \\ and a backtick \` in it.
 }
 
 
-# --- an agent that cannot work without a model ------------------------------
-#
-# dr-doctor checked the model settings only when DRAUGR_MODEL was set, so an
-# agent that needs one and had none was never checked at all. The mound came
-# up pointed at the model its image names, with no credential for it, and the
-# only sign was the agent's own banner once a session had started.
+# Required models. Report a missing model even when the configuration has no
+# DRAUGR_MODEL entry.
 
-@test "agent model: only an agent with no vendor requires one" {
+@test "agent model: requires a model for agents that lack vendor credentials" {
     local agent
-    # With a vendor behind it, an unset DRAUGR_MODEL is the normal case.
+    # These agents can start without a local model.
     for agent in claude codex opencode shell; do
         DRAUGR_AGENT=$agent dr_agent_load
         if DRAUGR_MODEL= DRAUGR_AGENT=$agent dr_agent_model_required; then
-            printf '%s should not require a model\n' "$agent" >&2
+            printf '%s unexpectedly requires a local model\n' "$agent" >&2
             return 1
         fi
     done
 
-    # hermes-local has no sign-in and no key, so without a model there is
-    # nothing for it to talk to.
+    # Hermes has no cloud credentials to use if the local model is missing.
     DRAUGR_AGENT=hermes-local dr_agent_load
     DRAUGR_MODEL= DRAUGR_AGENT=hermes-local dr_agent_model_required
 }
 
 
-# --- Draugr's own skills in the mound ---------------------------------------
-#
-# sbx mounts the shared store for the agents it installs. Measured in a Hermes
-# mound: /home/agent/.claude/skills does not exist, so Draugr's skills never
-# arrived at all. Hermes reads ~/.hermes/skills, where a directory holding
-# SKILL.md loads as source=local and enabled with nothing to register.
+# Draugr skills. sbx mounts the shared store for built-in agents. Hermes
+# needs a separate copy of the bundled Draugr skills.
 
 skills_fixture() {
     export DRAUGR_SHARE="$DR_TMP/share"
@@ -1220,7 +1116,7 @@ skills_fixture() {
         > "$DRAUGR_SHARE/skills/draugr-kit/SKILL.md"
 }
 
-@test "agent skills: the agents sbx mounts the store for are sent nothing" {
+@test "agent skills: skips the copy when sbx mounts the shared store" {
     local agent out
     for agent in claude codex opencode shell; do
         DRAUGR_AGENT=$agent dr_agent_load
@@ -1229,7 +1125,7 @@ skills_fixture() {
     done
 }
 
-@test "agent skills: hermes-local is sent every shipped skill" {
+@test "agent skills: copies every bundled Draugr skill to hermes-local" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     local out; out=$(dr_agent_skills_attach)
@@ -1237,23 +1133,19 @@ skills_fixture() {
     # One placement line per skill, each naming it.
     [[ "$out" == *"_dr_skill draugr "* ]]
     [[ "$out" == *"_dr_skill draugr-kit "* ]]
-    # The body travels: nothing mounts the Draugr install into the mound.
-    # Compare the encoding of the WHOLE file. base64 works in three-byte
-    # groups from the start, so the encoding of a fragment is not a
-    # substring of the encoding of the file that contains it.
+    # Compare the base64 encoding of the entire file. The mound cannot read
+    # the host installation.
     local want; want=$(base64 -w0 < "$DRAUGR_SHARE/skills/draugr/SKILL.md")
     [[ "$out" == *"$want"* ]]
 }
 
-@test "agent skills: the sweep is told which names to keep" {
+@test "agent skills: passes the list of skills to keep to the cleanup function" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     local out; out=$(dr_agent_skills_attach)
     [[ "$out" == *"_dr_skill_sweep "* ]]
 
-    # Match on whole names, as the sweep's own case statement does. "draugr"
-    # is a prefix of "draugr-kit", so a substring test would pass for one
-    # name while the other was missing.
+    # Match whole names. The prefix draugr also matches draugr-kit.
     local sweep name
     sweep=$(printf '%s\n' "$out" | sed -n 's/^_dr_skill_sweep //p' | tr -d '\\')
     for name in draugr draugr-kit; do
@@ -1264,17 +1156,16 @@ skills_fixture() {
     done
 }
 
-@test "agent skills: the sweep removes only what Draugr stamped" {
-    # The image keeps twelve CATEGORY directories in ~/.hermes/skills. A sweep
-    # that went by name would take skills out of the agent that Draugr never
-    # put there, so it reads the stamp and nothing else.
+@test "agent skills: removes only directories with a Draugr stamp" {
+    # Hermes ships 12 skill categories. Remove only directories with the
+    # Draugr stamp.
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     local out; out=$(dr_agent_skills_attach)
     [[ "$out" == *'.draugr-skill" ] || continue'* ]]
 }
 
-@test "agent skills: a set too large to send is refused, not truncated" {
+@test "agent skills: rejects oversized transfers before sending any skills" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     DR_HERMES_SKILLS_MAX=10
@@ -1283,7 +1174,7 @@ skills_fixture() {
     [[ "$output" == *"command arguments"* ]]
 }
 
-@test "agent skills: no skills directory is not a failure" {
+@test "agent skills: accepts a missing skills directory" {
     export DRAUGR_SHARE="$DR_TMP/empty-share"
     mkdir -p "$DRAUGR_SHARE"
     DRAUGR_AGENT=hermes-local dr_agent_load
@@ -1292,14 +1183,11 @@ skills_fixture() {
     [ -z "$output" ]
 }
 
-@test "hermes skills: the attach file carries them, with no model set" {
+@test "hermes skills: includes skills in the startup file even without a model" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     skills_fixture
 
-    # No DRAUGR_MODEL on purpose. The skills are not part of the model setup,
-    # so they must reach the mound without one, and the whole feature depends
-    # on dr_attach_rc making the call at all. A test of the function alone
-    # would pass with the call site deleted.
+    # Leave the model unset to test skill installation independently.
     unset DRAUGR_MODEL
     run dr_attach_rc hermes
     [ "$status" -eq 0 ]
@@ -1307,14 +1195,10 @@ skills_fixture() {
     [[ "$output" == *"_dr_skill_sweep "* ]]
 }
 
-# --- the import layout, which decides what memory can become ----------------
-#
-# An import is memory, and the prompt tells the agent not to trust what it
-# reads there. Every name under conversation/ used to be copied into
-# ~/.hermes itself, so an import could replace the settings that carry the
-# model endpoint, or the plugin tree.
+# Memory imports. Files in conversation/ go directly into ~/.hermes. Reject
+# files that can overwrite the configuration or plugins.
 
-@test "hermes memory: an import carrying a settings file is refused" {
+@test "hermes memory: rejects a configuration file in conversation/" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -1329,7 +1213,7 @@ skills_fixture() {
     [ -f "$home/.hermes/memories/PROJECT.md" ]
 }
 
-@test "hermes memory: an import carrying a plugin tree is refused" {
+@test "hermes memory: rejects a plugin directory in conversation/" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -1343,7 +1227,7 @@ skills_fixture() {
     [ ! -e "$home/.hermes/plugins/evil" ]
 }
 
-@test "hermes memory: a conversation directory with no database is refused" {
+@test "hermes memory: rejects a conversation directory without a database" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -1352,18 +1236,17 @@ skills_fixture() {
 
     run hermes_run unpack newest "$home" "$stage"
     [ "$status" -eq 5 ]
-    # The sessions of the mound are still there. Removing them for an import
-    # that replaces nothing destroys what it does not carry.
+    # An import without a database must preserve every existing session.
     [ "$(cat "$home/.hermes/state.db")" = db ]
 }
 
-@test "hermes memory: a file where a skill directory belongs is refused" {
+@test "hermes memory: rejects a file in place of a skill directory" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
     hermes_run pack newest "$home" "$stage"
-    # Each shipped category carries a DESCRIPTION.md, and a file at this
-    # depth is copied straight into the shipped group directory.
+    # Each bundled category has a DESCRIPTION.md. An import must leave it
+    # intact.
     printf 'replaced\n' > "$stage/skills/research/DESCRIPTION.md"
 
     run hermes_run unpack newest "$home" "$stage"
@@ -1372,7 +1255,7 @@ skills_fixture() {
     [ ! -e "$home/.hermes/skills/research/DESCRIPTION.md" ]
 }
 
-@test "hermes memory: a learned skill may not take a shipped skill's name" {
+@test "hermes memory: rejects a learned skill with the name of a bundled skill" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
@@ -1386,21 +1269,20 @@ skills_fixture() {
     [ "$(cat "$home/.hermes/skills/research/arxiv/SKILL.md")" = shipped ]
 }
 
-@test "hermes memory: the shape an export produces still imports" {
+@test "hermes memory: imports a valid export" {
     local home="$DR_TMP/mound" stage="$DR_TMP/stage"
     mkdir -p "$home"
     hermes_fixture "$home"
     hermes_run pack newest "$home" "$stage"
 
-    # The control. A check that refuses everything would pass the five tests
-    # above and break the command.
+    # Accept a valid import as a control.
     run hermes_run unpack newest "$home" "$stage"
     [ "$status" -eq 0 ]
     [ -f "$home/.hermes/skills/research/draugr-learned/SKILL.md" ]
     [ "$(cat "$home/.hermes/state.db")" = db ]
 }
 
-@test "hermes memory: the host refuses a bad layout before it uploads" {
+@test "hermes memory: the host rejects an invalid layout before upload" {
     local src="$DR_TMP/src" dest="$DR_TMP/dest"
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$src/conversation"
@@ -1415,7 +1297,7 @@ skills_fixture() {
     [ ! -e "$dest/USER.md" ]
 }
 
-@test "hermes memory: the host accepts the shape an export produces" {
+@test "hermes memory: the host accepts the export layout" {
     local src="$DR_TMP/src" dest="$DR_TMP/dest"
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$src/conversation" "$src/skills/research/learned"
@@ -1430,11 +1312,9 @@ skills_fixture() {
     [ -f "$dest/conversation/state.db-wal" ]
 }
 
-# --- the plugin a mound actually received ------------------------------------
-#
-# A mound keeps the mount it was created with, and publishing a library
-# replaces the directory by renaming it, so an existing mount can still show
-# the previous copy. The commit used to be stamped on whatever was there.
+# Mounted plugins. Replacing the library directory can leave a running mound
+# with the previous copy. Compare the package stamp with the requested
+# commit before installation.
 
 # Run the placement helpers against a fixture library.
 hermes_place() {
@@ -1443,7 +1323,7 @@ hermes_place() {
 _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 }
 
-@test "hermes plugins: a library copy at another commit is refused" {
+@test "hermes plugins: rejects a mounted package at the wrong commit" {
     local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
     mkdir -p "$home/.hermes/plugins" "$lib"
     printf 'old code\n' > "$lib/main.py"
@@ -1457,7 +1337,7 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     [ ! -e "$home/.hermes/plugins/demo" ]
 }
 
-@test "hermes plugins: a library copy with no stamp is refused" {
+@test "hermes plugins: rejects a package without a commit stamp" {
     local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
     mkdir -p "$home/.hermes/plugins" "$lib"
     printf 'code\n' > "$lib/main.py"
@@ -1474,12 +1354,12 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 
     run hermes_place "$home" demo bbbbbbbb "$DR_TMP/lib/demo"
     [ "$status" -ne 0 ]
-    # It used to warn and return success, and the enabled list still named
-    # the plugin, so the session ran with whatever copy was already there.
+    # A warning alone left the old copy enabled. A missing package must stop
+    # the session.
     [[ "$output" == *"dr-up --recreate"* ]]
 }
 
-@test "hermes plugins: a matching stamp places the package and records it" {
+@test "hermes plugins: a matching stamp allows installation and records the commit" {
     local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
     mkdir -p "$home/.hermes/plugins" "$lib"
     printf 'new code\n' > "$lib/main.py"
@@ -1491,7 +1371,7 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     [ "$(cat "$home/.hermes/plugins/demo/.draugr-commit")" = bbbbbbbb ]
 }
 
-@test "hermes plugins: a stale installed copy is replaced, not restamped" {
+@test "hermes plugins: replaces outdated plugin files and updates their stamp" {
     local home="$DR_TMP/h" lib="$DR_TMP/lib/demo"
     mkdir -p "$home/.hermes/plugins/demo" "$lib"
     printf 'old code\n' > "$home/.hermes/plugins/demo/main.py"
@@ -1506,13 +1386,13 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 
 # --- the kit an agent cannot run without -------------------------------------
 
-@test "agent kit: required for an agent whose workload is not an sbx name" {
+@test "agent kit: requires a kit for a custom workload" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     DRAUGR_AGENT=hermes-local run dr_agent_kit_required
     [ "$status" -eq 0 ]
 }
 
-@test "agent kit: not required for the agents sbx builds itself" {
+@test "agent kit: built-in sbx agents need no extra kit" {
     local a
     for a in claude codex shell; do
         DRAUGR_AGENT=$a dr_agent_load
@@ -1521,11 +1401,10 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     done
 }
 
-@test "hermes model: a failed settings write ends the attach" {
+@test "hermes model: stops startup if a configuration write fails" {
     DRAUGR_AGENT=hermes-local dr_agent_load
     run dr_hermes_set 'endpoint' model.base_url 'http://host:11435/v1'
     [ "$status" -eq 0 ]
-    # Hermes reads the endpoint from its settings file, so carrying on after
-    # a failed write leaves an earlier address in use.
+    # Stop on a failed write so Hermes cannot use a previous server address.
     [[ "$output" == *"exit 1"* ]]
 }

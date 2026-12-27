@@ -204,8 +204,8 @@ dr_agent_mem_pack() {
     local stage=$2 home before after packed rc=0
     home=$(_dr_codex_home)
 
-    # Require an idle agent before copying its context. Wait briefly:
-    # a window that has just closed can leave the process for a moment.
+    # Wait briefly for the agent to exit before copying its context. Closing
+    # a window can leave the process running for a short time.
     dr_agent_mem_quiesce_wait || rc=$?
     if [ "$rc" -ne 0 ]; then
         dr_warn "Codex context was not exported. The previous store is unchanged"
@@ -416,9 +416,8 @@ dr_agent_session_env() { printf 'WAYLAND_DISPLAY=none\n'; }
 # pair when it finds no saved session. It keeps the other arguments.
 dr_agent_continue_args() { printf '%s\n' resume --last; }
 
-# sbx knows "codex" as a built-in, so the name is the reference. The
-# generated plugin kit is NOT returned here: dr_kit_refs appends it
-# separately, and returning it twice would put it on the list twice.
+# sbx recognizes codex directly. dr_kit_refs adds the generated plugin kit
+# separately.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
 
 # sbx mounts the shared store at ~/.agents/skills, so Draugr sends nothing.
@@ -428,17 +427,15 @@ dr_agent_skills_attach() { return 0; }
 dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
 dr_agent_kit_ref() { return 1; }
 
-# Codex takes its endpoint as -c arguments, which dr_agent_model_args puts on
-# the command line of that one launch. So there is nothing to prepare.
+# dr_agent_model_args passes the endpoint to Codex with -c for this session.
 dr_agent_model_setup() { return 0; }
 
-# This agent reads its instructions from the repository, which the mound
-# already mounts, so it keeps no persona file in its home to push.
+# Codex reads instructions from the mounted repository. It needs no separate
+# persona file.
 dr_agent_persona_path()  { return 1; }
 dr_agent_persona_setup() { return 0; }
 
-# A generated kit installs this agent's plugins when the mound is built, so
-# there is nothing left to place at attach.
+# The generated kit installs Codex plugins when sbx creates the mound.
 dr_agent_plugin_attach() { return 0; }
 
 # Let Codex choose the session if Draugr cannot tell which

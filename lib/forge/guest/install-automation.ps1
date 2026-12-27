@@ -172,12 +172,10 @@ function Add-ToMachinePath([string]$Dir, [string]$Before = "$env:SystemRoot\syst
     return $true
 }
 
-# Run the installed server with --help to find out whether its environment
-# is whole, and build it again when it is not. uv records the version it
-# installed, so a plain install does nothing for an environment that a failed
-# earlier run left half replaced: the executable is still there, and the
-# first import inside it fails with ModuleNotFoundError. Only --reinstall
-# repairs that, and it costs a download, so ask before paying for it.
+# Run the installed server with --help. A failed upgrade can leave the
+# executable in place with missing Python modules. uv sees the recorded
+# version and skips a normal install. Use --reinstall only if the probe
+# fails because it downloads the package again.
 function Repair-McpTool {
     # Read the output as text. Under Stop, PowerShell 5.1 turns a redirected
     # line of native stderr into a terminating error.
@@ -185,7 +183,7 @@ function Repair-McpTool {
     $ErrorActionPreference = 'Continue'
     try { & $wmcp --help 2>&1 | Out-Null } finally { $ErrorActionPreference = $eapWas }
     if ($LASTEXITCODE -eq 0) { return }
-    Write-Host "  $wmcp exited $LASTEXITCODE. Building its environment again."
+    Write-Host "  $wmcp exited with code $LASTEXITCODE. Reinstalling windows-mcp."
     & $uv tool install --quiet --reinstall --python $PythonVersion windows-mcp
     if ($LASTEXITCODE -ne 0) { throw "uv tool install --reinstall windows-mcp exited $LASTEXITCODE." }
 }
@@ -265,16 +263,11 @@ if (-not $VerifyOnly) {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
     # --- Install the MCP server ---------------------------------------------------
-    # Stop old servers by executable path before the install. A running
-    # server holds files in its own tool environment open, so uv cannot
-    # replace that directory and stops with "Access is denied. (os error 5)",
-    # leaving the environment half replaced. A fresh guest runs nothing, so
-    # only a second provision of the same guest reaches that.
-    # Registering the task below needs the same stop: a surviving server can
-    # hold server.log and server.error.log open, and the new cmd launcher
-    # then fails to open its redirects and exits 1. Nothing starts the server
-    # between here and there, so one stop serves both.
-    # An older launcher used pythonw.exe, so look for that process too.
+    # Stop the existing server before uv replaces its files. Open files can
+    # cause "Access is denied. (os error 5)" and leave an incomplete
+    # installation. The server also locks server.log and server.error.log,
+    # so the new launcher cannot open them. Include pythonw.exe for older
+    # launchers.
     Get-Process python, pythonw -EA SilentlyContinue | Where-Object { $_.Path -like '*\uv\tools\windows-mcp\*' } |
         ForEach-Object { Write-Host "  stopping the running server (pid $($_.Id))"; Stop-Process -Id $_.Id -Force }
 
@@ -282,8 +275,8 @@ if (-not $VerifyOnly) {
     # for the tool environment, even if the Python shim uses the pin.
     Write-Host "installing windows-mcp on python $PythonVersion..."
     & $uv tool install --quiet --python $PythonVersion windows-mcp
-    # Read the exit status. A failed install leaves the executable of the
-    # previous one in place, so the path check below cannot see the failure.
+    # A failed install can leave the old executable in place. Use the exit
+    # status to detect failure.
     if ($LASTEXITCODE -ne 0) { throw "uv tool install windows-mcp exited $LASTEXITCODE." }
     if (-not (Test-Path $wmcp)) { throw "windows-mcp did not appear at $wmcp" }
     Repair-McpTool
@@ -300,10 +293,9 @@ if (-not $VerifyOnly) {
     Write-Host 'registering the desktop login task'
     & $wmcp install --transport streamable-http --host 127.0.0.1 --port $Port --force |
         ForEach-Object { "  $_" }
-    # Without this task nothing starts the server in the desktop session.
-    # When the command failed and the script carried on, the task registered
-    # before the guest was renamed survived, and setting the window mode then
-    # failed on an account name that no longer resolves.
+    # Require the task that starts the server in the desktop session. If
+    # registration fails after a guest rename, an old task can still refer
+    # to the previous account.
     if ($LASTEXITCODE -ne 0) { throw "windows-mcp install exited $LASTEXITCODE." }
 
     # Apply the display mode after install. With Minimized or Hidden,

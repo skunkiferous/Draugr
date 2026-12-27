@@ -230,8 +230,8 @@ teardown() { dr_test_teardown; }
 # --- dr-merge's automatic fetch ----------------------------------------------
 
 @test "dr-merge: fetches the mound's commits without a manual dr-sync" {
-    # No tracking ref exists yet. The fetch has to run before dr-merge
-    # looks for one, or the merge stops on a missing ref.
+    # Fetch before looking for the tracking branch. The first fetch creates
+    # it.
     dr_mound_commit "$MOUND" "agent work"
     run dr-merge
     [ "$status" -eq 0 ]
@@ -239,7 +239,7 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"agent work"* ]]
 }
 
-@test "dr-merge: --no-sync merges only what the host has already fetched" {
+@test "dr-merge: --no-sync merges only commits already on the host" {
     dr_mound_commit "$MOUND" "first agent commit"
     dr-sync >/dev/null 2>&1
     dr_mound_commit "$MOUND" "later, unfetched"
@@ -262,8 +262,8 @@ teardown() { dr_test_teardown; }
 }
 
 @test "dr-merge: merges fetched commits after the mound is removed" {
-    # The automatic fetch needs a mound. Without one dr-merge skips the
-    # fetch, and the commits already on the host still merge.
+    # After mound removal, the host can still merge commits from a previous
+    # fetch.
     dr_mound_commit "$MOUND" "agent work"
     dr-sync >/dev/null 2>&1
     DR_MOCK_STATE=absent run dr-merge
@@ -287,19 +287,17 @@ teardown() { dr_test_teardown; }
     [[ "$output" == *"agent work"* ]]
 }
 
-@test "dr-merge: reports the mound again after the merge" {
-    # The fetch after the merge is not quiet. Its report is what tells
-    # you the host view is current.
+@test "dr-merge: reports the branch positions after the merge" {
+    # The report after the merge shows whether the host and mound now agree.
     dr_mound_commit "$MOUND" "agent work"
     run dr-merge
     [ "$status" -eq 0 ]
     [[ "$output" == *"nothing new"* ]]
 }
 
-@test "dr-merge: --pick reports the mound again after taking the commit" {
-    # The cherry-pick puts a commit on the host that the mound does not
-    # have. Only a fetch after the pick can see that, so the send line
-    # is what distinguishes it from the quiet fetch before the pick.
+@test "dr-merge: --pick reports the branch positions after the cherry-pick" {
+    # A cherry-pick adds a commit on the host. Fetch again to report the new
+    # difference.
     dr_mound_commit "$MOUND" "keepthis"
     dr_mound_commit "$MOUND" "discardthis"
     dr-sync >/dev/null 2>&1
@@ -660,13 +658,10 @@ fake_mound_source() {
 @test "dr-send: records delivery without a later dr-sync" {
     # A sync before a send cannot record that delivery. dr-send must
     # write its own record so dr-status can report it immediately.
-    #
-    # --no-sync here, and in the delivery tests below, because this file
-    # has two unconnected fakes: the git remote is $MOUND, while dr-send
-    # does its mound-side work under $DR_MOCK_MOUND. The automatic fetch
-    # reads $MOUND, which never receives refs/remotes/host/<branch>, so
-    # its prune removes the very record these tests are about. One mound
-    # is both halves in production, which the next test covers.
+    # Use --no-sync in delivery tests that have separate fixtures for
+    # fetching ($MOUND) and sending ($DR_MOCK_MOUND). A fetch from $MOUND
+    # prunes records that exist only in the other fixture. The next test
+    # uses one mound for both.
     host_commit
     dr-sync >/dev/null 2>&1
     run dr-send --no-sync
@@ -674,10 +669,9 @@ fake_mound_source() {
     [ "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" = "$(git -C "$REPO" rev-parse HEAD)" ]
 }
 
-# The automatic fetch mirrors refs/remotes/host/* from the mound onto
-# refs/draugr/sent/*. Where the mound holds that ref, the fetch has to
-# leave the record dr-send wrote. deliver() puts the ref in $MOUND, which
-# is the repository the fetch actually reads.
+# The fetch mirrors refs/remotes/host/* into refs/draugr/sent/*. deliver()
+# creates the ref in $MOUND so the fetch can preserve the record from
+# dr-send.
 @test "dr-send: the automatic fetch keeps the delivery record" {
     host_commit
     dr-sync >/dev/null 2>&1
@@ -735,7 +729,7 @@ fake_mound_source() {
       = "$(git -C "$REPO" rev-parse refs/draugr/sent/main)" ]
 }
 
-@test "dr-send --merge: fetches for you, and names dr-sync when it cannot" {
+@test "dr-send --merge: fetches automatically and suggests dr-sync if the fetch fails" {
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
@@ -1073,11 +1067,8 @@ HOOK
     [ -z "$output" ]
 }
 
-# --- the review and the merge have to be the same commit ---------------------
-#
-# The documented workflow is dr-diff to review and dr-merge to accept. The
-# fetch inside dr-merge used to sweep in whatever the mound had committed in
-# between, and a mound that is still running commits while you read.
+# Review and merge. If the agent commits after dr-diff, the fetch in
+# dr-merge must stop the merge and show the new commits.
 
 @test "dr-merge: a commit made after the review stops the merge" {
     dr_mound_commit "$MOUND" "reviewed work"
@@ -1087,30 +1078,29 @@ HOOK
 
     run dr-merge
     [ "$status" -ne 0 ]
-    [[ "$output" == *"moved while dr-merge refreshed it"* ]]
+    [[ "$output" == *"the fetch changed draugr/main"* ]]
     [[ "$output" == *"written while you were reading"* ]]
     # Nothing was merged, not even the commit that was reviewed.
     run git log --oneline
     [[ "$output" != *"reviewed work"* ]]
 }
 
-@test "dr-merge: running it again accepts what the refusal listed" {
+@test "dr-merge: a second run merges the newly reviewed commits" {
     dr_mound_commit "$MOUND" "reviewed work"
     dr-sync >/dev/null 2>&1
     dr_mound_commit "$MOUND" "written while you were reading"
     dr-merge >/dev/null 2>&1 || true
 
-    # The refusal printed the new commits, and the second run finds the same
-    # branch the first one fetched. The stop is once per change, not a wall.
+    # The first attempt showed the new commits. A second attempt can merge
+    # if the branch stays at the same commit.
     run dr-merge
     [ "$status" -eq 0 ]
     run git log --oneline
     [[ "$output" == *"written while you were reading"* ]]
 }
 
-@test "dr-merge: an unchanged branch merges without a second look" {
-    # The control. A guard that fired on every refresh would stop every
-    # merge, and the three tests above would pass.
+@test "dr-merge: merges an unchanged branch on the first attempt" {
+    # An unchanged branch must still merge.
     dr_mound_commit "$MOUND" "agent work"
     dr-sync >/dev/null 2>&1
     run dr-merge
@@ -1119,7 +1109,7 @@ HOOK
     [[ "$output" == *"agent work"* ]]
 }
 
-@test "dr-merge: a first merge with nothing fetched before still works" {
+@test "dr-merge: the first merge works without a previous fetch" {
     # There was no review to protect, because there was no fetched branch.
     dr_mound_commit "$MOUND" "agent work"
     run dr-merge
@@ -1128,14 +1118,14 @@ HOOK
     [[ "$output" == *"agent work"* ]]
 }
 
-@test "dr-merge: --pick still takes the named commit after the branch moved" {
+@test "dr-merge: --pick selects the requested commit even if the branch changes" {
     dr_mound_commit "$MOUND" "reviewed work"
     dr-sync >/dev/null 2>&1
     pick=$(git rev-parse draugr/main)
     dr_mound_commit "$MOUND" "written while you were reading"
 
-    # --pick names one commit, so a branch that moved does not change which
-    # commit that is. The guard above must not reach this path.
+    # --pick selects one commit. A later change to the branch cannot change
+    # that commit ID.
     run dr-merge --pick "$pick"
     [ "$status" -eq 0 ]
     run git log --oneline -1

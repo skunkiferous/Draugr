@@ -32,9 +32,7 @@ param([Parameter(Mandatory)][string]$Vm,
 
 $ErrorActionPreference = 'Stop'
 
-# Get-GuestMkdirCommand. Its unquoted form is the one that survives the
-# trip from WSL through powershell.exe to ssh.exe. See the comment at the
-# mkdir below.
+# Load Get-GuestMkdirCommand for the remote mkdir below.
 . (Join-Path $PSScriptRoot 'guestexec.ps1')
 
 foreach ($f in $PassFile, $AdminKey) {
@@ -66,36 +64,22 @@ $dest = 'C:/ProgramData/draugr-vault'
 
 $destWin = $dest -replace '/', '\'
 
-# DO NOT QUOTE THE PATH HERE. This line used to read
-#
-#   "cmd /c mkdir `"$destWin`" 2>nul & exit 0"
-#
-# and the quotes cost the backslashes somewhere between WSL,
-# powershell.exe and ssh.exe, which guestexec.ps1 warns about at the top.
-# mkdir then created nothing, and the trailing `exit 0` reported success
-# for it, so the copies below failed with "No such file or directory"
-# while the caller still recorded the phase as installed. Measured with
-# the same command both ways: the quoted form creates nothing and returns
-# 0, the bare form creates the directory. Get-GuestMkdirCommand is the
-# bare form, and it is already what the staging directory uses.
+# Use Get-GuestMkdirCommand for this fixed path. The quoted path lost its
+# backslashes between WSL, powershell.exe and ssh.exe. The old exit 0 hid
+# the mkdir failure. The copies then failed with "No such file or
+# directory".
 & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" (Get-GuestMkdirCommand $destWin)
 if ($LASTEXITCODE -ne 0) {
     throw "Could not create $destWin in the guest (ssh $LASTEXITCODE)."
 }
 
-# RESTRICT THE DIRECTORY BEFORE THE PASSWORD ARRIVES. The password used to
-# land first and the access change ran two copies later, so any throw in
-# between left it readable for as long as the guest stayed up. Restricting
-# the directory first also means the file inherits the restriction the
-# moment it is written, rather than being corrected afterwards.
+# Restrict the directory before copying the password. The new file inherits
+# these permissions even if a later step fails.
 #
-# $User is granted too, and that is not a weakening. ProgramData lets any
-# account create a subdirectory and own it, so the old order needed no
-# administrator rights: an owner can always change the permissions of its
-# own file. Writing INTO an Administrators-only directory does need them, so
-# without this grant the reordering could break the copy on a guest whose
-# account is not an administrator. That account is also the one that runs
-# mount-vault.ps1 and has to read the file.
+# Grant access to $User as well as Administrators and SYSTEM. A
+# nonadministrator can create a directory under ProgramData but cannot write
+# to one restricted to administrators. The same account runs mount-vault.ps1
+# and must read the password.
 & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
     "powershell -NoProfile -Command `"icacls $dest /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' /grant '*S-1-5-18:(OI)(CI)F' /grant '${User}:(OI)(CI)F'`""
 if ($LASTEXITCODE -ne 0) {
@@ -107,22 +91,17 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not copy the share password into $destWin (scp $LASTEXITCODE)."
 }
 
-# Everything below can fail, and the password is already in the guest. Take
-# it away again rather than leaving a credential behind for a run that the
-# caller will record as failed.
+# If a later step fails, remove the password from the guest.
 try {
-    # Restrict the file itself as well. Inheritance should already cover it,
-    # and this says so rather than assuming it.
+    # Set permissions on the file as well as the directory.
     & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
         "powershell -NoProfile -Command `"icacls $dest/smb.pass /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'`""
     if ($LASTEXITCODE -ne 0) {
         throw "Could not restrict access to the share password (icacls $LASTEXITCODE)."
     }
 
-    # READ THE RESULT BACK. The access change used to go unchecked, so
-    # whether other accounts could read the password depended on whatever
-    # the guest already had. This script cannot audit a full ACL over SSH,
-    # so it asserts the one thing that matters: no broad identity is listed.
+    # Read back the access list. Reject entries for broad groups. This test
+    # does not audit every permission.
     $acl = & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
         "powershell -NoProfile -Command `"icacls $dest/smb.pass`""
     if ($LASTEXITCODE -ne 0) {
@@ -138,7 +117,7 @@ try {
         throw "Could not copy mount-vault.ps1 into $destWin (scp $LASTEXITCODE)."
     }
 } catch {
-    # Do not quote the path, for the reason given above the mkdir.
+    # Use the same unquoted path as mkdir above.
     & ssh.exe -i $AdminKey -p $port @opts "$User@127.0.0.1" `
         "cmd /c del /f /q $destWin\smb.pass"
     throw
