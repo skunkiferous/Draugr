@@ -810,21 +810,14 @@ if ($LASTEXITCODE -ne 0 -or -not $probe) {
 }
 Note "reached the guest: $($probe.Trim())"
 
-# --- the directory this run owns in the guest ---------------------------------------------
-# Allocate a staging directory after learning the SSH port and account,
-# and AFTER the keys phase above.
+# Create a separate staging directory for each run, even with -VerifyOnly.
+# This prevents a failed copy from using files from another run. See
+# lib/forge/guestexec.ps1.
 #
-# THE ORDER IS THE POINT. A guest just installed by -IsoPath trusts only
-# the key that the AppSandbox agent deployed, and the keys phase is what
-# puts the Draugr admin key beside it. This block ran before that phase
-# and exits 2 when it cannot connect, so every -IsoPath run stopped here
-# with "Permission denied", above the fallback written to handle exactly
-# that case. A measured run reached 17 of 19 phases once the keys were in
-# place first.
-#
-# Use it in every mode so a failed copy cannot pick up another run's
-# files. -VerifyOnly still copies scripts for its checks.
-# See lib/forge/guestexec.ps1.
+# Install the admin key first. With -IsoPath the new guest initially trusts
+# only the AppSandbox deployment key. Creating the directory earlier failed
+# with "Permission denied". After this change the test reached 17 of 19
+# phases.
 $script:gdir = New-GuestRunDir
 $script:gmk = Get-GuestMkdirCommand $script:gdir.Win
 Invoke-Native { & ssh.exe -n -i $AdminKey -p $script:sshPort -o IdentitiesOnly=yes `
@@ -1114,9 +1107,7 @@ if ($SkipVault) { Phase 'vault' 'skipped' } else {
         Note 'Installing the vault credential and mount script in the guest.'
         # Supply the mandatory -User argument. A live run without it
         # stopped at "Supply values for the following parameters: User:".
-        #
-        # Catch, because the vault is optional. A failure here must not
-        # end a run whose earlier phases succeeded.
+        # Record the failure and continue. The vault is optional.
         $vaultErr = $null
         try {
             & (Join-Path $PSScriptRoot 'vault-access.ps1') `
@@ -1129,30 +1120,22 @@ if ($SkipVault) { Phase 'vault' 'skipped' } else {
         # Wait for the reboot because later phases need SSH.
         [void](Wait-GuestBack)
 
-        # ASK THE GUEST WHAT IT HAS. This phase reported 'installed'
-        # whatever happened, so a run that copied nothing still claimed a
-        # vault, and the VS Code phase below then failed on a share that
-        # was never set up. $LASTEXITCODE describes the last native
-        # command, not the script above, so the only honest check is to
-        # look for the two files. The screen phase has always probed for
-        # its service the same way.
+        # Check both files in the guest. The exit code of the last native
+        # command alone cannot tell us whether both files arrived.
         $have = Invoke-GuestPs (
             "(Test-Path 'C:\ProgramData\draugr-vault\smb.pass') -and " +
             "(Test-Path 'C:\ProgramData\draugr-vault\mount-vault.ps1')")
         if ($vaultErr) {
-            # A CAUGHT ERROR KEEPS THE PHASE FAILED. The probe below asks
-            # only whether the two files are there, and files left by an
-            # earlier run answer yes, so a run whose copy failed used to be
-            # recorded as installed.
-            Fail 'The vault step failed, so this phase is not installed.'
-            Fail '  Any files in the guest are from an earlier run, not from this one.'
+            # Report the error even if the guest still has both files.
+            Fail 'Vault setup failed.'
+            Fail '  Files in the guest can be incomplete or left over from an earlier run.'
             Phase 'vault' 'FAILED'
         } elseif ($have -match 'True') {
             Note 'Run mount-vault.ps1 in each guest session that needs the vault.'
             Phase 'vault' 'installed'
         } else {
-            Fail 'The vault files are not in the guest. The share is not set up.'
-            Fail '  Expect the VS Code phase to fail too, because it reads the installer from the share.'
+            Fail 'Vault setup failed. The guest is missing one or both vault files.'
+            Fail '  If VS Code setup cannot find the installer on the share, it tries to download it.'
             Phase 'vault' 'FAILED'
         }
     }

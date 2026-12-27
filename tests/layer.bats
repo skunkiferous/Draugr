@@ -905,11 +905,8 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -q "The pinned version is \$PythonVersion" "$au"
 }
 
-# A second provision of the same guest failed. uv cannot replace the tool
-# environment while the server from the earlier provision is running: it
-# stops with "Access is denied. (os error 5)" and leaves the environment
-# half replaced. The stop stood 15 lines below the install, for the
-# unrelated reason that the task registration needs it too.
+# On a second run, the existing server can lock files that uv needs to
+# replace. Stop it before installation.
 @test "install-automation.ps1: stops the running server before uv installs the tool" {
     local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
     local stop inst after
@@ -918,17 +915,15 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     [ -n "$stop" ]
     [ -n "$inst" ]
     [ "$stop" -lt "$inst" ]
-    # A failed install leaves the executable of the previous one in place,
-    # so the path check below it reports nothing. Read the exit status.
+    # An old executable can survive a failed installation. Require an exit
+    # status test.
     after=$(sed -n "$((inst + 1)),$((inst + 4))p" "$au")
     [[ "$after" == *'$LASTEXITCODE -ne 0'* ]]
 }
 
-# uv records the version it installed, so a plain install does nothing for
-# an environment that an earlier failure left half replaced: the executable
-# is there and every import inside it fails. The repair is conditional
-# because --reinstall downloads the wheels again.
-@test "install-automation.ps1: builds a tool environment again when it does not run" {
+# uv can skip a damaged installation if the version still matches. Require a
+# probe and a way to reinstall.
+@test "install-automation.ps1: rebuilds the tool environment after a failed startup probe" {
     local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
     grep -q '^function Repair-McpTool' "$au"
     grep -q 'uv tool install --quiet --reinstall --python \$PythonVersion windows-mcp' "$au"
@@ -938,11 +933,9 @@ sent() { grep '^powershell ' "$DR_MOCK_LOG" | tail -1; }
     grep -qE '^[[:space:]]+Repair-McpTool[[:space:]]*$' "$au"
 }
 
-# windows-mcp install failed in a half-replaced environment and the script
-# carried on. The task registered before the guest was renamed stayed in
-# place, and setting its window mode then failed on an account name that
-# no longer resolves.
-@test "install-automation.ps1: reads the status of the auth and register calls" {
+# A failed windows-mcp install can leave the task from before the guest
+# rename. That task uses an obsolete account name.
+@test "install-automation.ps1: tests the exit status of authentication and registration" {
     local au="$DR_ROOT/lib/forge/guest/install-automation.ps1"
     grep -q 'windows-mcp auth exited \$LASTEXITCODE' "$au"
     grep -q 'windows-mcp install exited \$LASTEXITCODE' "$au"

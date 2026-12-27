@@ -276,8 +276,8 @@ dr_agent_mem_transcript_paths() { printf 'transcripts\n'; }
 # cannot answer. See "Pattern: a reporter with three answers" in docs/HACKING.md.
 dr_agent_mem_pack() {
     local repo=$1 stage=$2 before after rc=0
-    # Wait for an agent that is merely closing. The check after the
-    # copy below stays immediate: it asks a different question.
+    # Allow time for the agent to exit. After the copy, look for active
+    # writers immediately.
     dr_agent_mem_quiesce_wait "$repo" || rc=$?
     if [ "$rc" -ne 0 ]; then
         dr_warn "Export stopped. The previous copy stays in the store"
@@ -478,8 +478,7 @@ dr_agent_session_flags() { printf '%s\n' --continue -c; }
 # has no transcript.
 dr_agent_continue_args() { printf '%s\n' --continue; }
 
-# sbx knows "claude" as a built-in, so the name is the reference, and
-# Claude Code needs no kit of its own beyond the project's.
+# sbx recognizes claude directly. Claude Code requires no extra kit.
 dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
 
 # sbx mounts the shared store at ~/.claude/skills, so Draugr sends nothing.
@@ -489,18 +488,16 @@ dr_agent_skills_attach() { return 0; }
 dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
 dr_agent_kit_ref() { return 1; }
 
-# Claude Code reads its endpoint from ANTHROPIC_BASE_URL, which
-# dr_agent_model_env exports into the same attach file. So there is nothing
-# to prepare in the mound.
+# dr_agent_model_env sets ANTHROPIC_BASE_URL in the startup file. Claude
+# Code needs no further preparation.
 dr_agent_model_setup() { return 0; }
 
-# This agent reads its instructions from the repository, which the mound
-# already mounts, so it keeps no persona file in its home to push.
+# Claude Code reads instructions from the mounted repository. It needs no
+# separate persona file.
 dr_agent_persona_path()  { return 1; }
 dr_agent_persona_setup() { return 0; }
 
-# The plugin seed variable sends this agent to the mounted library, so the
-# plugins need no copying into the mound.
+# The plugin seed variable points Claude Code to the mounted library.
 dr_agent_plugin_attach() { return 0; }
 
 # Print the answer because sbx exec can fail on its own. The caller treats

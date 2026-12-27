@@ -19,11 +19,8 @@
 #                       succeed and fail the rest.
 set -euo pipefail
 
-# Journalling must never change the answer. This mock runs under `set -e`, so
-# an append that failed used to end it here with nothing on stdout, and a
-# caller reading empty output as "sbx said no" cannot tell that apart from a
-# denial. Real sbx does not stop answering because it could not write a log.
-# Every append below is guarded for the same reason.
+# Keep logging independent of the result. Under set -e, a failed append once
+# ended the mock before it printed a decision.
 if [ -n "${DR_MOCK_LOG:-}" ]; then
     printf '%s\n' "$*" >> "$DR_MOCK_LOG" || :
 fi
@@ -84,11 +81,8 @@ esac
 if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then
     case "$*" in
         *"$DR_MOCK_FAIL_AT"*)
-            # DR_MOCK_FAIL_AFTER lets the first N matching calls through. A
-            # command that queries the policy more than once stops at the
-            # first failure, so without this the later callers cannot be
-            # reached at all. Each call is a new process, so the count lives
-            # in a file beside the log.
+            # Let the first DR_MOCK_FAIL_AFTER matching calls succeed. This
+            # lets a test simulate failure on a later policy query.
             _fail=1
             if [ -n "${DR_MOCK_FAIL_AFTER:-}" ]; then
                 _cf="${DR_MOCK_LOG:-${TMPDIR:-/tmp}/dr-mock}.failcount"
@@ -106,8 +100,8 @@ if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then
 fi
 
 case "$sub" in
-# Return a version that satisfies the minimum in dr-doctor. DR_MOCK_VERSION
-# overrides it, so a test can drive the version check from either side.
+# Use a supported version by default. Set DR_MOCK_VERSION to test older
+# releases.
 version)
     printf 'Docker Sandboxes version %s\n' "${DR_MOCK_VERSION:-0.57.0}"
     ;;
@@ -349,9 +343,8 @@ policy)
             fi
         done
         printf '  Denied:      %s\n  Reason:      no matching allow rule (default deny)\n' "$_target"
-        # Measured on sbx 0.57: a denial exits 1, the same status the real
-        # tool returns for a query it could not answer. Callers must read the
-        # answer from the output, not from this status.
+        # sbx 0.57 returns 1 for both denials and failed queries. Only a
+        # denial prints a decision on stdout.
         exit 1
         ;;
     esac
@@ -425,14 +418,7 @@ EOF
 
 # Create the agent home in the fixture so the first exec can use it.
 create)
-    # "create --help" is where Draugr reads sbx's own agent names, so answer
-    # it the way sbx 0.57 does. Without this branch the lookup fails, Draugr
-    # accepts every name, and a test for a refusal would pass for the wrong
-    # reason.
-    #
-    #   DR_MOCK_AGENTS   Replace the list. Set it empty to print no list at
-    #                    all, which is how a test reaches the path where
-    #                    Draugr cannot ask and accepts the name.
+    # Match sbx 0.57 help so Draugr can discover the built-in agent names.
     if [ "${2:-}" = --help ]; then
         if [ "${DR_MOCK_AGENTS-unset}" = unset ]; then
             printf '  Available agents: claude, codex, copilot, cursor, devin, docker-agent, droid, kiro, opencode, shell\n'
@@ -448,13 +434,8 @@ create)
     fi
     ;;
 
-# List the secrets a test declares. sbx keeps agent credentials on the host
-# and prints one line per secret. dr-doctor matches "(global) service <name>".
-# Without this branch a successful but empty list is unreachable, so the
-# common case of a host with no secret could not be told apart from a query
-# that failed.
-#
-#   DR_MOCK_SECRETS   Space-separated service names configured on this host.
+# Report one line per host secret so dr-doctor can find the requested
+# service.
 secret)
     if [ "${2:-}" = ls ]; then
         printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}" || :
@@ -467,8 +448,7 @@ secret)
     ;;
 
 # Record these arguments so tests can compare them with expected calls.
-# "ports" is deliberately absent: sbx 0.54 deprecated it, so a call that
-# still uses it must fail here rather than pass quietly.
+# Reject the old ports command. sbx deprecated it in 0.54.
 run|stop|rm|port|kit|skills)
     printf 'mock sbx: %s\n' "$*"
     ;;

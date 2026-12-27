@@ -290,9 +290,9 @@ file. `cp -L` and `docker cp -L` follow a link named as the source.
 > `dr-cp` warns before a copy with links. Use `dr-cp --verify` to compare the
 > files on both sides after the copy.
 >
-> On sbx 0.57.0 the copy out still fails the same way, with the same
-> `symlinkat` message. `-L` no longer returns 500: it copies the tree and
-> writes each link's target as a regular file.
+> On sbx 0.57.0, the copy still fails with the same `symlinkat` message.
+> With `-L`, sbx copies the directory and writes each link target as a
+> regular file. It no longer returns HTTP 500.
 
 When `-L` works, the plugin gets the contents of `CLAUDE.md` at both paths.
 Use this flag only if you want to replace links with copies of their targets.

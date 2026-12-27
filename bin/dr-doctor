@@ -158,8 +158,7 @@ if sbx_path=$(dr_find_sbx 2>/dev/null); then
     # Take the first x.y.z from the output of 'sbx version'. If the words around
     # it change, the test still works.
     if sbxver=$("$sbx_path" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); then
-        # 0.54 is the floor because dr-ports calls 'sbx port ls', which that
-        # version introduced along with the deprecation of 'sbx ports'.
+        # dr-ports needs 'sbx port ls', which sbx added in 0.54.
         if version_ge "$sbxver" 0.54; then
             ok "sbx version" "$sbxver"
         else
@@ -571,9 +570,8 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
 
     fi
 
-    # Hermes has fewer states to report than Codex: there is no generated kit
-    # and no build record, because the plugins are copied into the mound at
-    # attach. A mound built before the library existed still receives them.
+    # Hermes copies plugins when you attach. Report the library contents
+    # because there is no generated kit or build record for these plugins.
     if [ "$DRAUGR_AGENT" = hermes-local ]; then
         _plug_root=${DRAUGR_PLUGIN_STORE%/}/hermes
         if [ -z "${DRAUGR_PLUGIN_STORE:-}" ]; then
@@ -584,31 +582,26 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
         elif ! dr_is_true "${DRAUGR_PLUGIN_AUTO:-}"; then
             note "hermes plugins" "turned off by DRAUGR_PLUGIN_AUTO" \
                 "DRAUGR_PLUGIN_AUTO is '$DRAUGR_PLUGIN_AUTO', from ${DR_ORIGIN[DRAUGR_PLUGIN_AUTO]}." \
-                "No mount is added and nothing is placed in the mound."
+                "Draugr skips the automatic mount and plugin copy."
         elif ! dr_path_win "$_plug_root" >/dev/null 2>&1; then
             bad "hermes plugins" "the library is not on a Windows drive: $_plug_root" \
                 "sbx can only mount Windows paths. Set DRAUGR_PLUGIN_STORE to one."
         else
             _plug_n=$(dr_hermes_enabled_rows "$_plug_root" | grep -c . || true)
             if [ "$_plug_n" -eq 0 ]; then
-                note "hermes plugins" "the library has no enabled plugin" \
+                note "hermes plugins" "no plugins are enabled" \
                     "To see the library, run dr-plugin list"
             else
                 # Only the agent can say which of them it loaded.
-                ok "hermes plugins" "$_plug_n enabled, placed in the mound at the next attach"
+                ok "hermes plugins" "$_plug_n enabled. Draugr copies them when you next attach."
             fi
         fi
 
     fi
 
-    # Show the mount that blocks dr-up. BOTH LIBRARIES, FOR EVERY PROJECT.
-    # These two checks used to sit inside the agent blocks above, so a
-    # project running a third agent was told nothing about a mount that
-    # could rewrite either library. A library is shared by every project on
-    # the host, whichever agent each one runs.
-    #
-    # The advice does not offer DRAUGR_PLUGIN_AUTO=false, which turns off
-    # installation for this project and leaves the writable mount in place.
+    # Report writable mounts for both libraries in every project. Even a
+    # project that installs no plugins can change files through a writable
+    # mount. Turning off automatic installation leaves the mount in place.
     if _plug_bad=$(dr_codex_mount_conflict); then
         bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
             "the library: $(dr_plugin_library_root codex)" \
@@ -624,18 +617,15 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             "Give the mount the :ro suffix, or mount a path that does not reach the library."
     fi
 
-    # Report a name that nothing on this host can run. dr-doctor loads the
-    # configuration without dr_config_require_resolved, so the shared gate
-    # never speaks here and this check has to stand on its own. Report it
-    # before the rest of the agent checks: every answer below reads the
-    # module for this name, and an unknown name reads the default module.
+    # dr-doctor skips dr_config_require_resolved. Report an unknown agent
+    # here before the remaining tests use the default module for that name.
     if ! dr_agent_name_valid "${DRAUGR_AGENT:-}"; then
         _agent_near=$(dr_agent_name_suggest "${DRAUGR_AGENT:-}")
         bad "agent name" "$DRAUGR_AGENT is not an agent this host can run" \
             ${_agent_near:+"Did you mean: $_agent_near"} \
             "Draugr runs: ${DR_AGENTS[*]}" \
             "From ${DR_ORIGIN[DRAUGR_AGENT]:-built-in default}." \
-            "A kit reference also works here. It holds a /, : or . and reaches sbx as it is."
+            "You can also use a kit reference. Draugr passes values with /, : or . directly to sbx."
     fi
 
     # A key for one agent REPLACES the general DRAUGR_AGENT_ARGS. The swap
@@ -816,12 +806,10 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
     # the problem later, as an agent that is not signed in.
     _svc=$(dr_agent_secret) || _svc=
     if [ -n "$_svc" ]; then
-        # Read the list before searching it. A failed query gives no matching
-        # line, which is the same shape as a secret that is not there, and
-        # this check would then tell you the agent starts signed out when
-        # nothing had asked sbx at all.
+        # A failed query cannot tell us whether the agent has a secret. Read
+        # the list successfully before looking for a match.
         if ! _secrets=$(dr_sbx secret ls 2>/dev/null); then
-            soft "$DRAUGR_AGENT credentials" "sbx did not answer: could not list secrets." \
+            soft "$DRAUGR_AGENT credentials" "sbx did not answer the request for the list of secrets." \
                 "Draugr cannot tell whether '$_svc' is configured." \
                 "Check that the daemon is running:  sbx daemon status"
         elif printf '%s\n' "$_secrets" |
@@ -906,16 +894,14 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
             fi
         fi
     elif dr_agent_model_required; then
-        # Everything above needs a model to check. This agent needs one to
-        # RUN, so with none the mound comes up pointed at whatever its image
-        # defaults to, holding no credential for it. The agent says so only
-        # in its own banner, after a session has started.
-        bad "$DRAUGR_AGENT model" "no DRAUGR_MODEL, and $DRAUGR_AGENT has no vendor to fall back on" \
-            "It starts, and then answers nothing: the session opens on the model" \
-            "its image names, for which there is no credential here." \
-            "Set the model, its context window, and the endpoint:" \
-            "  DRAUGR_MODEL=\"<a model your server holds>\"" \
-            "  DRAUGR_MODEL_CTX=\"<the context the model was built with>\"" \
+        # Report a missing model here so the user can fix it before dr-go
+        # stops the session.
+        bad "$DRAUGR_AGENT model" "no DRAUGR_MODEL. $DRAUGR_AGENT requires a local model." \
+            "dr-go stops before it starts the agent." \
+            "Choose a model that your server provides." \
+            "Add these lines to your project configuration." \
+            "  DRAUGR_MODEL=\"<model name>\"" \
+            "  DRAUGR_MODEL_CTX=\"<context size in tokens>\"" \
             "  DRAUGR_MODEL_URL=\"11435\"" \
             "  DRAUGR_WSL_REACH=\"11435\"" \
             "See the $DRAUGR_AGENT block in $DRAUGR_SHARE/config.example."

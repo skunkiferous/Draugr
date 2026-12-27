@@ -1,30 +1,19 @@
 # syntax=docker/sandbox-kit:3
 #
-# share/hermes-local/spec.yaml: make Hermes Agent use the model server on
-# this machine, and only that. Draugr adds this kit when DRAUGR_AGENT is
-# "hermes-local".
+# dr-up adds share/hermes-local/spec.yaml for DRAUGR_AGENT=hermes-local.
+# Docker publishes docker.io/sbx/hermes-agent and pins the image by digest.
+# This mixin blocks the cloud model services and installs development tools.
 #
-# The workload is docker.io/sbx/hermes-agent, which Docker publishes and
-# pins by digest. It is built for the cloud: it allows sixteen hosts and
-# declares credentials for Anthropic, OpenAI, OpenRouter and Copilot. This
-# kit closes the model endpoints among those, so there is nothing to build
-# and no kit builder is involved.
+# A WSL restart can change the host address. If DRAUGR_MODEL_URL contains
+# only a port, dr_agent_model_setup in lib/agents/hermes-local.sh resolves
+# the address when you attach. A kit startup command keeps the address from
+# creation.
 #
-# THE ENDPOINT IS NOT WRITTEN HERE. A kit's startup command runs with what
-# the mound was BUILT with, and a bare DRAUGR_MODEL_URL resolves to this
-# machine's current address, which changes when WSL restarts. So the address
-# would be stale from the next reboot, with nothing to say so. Draugr writes
-# it at attach instead, in dr_agent_model_setup in lib/agents/hermes-local.sh,
-# which is the only moment it knows the current one.
+# The project uses DRAUGR_WSL_REACH to allow access to the local model
+# server. dr-policy shows the rule and dr-up reports changes. The deny rules
+# below apply to all Hermes projects.
 #
-# IT ADDS NO ALLOW RULE. The model endpoint is an ordinary Draugr resource,
-# so its allow comes from DRAUGR_WSL_REACH, next to every other rule the
-# project has, where dr-policy can show it and dr-up can report that it
-# changed. An allow buried in here would be the one rule those commands
-# could not explain. The deny rules below are different: they are what makes
-# this agent the local one, not a project's choice.
-#
-# Validate after an edit:  sbx kit validate share/hermes-local
+# After editing, run sbx kit validate share/hermes-local.
 schemaVersion: "3"
 kind: mixin
 
@@ -32,28 +21,22 @@ displayName: Hermes Agent, local model
 description: Closes the cloud model endpoints, so Hermes Agent uses the host's own.
 
 capabilities:
-  # deny wins over allow in v3, and a mixin cannot remove an allow that the
-  # workload declares. So the cloud model endpoints are closed here.
+  # The workload allows 16 hosts. A mixin cannot remove existing rules. In
+  # schema v3, a deny rule takes priority over an allow rule. Block the
+  # model services even if the proxy has vendor credentials.
   #
-  # This is what the agent name promises. The workload also injects a
-  # credential into four of these hosts when a matching sbx secret is bound,
-  # and a key that cannot reach its host cannot be used.
-  #
-  # github.com, api.github.com and raw.githubusercontent.com are left open.
-  # They are in the machine-wide sbx defaults as well, they are not model
-  # endpoints, and closing them would break git inside the mound.
+  # Keep github.com, api.github.com and raw.githubusercontent.com available
+  # for Git. The machine-wide sbx defaults also allow these hosts.
   - type: com.docker.sandbox/network-policy@1
     config:
-      # The Debian archives, for the install phase only. See the toolchain
-      # note below for why this image needs them, and why reaching them
-      # during the install does not widen what the running mound can do.
+      # Allow the Debian archives only while the kit installs packages.
       install:
         allow:
           - deb.debian.org
           - dhi.io
       runtime:
         deny:
-          # The four vendors the workload holds credentials for.
+          # The workload can use credentials for these four vendors.
           - api.anthropic.com
           - platform.claude.com
           - api.openai.com
@@ -64,48 +47,24 @@ capabilities:
           - api.business.githubcopilot.com
           - api.enterprise.githubcopilot.com
           - copilot.github.com
-          # Model catalogues. The model is on this machine and is not listed
-          # in either of them.
+          # The model catalogs do not list local models.
           - models.dev
           - opencode.ai
-          # Hermes Agent's own service. Nothing in a local session needs it.
+          # Local sessions do not use the Hermes service.
           - hermes-agent.nousresearch.com
 
 
-  # --- the base image is missing a working Linux ----------------------------
+  # The Debian 13 image includes Git, gh, curl, jq, rg, Vim, Make and
+  # coreutils. Add Python 3, pip, venv and xz as in the other development
+  # images. Use a virtual environment because Debian manages the system
+  # Python.
   #
-  # The published Hermes workload is a Docker Hardened Image of Debian 13.
-  # It ships git, gh, curl, jq, rg, vim, make and the usual coreutils, but
-  # it has NO python3 and no pip, which the Claude and Codex images both
-  # have. A mound without python3 is not a development environment, and
-  # every agent reaches for a short script sooner or later.
+  # Hermes stores sessions and the kanban board in SQLite. Include sqlite3
+  # to inspect state.db. Also install file, patch and zip.
   #
-  # The list below brings this image up to what those two already give, and
-  # adds four things that any Debian would have:
-  #
-  #   python3, python3-pip, python3-venv   parity with claude and codex
-  #   xz-utils                             parity; the codex image has xz
-  #   sqlite3                              Hermes keeps its sessions and its
-  #                                        kanban board in SQLite databases,
-  #                                        and nothing in the image can read
-  #                                        one. dr-mem copies state.db, so
-  #                                        being able to check it matters.
-  #   file, patch, zip                     ordinary tools, each a few hundred
-  #                                        kilobytes
-  #
-  # Debian 13 marks its python3 as externally managed, so pip refuses to
-  # install into it. That is why python3-venv is here: the way to install a
-  # Python package in this mound is a virtual environment.
-  #
-  # THIS DOES NOT FIX HERMES PLUGINS. Its plugin manager wants a packaged
-  # runtime of its own, recorded in the image's install stamp, and a system
-  # python3 does not satisfy it. See lib/plugins/hermes.sh.
-  #
-  # The egress for this runs in the INSTALL PHASE ONLY, and is declared up in
-  # the network policy above, because sbx accepts each capability type once
-  # per kit. It does not reach the agent's session, which is why it can name
-  # the Debian archives without widening what the mound can do once it is
-  # running. The same two hosts appear in share/cpp-kit.example.
+  # These packages cannot replace the Hermes plugin manager runtime. See
+  # lib/plugins/hermes.sh. Keep installation and runtime rules in the same
+  # network capability because sbx accepts each type only once per kit.
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:

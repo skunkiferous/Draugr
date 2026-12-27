@@ -556,25 +556,12 @@ SPEC
     [ "$output" = 1 ]
 }
 
-# --- dr_policy_allows --------------------------------------------------------
-#
-# sbx gives this answer in its output, and the exit status cannot carry it.
-# Measured on sbx 0.57:
-#
-#   allowed      "  Allowed:  github.com:443"        on stdout, exit 0
-#   denied       "  Denied:   a.example.com:443"     on stdout, exit 1
-#   no answer    "error: ... not found"              on stderr, exit 1,
-#                                                    stdout empty
-#
-# A denial and a failed query share one exit status, so the three answers must
-# come apart here instead. Otherwise a caller cannot tell a host the policy
-# refuses from a host that nothing ever asked about.
+# sbx returns 1 for both a denial and a failed policy query. Only stdout
+# distinguishes them.
 
-# Pin the mock to the real tool. CI only ever runs the mock, so a mock that
-# exits 0 on a denial would let code that trusts the exit status pass here and
-# fail on a real machine. Nothing in Draugr reads that status now, and this
-# test is what keeps it that way honest.
-@test "the sbx mock answers a denial the way sbx 0.57 does: exit 1" {
+# Match the real exit status in the mock. Returning 0 for a denial can hide
+# an error in the caller.
+@test "the sbx mock returns 1 for a denial, as sbx 0.57 does" {
     export DR_MOCK_ALLOWED="b.example.com:443"
     run dr_sbx policy check network a.example.com:443 --sandbox "$DR_MOCK_NAME"
     [ "$status" -eq 1 ]
@@ -584,11 +571,9 @@ SPEC
     [[ "$output" == *"Allowed:"* ]]
 }
 
-# The mock journals every call before it answers, under `set -e`. An append
-# that failed used to end it with empty output, which reads as a denial. This
-# is the only way found to make the mock answer "no" to a host a rule allows,
-# and it is the shape of a test that passed here and failed on the runner.
-@test "the sbx mock answers even when it cannot write its journal" {
+# A failed log append once stopped the mock under set -e. The empty output
+# made an allowed host look blocked.
+@test "the sbx mock responds even if it cannot write the log" {
     export DR_MOCK_ALLOWED="a.example.com:443"
     export DR_MOCK_LOG=/nonexistent-directory-for-this-test/calls.log
     run dr_sbx policy check network a.example.com:443 --sandbox "$DR_MOCK_NAME"
@@ -608,10 +593,9 @@ SPEC
     [ "$status" -eq 1 ]
 }
 
-# The case that matters. sbx exits 1 here as well, and the reason is on the
-# stderr this helper discards, so a caller that reads the status alone sees a
-# denial. dr_policy_adhoc and dr_policy_pending both return 2 here.
-@test "dr_policy_allows: a failed query returns 2, not a denial" {
+# A failed query also returns 1. Its explanation goes to stderr, which the
+# helper discards.
+@test "dr_policy_allows: returns 2 if the query fails" {
     export DR_MOCK_FAIL_AT="policy check"
     run dr_policy_allows a.example.com:443
     [ "$status" -eq 2 ]
@@ -619,8 +603,7 @@ SPEC
 
 # --- dr-policy --check -------------------------------------------------------
 
-# This command reports what the policy says. A denial is an answer, so the
-# command succeeded. Only a query sbx could not answer is a failure.
+# A denial answers the question. Fail only when sbx returns no decision.
 @test "dr-policy --check: a denial is still a successful report" {
     export DR_MOCK_ALLOWED=
     run dr-policy --check a.example.com
@@ -628,7 +611,7 @@ SPEC
     [[ "$output" == *"Denied:"* ]]
 }
 
-@test "dr-policy --check: a query sbx cannot answer fails" {
+@test "dr-policy --check: fails when sbx returns no decision" {
     export DR_MOCK_FAIL_AT="policy check"
     run dr-policy --check a.example.com
     [ "$status" -ne 0 ]
@@ -679,10 +662,9 @@ SPEC
     [[ "$output" == *"Retry the operation"* ]]
 }
 
-# A check that did not answer is not a decision waiting for the operator. The
-# list above is only worth reading if every host in it was actually checked,
-# so stop instead of printing a confident list built from failed queries.
-@test "dr-policy --pending: a check sbx cannot answer stops the report" {
+# A failed query cannot tell the operator which requests still need
+# approval.
+@test "dr-policy --pending: stops the report when sbx returns no decision" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
     export DR_MOCK_FAIL_AT="policy check"
     run dr-policy --pending
@@ -828,13 +810,10 @@ SPEC
 }
 
 
-# --- a list of hosts, as --allow takes ---------------------------------------
-#
-# --allow never parses the commas: it hands the string to sbx, which splits
-# it. --approve reads the queue itself, so it has to split the list or a
-# comma-joined string matches no waiting request at all.
+# sbx splits the list for --allow. Draugr must split it for --approve
+# because it reads the queue itself.
 
-@test "dr-policy --approve: takes a comma-separated list, as --allow does" {
+@test "dr-policy --approve: accepts a comma-separated list like --allow" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/b.example.com:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --approve a.example.com,b.example.com -y
@@ -844,16 +823,16 @@ SPEC
     grep -qF 'approval respond network:mock1 --option allow' "$DR_MOCK_LOG"
 }
 
-@test "dr-policy --approve: a list still matches whole names only" {
-    # The reason the match is exact: one named host must not carry in
-    # another that merely shares its prefix.
+@test "dr-policy --approve: matches only complete host names in a list" {
+    # Require exact host names to avoid approving requests for hosts with a
+    # common prefix.
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com.evil.test:443"
     run dr-policy --approve a.example.com,b.example.com -y
     [ "$status" -ne 0 ]
     [[ "$output" == *"no request for 'a.example.com' is waiting"* ]]
 }
 
-@test "dr-policy --approve: one host with nothing waiting does not hide the others" {
+@test "dr-policy --approve: skips hosts without requests and processes the rest" {
     export DR_MOCK_PENDING="$DR_MOCK_NAME/b.example.com:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --approve a.example.com,b.example.com -y
@@ -864,7 +843,7 @@ SPEC
     grep -qF 'approval respond network:mock0 --option allow' "$DR_MOCK_LOG"
 }
 
-@test "dr-policy --approve: names only the hosts that have requests" {
+@test "dr-policy --approve: lists only hosts with pending requests" {
     # The prompt must not claim to answer a host with nothing waiting.
     export DR_MOCK_PENDING="$DR_MOCK_NAME/b.example.com:443"
     run dr-policy --approve a.example.com,b.example.com -y

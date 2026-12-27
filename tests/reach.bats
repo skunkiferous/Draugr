@@ -241,14 +241,10 @@ load_helpers() {
     [[ "$output" != *"loopback only"* ]]
 }
 
-# --- a query that failed is not an empty answer ------------------------------
-#
-# Each helper here reads the policy and reports what it found. An empty answer
-# is a claim about the policy: no rule of ours, no open port, nothing to
-# remove. A query that failed read no policy at all, so it must not arrive as
-# one. dr_policy_adhoc has separated the two since dr-rm needed it.
+# Distinguish an empty policy from a failed query before reporting or
+# changing rules.
 
-@test "dr_reach_rules: a failed query returns 2, not an empty list" {
+@test "dr_reach_rules: returns 2 if the query fails" {
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     export DR_MOCK_FAIL_AT="policy ls"
     load_helpers
@@ -256,7 +252,7 @@ load_helpers() {
     [ "$status" -eq 2 ]
 }
 
-@test "dr_reach_open: a failed query returns 2, not a closed port" {
+@test "dr_reach_open: returns 2 if the query fails" {
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     export DR_MOCK_FAIL_AT="policy ls"
     load_helpers
@@ -264,9 +260,8 @@ load_helpers() {
     [ "$status" -eq 2 ]
 }
 
-# The listing prints "no wsl port rules" when it found none. That sentence
-# must never come from a query that read nothing.
-@test "dr-reach: a failed query stops the listing instead of claiming nothing" {
+# Report "no wsl port rules" only after a successful query.
+@test "dr-reach: stops the listing if the policy query fails" {
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     export DR_MOCK_FAIL_AT="policy ls"
     run dr-reach wsl
@@ -275,9 +270,9 @@ load_helpers() {
     [[ "$output" != *"no wsl port"* ]]
 }
 
-# Nothing may be removed on the strength of a list that was never read. The
-# old code removed nothing and reported the port closed.
-@test "dr-reach --close: a failed query removes nothing and does not claim success" {
+# If the list is unavailable, stop before removing rules or reporting
+# success.
+@test "dr-reach --close: reports the failed query and keeps all rules" {
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     export DR_MOCK_FAIL_AT="policy ls"
     run dr-reach wsl --close 11434
@@ -285,10 +280,9 @@ load_helpers() {
     ! grep -q "policy rm" "$DR_MOCK_LOG"
 }
 
-# Opening must not add a rule next to rules it could not read. Name the stop
-# that fired: the check for "is it open already" comes first, and a later
-# check would also stop this, so only the message tells them apart.
-@test "dr-reach: a failed query opens nothing, and stops at the first check" {
+# If the first query fails, stop before adding a rule. Match the error from
+# the first probe.
+@test "dr-reach: stops before opening a port if the first query fails" {
     export DR_MOCK_FAIL_AT="policy ls"
     run dr-reach wsl 11434
     [ "$status" -ne 0 ]
@@ -296,15 +290,12 @@ load_helpers() {
     ! grep -q "policy allow" "$DR_MOCK_LOG"
 }
 
-# These three callers query the policy a second time, after an earlier query
-# succeeded, so DR_MOCK_FAIL_AFTER is what reaches them. The ordinals were
-# measured: a listing queries once per side and then once more to print it;
-# an --only run queries for the port, for the unrequested ports, and for the
-# file it writes into the mound.
+# Use DR_MOCK_FAIL_AFTER to let the first policy query succeed and the next
+# one fail.
 
-# The report loop ran in a process substitution, where a failure is invisible.
-# It would print a heading and then nothing under it.
-@test "dr-reach: a query that fails while printing the listing says the list is short" {
+# A loop with process substitution once hid the failed query and printed an
+# empty report.
+@test "dr-reach: reports an incomplete list if a later query fails" {
     export DR_MOCK_ADHOC="172.19.192.26:11434"
     export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=1
     run dr-reach wsl
@@ -312,20 +303,18 @@ load_helpers() {
     [[ "$output" == *"incomplete"* ]]
 }
 
-# The file carries the open ports into the mound. An empty list there says
-# every port is closed, so a failed query must leave the old file alone. The
-# port itself was opened, so this warns and the command still succeeds.
-@test "dr-reach: a failed query leaves the address file in the mound alone" {
+# An empty list tells the agent that all ports are closed. Preserve the old
+# address file if the query fails.
+@test "dr-reach: preserves the mound address file if the query fails" {
     export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=2
     run dr-reach wsl 11434
     [ "$status" -eq 0 ]
-    [[ "$output" == *"address file in the mound was left as it was"* ]]
+    [[ "$output" == *"Draugr left the address file in the mound unchanged"* ]]
     grep -q "policy allow" "$DR_MOCK_LOG"
 }
 
-# A courtesy report at the end of work that succeeded. Silence here would read
-# as "no unrequested port is open", which nothing checked.
-@test "dr-reach --only: a failed query does not claim there are no extra ports" {
+# If the final report fails, warn the user and keep the successful changes.
+@test "dr-reach --only: warns when the search for extra ports fails" {
     export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=2
     run dr-reach wsl --only 11434
     [ "$status" -eq 0 ]

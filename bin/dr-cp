@@ -182,8 +182,8 @@ dr_sbx cp ${follow[0]+"${follow[@]}"} "$src" "$dst" || dr_die \
     "Copy failed." \
     "\"a required privilege is not held\" can mean Windows refused to" \
     "create a symlink. Check the destination for files that already arrived." \
-    "Try -L, which follows the link and copies its target as a file." \
-    "On sbx 0.53 that could return HTTP 500 instead; it worked on 0.57.0." \
+    "Try -L to copy the link target as a regular file." \
+    "This worked on sbx 0.57.0. On sbx 0.53, it can return HTTP 500." \
     "\"not found in container\" means sbx could not find the path in the mound. Check with" \
     "  dr-shell -- ls -la"
 

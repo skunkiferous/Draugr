@@ -173,17 +173,16 @@ Keeping shell code out of the file lets `dr-name` rewrite it safely.
 ## The agent and the mound
 
 ### `DRAUGR_AGENT`
-Default `claude`. One of `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `hermes-local`,
-`kiro`, `opencode`, `shell`. Draugr passes it to `sbx create` as the agent name, except for
-`hermes-local`, which has no name at the sbx level and supplies a kit reference instead.
+The default is `claude`. Draugr recognizes `claude`, `codex`, `copilot`,
+`cursor`, `devin`, `docker-agent`, `droid`, `hermes-local`, `kiro`, `opencode`
+and `shell`. For `hermes-local`, Draugr passes a kit reference to
+`sbx create`. For the other agents, it passes the name.
 
-Draugr refuses a name it cannot run. The list above is a snapshot of what
-`sbx create --help` printed, so a name missing from it is put to sbx itself
-before it is called wrong: an agent a newer sbx adds works without a Draugr
-release. A value holding a `/`, `:` or `.` is a kit reference, which sbx
-accepts in the same position, and it is passed through unchanged. What is
-left is a misspelling, and `dr-init` stops before writing it into
-`.draugr.conf` rather than letting it surface at mound creation.
+If a name is missing from this list, Draugr asks the installed version of
+sbx whether it supports that agent. This lets you use agents that newer
+versions of sbx add. Draugr passes values that contain `/`, `:` or `.`
+directly to sbx as kit references. If Draugr cannot recognize a name,
+`dr-init` stops before it writes the name to `.draugr.conf`.
 
 Use the same commands to attach to the mound, move code, and review data
 for each agent. Memory transfers, resume, plugins, and local models depend on
@@ -193,6 +192,7 @@ the agent. [Agent support matrix](AGENT-SUPPORT.md)
 |---|---|---|
 | `claude` | `~/.claude/projects/<PATH-KEY>/memory/` for each project | Memory and transcript transfers |
 | `codex` | Selected memories, transcripts, indexes, and databases in `$CODEX_HOME` | Copies the selected context for the mound when Codex is idle |
+| `hermes-local` | Notes, learned skills and the session database in `~/.hermes` | Transfers notes and learned skills. An import with `state.db` replaces all sessions |
 | Other agents | Untested | Reports that transfers are unavailable |
 
 You can attach to agents without a memory module. Set `DRAUGR_MEM_SYNC=off`
@@ -664,7 +664,10 @@ configured endpoint.
 DRAUGR_MODEL="qwen3.8:27b"
 ```
 
-If the value is empty, the agent uses its usual provider. Set
+If this value is empty, `dr-go` stops for `hermes-local`. Other agents
+use their usual provider. See [Hermes setup](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
+
+Set
 `DRAUGR_WSL_REACH` to let code in the mound call a WSL service. Set
 `DRAUGR_MODEL` to change the endpoint for the agent itself. You can use both
 keys in the same project.
@@ -719,7 +722,8 @@ if it is missing. Codex local providers need sbx 0.53 or later. Earlier
 releases selected OpenAI when given `--model`.
 [Local provider support](AGENT-SUPPORT.md#local-providers)
 
-You can also use the vendor's API URL. For Anthropic hosts, the sbx proxy
+For agents with a cloud provider, you can also use the vendor's API URL.
+For Anthropic hosts, the sbx proxy
 adds the stored credential regardless of the token the mound sends. A test
 request without a token reached the API. In this case, use this
 configuration to select the model names. Use `sbx secret` to change the
@@ -744,26 +748,24 @@ have to reload them. Make sure that `ollama ps` shows `100% GPU` for both
 models when both are loaded.
 
 ### `DRAUGR_MODEL_CTX`
-Empty by default, which leaves the choice to the agent. Set it to the
-context window, in tokens, that the agent should ask the model server for.
+The context window is the number of tokens the model can process at once.
+Leave this value empty to let the agent choose.
 
-**Set it to the model's own `num_ctx`.** With Ollama this is not a
-per-request limit. Ollama allocates the KV cache when it *loads* a model, so
-a value that differs from the one the resident model was loaded with makes
-it reload, and the first prompt of the session pays the whole load time.
+For Ollama, match the model's `num_ctx`. Ollama allocates memory for the
+context when it loads the model. If the values differ, the first prompt
+must wait for Ollama to reload the model.
 
-The same `qwen3:8b` was measured at 5.6 GB of VRAM with 4096 and at 7.5 GB
-with 16384. The figure to match is in the model's own definition:
+In tests, `qwen3:8b` used 5.6 GB of video memory at 4,096 tokens and
+7.5 GB at 16,384 tokens. Use these commands to compare the model
+definition with the loaded model.
 
 ```bash
 ollama show qwen3.8-27b-128k --modelfile | grep num_ctx   # what it was built with
 ollama ps                                                 # what is loaded now
 ```
 
-Only an agent that configures the window uses this key. Today that is
-`hermes-local`, which has no other way to set it and refuses to use tools
-below 64000 tokens. For any other agent, put the setting the agent itself
-understands in `DRAUGR_ENV`.
+Only `hermes-local` uses this key. Hermes requires at least 64,000 tokens
+to use tools. For other agents, set the agent's own variable in `DRAUGR_ENV`.
 
 ### How it reaches the agent
 
@@ -787,6 +789,10 @@ and stay out of `dr_create_facts`.
 | `dr_agent_model_supported` | `0` when this agent can point at a different endpoint |
 | `dr_agent_model_env <url> <model> <fast>` | the `KEY=value` lines to export |
 | `dr_agent_model_args <url> <model>` | native argument lines, one argument per line |
+| `dr_agent_model_setup <url> <model>` | commands to configure the model in the mound before the agent starts |
+
+Hermes writes the provider, server address, model and optional context
+size to `~/.hermes/config.yaml`. If a write fails, the session stops.
 
 Claude Code uses `ANTHROPIC_BASE_URL`, a placeholder `ANTHROPIC_AUTH_TOKEN`,
 and the three `ANTHROPIC_DEFAULT_*_MODEL` values. Codex uses `-c` overrides
@@ -809,8 +815,11 @@ endpoint's state.
 | `unknown` | The probe cannot run without `curl` |
 
 If the result is `dead` or `stalled`, `dr-go` stops. Start the model service
-or run `DRAUGR_MODEL= dr-go` to use the usual provider once. A `bare` result
-warns that the agent can also use the server's administration API.
+and the proxy. If the agent supports a cloud provider, you can run
+`DRAUGR_MODEL= dr-go` for one cloud session. Hermes requires a local model.
+
+A `bare` result warns that the agent can also use the server's
+administration API.
 
 The probe runs after `dr-up` so that a `post-up` hook can start the proxy.
 It runs before `dr-go` asks for a terminal. `dr-doctor` reports all six
@@ -926,19 +935,19 @@ per project, or in `~/.config/draugr/config` to apply it machine-wide.
 [What data stays](WORKFLOW.md#what-is-durable-and-what-is-not)
 
 ### `DRAUGR_AUTO_SYNC`
-Default `true`. Draugr fetches the mound's work for you, so `dr-sync` is
-rarely a command you type.
+The default is `true`. Draugr runs `dr-sync` at these times.
 
-| Command | When it fetches |
+| Command | When Draugr fetches commits |
 |---|---|
-| `dr-go` | When you leave the agent. |
-| `dr-merge` | Before the merge, so it includes the mound's latest commits, and again after. |
-| `dr-send` | After the delivery, so the host view matches what the mound now holds. |
+| `dr-go` | When you leave the agent |
+| `dr-merge` | Before and after the merge |
+| `dr-send` | After it sends your commits to the mound |
 
-The fetch writes a remote-tracking branch. Your current branch stays at
-the same commit. A fetch that fails prints a warning, and the command
-carries on. `dr-merge --no-sync` and `dr-send --no-sync` skip it for one
-run. Setting this key to `false` turns off all of them.
+A fetch updates `draugr/<branch>` and leaves your current branch in place.
+If the fetch fails, Draugr warns you and continues. If the fetch changes
+an existing tracking branch, `dr-merge` stops so you can review the changes.
+Use `dr-merge --no-sync` or `dr-send --no-sync` to skip automatic fetches
+for one run. To turn them off for all commands, set `DRAUGR_AUTO_SYNC=false`.
 
 ### `DRAUGR_ON_MISSING_REPO`
 Default `fail`. This key tells Draugr what to do if the current directory
@@ -1029,9 +1038,9 @@ the memory.
 | `newest` | Memory, the newest transcript, and its session files. Claude Code uses that transcript for `--continue`. |
 | `all` | Memory and every project transcript |
 
-`hermes-local` is the exception: Hermes keeps every session in one SQLite
-database, so `newest` carries the same bytes as `all`, and `dr-mem export`
-says so when it runs. `off` still carries the notes and the learned skills.
+Hermes stores all sessions in one SQLite database. For `hermes-local`,
+`newest` exports all sessions, just like `all`. `dr-mem export` reports
+this. With `off`, it exports only notes and learned skills.
 See [Hermes Agent on a local model](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
 
 On the test project, Markdown memory used 184 KB and one transcript used
@@ -1099,19 +1108,16 @@ For Claude Code, set the mount, seed path, and settings file as well.
 Run `dr-plugin` with no arguments to see the lines to add.
 [Claude Code plugin setup](CLAUDE_PLUGINS.md)
 
-Hermes Agent uses `hermes/seed`, with the same build lock and rollback copy
-as Codex. It holds one directory per plugin, cloned at the commit the agent's
-own catalog pins, and a `library.json` recording where each came from. Hermes
-reads plugins only from `~/.hermes/plugins`, so Draugr mounts the library
-read-only and copies the enabled ones in at attach.
+Hermes uses `hermes/seed`. Each plugin directory contains the commit
+listed in the Hermes catalog. `library.json` records each plugin's source.
+Like Codex, Hermes uses a build lock and keeps a copy for rollback.
 [Hermes plugins](AGENT-SUPPORT.md#plugins-and-the-broken-plugin-manager)
 
 ### `DRAUGR_PLUGIN_AUTO`
 
-The default is `true`. This key applies to Codex and to Hermes Agent. Claude
-Code reads its library at session start through `DRAUGR_ENV`. Codex needs a
-kit to install packages before the session starts, and Hermes has to be given
-the files in its home because no variable can send it elsewhere.
+The default is `true`. This key controls automatic installation for
+Codex and Hermes. Claude Code reads its library through `DRAUGR_ENV`
+when the session starts.
 
 With `true`, `dr-up` automatically mounts the library and generates a kit
 when it creates a Codex mound. The kit registers each marketplace and
@@ -1124,19 +1130,18 @@ If a read-only mount already covers this directory, `dr-up` uses it.
 A mount of the parent directory also exposes the build files, staged
 packages and previous publication.
 
-For any mount that overlaps `$DRAUGR_PLUGIN_STORE/codex`, specify `:ro`.
+For Hermes, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/hermes/seed` read-only
+unless a read-only mount already covers it. When you attach, Draugr
+copies enabled plugins into `~/.hermes/plugins`. Hermes needs no generated
+plugin kit. With `false`, Draugr skips the automatic mount and copy.
 
-For Hermes Agent the same two rules apply to
-`$DRAUGR_PLUGIN_STORE/hermes/seed`: `dr-up` mounts it read-only unless a
-read-only mount already covers it, and stops if a configured mount would make
-it writable. There is no generated kit, because the plugins are placed at
-attach rather than installed when the mound is built. With `false`, `dr-up`
-mounts nothing and the attach file places nothing.
-Otherwise, one mound can change packages that other projects install.
-With automatic installation active, `dr-up` rejects a `:rw` mount. It also
-rejects a mount with no access suffix, because sbx then chooses the mode.
+If a mount overlaps either plugin library, give it the `:ro` suffix.
+A writable mount lets one mound change packages that other projects use.
+When `DRAUGR_PLUGIN_STORE` is set, `dr-up` rejects overlapping mounts
+with `:rw` or no access suffix. This rule applies to every agent, even
+when automatic installation is off.
 
-Draugr writes the kit in
+Draugr writes the Codex kit in
 `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.
 The digest identifies the library path, so each library has its own kit.
 Draugr updates the kit when the enabled plugins change. It also updates the

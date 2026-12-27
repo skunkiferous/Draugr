@@ -276,12 +276,12 @@ try { $out = & thing.exe -args 2>&1 } finally { $ErrorActionPreference = $eapWas
 
 ---
 
-## A local variable cannot differ from a parameter in case alone
+## Give PowerShell parameters and local variables distinct names
 
-PowerShell matches variable names without case. `$replaceOnly` and
-`$ReplaceOnly` are one variable. A parameter keeps its declared type for
-the whole script, so a string assigned to a local named after a
-`[switch]` parameter does not convert:
+PowerShell ignores case in variable names. `$replaceOnly` and
+`$ReplaceOnly` refer to the same variable. A parameter keeps its declared
+type throughout the script. In this example, PowerShell cannot assign
+the string to the `[switch]` parameter.
 
 ```powershell
 param([switch]$ReplaceOnly)
@@ -290,14 +290,13 @@ $replaceOnly = if ($ReplaceOnly) { ' -ReplaceOnly' } else { '' }
 #   "System.Management.Automation.SwitchParameter".
 ```
 
-Under `Continue` the script runs on, and the switch itself lands in the
-string as `True` or `False`. `guest.ps1` sent a mound key comment with
-`False` on the end, and `dr-forge key add` reported success.
+With `Continue`, the script continues after the error. The string then
+contains the switch value, `True` or `False`. In a test, `guest.ps1` added
+`False` to a mound key comment and `dr-forge key add` reported success.
 
-Give the local a name that differs in more than its case.
-`tests/lint-param-case.sh` checks every parameter switch. Assigning to
-the parameter in its own case is a deliberate reassignment, and the check
-leaves it alone.
+Choose a different name for the local variable. `tests/lint-param-case.sh`
+reports assignments that differ from a `[switch]` parameter only in case.
+It treats an exact match as an intentional reassignment.
 
 ---
 
@@ -540,8 +539,8 @@ the order.
 
 Define each value that stays the same across hosts in one place. Read
 the value there or pass it as an argument. Add a test that rejects extra
-copies. A comment that asks a reader to keep two values equal is not a
-mechanism: in two cases, such comments already missed some copies.
+copies. In two cases, comments that asked readers to keep values in sync
+missed some copies.
 
 ### Fixed Forge ports
 

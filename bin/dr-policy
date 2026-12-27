@@ -28,7 +28,7 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# Read a host argument only for --check and --allow.
+# Read host arguments for --check, --allow and --approve.
 action=list
 host=
 while [ $# -gt 0 ]; do
@@ -144,9 +144,8 @@ pending)
         for _entry in "${_mine[@]}"; do
             _h=${_entry%%$'\t'*}
             _p=${_entry#*$'\t'}
-            # dr_policy_allows returns 2 when sbx did not answer. Stop there.
-            # A query that failed says nothing about the host, so counting it
-            # as waiting would print a confident list that nothing checked.
+            # Stop on status 2. A failed query tells us nothing about the
+            # host.
             _rc=0
             dr_policy_allows "$_h${_p:+:$_p}" || _rc=$?
             case $_rc in
@@ -237,23 +236,20 @@ approve)
             "Check that the daemon is running:  sbx daemon status"
     fi
 
-    # Accept the comma-separated list that --allow accepts. --allow never
-    # parses it: sbx splits the string. This branch reads the queue itself,
-    # so it has to split the list here or a list matches no request at all.
+    # For --allow, sbx splits the list. For --approve, Draugr must split it
+    # to match requests in the queue.
     IFS=, read -ra _hosts <<< "$host"
 
     # Match the whole host name so a shared prefix cannot grant access to
-    # another host. With a list, match against the SET for the same reason:
-    # a loosened comparison would let one named host carry in another.
-    # Carry the host through as a third field, so each line below names the
-    # host it belongs to.
+    # another host. Include the host as the third field so each approval
+    # names the correct host.
     mapfile -t _ids < <(printf '%s\n' "$_lines" |
         awk -F'\t' -v s="$DRAUGR_SANDBOX" -v h="$host" '
             BEGIN { n = split(h, a, ","); for (i = 1; i <= n; i++) want[a[i]] = 1 }
             $1 == s && ($2 in want) { print $4 "\t" $3 "\t" $2 }')
 
-    # Name each host that has nothing waiting. With a list, one host without
-    # a request must not hide the others, so this reports and carries on.
+    # Warn about hosts with no pending requests. Continue with the other
+    # hosts.
     _missing=()
     for _h in "${_hosts[@]}"; do
         [ -n "$_h" ] || continue
@@ -265,7 +261,7 @@ approve)
         dr_warn "no request for '$_h' is waiting for $DRAUGR_SANDBOX."
     done
 
-    # Fail only when nothing at all can be answered.
+    # Stop only if no request matches.
     if [ ${#_ids[@]} -eq 0 ]; then
         printf '  %sRun dr-policy --pending to see what is waiting.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
@@ -275,8 +271,7 @@ approve)
     fi
 
     # Explain which ports the rule opens and how long it lasts before asking.
-    # Name the hosts that actually have requests, not everything that was
-    # asked for: the list can hold a host with nothing waiting.
+    # List only the hosts that have pending requests.
     _named=$(printf '%s\n' "${_ids[@]}" | cut -f3 | sort -u | tr '\n' ' ')
     _named=${_named% }
     dr_warn "This answers ${#_ids[@]} waiting request(s) for $_named in $DRAUGR_SANDBOX."
@@ -318,12 +313,9 @@ approve)
     fi
     ;;
 # Show the rule that determines access for this host.
-#
-# sbx exits 1 for a denial and exits 1 for a query it could not answer, so
-# read the answer from the output. A denial IS an answer: this command reports
-# what the policy says, so it succeeds whenever sbx said something. Measured
-# on sbx 0.57: the error text for an unanswered query goes to stderr and
-# stdout stays empty, so stderr is left alone and reaches the operator.
+# sbx 0.57 returns 1 for both a denial and a failed query. A denial prints a
+# decision on stdout. A failed query leaves stdout empty and prints the
+# error on stderr. Pass that error to the user.
 check)
     _answer=$(dr_sbx policy check network "$host" --sandbox "$DRAUGR_SANDBOX") || :
     [ -z "$_answer" ] || printf '%s\n' "$_answer"

@@ -713,17 +713,10 @@ DR_NAMES_FILE="$DR_CONFIG_USER/names"
 # Agents that sbx can run. Claude Code and Codex have their own
 # modules under lib/agents/. Other agents use default.sh.
 # Add an agent here to include its argument key in DR_KEYS.
-#
-# Most of this is the list "sbx create --help" printed on 0.57.0. Read it
-# from there again after an sbx upgrade: for those agents Draugr passes the
-# name straight through, so a name sbx does not know fails at creation, and
-# a name Draugr omits cannot take agent arguments.
-#
-# hermes-local is the exception, and the reason dr_agent_workload_ref exists.
-# sbx also accepts a KIT REFERENCE wherever it accepts an agent name, so an
-# agent Draugr adds itself supplies the reference from its module and never
-# reaches sbx as a bare name. Its name cannot be registered with sbx: the
-# kit.shortcuts.<name> settings exist only for sbx's own agents.
+# Update built-in names from "sbx create --help" after an upgrade. This list
+# uses sbx 0.57.0. Draugr uses the list for agent arguments. For
+# hermes-local, dr_agent_workload_ref returns a kit reference. sbx reserves
+# kit.shortcuts.<name> for built-in agents.
 DR_AGENTS=(claude codex copilot cursor devin docker-agent droid hermes-local kiro opencode shell)
 
 # dr_agent_args_key <agent>: build the argument key for one agent.
@@ -922,19 +915,13 @@ _dr_defaults() {
     # If two models cannot stay in memory, switching between them can
     # cost more time than using the same model for both.
     DRAUGR_MODEL_FAST=
-    # Set the context window the agent asks the model server for, in
-    # tokens. Empty lets the agent decide.
-    #
-    # Ollama allocates the KV cache when it LOADS a model, so this is a
-    # load-time property, not a per-request limit. A value that differs
-    # from the one the resident model was loaded with reloads it, and a
-    # larger window costs more VRAM. Match the model's own num_ctx, which
-    # `ollama show <model> --modelfile` prints.
+    # Set the requested context window in tokens. Leave it empty to let the
+    # agent choose. Match Ollama's num_ctx to avoid reloading the model.
     DRAUGR_MODEL_CTX=
     # Set environment variables for the agent as space-separated
-    # NAME=value pairs. Use this for values with no Draugr key, for example
-    # the point at which an agent compacts a session. The context window
-    # itself now has a key, DRAUGR_MODEL_CTX.
+    # Use NAME=value pairs for values without a Draugr key, such as the
+    # threshold for session compaction. Use DRAUGR_MODEL_CTX for the context
+    # window.
     DRAUGR_ENV=
 
     DRAUGR_DATA=
@@ -1528,24 +1515,12 @@ dr_agent_known() {
     printf '%s' "${out# }"
 }
 
-# ---------------------------------------------------------------------------
-# Is this a name that can actually run?
-#
-# DRAUGR_AGENT reaches sbx verbatim, so a misspelling used to fail only at
-# creation, by which time dr-init had written the name into .draugr.conf and
-# the user had committed it. These functions catch it where the value is read.
-#
-# DR_AGENTS is a snapshot of "sbx create --help" and goes stale between sbx
-# releases, so a name it omits is put to sbx itself before it is called wrong.
-# That query runs only for a name DR_AGENTS does not hold, so the usual path
-# costs nothing.
-# ---------------------------------------------------------------------------
+# Accept known agent names immediately. Ask sbx about other names because a
+# newer release can add agents. Catch typos before dr-init writes the name
+# to .draugr.conf.
 
-# dr_agent_is_kit_ref <value>: is this a kit reference rather than a name?
-#
-# sbx accepts either in the same position, and an agent name holds none of
-# these characters: a path separator, an OCI tag separator, or the dot of a
-# domain or a relative path. Pass such a value through untouched.
+# dr_agent_is_kit_ref <value> recognizes path separators, OCI tag separators
+# and dots. sbx accepts a kit reference in place of an agent name.
 dr_agent_is_kit_ref() {
     case "$1" in
         */*|*:*|*.*) return 0 ;;
@@ -1553,14 +1528,9 @@ dr_agent_is_kit_ref() {
     return 1
 }
 
-# dr_agent_names_sbx: print sbx's own agent names, one per line.
-#
-# Return 1 when sbx cannot answer. The caller then accepts the name, because
-# a question Draugr could not ask is no reason to block a command, and sbx
-# gives its own clear error moments later.
-#
-# Call sbx through dr_find_sbx rather than dr_sbx. dr_sbx stops the command
-# when sbx.exe is missing, and this lookup must fail quietly instead.
+# dr_agent_names_sbx prints one built-in agent name per line. Use
+# dr_find_sbx because dr_sbx exits if sbx.exe is missing. If the query
+# fails, return 1 and let sbx decide at creation.
 dr_agent_names_sbx() {
     local sbx line
     sbx=$(dr_find_sbx 2>/dev/null) || return 1
@@ -1571,10 +1541,8 @@ dr_agent_names_sbx() {
         sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$'
 }
 
-# dr_agent_name_valid <name>: can this value be run on this host?
-#
-# An empty value is accepted. dr_agent_load reads ${DRAUGR_AGENT:-claude},
-# so an unset or empty setting already means Claude Code and is not a typo.
+# dr_agent_name_valid <name> accepts an empty name because dr_agent_load
+# defaults to Claude Code.
 dr_agent_name_valid() {
     local name=$1 known
     [ -n "$name" ] || return 0
@@ -1584,9 +1552,8 @@ dr_agent_name_valid() {
     printf '%s\n' "$known" | grep -qxF -- "$name"
 }
 
-# dr_agent_name_suggest <name>: the known names that look like a slip of
-# this one. Match on the first three characters, which catches a typo such
-# as hermer-local for hermes-local without an edit distance to compute.
+# dr_agent_name_suggest <name> matches the first three characters. This
+# catches typos such as hermer-local for hermes-local.
 dr_agent_name_suggest() {
     local name=$1 agent head out=''
     head=${name:0:3}
@@ -1596,43 +1563,24 @@ dr_agent_name_suggest() {
     printf '%s' "${out# }"
 }
 
-# dr_agent_model_required: does this agent need DRAUGR_MODEL to work at all?
-#
-# True when the agent can take a model endpoint AND has no vendor secret to
-# fall back on. Such an agent has nothing to talk to until DRAUGR_MODEL is
-# set: it comes up pointed at whatever its image defaults to, with no
-# credential for it. Derived from the module rather than a list of names, so
-# a later agent of the same kind is covered without an edit here.
-#
-# Call it only after dr_agent_load, and note dr_agent_secret reads
-# DRAUGR_MODEL itself for some agents, which is why this asks about the
-# endpoint support first.
+# dr_agent_model_required returns success for an agent that accepts a model
+# server and has no vendor secret. Call it after dr_agent_load. Ask about
+# model support first because dr_agent_secret can depend on DRAUGR_MODEL.
 dr_agent_model_required() {
     dr_agent_model_supported || return 1
     dr_agent_secret >/dev/null 2>&1 && return 1
     return 0
 }
 
-# dr_agent_kit_required: does this agent need the kit its module names?
-#
-# True when the workload is not one of sbx's own agent names. sbx configures
-# the agents it builds itself; an agent that runs a published workload is
-# configured by a kit that Draugr ships, and for hermes-local that kit also
-# carries the deny rules that close the workload's cloud endpoints. Treat the
-# kit as mandatory for that whole class, so a broken install refuses rather
-# than building a mound that can reach a vendor.
-#
-# Derived rather than declared per module, so a new agent of that shape is
-# covered the day it is added instead of the day someone remembers to say so.
+# Require the agent kit if the workload reference differs from the agent
+# name. For Hermes the kit blocks cloud model services. Stop if it is
+# missing, even if the project requests no other kit.
 dr_agent_kit_required() {
     [ "$(dr_agent_workload_ref)" != "${DRAUGR_AGENT:-claude}" ]
 }
 
-# dr_agent_name_check [name]: stop a command given a name that cannot run.
-#
-# dr_config_require_resolved covers every value that comes from the
-# configuration. dr-init needs this because it applies --agent after that
-# gate has already run.
+# dr_agent_name_check [name] rejects an invalid --agent value.
+# dr_config_require_resolved handles values from configuration files.
 dr_agent_name_check() {
     local name=${1:-${DRAUGR_AGENT:-}} near
     dr_agent_name_valid "$name" && return 0
@@ -1643,27 +1591,16 @@ dr_agent_name_check() {
         "A kit reference also works here. It holds a /, : or . and is passed to sbx as it is."
 }
 
-# How long dr_agent_mem_quiesce_wait keeps asking, in seconds. One probe
-# costs about 760 ms against a running mound, so the default is roughly four
-# attempts. Keep it short: a genuinely running agent must not hold the
-# operator at a prompt for the sake of one that is merely closing.
+# Limit the wait in seconds. A probe took about 760 ms in a running mound,
+# so the default allows about four attempts.
 DR_MEM_QUIESCE_WAIT=${DR_MEM_QUIESCE_WAIT:-5}
 
-# dr_agent_mem_quiesce_wait [repo]: the quiesce probe, with a short wait.
+# dr_agent_mem_quiesce_wait [repo] gives the agent time to close files after
+# SSH disconnects. dr-go starts the export as soon as the connection closes.
 #
-# Leaving the agent closes the SSH connection before its process has
-# finished exiting, and dr-go exports at once. A single probe then reports
-# the agent's own file as an open writer and the export is refused for a
-# state that clears a moment later. The operator is told to "leave the
-# agent", which they have just done.
-#
-# Only a 1 is worth waiting on. A 2 means the probe could not answer, and
-# asking again does not change that. Keep the three-answer contract: see
+# Retry only status 1 (busy). Return 0 when idle and 2 when the probe fails.
+# Each module must still look for writers immediately after copying. See
 # "Pattern: a reporter with three answers" in docs/HACKING.md.
-#
-# This waits for an agent to GO. It does not make a copy safe on its own:
-# each module still probes again after copying, to catch a write that
-# started in between.
 dr_agent_mem_quiesce_wait() {
     local repo=${1:-$DR_REPO} rc said='' waited=0
     while : ; do
@@ -1672,9 +1609,7 @@ dr_agent_mem_quiesce_wait() {
         if [ "$rc" -ne 1 ]; then return "$rc"; fi
         if [ "$waited" -ge "$DR_MEM_QUIESCE_WAIT" ]; then return 1; fi
 
-        # Say it once. A silent pause of several seconds after a session
-        # reads as a hang, and the usual case ends in a successful export
-        # with nothing else printed.
+        # Explain the wait once. A normal shutdown can take several seconds.
         if [ -z "$said" ]; then
             said=1
             dr_info "waiting up to ${DR_MEM_QUIESCE_WAIT}s for the agent to finish writing"
@@ -1684,15 +1619,10 @@ dr_agent_mem_quiesce_wait() {
     done
 }
 
-# dr_agent_mem_known: the agents whose memory layout Draugr has measured.
-#
-# NOT the same list as dr_agent_known, which names every module and is what
-# dr_kit_reserved_names needs. A module can exist for an agent whose memory
-# layout is unknown, and naming it as a known layout in the message that
-# says the layout is unknown contradicts itself.
-#
-# Each module is sourced in its own subshell, for the reason tests/agents.bats
-# gives: in one shell an earlier module answers for a later one.
+# dr_agent_mem_known lists only agents with a supported memory layout.
+# dr_agent_known lists all modules for dr_kit_reserved_names. Load each
+# module in a separate subshell so it cannot inherit another module's
+# functions.
 dr_agent_mem_known() {
     local file name out=''
     for file in "$DRAUGR_ROOT"/lib/agents/*.sh; do
@@ -1988,9 +1918,8 @@ dr_config_require_resolved() {
         [ -n "$headline" ] || headline="refusing to act on a bindings table Draugr could not read"
     fi
 
-    # Report an agent name that nothing on this host can run. Put the
-    # suggestion in the error rather than the hints, because an exempt
-    # command prints the errors and not the hints.
+    # Include the suggested spelling in the error. Exempt commands omit
+    # hints.
     if ! dr_agent_name_valid "${DRAUGR_AGENT:-}"; then
         dr_error "DRAUGR_AGENT is set to a name this host cannot run:"
         printf '    %-22s from %s\n' \
@@ -2413,25 +2342,10 @@ dr_model_probe() {
     printf 'alive'
 }
 
-# dr_model_hook_advice [repo]: name the fix when the endpoint is down and
-# nothing is set up to bring it up.
-#
-# THREE CONDITIONS, ALL REQUIRED, and the point of the function is that they
-# are written once rather than in each caller.
-#
-#   a model is configured      without one the endpoint is never used
-#   no post-up hook            with one the user has already chosen how the
-#                              proxy starts, and a second opinion would
-#                              appear on every command for the rest of time
-#   the probe says dead        the other five states are either working or
-#                              are already reported with their own wording
-#
-# Prints nothing and returns 1 when there is nothing to say, which is the
-# state a working setup spends all its life in.
-#
-# Pass the state in <state> if the caller has already probed. dr-status has,
-# and a second probe there would cost a second round trip to say what it
-# already knows.
+# dr_model_hook_advice [repo] suggests a proxy start command only when a
+# model is set, no post-up hook exists and the probe reports dead. Otherwise
+# return 1 without output. Use the caller's probe result when available to
+# avoid a second request.
 dr_model_hook_advice() {
     local repo=${1:-$PWD} state=${2:-} url
     [ -n "${DRAUGR_MODEL:-}" ] || return 1
@@ -2442,7 +2356,7 @@ dr_model_hook_advice() {
 
     printf 'nothing answers at %s, and no post-up hook starts it\n' "$url"
     printf 'Start it now:        %s/ollama-proxy/ollama-proxy start\n' "$DRAUGR_SHARE"
-    printf 'Or every dr-up:      dr-init --model-hook\n'
+    printf 'For every dr-up:      dr-init --model-hook\n'
 }
 
 # dr_model_check: stop if the agent or the network cannot use the model.
@@ -2568,17 +2482,14 @@ dr_attach_rc() {
         printf 'export %s=%s\n' "$k" "$(dr_shquote "$v")"
     done <<< "$agentenv"
 
-    # Put your persona in the mound before the agent starts. This runs with
-    # or without DRAUGR_MODEL: a persona is not part of the model setup, and
-    # an agent could keep one while using its vendor's endpoint.
+    # Copy the persona before startup even if DRAUGR_MODEL is empty.
     dr_agent_persona_setup || return 1
 
-    # Place the plugins, for an agent that cannot be sent to a mounted
-    # library. It prints nothing for the agents that can.
+    # Copy plugins for agents that need them in a fixed directory.
     dr_agent_plugin_attach || return 1
 
-    # Place Draugr's own skills, for an agent sbx does not mount the
-    # shared store for. It prints nothing for the agents it does.
+    # Copy Draugr skills if sbx does not mount the shared store for this
+    # agent.
     dr_agent_skills_attach || return 1
 
     # Write the model address at startup. The address can change,
@@ -2601,13 +2512,9 @@ dr_attach_rc() {
         fi
         cmd=$(dr_shquote "$@" ${native_args[0]+"${native_args[@]}"})
 
-        # Prepare the agent inside the mound, before it starts. For an agent
-        # whose endpoint lives in a configuration file, this is the only
-        # place that can carry the CURRENT address of this machine: a value
-        # written when the mound was built is stale as soon as WSL restarts.
-        #
-        # These are shell lines, not exports, and they run in the attach
-        # file above the agent, so a failure can still be seen.
+        # Set the model address before the agent starts. A WSL restart can
+        # change the address since creation. The module prints commands for
+        # the startup file.
         dr_agent_model_setup "$url" "$DRAUGR_MODEL" || return 1
 
         # Use %q for the Bash shell in the mound. Split each pair
@@ -2827,16 +2734,10 @@ dr_sandbox_agent() {
     return 0
 }
 
-# dr_agent_workload_name: the name sbx records for what this agent runs.
-#
-# sbx stores the name of what it installed. For one of its own agents that
-# is the agent name. For a kit reference it is the kit's name, which is not
-# the name Draugr uses: hermes-local runs docker.io/sbx/hermes-agent, and
-# sbx calls that "hermes-agent".
-#
-#   docker.io/sbx/hermes-agent:latest   -> hermes-agent
-#   .../hermes-agent@sha256:531e...     -> hermes-agent
-#   claude                              -> claude
+# dr_agent_workload_name returns the name that sbx records. Strip the
+# registry, tag or digest. For example, docker.io/sbx/hermes-agent:latest
+# and a digest reference both give hermes-agent. Built-in names such as
+# claude stay unchanged.
 dr_agent_workload_name() {
     local ref
     ref=$(dr_agent_workload_ref) || return 1
@@ -2847,15 +2748,9 @@ dr_agent_workload_name() {
     printf '%s' "$ref"
 }
 
-# dr_agent_installed_is_configured <installed>: true when the name sbx
-# recorded names the agent that the configuration asks for.
-#
-# Without this, every command that compares the two reports a mound built
-# from a kit reference as holding a different agent. dr-go refuses the
-# session outright and dr-mem looks for a layout that does not exist.
-#
-# An empty <installed> is false: sbx did not say, and the callers each
-# decide what to do about that.
+# dr_agent_installed_is_configured <installed> accepts the configured agent
+# name or the workload name. An empty name means sbx gave no answer. The
+# caller decides how to handle that case.
 dr_agent_installed_is_configured() {
     local installed=$1
     [ -n "$installed" ] || return 1
@@ -3510,9 +3405,8 @@ dr_kit_refs() {
         done
     fi
 
-    # Append the kit the agent itself needs, before the generated one.
-    # An agent whose workload is not one of sbx's own can need a kit to
-    # configure it, and that kit is not the project's choice.
+    # Add the required agent kit before the generated kit, even for an empty
+    # project list.
     if auto=$(dr_agent_kit_ref); then
         printf '%s\n' "$auto"
         rc=0
@@ -3761,21 +3655,13 @@ dr_policy_pending() {
 # dr_policy_allows <host[:port]> asks sbx whether this mound can reach the
 # destination. Let sbx interpret wildcards, ports and rule scope.
 #
-# Read the answer from the output, not from the exit status. Measured on sbx
-# 0.57: `policy check` exits 1 for a denial and also exits 1 for a query it
-# could not answer, so the status alone cannot tell the two apart. A missing
-# sandbox and an invalid target print `error: ...` on stderr and leave
-# stdout empty.
+# Read stdout for the decision. On sbx 0.57, policy check returns 1 for both
+# a denial and a failed query. A failed query prints "error: ..." on stderr
+# and leaves stdout empty.
 #
-#   Allowed: on stdout   return 0, this mound can reach the destination
-#   Denied:  on stdout   return 1, a rule or the default refuses it
-#   neither              return 2, sbx did not answer the question
-#
-# Return 2 so a caller can tell a refusal from a broken query, the same as
-# dr_policy_adhoc and dr_policy_pending. Reading an unanswered query as a
-# denial reports a host as waiting for a decision that no rule can give it,
-# and hides the reason, because the error text is on the discarded stderr.
-#
+#  Allowed:  return 0 for an allow rule
+#  Denied:   return 1 for a denial
+#  Neither:  return 2 for an unknown result
 # An approval can stay in the queue after a rule allows the host. In a test,
 # `sbx policy allow network www.7-cpu.com` left the request pending. The
 # operator still had to retry the operation.
@@ -3784,9 +3670,8 @@ dr_policy_pending() {
 # rule for chipsandcheese.com:443 once hid a pending request for port 80.
 dr_policy_allows() {
     local target=$1 _out
-    # Collect the output first. A pipeline would discard the exit status of
-    # sbx, and under pipefail `grep -q` closing the pipe can report SIGPIPE
-    # from a writer that had already answered.
+    # Read all output before searching it. With pipefail, grep -q can close
+    # the pipe early and cause SIGPIPE in the writer.
     _out=$(dr_sbx policy check network "$target" \
         --sandbox "$DRAUGR_SANDBOX" 2>/dev/null) || :
     # Anchor both patterns. A reason line can name a host called "Denied".
@@ -3983,10 +3868,8 @@ dr_reach_rules() {
         wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
         *)   return 1 ;;
     esac
-    # Return 2 if the query fails, the same as dr_policy_adhoc. A caller
-    # removes the rules named here, so an empty answer means "nothing to
-    # remove" and a failed query must never arrive as one: the removal would
-    # report success having removed nothing, and the port would stay open.
+    # Return 2 if the query fails. An empty result tells the caller that
+    # there are no rules to remove.
     local _json
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
     printf '%s\n' "$_json" |
@@ -4070,11 +3953,8 @@ dr_reach_open() {
         wsl) re=$(printf '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:%s$' "$port") ;;
         *)   return 1 ;;
     esac
-    # Return 2 if the query fails, the same as dr_policy_adhoc. The caller
-    # compares this against the rule it wants, so a failed query arriving as
-    # an empty answer reads as "that port is not open", which is a claim this
-    # function did not establish. Collect before sorting, because sort
-    # accepts empty input and would hide the failure.
+    # Return 2 on failure. Otherwise a failed query can look like a rule
+    # that differs from the requested one.
     local _json _res
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
     _res=$(printf '%s\n' "$_json" |
@@ -4381,17 +4261,10 @@ dr_codex_plugin_skills() {
 # Set DRAUGR_PLUGIN_AUTO=false to skip automatic installation for a project or
 # the whole host.
 
-# dr_plugin_library_root <agent>: print the shared library root for one agent
-# if it is there, whatever this project runs.
-#
-# This answers "where is the library", which is a different question from
-# "should THIS project mount and install from it". dr_codex_library_dir and
-# dr_hermes_library_dir answer the second, and say no for a project running
-# another agent, with automatic installation off, or with every plugin
-# disabled. None of those stop a project from WRITING to a library that other
-# projects install from, so the writable-mount checks ask this one. They used
-# to ask the other, and a project running a third agent was never checked
-# against either library.
+# dr_plugin_library_root <agent> locates a shared library for any project.
+# Use this for write protection. dr_codex_library_dir and
+# dr_hermes_library_dir decide whether to install plugins. A project can
+# write through a mount even when it installs nothing.
 dr_plugin_library_root() {
     local root
     [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
@@ -4488,10 +4361,8 @@ dr_codex_mount_conflict() {
 # dr_codex_auto_mount prints the read-only mount for the published files. If a
 # read-only mount already covers that path, return 1 with no output.
 # dr_codex_mount_conflict handles writable mounts separately.
-#
-# Do not check for a writable mount here. dr-up, dr-status and dr-plugin
-# status each report that conflict, so a mutation of a check here changed no
-# output anywhere.
+# Report writable mounts separately in dr-up, dr-status and dr-plugin
+# status. Changing the automatic mount alone cannot remove write access.
 dr_codex_auto_mount() {
     local dir item path
     dir=$(dr_codex_mount_dir) || return 1
@@ -4505,18 +4376,12 @@ dr_codex_auto_mount() {
     printf '%s:ro' "$dir"
 }
 
-# --- the Hermes plugin library ------------------------------------------------
+# Hermes plugin library
 #
-# The same shape as the Codex library above, with one difference that runs
-# through all of it: Hermes has no environment variable for a plugin
-# directory, so a mound cannot simply read the library where it is mounted.
-# The agent loads plugins from ~/.hermes/plugins and nowhere else. Draugr
-# therefore mounts the library read-only and copies each enabled plugin into
-# that directory at attach, in dr_agent_plugin_attach.
-#
-# No generated kit, either. A kit installs by running the agent's plugin
-# CLI, and in the published image that CLI cannot publish a plugin at all.
-# See the note at the top of lib/plugins/hermes.sh.
+# Hermes reads plugins only from ~/.hermes/plugins. dr_agent_plugin_attach
+# copies enabled plugins there from the read-only library mount. The
+# published image lacks a working plugin manager, so Draugr generates no
+# install kit. See lib/plugins/hermes.sh.
 
 # dr_hermes_library_dir prints the Hermes store root. Return 1 unless this
 # project runs hermes-local, automatic installation is on, and the library
@@ -4540,8 +4405,8 @@ dr_hermes_mount_dir() {
     printf '%s/seed' "$root"
 }
 
-# dr_hermes_enabled_rows <library root> prints one row per enabled plugin as
-# <name> <sha>. Sorted, so anything built from it is stable.
+# dr_hermes_enabled_rows <library root> prints sorted <name> <sha> pairs for
+# enabled plugins. Sorting keeps the output stable.
 dr_hermes_enabled_rows() {
     jq -r '.plugins[] | select(.enabled) | [.name, .sha] | @tsv' \
         "$1/seed/library.json" 2>/dev/null | sort
@@ -4565,9 +4430,8 @@ dr_hermes_auto_mount() {
     printf '%s:ro' "$dir"
 }
 
-# dr_hermes_mount_conflict prints a configured mount that would make the
-# library writable. A mound that can write to it changes the plugins of
-# every project that shares it.
+# dr_hermes_mount_conflict reports a mount that can give the project write
+# access to plugins that other projects use.
 dr_hermes_mount_conflict() {
     local root item path mode
     root=$(dr_plugin_library_root hermes) || return 1
@@ -4581,8 +4445,8 @@ dr_hermes_mount_conflict() {
         path=${path%/}
         [ -n "$path" ] || continue
         [ "$mode" != ro ] || continue
-        # Both directions. A mount above the library reaches it, and a mount
-        # of the published directory inside it is the worse of the two.
+        # Look for writable mounts of both parent directories and
+        # subdirectories.
         if [ "$path" = "$root" ] \
             || dr_path_contained "$path" "$root" \
             || dr_path_contained "$root" "$path"; then
@@ -5354,9 +5218,8 @@ dr_remote_is_mound_url() {
     local url=${1:-} host
     case "$url" in
         git://127.0.0.1:*|git://localhost:*|'git://[::1]:'*) return 0 ;;
-        # sbx 0.54 moved the clone remote from a loopback TCP port to the
-        # daemon socket. It now writes /sandbox/<name>, measured on 0.57.0.
-        # Git never resolves that as a path, so no real repository uses it.
+        # Since sbx 0.54, Git uses the daemon socket. In 0.57.0 the remote
+        # URL is the placeholder /sandbox/<name>.
         /sandbox/?*) return 0 ;;
     esac
     # Remove the scheme and user name. Keep the host up to the first slash or
@@ -5371,17 +5234,10 @@ dr_remote_is_mound_url() {
     return 1
 }
 
-# dr_remote_is_mound_uploadpack <value> reads remote.<name>.uploadpack.
-#
-# From sbx 0.54 the URL of a clone remote is only a placeholder. The real
-# transport is in uploadpack, which runs sbx against the daemon socket.
-# Measured on 0.57.0, the value is:
-#
-#   env -u DOCKER_SANDBOXES_APP_NAME DOCKER_SANDBOXES_API='\\.\pipe\...' \
-#       'C:/.../sbx.exe' upload-pack 'the-sandbox-name'
-#
-# Read this as well as the URL. A remote that fetches through sbx reaches a
-# mound whatever its URL says, so this is the evidence and the URL is not.
+# dr_remote_is_mound_uploadpack <value> recognizes the sbx upload-pack
+# command in remote.<name>.uploadpack. Since sbx 0.54 this command connects
+# to the daemon socket. Inspect it even if the remote URL does not identify
+# a mound.
 dr_remote_is_mound_uploadpack() {
     case "${1:-}" in
         *sbx*upload-pack*|*sbx*upload-archive*) return 0 ;;
@@ -5555,25 +5411,13 @@ dr_require_tracking_ref() {
         "Run dr-sync to fetch commits from the mound."
 }
 
-# dr_auto_sync and dr_auto_sync_quiet run dr-sync for a command whose own
-# work would otherwise leave the host view stale. dr-go calls it when you
-# leave the agent, dr-merge before and after a merge, and dr-send after a
-# send. DRAUGR_AUTO_SYNC turns it off everywhere, and dr-merge and dr-send
-# take --no-sync for one run.
+# Run dr-sync when the user leaves the agent, before and after a merge, and
+# after a send. DRAUGR_AUTO_SYNC=false disables automatic fetches. dr-merge
+# and dr-send accept --no-sync for one run.
 #
-# Every dr-* command assigns _dr_bin before it sources this file, because
-# that is how it finds this file.
-#
-# A fetch needs the mound. A mound that is gone skips the fetch instead of
-# failing the command, because dr-merge still merges the commits already on
-# the host, and after dr-rm that is the only merge left to make. A fetch
-# that fails warns rather than ending the command, for the same reason: the
-# calling command reports which commits it handled, so a merge of
-# already-fetched commits is still a correct merge of what the host holds.
-#
-# A command that used to print the dr-sync line asks dr_auto_sync_enabled
-# whether it still has to. That keeps the rule in one place, because the
-# fetch asks the same question before it runs.
+# Each command sets _dr_bin before it loads this file. Skip the fetch if the
+# mound is gone. Warn if the fetch fails. The user can still merge commits
+# that reached the host before removal.
 dr_auto_sync_enabled() {
     dr_is_true "$DRAUGR_AUTO_SYNC" || return 1
     [ -x "${_dr_bin:-}/dr-sync" ] || return 1
@@ -5581,13 +5425,9 @@ dr_auto_sync_enabled() {
     return 0
 }
 
-# dr-sync's report is what tells you the host view is current, so it is
-# wanted after a merge and noise before one. Two names, rather than one
-# function with a flag, because shellcheck's SC2119 warns about a call
-# that passes nothing to a function that reads an argument.
-#
-# Both return 0. Every caller runs under set -e, and a fetch that failed
-# must not end the command the operator asked for.
+# Show the full report after a merge. Use the quiet version before a merge.
+# Separate functions avoid ShellCheck SC2119. Both return 0 so a failed
+# fetch cannot stop a caller that uses set -e.
 _dr_auto_sync() {
     dr_auto_sync_enabled || return 0
     "$_dr_bin/dr-sync" "$@" ||
@@ -5979,21 +5819,14 @@ dr_dep_seconds() {
 # Hooks run in WSL as the host user
 # ---------------------------------------------------------------------------
 
-# dr_hook_path <name> [repo]: print each hook of this name that can run,
-# most general first, one on each line.
-#
-# A hook in the user's configuration directory runs for EVERY project. Use
-# it for a machine-wide service that a project cannot start for itself, such
-# as the local model proxy. The project's own hook runs after it, so a
-# project adds to the machine's behaviour rather than replacing it.
-#
-# This is the only place that knows where hooks live. dr_hook runs them and
-# dr-up and dr-status ask whether one exists. Three readers, one definition.
+# dr_hook_path <name> [repo] prints each executable hook on a separate line.
+# Run the user hook before the project hook. A user hook can start a shared
+# service such as the local model proxy. dr_hook, dr-up and dr-status use
+# the same search order.
 dr_hook_path() {
     local name=$1 repo=${2:-$PWD} hook found=1
     for hook in "$DR_CONFIG_USER/hooks/$name" "$repo/.draugr/hooks/$name"; do
-        # An unreadable or non-executable file is not a hook. Report
-        # nothing rather than a path that cannot run.
+        # List only executable hooks.
         [ -x "$hook" ] || continue
         printf '%s\n' "$hook"
         found=0

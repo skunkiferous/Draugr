@@ -5,9 +5,8 @@
 # The clone fetches from its read-only host mount at /run/sandbox/source.
 # The fetched commits go to host/<branch> for the agent to use.
 #
-# Draugr fetches from the mound after the send, so the host view is current
-# without a separate command. DRAUGR_AUTO_SYNC=false turns that off for
-# every command.
+# After the send, Draugr fetches the mound's commits to update the host. Set
+# DRAUGR_AUTO_SYNC=false to turn off automatic fetches for all commands.
 #
 #   dr-send            fetch your commits into the mound as host/<branch>
 #   dr-send --merge    also fast-forward the agent's branch if its tree is clean
@@ -109,8 +108,8 @@ if [ -z "$merge" ]; then
     printf '  %sThe agent can run git merge host/%s%s\n' \
         "$_DR_DIM" "$branch" "$_DR_OFF" >&2
     printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
-    # Quiet: this send changed what the mound holds, not what the agent
-    # committed, so only the agent's own new work is worth a line here.
+    # Report only new commits from the agent. The send already reported what
+    # reached the mound.
     [ -n "$no_sync" ] || dr_auto_sync_quiet
     exit 0
 fi
@@ -165,9 +164,8 @@ fi
 
 dr_ok "The mound fast-forwarded $branch to the sent commit."
 
-# The merge moved the agent's branch, so the host's tracking ref is now
-# behind by that merge. Fetch it rather than printing the command for it.
-# Quiet, because the merge above already said what reached the mound.
+# Update the host's tracking branch after the merge in the mound. Skip the
+# duplicate report.
 if [ -n "$no_sync" ] || ! dr_auto_sync_enabled; then
     printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2

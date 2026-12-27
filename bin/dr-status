@@ -82,13 +82,12 @@ esac
 row name "$DRAUGR_SANDBOX"
 row agent "$DRAUGR_AGENT"
 
-# Name the persona that reaches the mound at attach. The agent behaves
-# differently under each one and nothing else shows which is in force.
+# Show which persona Draugr will copy when the user attaches.
 if persona=$(dr_agent_persona_path); then
     if [ -f "$persona" ]; then
         row persona "$persona"
     else
-        row persona "${_DR_DIM}the agent's own. Put yours in $persona${_DR_OFF}"
+        row persona "${_DR_DIM}No host file. To use your own persona, save it in $persona${_DR_OFF}"
     fi
 fi
 
@@ -233,15 +232,14 @@ if _plug_bad=$(dr_codex_mount_conflict); then
     row plugins "${_DR_RED}a configured mount would make the Codex library writable${_DR_OFF}: $_plug_bad"
 fi
 
-# The Hermes library needs no build record. Its plugins are copied in at
-# attach, not installed when the mound is built, so whatever is enabled now is
-# what the next session gets and there is no older mound to report.
+# Show the enabled plugins for the next session. Hermes copies them when the
+# user attaches, so there is no plugin installation record from creation.
 if _plug_root=$(dr_hermes_library_dir); then
     _plug_n=$(dr_hermes_enabled_rows "$_plug_root" | grep -c . || true)
-    row plugins "$_plug_n enabled in the Hermes library, placed at the next attach."
+    row plugins "$_plug_n enabled in the Hermes library. Draugr copies them when you next attach."
 fi
 if _plug_bad=$(dr_hermes_mount_conflict); then
-    row plugins "${_DR_RED}a configured mount would make the Hermes library writable${_DR_OFF}: $_plug_bad"
+    row plugins "${_DR_RED}a configured mount can give this mound write access to the Hermes library${_DR_OFF}: $_plug_bad"
 fi
 
 row remote "$DRAUGR_REMOTE"
@@ -258,8 +256,7 @@ if [ -n "${DRAUGR_MODEL:-}" ]; then
         *)           row model "$DRAUGR_MODEL at ${_surl:-$DRAUGR_MODEL_URL}" ;;
     esac
 
-    # Name the fix under the row, and only while there is one to name.
-    # Pass the state so this does not probe the same endpoint twice.
+    # Reuse the probe result and show any suggested action below the row.
     if _sadvice=$(dr_model_hook_advice "$DR_REPO" "$_sstate"); then
         printf '%s\n' "$_sadvice" | tail -n +2 |
             while IFS= read -r _sline; do

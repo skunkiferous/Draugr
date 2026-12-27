@@ -85,8 +85,7 @@ done
 
 dr_context
 
-# Hermes keeps its own layout as well, and cannot use its agent's installer
-# at all, so its library is built and delivered differently again.
+# Hermes needs a separate library layout and cannot use its own installer.
 if [ "$DRAUGR_AGENT" = hermes-local ]; then
     # shellcheck source-path=SCRIPTDIR
     # shellcheck source=../lib/plugins/hermes.sh
@@ -95,9 +94,9 @@ if [ "$DRAUGR_AGENT" = hermes-local ]; then
     exit $?
 fi
 
-# search reaches the catalog in the agent's image, which only Hermes has.
+# Only the Hermes image includes this catalog.
 if [ "$action" = search ]; then
-    dr_die "search is for the Hermes plugin catalog, and this project runs $DRAUGR_AGENT" \
+    dr_die "search requires the Hermes catalog. This project uses $DRAUGR_AGENT." \
         "Claude and Codex install from a marketplace you name in dr-plugin add."
 fi
 

@@ -19,10 +19,9 @@
 # dr-mem reports an error for other agents.
 #DRAUGR_AGENT=claude
 
-# hermes-local is Hermes Agent against a model on THIS machine. It is the
-# only agent here with no cloud vendor behind it: it needs no sign-in and
-# holds no key, and it cannot work without the three model settings below.
-# Everything else about it is already configured. The whole block:
+# hermes-local runs Hermes Agent with a local model. It needs no cloud key
+# or sign-in. Set the model name, context size, proxy port and access rule
+# for your server.
 #
 #   DRAUGR_AGENT=hermes-local
 #   DRAUGR_MODEL="qwen3.8-27b-128k"
@@ -30,12 +29,12 @@
 #   DRAUGR_MODEL_URL="11435"
 #   DRAUGR_WSL_REACH="11435"
 #
-# 11435 is the query-only proxy in share/ollama-proxy, not Ollama's own
-# 11434. If you give the port a name, as the section further down shows,
-# both of those become "@model" and one definition moves it.
+# Use port 11435 for the query-only proxy in share/ollama-proxy. Ollama
+# listens on 11434. If you name the proxy port, use "@model" in both URL and
+# reach values. See the named port example below.
 #
-# Then run  dr-init --model-hook  once, so dr-up starts the proxy for you.
-# See docs/AGENT-SUPPORT.md.
+# Run dr-init --model-hook once to start the proxy on dr-up. See
+# docs/AGENT-SUPPORT.md.
 
 # dr-go splits this value on spaces and passes the arguments to the agent.
 # Leave it empty to start the agent without extra arguments. Use the syntax
@@ -185,19 +184,18 @@
 # faster only if both stay on the card at the same time.
 #DRAUGR_MODEL_FAST="qwen3:8b"
 
-# Ask for a context window, in tokens. Empty lets the agent decide.
+# Set the context window in tokens. Leave it empty to let the agent choose.
+# Match the model's num_ctx. Ollama allocates memory when it loads the
+# model. A different value forces a reload on the first prompt.
 #
-# SET THIS TO THE MODEL'S OWN num_ctx. Ollama allocates the KV cache when it
-# LOADS a model, so this is not a per-request limit: a value that differs
-# from the one the resident model was loaded with reloads it, and that costs
-# the whole load time on the first prompt. Measured on qwen3:8b, the same
-# model took 5.6 GB of VRAM at 4096 and 7.5 GB at 16384.
+# In tests, qwen3:8b used 5.6 GB of video memory at 4096 tokens and 7.5 GB
+# at 16384 tokens.
 #
-# To see what a model was built with:  ollama show <model> --modelfile
-# To see what is loaded right now:     ollama ps
+#   ollama show <model> --modelfile   Show the model definition.
+#   ollama ps                         Show the loaded model.
 #
-# The qwen3.8-27b-128k above bakes in 131072, so that is the value to send.
-# Hermes Agent also refuses to use tools below 64000.
+# The qwen3.8-27b-128k example uses 131072 tokens. Hermes requires at least
+# 64000 tokens for tools.
 #DRAUGR_MODEL_CTX="131072"
 
 # --- Environment for the agent ----------------------------------------------
@@ -262,9 +260,9 @@
 # host changes before the agent starts from older code.
 #DRAUGR_REQUIRE_CLEAN=true
 
-# Fetch the mound's commits for you: when you detach, around dr-merge,
-# and after dr-send. If you turn this off, run dr-sync yourself to save
-# the commits on the host.
+# Fetch commits when you leave the agent, before and after dr-merge, and
+# after dr-send. If you turn this off, run dr-sync to save the commits on
+# the host.
 #DRAUGR_AUTO_SYNC=true
 
 # Stop the mound after you leave the agent and the sync completes.

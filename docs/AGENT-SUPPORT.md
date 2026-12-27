@@ -5,9 +5,8 @@ handles the agent's own arguments, state, sign-in advice, model providers,
 and plugins. Git, data review, mounts, ports, dependencies, and Forge
 transport are shared. Other sbx agents can use those shared features.
 
-A third adapter, `hermes-local`, runs Hermes Agent against a model on your
-own machine. It supports a smaller set, and it is the only agent here that
-needs no account anywhere.
+The `hermes-local` adapter runs Hermes Agent with a model on your machine.
+It supports fewer features than the other two adapters. You need no account.
 [Hermes Agent on a local model](#hermes-agent-on-a-local-model)
 
 | Capability | Claude Code | Codex |
@@ -228,12 +227,12 @@ discovery or administration calls.
 
 ## Hermes Agent on a local model
 
-`DRAUGR_AGENT=hermes-local` runs [Hermes Agent](https://github.com/NousResearch/hermes-agent)
-against a model server on your own machine. There is no vendor behind it:
-no sign-in, no key, and the cloud model endpoints are closed. It is also the
-only agent that will not start without `DRAUGR_MODEL`.
+Set `DRAUGR_AGENT=hermes-local` to run [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+with a local model server. The Hermes kit blocks access to cloud model
+services. You need no sign-in or API key. Hermes requires `DRAUGR_MODEL`.
 
-The whole configuration:
+In the project configuration, replace the example model and context size
+with the values for your model.
 
 ```bash
 DRAUGR_AGENT=hermes-local
@@ -243,168 +242,136 @@ DRAUGR_MODEL_URL="11435"          # the query-only proxy, not Ollama's 11434
 DRAUGR_WSL_REACH="11435"          # the rule that lets the mound reach it
 ```
 
-Then install the hook that starts the proxy, once for every project:
+In WSL, install the hook that starts the proxy. Run this command once.
+The hook applies to all projects that use a local model. Start Ollama
+separately. The hook starts the proxy only if Ollama answers.
 
 ```bash
 dr-init --model-hook
 ```
 
-Without the hook the proxy is not running after a reboot, and `dr-go`
-refuses to attach because nothing answers. `dr-up` and `dr-status` say so
-and name both fixes, and stop saying it once either one is in place.
+After a reboot, the proxy must start again. If the proxy does not answer,
+`dr-go` stops before it starts the agent. `dr-up` and `dr-status` explain
+how to start the proxy by hand or install the hook.
 
 ### What is supported
 
 | Capability | Hermes Agent |
 |---|---|
-| Create, attach, shell, and suspend/resume through SSH | Shared workflow |
-| Native arguments and per-agent defaults | Supported, through `DRAUGR_AGENT_ARGS_HERMES_LOCAL` |
-| Continue on first use | Drops `--continue` only on known absence |
-| Local or custom provider | Required. `provider: custom` against your endpoint |
-| Separate fast model | Uses the main model and warns when you request a separate fast model |
-| Sign-in | None needed, and none offered |
-| Memory transfer | Supported, including learned skills and the conversation |
-| Persona | Your own `SOUL.md` is pushed into every mound, if you keep one |
-| Plugin lifecycle | Partly supported, from the catalog in the image. See below |
-| The mound itself | `python3`, pip, venv, `sqlite3`, `xz`, `file`, `patch` and `zip` are added by the kit |
+| Create, attach, open a shell, suspend and resume through SSH | Same workflow as Claude Code and Codex |
+| Native arguments and defaults | Set `DRAUGR_AGENT_ARGS_HERMES_LOCAL` |
+| Continue on first use | Draugr drops `--continue` only if it knows that no session exists |
+| Local or custom provider | Hermes requires `provider: custom` and your model server address |
+| Separate fast model | Hermes uses the main model. Draugr warns you if you request a separate fast model |
+| Sign-in | Hermes needs no sign-in and offers none |
+| Memory transfer | You can transfer notes, learned skills and sessions |
+| Persona | If you supply `SOUL.md`, Draugr copies it to each Hermes mound |
+| Plugins | Draugr supports some operations on plugins from the catalog in the image |
+| Extra tools | The kit installs Python 3, pip, venv, `sqlite3`, `xz`, `file`, `patch` and `zip` |
 
 #### What `dr-mem` moves
 
-Hermes keeps all of its state under `~/.hermes`, and that state is **global
-to the mound**: there is no per-project directory, unlike Claude Code's
-`~/.claude/projects/<key>`. Each mound has its own home, so the mound is the
-project boundary. `dr-mem` still keys its host store by repository, which is
-what lets one project's memory be imported into another.
+Hermes stores its files in `~/.hermes`. All sessions in one mound share
+these files. Each mound has its own home directory. On the host, `dr-mem`
+stores each repository's files separately. You can import the memory of
+one project into another.
 
-Three things in that tree are worth moving:
-
-| In the mound | In the export | Why |
+| In the mound | In the export | Contents |
 |---|---|---|
-| `memories/` | the root of the packed tree | The notes Hermes writes. Asking it to remember a fact produced `memories/USER.md` |
-| `skills/` | `skills/<group>/<skill>/` | Only skills Hermes **learned**. `skills/.bundled_manifest` names each skill the image ships, so a skill it does not name is one the agent made, and that is memory in every sense |
-| `state.db` | `conversation/` | Every session, in SQLite, with the `-wal` beside it |
+| `memories/` | Root of the export | Notes such as `USER.md` |
+| `skills/` | `skills/<group>/<skill>/` | Learned skills. Draugr excludes the skills that the image lists in `skills/.bundled_manifest` |
+| `state.db` | `conversation/` | All sessions in one SQLite database and its write-ahead log (`state.db-wal`), if present |
 
-**An import may hold only those three shapes.** A name at the root is a
-note, `skills/<group>/<skill>/` is a learned skill, and `conversation/` holds
-`state.db` with its optional `-wal` and nothing else. Draugr refuses anything
-else, on the host before it uploads and again in the mound before it installs,
-and it refuses a learned skill that takes the name of one the image ships.
-Everything under `conversation/` is copied into `~/.hermes` itself, so without
-that check an import could replace `config.yaml`, which carries
-`model.provider` and `model.base_url`, or the `plugins/` tree. Memory is
-content the agent is told not to trust, so it must not be able to become
-configuration or code.
+Review the files before you import them. An import replaces the notes
+and copies learned skills into the existing skills directory. If the import
+includes a database, it replaces all sessions in the mound. Otherwise,
+the existing sessions stay in place.
 
-An import that carries no database leaves the sessions of the mound alone.
-Removing them for an import that replaces nothing destroys what it does not
-carry.
+For Hermes, `DRAUGR_MEM_TRANSCRIPTS=newest` exports the same data as `all`.
+`dr-mem export` explains why. Hermes stores all sessions together, and
+`hermes sessions import` reads only Claude Code and Codex exports.
+You cannot restore a single Hermes session from JSONL. To export only
+notes and learned skills, set `DRAUGR_MEM_TRANSCRIPTS=off`.
 
-Left behind on purpose: `SOUL.md`, which is the shipped persona, so importing
-an old copy would pin an old default; the 3.7 MB of shipped skills, which the
-image already supplies in the mound that receives the import; `plugins/`,
-which is `dr-plugin`'s job; and the gateway's runtime files, locks, caches
-and `.disk_reserve`, none of which mean anything in another mound.
+Draugr inspects the layout on the host before upload and again in the
+mound before installation. It rejects a skill with the same name as a
+bundled skill. Only `state.db` and its optional log belong in
+`conversation/`. Draugr copies these files directly into `~/.hermes`.
+Other files there can replace `config.yaml`, change the model server
+or overwrite plugins.
 
-Two differences from the other agents are worth knowing before you use it:
-
-- **`DRAUGR_MEM_TRANSCRIPTS=newest` carries the same bytes as `all`.** Hermes
-  keeps every session in one database, and `hermes sessions import` reads
-  only Claude Code and Codex exports, so Draugr can neither move a single
-  session nor put a JSONL export back. `dr-mem export` says so when it runs.
-  `off` still carries the notes and the learned skills and no conversation.
-- **An import replaces the conversations of the mound it lands in**, for the
-  same reason: there is one database, so there is no merge. Learned skills
-  *are* merged into the shipped tree, and the notes are replaced.
+The export excludes `SOUL.md`, the 3.7 MB of bundled skills and the plugins
+that `dr-plugin` manages. It also excludes gateway runtime files, locks,
+caches and `.disk_reserve`.
 
 #### Your own persona
 
-Hermes keeps its personality in `~/.hermes/SOUL.md`, and the image ships one.
-That file is the opposite of memory: it is yours, you almost certainly want
-the same one in every mound, and nothing a mound did to it should come back.
-So the memory export leaves it alone and Draugr pushes your copy in instead.
-
-Put yours here:
+Hermes reads its persona from `~/.hermes/SOUL.md` each time it starts.
+The image includes a default persona. Memory exports exclude this file.
+To use the same persona in every Hermes mound, save your file on the host
+at this path.
 
 ```
 ~/.config/draugr/hermes-local/SOUL.md
 ```
 
-Having the file is the only switch. There is no key to set, and with no file
-Draugr writes nothing and the image default stands, so this is invisible to
-anyone who does not want it. `dr-status` names the persona that will be used,
-whichever it is.
+Run `dr-status` to see which persona Draugr selects. You need no extra
+configuration. On each `dr-go`, Draugr replaces the mound's copy with
+your file before Hermes starts. You can edit the host file without a
+rebuild or a gateway restart.
 
-The file is pushed at **attach**, before the agent starts, not when the mound
-is built. An edit therefore reaches an existing mound on your next `dr-go`,
-with no rebuild. Measured: Hermes reads `SOUL.md` again on each run, so the
-replacement takes effect immediately and its long-running gateway does not
-need restarting. The push replaces the mound's copy every time, which is what
-makes the personality the same everywhere.
+If the host file is missing or empty, Draugr leaves the mound's copy
+in place. Draugr encodes the text in base64 so quotes and backslashes
+stay intact. It rejects files over 64 KB because the encoded text must
+fit in one command argument.
 
-The contents travel base64-encoded, so a persona can contain anything prose
-contains — quotes, backslashes, a line that reads like a heredoc delimiter —
-without breaking the attach file. Draugr refuses a file over 64 KB, because
-the whole thing becomes one command argument, and it ignores an empty file
-rather than blanking the persona the image ships.
+#### Tools that the kit adds
 
-#### What the mound is missing, and what the kit adds
+Docker publishes Hermes as a Docker Hardened Image of Debian 13.
+It includes Git, `gh`, curl, `jq`, `rg`, Vim, Make and coreutils.
+The kit in `share/hermes-local/spec.yaml` adds the following tools.
+It allows access to the Debian archives only during installation.
 
-The published workload is a Docker Hardened Image of Debian 13. It carries
-git, `gh`, curl, `jq`, `rg`, vim, make and the usual coreutils, and it has
-**no `python3` and no pip**, which the Claude and the Codex images both have.
-An agent that cannot write a short script is not working in a development
-environment, so `share/hermes-local/spec.yaml` installs them.
-
-| Package | Why |
+| Package | Purpose |
 |---|---|
-| `python3`, `python3-pip`, `python3-venv` | Parity with the Claude and Codex images. Debian 13 marks its `python3` as externally managed, so a virtual environment is how a package gets installed |
-| `xz-utils` | Parity. The Codex image has `xz` |
-| `sqlite3` | Hermes keeps its sessions and its kanban board in SQLite, and nothing in the image could read one. `dr-mem` carries `state.db`, so being able to check it matters |
-| `file`, `patch`, `zip` | Ordinary tools, a few hundred kilobytes each |
+| `python3`, `python3-pip`, `python3-venv` | Run Python scripts and install packages. Debian 13 manages the system Python, so install packages in a virtual environment |
+| `xz-utils` | Compress and extract files with `xz`, as in the Codex image |
+| `sqlite3` | Read the SQLite databases for sessions (`state.db`) and the kanban board |
+| `file`, `patch`, `zip` | Identify file types, apply patches and create ZIP archives |
 
-They are fetched in the kit's **install phase**, which is why the Debian
-archives appear in that phase's egress and nowhere else: reaching them while
-the mound is built grants the running mound nothing.
 
 #### Plugins, and the broken plugin manager
 
-Hermes has a plugin catalog and a complete CLI for it. In the published image
-most of that CLI is dead, so Draugr does the two steps it cannot.
+Use `dr-plugin` to search the catalog, copy plugins and select which
+plugins Hermes loads. The image includes 3,333 YAML files in
+`/opt/hermes-agent/app/plugin-catalog/`. Each entry specifies an HTTPS
+repository, a 40-character commit ID, a tier, a category and an optional
+subdirectory. The catalog lists 29 official plugins, 23 verified plugins
+and community plugins for the rest.
 
-**There is a catalog, and it ships in the image.**
-`/opt/hermes-agent/app/plugin-catalog/` holds **3333 YAML files, one per
-plugin**, each with an `https` repository, an exact 40-character commit, an
-optional subdirectory, a tier and a category. 29 entries are official, 23
-verified, the rest community. Entries are added only by a pull request a
-maintainer merges, so presence in that directory is the trust signal. A live
-refresh is published over HTTPS as well, which this agent's mixin denies, so
-a mound reads the copy in its own image.
+A maintainer must merge a pull request to add an entry. The kit blocks
+the online catalog update, so the mound uses the copy in the image.
+There is no marketplace to register with `market-add`.
+`lib/plugins/hermes.sh` handles plugins directly. The adapter does not implement
+`dr_agent_plugin_cli` for Hermes.
 
-It is not a marketplace in the Claude Code sense: there is nothing to
-register, so `dr-plugin`'s `market-add` path does not apply and
-`dr_agent_plugin_cli` stays unimplemented. `lib/plugins/hermes.sh` does the
-work directly instead.
+The plugin manager needs its own runtime. The Docker image uses
+`distribution: docker` and `payload: bootstrap`. It lacks the runtime
+and the `pmRuntime` entry in `/opt/hermes-agent/app/install-stamp.json`.
+System Python cannot replace that runtime. The issue report covers
+the Hermes 1.1.0 Docker image.
 
-**The plugin manager cannot publish or enable anything.** Its runtime is
-resolved from `pmRuntime` in `/opt/hermes-agent/app/install-stamp.json`, and
-that image is built with `distribution: docker` and `payload: bootstrap`,
-carrying no such key and no runtime to point one at. Every verb that
-publishes or admits a plugin ends in `pm-runtime: packaged PM runtime is
-missing - reinstall this application`. This is an upstream fault, reported
-against a Docker image of Hermes 1.1.0, and Draugr cannot repair it: the
-payload is absent rather than unreferenced, and building one needs the
-runtime that is missing. A system `python3` does not satisfy it.
+In tests, commands that publish or enable a plugin reported
+`pm-runtime: packaged PM runtime is missing - reinstall this application`.
 
-What was measured in a mound running the published workload:
-
-| Command | Result |
+| Operation | Result in the published image |
 |---|---|
-| `hermes plugins install <name>` | Clones from GitHub, then fails to publish. **It exits 0 while printing that error** |
-| `hermes plugins enable <name>` | Refused by the same check, through `plugins_admission` |
-| a plugin directory placed by hand | Loads with no install record and no `.git` at all. `hermes plugins doctor` reported runtime discovery, import and registration passing, with 15 tools and 4 hooks registered |
-| `hermes config set plugins.enabled` | Writes the list without consulting the plugin manager, and the plugin then loads |
+| `hermes plugins install <name>` | Cloned the repository from GitHub. Publication failed, but the command returned exit status 0 |
+| `hermes plugins enable <name>` | `plugins_admission` rejected the request because the runtime was missing |
+| Copy a plugin directory by hand | Hermes loaded the plugin without an installation record or `.git`. `hermes plugins doctor` confirmed discovery, import and registration of 15 tools and 4 hooks |
+| `hermes config set plugins.enabled` | Wrote the list without the plugin manager. Hermes then loaded the plugin |
 
-So `dr-plugin` places the directory and writes the enabled list:
+Run these commands on the host to manage the library.
 
 ```sh
 dr-plugin search lean          # read the catalog in the image
@@ -414,75 +381,57 @@ dr-plugin disable proof-finder # stop loading it, keep it in the library
 dr-plugin remove proof-finder  # take it out of the library
 ```
 
-`add` runs in a temporary build mound, so third-party code is never cloned
-or unpacked on the host. The clone's `.git` directory is dropped: it is most
-of the bytes, and Draugr records the origin and the commit in `library.json`
-and re-clones to update. The library is published through the same checks as
-the Codex one, keeping the previous copy as `seed.old`.
+`dr-plugin add` clones the repository in a temporary build mound.
+Draugr records the origin and commit in `library.json` and removes the
+large `.git` directory before export. An update clones the repository
+again. Draugr applies the same publication checks as for Codex and
+keeps the previous library in `seed.old`.
 
 #### How a Hermes mound receives its plugins
 
-Hermes loads plugins from `~/.hermes/plugins` and from nowhere else.
-`HERMES_HOME` would redirect the whole home, taking the memory and the
-session store with it, so there is no variable that can point the agent at a
-mounted library. `dr-up` therefore mounts the library read-only, and the
-attach file copies each enabled plugin into place.
+Hermes loads plugins only from `~/.hermes/plugins`. Changing `HERMES_HOME`
+also moves memory and sessions. Instead, `dr-up` mounts the shared library
+read-only. When you attach, Draugr copies enabled plugins into the mound.
 
-Each published package carries the commit it was built from, and the mound
-compares that stamp with the one the receipt asks for before it places
-anything. A mound keeps the mount it was created with, and publishing a
-library replaces the directory by renaming it, so a running mound can still
-see the previous copy. Without the comparison an update looked applied while
-the old code stayed in place. A package that is missing, unstamped or at
-another commit stops the attach and names `dr-up --recreate`.
+Draugr replaces the library directory when it publishes an update.
+An existing mount can still show the previous directory. Before it copies
+a package, Draugr compares the commit ID on the package with the ID in
+the host's `library.json`. If the package or its ID is missing, or the
+IDs differ, Draugr stops and suggests `dr-up --recreate`.
 
-Each placed directory carries the commit it came from, so an attach that
-finds a match copies nothing. A plugin that leaves the enabled list is
-removed from the mound at the next attach, and only directories carrying
-that stamp are removed, so a plugin installed by hand inside the mound
-survives.
+If the installed copy already has the requested ID, Draugr skips the copy.
+When you disable a plugin, Draugr removes its stamped copy from the mound
+the next time you attach. It leaves plugins you installed by hand in place.
 
-#### What this gives up
+#### Plugin permissions and dependencies
 
-Writing `plugins.enabled` skips the step where Hermes asks about declared
-capabilities, which it calls *"a consent and audit layer over host API
-surfaces"*. Draugr therefore **refuses a plugin that declares any** in its
-own `plugin.yaml`, rather than granting them in silence.
+Writing `plugins.enabled` directly skips the Hermes prompt for permissions.
+Hermes calls these permissions capabilities. Draugr rejects plugins that
+declare capabilities in `plugin.yaml`. It recognizes both quoted and
+unquoted keys. If the file is missing, the inspection fails or Draugr
+cannot read the result, it rejects the plugin. A question about a
+permission that Draugr could not ask is not permission to grant it.
 
-The check fails closed. An inspection that cannot run, a package with no
-manifest, and an answer Draugr cannot read all refuse the plugin, because an
-unanswered question about a capability grant is not permission to grant it.
-The match accepts a quoted key as well as a plain one, since YAML allows
-both.
+The `capabilities:` section in the catalog lists tools and hooks that
+a plugin provides. It grants no permissions. In the image tested, 3,307 of
+3,333 entries had this section. No bundled plugin declared capabilities
+in its own manifest.
 
-That check reads the plugin's manifest, not the catalog entry. The catalog
-has a `capabilities:` block of its own, and 3307 of the 3333 entries carry
-one, but it lists the tools and hooks a plugin provides: a description, not
-a grant. No plugin shipped in the image declares the other kind, so the
-refusal is for the rare exception.
+Read the requirements before you add a plugin. The missing runtime also
+prevents the manager from installing third-party Python packages.
+Only 95 catalog descriptions mention dependencies. Of these, 47 say
+"No Python dependencies".
 
-A plugin that needs a third-party Python package cannot work either, because
-installing one is what the missing runtime did. 47 catalog descriptions say
-"No Python dependencies" and 95 discuss them at all, so most entries need
-reading before use.
+Once the image includes a working plugin manager, maintainers can switch
+`dr-plugin` to the manager's install and enable commands. The manager
+can then ask users to approve permissions.
 
-When upstream ships an image with a working runtime, `add` and the enabled
-list should become calls to the agent's own CLI, and the capability refusal
-should become its consent prompt.
+### How Draugr starts Hermes
 
-### How it is put together
-
-This agent is the one case where the name Draugr uses is not a name sbx
-knows. sbx has a fixed list of built-in agents, and `kit.shortcuts.<name>`
-can only be set for those, so a custom agent can never have a bare name at
-the sbx level. It does not need one: sbx accepts a **kit reference** in the
-same position, and `dr_agent_workload_ref` in the agent module supplies it.
-
-The name is split in a second place. The program inside the mound is called
-`hermes`, not `hermes-local`, so `dr_agent_command` in the module names it and
-`dr-go` runs that rather than the configured agent name. The two are the same
-word for every agent sbx installs, which is why the distinction did not exist
-until this agent needed it.
+sbx reserves `kit.shortcuts.<name>` for built-in agents. For `hermes-local`,
+`dr_agent_workload_ref` supplies a kit reference to `sbx create`.
+Inside the mound, `dr-go` runs `hermes`, the name that
+`dr_agent_command` returns.
 
 | Piece | What it is |
 |---|---|
@@ -491,57 +440,44 @@ until this agent needed it.
 | `share/ollama-proxy/post-up.hook` | The hook `dr-init --model-hook` installs |
 | `dr_agent_skills_attach` | Places `share/skills/` in `~/.hermes/skills` at every attach |
 
-The workload is built for the cloud. It allows sixteen hosts and declares
-credentials for Anthropic, OpenAI, OpenRouter and Copilot, each injected by
-the sbx proxy when a matching secret is bound. A mixin cannot remove a rule
-the workload declares, but in v3 a **deny wins over an allow**, so the mixin
-closes the model endpoints among them with deny rules. A key that cannot
-reach its host cannot be used. `github.com`, `api.github.com` and
-`raw.githubusercontent.com` stay open: they are in the machine-wide sbx
-defaults anyway, they are not model endpoints, and closing them would break
-git inside the mound.
+The Docker workload allows 16 hosts. If you bind a matching secret,
+the sbx proxy supplies credentials for Anthropic, OpenAI, OpenRouter
+or Copilot. A mixin adds configuration to a workload. It cannot remove
+an existing rule. In schema v3, a deny rule takes priority over an
+allow rule, so the Hermes mixin blocks the cloud model services.
 
-Check what a mound really ended up with, rather than trusting this list:
+The default rules still allow `github.com`, `api.github.com` and
+`raw.githubusercontent.com` for Git operations. To see the rules in
+effect for your mound, run these commands on the host.
 
 ```bash
 dr-policy                      # every rule that applies, defaults included
 dr-policy --check api.openai.com
 ```
 
-The mixin adds **no allow rule**. The model endpoint is an ordinary Draugr
-resource, so its allow comes from `DRAUGR_WSL_REACH` along with every other
-rule the project has, where `dr-policy` can show it. An allow hidden in the
-kit would be the one rule those commands could not explain. The deny rules
-are different: they are what makes this agent the local one, not a
-project's choice.
+The mixin adds no runtime allow rule. Set `DRAUGR_WSL_REACH` to let
+the mound reach your model server. `dr-policy` shows this rule and
+`dr-up` reports changes. The cloud deny rules apply to every Hermes
+project, even when `DRAUGR_KIT` is empty.
 
-Hermes reads its endpoint from `~/.hermes/config.yaml`. No flag carries it,
-and the documented `CUSTOM_BASE_URL` environment variable is not implemented
-in v1.0.4: with it set and nothing in the file, the agent answers `provider
-'custom' resolved without credentials`.
+Hermes reads the server address from `~/.hermes/config.yaml`.
+No flag sets this address. Version 1.0.4 ignores `CUSTOM_BASE_URL`.
+With only that variable set, Hermes reported `provider 'custom' resolved without credentials`.
 
-**So Draugr writes that file at attach, not when the mound is built.** A bare
-`DRAUGR_MODEL_URL` resolves to this machine's current address, and WSL gets a
-new one when it restarts, so a value written at build time is stale from the
-next reboot with nothing to say so. Attach is the only moment Draugr knows
-the current address, which is why `dr_attach_rc` exists. The agent module
-supplies the lines through `dr_agent_model_setup` and they run in the mound
-just before the agent starts.
+If `DRAUGR_MODEL_URL` contains only a port, Draugr looks up the current
+WSL address each time you attach. That address can change after a restart.
+`dr_attach_rc` runs the commands from `dr_agent_model_setup` before
+Hermes starts.
 
-It writes all four values — provider, endpoint, model and context window —
-and not only the two that have no flag. The workload's own startup command
-resolves whichever vendor secret is bound and pins it in the same file on
-every start, so a mound belonging to someone with an Anthropic secret comes
-up holding `provider: anthropic` and that vendor's base URL. Flags would
-cover one invocation while the file still said otherwise.
+On startup, the workload can write a cloud provider and URL to the file
+if you bound a vendor secret. For example, an Anthropic secret selects
+`provider: anthropic`. Draugr writes the local provider, URL, model and
+any configured context size to the file. Command flags alone affect
+only one session.
 
-Two values matter and are easy to get wrong:
-
-- The provider must be spelled `custom`. `ollama` is an alias for the same
-  thing and works at runtime, but `hermes doctor` does not expand the
-  aliases and calls it unrecognised.
-- The context window must be at least 64000. Below that Hermes refuses to
-  use tools and says so.
+Use `custom` for the provider. Hermes accepts the alias `ollama`, but
+`hermes doctor` does not recognize it. For tools, Hermes requires a
+context window of at least 64,000 tokens.
 
 ## Native configuration and optional workflows
 
@@ -616,29 +552,29 @@ The following tests repeated the sbx 0.37.1 measurements on sbx 0.53.0.
 | `kit add` refuses a kit that declares startup commands | **changed.** It accepts such a kit now, so such a project can take a kit change in place |
 | can a kit fix the Windows side of a published port? (never measured) | **answered: no.** `kit validate` accepts `host-port@1` and `create` refuses it as an unsupported capability |
 
-### The same measurements on sbx 0.57.0
+### Results on sbx 0.57.0
 
-Draugr runs on sbx 0.57.0. Each row keeps the version that first produced
-its answer, because a measurement that still holds is the same measurement.
+The earlier tables identify the versions that first produced each result.
+These tests used sbx 0.57.0.
 
-| Claim as Draugr recorded it | On 0.57.0 |
+| Feature | Result on 0.57.0 |
 |---|---|
-| the ssh proxy ignores `AcceptEnv`, so `SendEnv` carries nothing, not even `LANG` | holds. The mound answered with its own `LANG=C.UTF-8` |
-| `ls --json` returns an array | holds |
-| `create -q` is gone | holds |
-| shared skills are mounted read-only by default | holds. `--skills` documents `readonly` as the default: the store is linked in read-only and the directory stays writable |
-| `ip` is in the image | holds (`/usr/sbin/ip`) |
-| `kit add` adds a kit to an existing mound | holds, and warns that it is deprecated. Only creation will take kits in a later release |
-| a tree holding a symbolic link cannot be copied out of a mound | holds. The error now names the cause: `symlinkat … A required privilege is not held by the client`, which is Windows refusing to create the link |
-| with `-L`, a tree holding a link can return HTTP 500 | **changed.** `-L` now succeeds and writes the link's target as a real file |
-| the clone mound publishes a Git service on loopback as `git://127.0.0.1:<port>` | **changed.** From 0.54 the remote URL is `/sandbox/<name>`, a placeholder Git never resolves, and `remote.<name>.uploadpack` carries the transport: it runs `sbx upload-pack` against the daemon socket. `dr-doctor` reads the uploadpack as well as the URL |
-| `sbx ports` lists and changes published ports | **changed.** 0.54 replaced it with `sbx port ls`, `publish` and `unpublish`, and the old verb warns. `dr-ports` uses the subcommands, which is why Draugr needs 0.54 |
-| does the Windows/WSL boundary confirmation in 0.56 stop an unattended `dr-up`? (new in 0.56) | **answered: no.** `sbx create --no-input`, with a Windows workspace path and a `\\wsl.localhost\...` kit path, created the sandbox and exited 0. `--no-input` fails with the command to run when an answer is needed, so nothing was waiting |
-| can a host directory be mounted anywhere? (never measured) | **answered: no.** A mount overlapping Sandboxes configuration, data, state or credentials is refused and names `mounts.allowSensitiveState`. The directories Draugr mounts are unaffected |
+| SSH environment | The proxy ignores `AcceptEnv`. `SendEnv` passed no variables. The mound kept its own `LANG=C.UTF-8` |
+| `ls --json` | Returns an array |
+| `create -q` | Still unavailable |
+| Shared skills | `--skills` defaults to `readonly`. The store is read-only. The directory that contains its links stays writable |
+| `ip` | Available at `/usr/sbin/ip` |
+| `kit add` | Adds a kit and warns that the command is deprecated. A future release will accept kits only at creation |
+| Copy a directory with a symbolic link out of a mound | Windows refused to create the link. The message included `symlinkat … A required privilege is not held by the client` |
+| Copy the same directory with `-L` | Succeeded and wrote the link target as a regular file. Earlier tests returned HTTP 500 |
+| Git in clone mode | Since 0.54, `/sandbox/<name>` replaces `git://127.0.0.1:<port>`. Git uses `remote.<name>.uploadpack` to run `sbx upload-pack` through the daemon socket. `dr-doctor` reads both the URL and the command |
+| Published ports | Version 0.54 added `sbx port ls`, `publish` and `unpublish`. `sbx ports` prints a warning. `dr-ports` requires the new commands |
+| Windows and WSL paths | Version 0.56 added a confirmation prompt. With a Windows workspace and a `\\wsl.localhost\...` kit path, `sbx create --no-input` returned 0. If sbx needs an answer, it stops and prints a command |
+| Host directories | sbx rejects mounts that overlap its configuration, data, state or credentials. The error names `mounts.allowSensitiveState`. The test did not affect Draugr's mounts |
 
-A tree holding a link copied **into** a mound could not be re-measured. Making
-a symbolic link on `C:` needs a privilege this account does not hold, which is
-the same thing that makes the copy out fail.
+The test account lacked permission to create a symbolic link on `C:`.
+This prevented a repeat test of copying a directory with a link into
+the mound.
 
 Validation checks only part of what sbx enforces at creation.
 `sbx kit validate` accepted a capability that `sbx create` refused.
