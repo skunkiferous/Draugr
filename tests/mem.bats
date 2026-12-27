@@ -873,8 +873,15 @@ hold_transcript_open() {
     local uuid=$1 proj
     proj=$(dirname "$MEMDIR")
     rm -f "$DR_TMP/holding"
-    setsid sh -c "exec 9>>\"$proj/$uuid.jsonl\"; : > \"$DR_TMP/holding\"; sleep 30" \
-        >/dev/null 2>&1 &
+    # Hold until released, not for a fixed time. The marker says the file is
+    # open and keeps it open: a hold that expires while dr-mem is waiting
+    # lets a correct export through and fails the caller's assertion. The
+    # count only stops a failed release leaking the process.
+    setsid sh -c "exec 9>>\"$proj/$uuid.jsonl\"; : > \"$DR_TMP/holding\"
+        i=0
+        while [ -f \"$DR_TMP/holding\" ] && [ \$i -lt 300 ]; do
+            sleep 1; i=\$((i + 1))
+        done" >/dev/null 2>&1 &
     HOLDER=$!
     local i=0
     while [ ! -f "$DR_TMP/holding" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
@@ -883,6 +890,8 @@ hold_transcript_open() {
 
 release_transcript() {
     [ -n "${HOLDER:-}" ] || return 0
+    # Remove the marker first, so the holder stops even if the kill misses.
+    rm -f "$DR_TMP/holding"
     pkill -P "$HOLDER" 2>/dev/null || :
     kill "$HOLDER" 2>/dev/null || :
     HOLDER=
@@ -1231,13 +1240,19 @@ _standin_why() {
 # That skipped the three tests in CI from 0.8.0 onward. They passed on a
 # host with classic coreutils. The shell can run under the copied name.
 # The final : keeps it alive because some shells replace themselves with
-# sleep if that is the only command. Apply chmod so the copy can run.
+# their only command, which would change the executable the probe reads.
+# Apply chmod so the copy can run.
 run_fake_agent() {
     local dir=$DR_MOCK_MOUND/home/agent/.local/share/claude/versions
     mkdir -p "$dir"
     cp /bin/sh "$dir/9.9.9" 2>/dev/null || :
     chmod +x "$dir/9.9.9" 2>/dev/null || :
-    setsid sh -c "exec \"$dir/9.9.9\" -c 'sleep 30; :'" >/dev/null 2>&1 &
+    : > "$DR_TMP/fakes-running"
+    setsid sh -c "exec \"$dir/9.9.9\" -c 'i=0
+        while [ -f \"$DR_TMP/fakes-running\" ] && [ \$i -lt 300 ]; do
+            sleep 1; i=\$((i + 1))
+        done
+        :'" >/dev/null 2>&1 &
     FAKE_AGENT=$!
     _await_agent_exe "$dir" || {
         DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
@@ -1251,7 +1266,12 @@ run_decoy() {
     mkdir -p "$dir"
     cp /bin/sh "$dir/9.9.9" 2>/dev/null || :
     chmod +x "$dir/9.9.9" 2>/dev/null || :
-    setsid sh -c "exec \"$dir/9.9.9\" -c 'sleep 30; :'" >/dev/null 2>&1 &
+    : > "$DR_TMP/fakes-running"
+    setsid sh -c "exec \"$dir/9.9.9\" -c 'i=0
+        while [ -f \"$DR_TMP/fakes-running\" ] && [ \$i -lt 300 ]; do
+            sleep 1; i=\$((i + 1))
+        done
+        :'" >/dev/null 2>&1 &
     DECOY=$!
     _await_agent_exe "$dir" || {
         DR_STANDIN_WHY=$(_standin_why "$dir/9.9.9")
@@ -1260,6 +1280,8 @@ run_decoy() {
 }
 
 stop_fakes() {
+    # Remove the marker first, so a fake stops even if the kill misses it.
+    rm -f "$DR_TMP/fakes-running"
     for p in ${FAKE_AGENT:-} ${DECOY:-}; do
         pkill -P "$p" 2>/dev/null || :
         kill "$p" 2>/dev/null || :
