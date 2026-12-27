@@ -498,6 +498,16 @@ go_pty() {
 # This agent has no cloud credential, so dr-go refuses to launch it without a
 # model. Give these tests one, with a stand-in curl that reports a healthy
 # endpoint, rather than a mound that could reach nothing.
+# hermes-local is the only agent whose kit is a directory in the repo's own
+# share/, so it is the only one in this suite that converts a kit path. The
+# CI fixture copies the repo outside /mnt/<drive>, where the conversion can
+# only go through \\wsl.localhost, so supply a distribution name the way
+# mound.bats and kits.bats do for the generated kit.
+hermes_agent_env() {
+    export WSL_DISTRO_NAME="${WSL_DISTRO_NAME:-Ubuntu}"
+    export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+}
+
 hermes_model_env() {
     export DRAUGR_MODEL=qwen3.8:27b
     export DRAUGR_MODEL_URL=http://127.0.0.1:11435/v1
@@ -505,7 +515,7 @@ hermes_model_env() {
 }
 
 @test "dr-go: starts the agent's program, not its Draugr name" {
-    export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+    hermes_agent_env
     hermes_model_env
     go_pty
     [ -n "$(calls ssh)" ]
@@ -522,7 +532,7 @@ hermes_model_env() {
 # first prompt or reached an address configured for something else.
 
 @test "dr-go: refuses an agent that needs a model when none is set" {
-    export DRAUGR_AGENT=hermes-local DR_MOCK_AGENT=hermes-agent
+    hermes_agent_env
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
     [[ "$output" == *"needs DRAUGR_MODEL"* ]]
