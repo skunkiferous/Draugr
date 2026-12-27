@@ -11,6 +11,18 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.19.0] — 2026-12-27
+
+### Added
+
 - `DRAUGR_AGENT=hermes-local` runs Hermes Agent against a model on your own
   machine. It is the first agent here with no vendor behind it: no sign-in,
   no key, and the cloud model endpoints closed. Set `DRAUGR_MODEL`,
@@ -3145,7 +3157,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.19.0
 [0.18.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.18.0
 [0.17.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.1
 [0.17.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.0
