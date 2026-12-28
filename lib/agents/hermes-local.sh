@@ -582,6 +582,9 @@ dr_agent_persona_setup() {
 # Hermes reads plugins only from ~/.hermes/plugins. Setting HERMES_HOME also
 # moves memory and sessions. Copy the enabled plugins into the mound when
 # the user attaches.
+# A local model needs no credential at all, so there is nothing to carry.
+dr_agent_cred_files() { return 1; }
+
 dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }

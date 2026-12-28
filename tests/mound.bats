@@ -1618,3 +1618,69 @@ forge_key_project() {
     ! grep -q 'guest.ps1' "$DR_MOCK_LOG" || return 1
     [[ "$output" != *'Forge key'* ]]
 }
+
+# --- dr-up: carrying the agent sign-in across a recreate ---------------------
+#
+# --recreate replaces the mound home. For an agent that signs in inside the
+# mound, that costs a sign-in unless dr-up moves the files. These tests use
+# DR_MOCK_MOUND, so the mock runs the read and the write against a fixture.
+
+# Put an antigravity sign-in in the fixture home and select that agent.
+cred_fixture() {
+    export DR_MOCK_MOUND="$DR_TMP/mound-fs"
+    mkdir -p "$DR_MOCK_MOUND" "$HOME/.gemini/antigravity-cli"
+    printf 'token-bytes' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+    : > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"
+    export DRAUGR_AGENT=antigravity
+
+    # The kit directory has to sit under /mnt/<drive>, because dr-up converts
+    # its path for sbx.exe. The checkout is on a Windows drive on this host
+    # but NOT on the runner, nor in the CI parity fixture, which copies the
+    # tree to /tmp. There dr-up dies converting the kit path.
+    #
+    # dr_make_win_repo puts the repo under /mnt/<drive>, and CI provides a
+    # writable /mnt/c/Temp for exactly that, so the repo's parent converts.
+    # Read it from $REPO, because dr_make_win_repo exports DR_WIN_TMP inside
+    # a command substitution and that export never reaches a test.
+    #
+    # DRAUGR_SHARE cannot be used to move the kit: lib/common.sh assigns it
+    # unconditionally, so the dr-up process recomputes it and ignores ours.
+    local kit; kit="$(dirname "$REPO")/antigravity-kit"
+    cp -r "$DR_ROOT/share/antigravity-kit" "$kit"
+    export DR_ANTIGRAVITY_KIT="$kit"
+}
+
+@test "dr-up: --recreate carries the agent sign-in and says so" {
+    cred_fixture
+    dr_mound_answers
+    DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -eq 0 ]
+
+    # Both halves. The message alone could print while the write failed.
+    [[ "$output" == *"carrying the antigravity sign-in"* ]]
+    [[ "$output" == *"restored the antigravity sign-in"* ]]
+}
+
+@test "dr-up: DRAUGR_CRED_CARRY=off leaves the sign-in behind" {
+    cred_fixture
+    dr_mound_answers
+    DRAUGR_CRED_CARRY=off DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -eq 0 ]
+
+    # Recreating is also how someone drops a session, so off must be silent
+    # as well as inactive.
+    [[ "$output" != *"carrying the antigravity sign-in"* ]]
+    [[ "$output" != *"restored the antigravity sign-in"* ]]
+}
+
+@test "dr-up: --recreate says nothing about a sign-in it cannot carry" {
+    # Claude Code, whose credential sbx injects at creation. A message here
+    # would tell the user about a step that does not happen.
+    export DR_MOCK_MOUND="$DR_TMP/mound-fs"
+    mkdir -p "$DR_MOCK_MOUND"
+    export DRAUGR_AGENT=claude
+    dr_mound_answers
+    DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"sign-in"* ]]
+}

@@ -396,6 +396,10 @@ dr_agent_signin() {
 # the seed at session start.
 # ---------------------------------------------------------------------------
 
+# sbx holds the anthropic credential and injects it at creation, so a
+# recreate costs no sign-in and there is nothing to carry.
+dr_agent_cred_files() { return 1; }
+
 dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { printf 'CLAUDE_CODE_PLUGIN_CACHE_DIR'; }
 dr_agent_plugin_seed_var()  { printf 'CLAUDE_CODE_PLUGIN_SEED_DIR'; }

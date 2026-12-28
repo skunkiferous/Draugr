@@ -27,6 +27,10 @@ recreate=
 print=
 force=
 skip_deps=
+# Holds the agent sign-in between removing a mound and creating the next
+# one. It is set only on the --recreate path and cleared after the
+# restore. Never print it: see dr_cred_carry_read in lib/common.sh.
+_cred_blob=
 while [ $# -gt 0 ]; do
     case "$1" in
         --recreate) recreate=1 ;;
@@ -360,6 +364,21 @@ fi
 if [ -n "$recreate" ] && [ "$state" != absent ]; then
     dr_confirm "Remove and recreate $DRAUGR_SANDBOX? This deletes all uncommitted work inside it." \
         || dr_die "cancelled"
+
+    # Read the agent's sign-in before the mound goes, and say so. A
+    # recreate is also how someone drops a session they no longer trust,
+    # so this must be visible and DRAUGR_CRED_CARRY=off must stop it.
+    #
+    # A failed read is not an error. It means the agent names no files or
+    # nobody has signed in, and the recreate goes ahead either way.
+    if [ "${DRAUGR_CRED_CARRY:-on}" = off ]; then
+        dr_debug "DRAUGR_CRED_CARRY=off, not carrying the sign-in"
+    elif _cred_blob=$(dr_cred_carry_read); then
+        dr_info "carrying the $DRAUGR_AGENT sign-in into the new mound"
+    else
+        _cred_blob=
+    fi
+
     dr_sbx rm --force "$DRAUGR_SANDBOX" >/dev/null
     dr_ok "removed the old $DRAUGR_SANDBOX"
     state=absent
@@ -511,6 +530,18 @@ absent)
     _log_mark=$(dr_sbx_log_mark)
     dr_sbx "${create_args[@]}" || create_failed
     dr_ok "created $DRAUGR_SANDBOX"
+
+    # Put the sign-in back, if one was carried from the mound just
+    # removed. A failure here costs one sign-in and nothing else, so it
+    # warns and dr-up carries on.
+    if [ -n "$_cred_blob" ]; then
+        if printf '%s' "$_cred_blob" | dr_cred_carry_write; then
+            dr_ok "restored the $DRAUGR_AGENT sign-in"
+        else
+            dr_warn "could not restore the $DRAUGR_AGENT sign-in. Sign in again in the mound."
+        fi
+        _cred_blob=
+    fi
 
     # Record the creation settings and any kits. Later runs use
     # these records to report changes since creation.

@@ -9,6 +9,10 @@ The `hermes-local` adapter runs Hermes Agent with a model on your machine.
 It supports fewer features than the other two adapters. You need no account.
 [Hermes Agent on a local model](#hermes-agent-on-a-local-model)
 
+The `antigravity` adapter runs Google's `agy` agent. It signs in inside the
+mound, because sbx holds OAuth tokens only for `openai` and `anthropic`.
+[Google Antigravity](#google-antigravity)
+
 | Capability | Claude Code | Codex |
 |---|---|---|
 | Create, attach, shell, and suspend/resume through SSH | Shared workflow | Shared workflow |
@@ -478,6 +482,112 @@ only one session.
 Use `custom` for the provider. Hermes accepts the alias `ollama`, but
 `hermes doctor` does not recognize it. For tools, Hermes requires a
 context window of at least 64,000 tokens.
+
+## Google Antigravity
+
+Set `DRAUGR_AGENT=antigravity` and run `dr-up`. Draugr adds the mixin in
+`share/antigravity-kit` to the published workload
+`docker.io/sbx/antigravity:latest`. That workload declares no network
+policy, no credential and no lifecycle, so the mixin supplies all three.
+The program inside the mound is `agy`.
+
+### Signing in
+
+`agy` signs in **inside the mound**. sbx stores OAuth tokens for `openai`
+and `anthropic` only, so it cannot carry a Google account session the way
+it carries a Claude one.
+
+Run `dr-go`. `agy` starts with your terminal attached, prints a sign-in URL
+and waits for a code. Open the URL in a browser, sign in, and paste the
+code back. Your terminal is what makes that URL clickable, so do not pipe
+the output of `dr-go`: a pipe removes both the link and the prompt, because
+`agy` reads the code from standard input.
+
+The session is a 0600 file at
+`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` in the mound.
+The image has no keyring: no dbus, no `secret-tool`, no `/run/dbus`.
+
+A sign-in survives `sbx stop` and a restart. It does not survive
+`dr-up --recreate`, which replaces the mound's home, so `dr-up` carries it
+over: it reads the sign-in before removing the mound and writes it back
+into the new one. It prints `carrying the antigravity sign-in into the new
+mound` when it does. Set [`DRAUGR_CRED_CARRY=off`](CONFIG.md) to stop that,
+which is what you want if you are recreating in order to drop a session.
+
+The value never reaches the host disk and is never an argument, so
+`DRAUGR_DEBUG` does not print it. Draugr does not store the token: holding
+a live OAuth token would make Draugr its keeper, and a mound can read the
+obvious places it would go. A failed carry costs one sign-in and nothing
+else, and `dr-up` continues.
+
+The sign-in is **two** files, and the second is empty.
+`antigravity-oauth-token-unified-session` holds nothing, but `agy` reports
+that it is not signed in when it is missing, even beside a byte-identical
+token. `installation_id` and `jetski_state.pbtxt` sit in the same directory
+and are not part of it: removing each in turn left the session signed in.
+
+### A Gemini API key instead
+
+The account path spends the Antigravity plan you already have. A key is the
+alternative and bills a Gemini API account instead, where the free tier
+carries fewer models: Helium and Hydrogen are free, Neon and Carbon are
+not.
+
+```bash
+sbx secret set -g google
+```
+
+`agy` needs the key in `GEMINI_API_KEY` **and** `modelProvider` set to
+`gemini` in `~/.gemini/antigravity-cli/settings.json`. The key alone does
+nothing. The published workload writes that setting itself, on every
+container start, and Draugr's kit leaves it alone.
+
+That condition is the point. sbx always sets `GEMINI_API_KEY`, and with
+nothing bound its value is the sentinel `proxy-managed` — not empty, and
+not a key. Writing the setting whenever the variable exists would let `agy`
+start and then fail on every request. The workload reads
+`SBX_CRED_GOOGLE_MODE`, which says `apikey` only once a key is bound, and
+removes the setting again for any other value. It edits the file with `jq`,
+so any other setting in it survives.
+
+### Models
+
+`DRAUGR_MODEL` names a model slug, which Draugr passes as `--model`. Run
+`agy models` in the mound for the list your plan or key allows; the two
+differ. A slug can carry a thinking level, as in `gemini-helium-xhigh`. An
+unknown slug makes `agy` exit with an error rather than fall back.
+
+`DRAUGR_MODEL_URL` sets `GOOGLE_GEMINI_BASE_URL`. That applies to the key
+path only, because an account session always talks to Google.
+
+### What the kit blocks
+
+`agy` updates itself: the image carries an updater lock and a check
+timestamp, and a sandbox with every host denied tried to reach a Cloud Run
+updater. An agent that replaces its own binary makes the digest pin on the
+image meaningless and can move configuration keys under a long-lived mound.
+The kit denies that host and `**.run.app`. A deny beats an allow in schema
+v3, so this holds even where the machine policy permits them.
+
+Three hosts are allowed, each measured by denying everything for one
+sandbox and reading `sbx policy log`: `play.googleapis.com` for the session
+check, `oauth2.googleapis.com` for the authorization-code exchange, and
+`generativelanguage.googleapis.com` for the Gemini API. `antigravity.google`
+is the OAuth callback host and is **not** allowed: your browser handles the
+callback on the host, so the mound never needs it.
+
+The workload runs `agy` with `--dangerously-skip-permissions` as its
+default argument. The mound is the boundary that matters here, the same
+reasoning Draugr applies to Claude, but it does mean the agent approves its
+own tool calls inside that boundary.
+
+### What is not supported
+
+`dr-mem` and `dr-plugin` refuse for this agent rather than guess. `agy`
+keeps conversations under `~/.gemini/antigravity-cli`, but which files hold
+one, and whether they can be copied while `agy` runs, has not been
+measured. A guessed directory makes an import look like it worked while the
+agent reads nothing.
 
 ## Native configuration and optional workflows
 

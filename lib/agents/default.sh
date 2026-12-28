@@ -40,6 +40,10 @@
 #                                 It is for each agent, because it differs: sbx
 #                                 runs the OAuth flow for some services and
 #                                 refuses for others
+#   dr_agent_cred_files           the files that hold this agent's sign-in,
+#                                 one on each line, relative to the mound
+#                                 home. dr-up carries them across a
+#                                 recreate. 1 when there is nothing to carry
 #   dr_agent_plugin_supported     0 when this agent has a plugin library that
 #                                 Draugr can build. If not, dr-plugin refuses
 #   dr_agent_plugin_cache_var     the variable that sends the plugin CLI of the
@@ -151,6 +155,18 @@ dr_agent_signin() {
     printf 'Sign in:  sbx secret set -g %s\n' "$1"
     printf 'Or let sbx prompt for scope and service:  sbx secret set\n'
 }
+
+# dr_agent_cred_files: the files that hold this agent's sign-in, one on each
+# line, relative to the mound home.
+#
+# dr-up --recreate replaces the mound home, so a sign-in that lives only in
+# there is lost. For an agent whose credentials sbx holds, that costs
+# nothing: sbx injects them again at creation. This list is for the rest.
+#
+# The default carries nothing. A module that returns paths is saying those
+# files are enough to restore the sign-in, which has to be measured: an
+# agent can keep part of its session somewhere else.
+dr_agent_cred_files() { return 1; }
 
 # To build a plugin library, Draugr needs the agent's directory layout,
 # commands, and environment variables. A dedicated module supplies these

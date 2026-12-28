@@ -174,8 +174,8 @@ built-in defaults  →  user config  →  project config  →  project-local  �
 **The agent, and the size of the mound**
 
 ```bash
-DRAUGR_AGENT=claude                  # claude|codex|copilot|cursor|devin|docker-agent|droid|
-                                     # hermes-local|kiro|opencode|shell
+DRAUGR_AGENT=claude                  # antigravity|claude|codex|copilot|cursor|devin|
+                                     # docker-agent|droid|hermes-local|kiro|opencode|shell
 DRAUGR_AGENT_ARGS=                   # passed to the agent every time, e.g. "--continue"
 DRAUGR_SANDBOX=                      # default: draugr-<repo-folder-name>, lower-cased
 DRAUGR_MEMORY=8g                     # default: 50% of host RAM, capped at 32 GiB

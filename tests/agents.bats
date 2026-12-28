@@ -1408,3 +1408,324 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     # Stop on a failed write so Hermes cannot use a previous server address.
     [[ "$output" == *"exit 1"* ]]
 }
+
+# ---------------------------------------------------------------------------
+# Antigravity
+# ---------------------------------------------------------------------------
+
+@test "antigravity workload: uses the published kit and the agy command" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+
+    # sbx has no built-in antigravity agent, so the name alone cannot reach
+    # the workload. Check against the list sbx prints, so this fails if the
+    # agent ever becomes built in and the mapping is no longer needed.
+    [ "$(dr_agent_workload_ref)" = docker.io/sbx/antigravity:latest ]
+    [ "$(dr_agent_workload_ref)" != antigravity ]
+
+    # The Draugr agent is antigravity. The program in the mound is agy.
+    [ "$(dr_agent_command)" = agy ]
+    [ "$(dr_agent_kit_ref)" = "$DRAUGR_SHARE/antigravity-kit" ]
+}
+
+@test "antigravity workload: other agents still use their bare name" {
+    local a
+    for a in claude codex shell; do
+        DRAUGR_AGENT=$a dr_agent_load
+        DRAUGR_AGENT=$a [ "$(DRAUGR_AGENT=$a dr_agent_workload_ref)" = "$a" ]
+    done
+}
+
+@test "antigravity kit: requires a kit for a custom workload" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+    DRAUGR_AGENT=antigravity run dr_agent_kit_required
+    [ "$status" -eq 0 ]
+}
+
+@test "antigravity model: passes the slug to --model" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+
+    run dr_agent_model_args "" gemini-4-neon-high
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = --model ]
+    [ "${lines[1]}" = gemini-4-neon-high ]
+
+    # A cloud model has no endpoint. An empty URL must add no variable,
+    # or the agent reads an address that is not there.
+    run dr_agent_model_env "" gemini-4-neon-high
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+
+    # A real endpoint does set one, for the API key path.
+    run dr_agent_model_env https://example.test/v1 gemini-helium
+    [ "$output" = "GOOGLE_GEMINI_BASE_URL=https://example.test/v1" ]
+}
+
+@test "antigravity credentials: names the google service and leads with dr-go" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+
+    # sbx knows a google service, so dr-doctor can recommend it.
+    [ "$(dr_agent_secret)" = google ]
+
+    # Unlike Claude, the credential does not depend on DRAUGR_MODEL:
+    # DRAUGR_MODEL picks a Google model, not another vendor.
+    DRAUGR_MODEL=gemini-helium
+    [ "$(dr_agent_secret)" = google ]
+    unset DRAUGR_MODEL
+
+    # The account sign-in comes first, because it uses the plan the user
+    # already has. The key is the alternative, not the headline.
+    run dr_agent_signin google
+    [ "$status" -eq 0 ]
+    [[ "${lines[0]}" == *"Sign in to Antigravity inside a mound"* ]]
+    [[ "$output" == *"dr-go"* ]]
+    [[ "$output" == *"recreate"* ]]
+    [[ "$output" == *"sbx secret set -g google"* ]]
+}
+
+@test "antigravity sessions: reads the conversation list" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+
+    # --resume and -r are aliases for --conversation, which takes an ID.
+    # None of them can start a session, so all must be listed.
+    run dr_agent_session_flags
+    [[ "$output" == *"--continue"* ]]
+    [[ "$output" == *"--conversation"* ]]
+    [[ "$output" == *"--resume"* ]]
+    [ "$(dr_agent_continue_args)" = --continue ]
+
+    mkdir -p "$DR_TMP/bin"
+    dr_mound_sh() { PATH="$DR_TMP/bin:$PATH" sh -c "$1" sh; }
+
+    agy_stub() {
+        printf '#!/bin/sh\n%s\n' "$1" > "$DR_TMP/bin/agy"
+        chmod +x "$DR_TMP/bin/agy"
+    }
+
+    # The real output of `agy conversations list` with none saved.
+    agy_stub 'printf "No saved conversations found.\n"'
+    [ "$(dr_agent_session_present)" = none ]
+
+    # The real shape with one conversation: a count line, then a table. The
+    # timestamp column is left out here on purpose.
+    agy_stub 'printf "Saved conversations: 1 (total 480.0 KB)\n\nID        SIZE      STATUS  TITLE\n5b734671  480.0 KB  idle    Reply ok\n"'
+    [ "$(dr_agent_session_present)" = present ]
+
+    # A failed call must not read as "there is no session".
+    agy_stub 'exit 1'
+    [ "$(dr_agent_session_present)" = unknown ]
+
+    # Neither must an empty answer.
+    agy_stub 'exit 0'
+    [ "$(dr_agent_session_present)" = unknown ]
+}
+
+@test "antigravity kit: blocks the auto-updater and declares no credential" {
+    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
+    [ -f "$spec" ]
+
+    # The measured hosts. agy checks the session at play.googleapis.com and
+    # exchanges its authorization code at oauth2.googleapis.com.
+    grep -q 'play\.googleapis\.com' "$spec"
+    grep -q 'oauth2\.googleapis\.com' "$spec"
+    grep -q 'generativelanguage\.googleapis\.com' "$spec"
+
+    # agy updates itself. A new binary makes the digest pin on the image
+    # meaningless, so the kit must deny the updater even where the machine
+    # policy allows it.
+    grep -q 'antigravity-cli-auto-updater' "$spec"
+    grep -q '"\*\*\.run\.app"' "$spec"
+
+    # The browser handles the callback on the host, so the mound needs no
+    # rule for it. A rule here would widen the mound for nothing.
+    run grep -c 'antigravity\.google$' "$spec"
+    [ "$output" = 0 ]
+
+    # No credential capability: sbx injects GEMINI_API_KEY on its own, and
+    # declaring one here would bind a vendor secret the agent must not get.
+    run grep -c 'credential@1' "$spec"
+    [ "$output" = 0 ]
+}
+
+@test "antigravity kit: declares no lifecycle, because the workload has one" {
+    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
+    [ -f "$spec" ]
+
+    # Measured by composing a sandbox from the workload and reading
+    # /var/log/sbx-kit-startup.log. The workload runs two startup commands
+    # of its own. The first sets modelProvider with jq when
+    # SBX_CRED_GOOGLE_MODE is "apikey" and deletes it for every other value,
+    # so it keeps any other setting in the file and reverses itself when the
+    # credential goes away. The second registers the sandbox MCP gateway.
+    #
+    # Draugr shipped a second copy of the first command until it was
+    # measured running after the workload's. It rewrote the whole settings
+    # file rather than merging, and it triggered on any mode other than
+    # "none", so a third value would re-add modelProvider straight after the
+    # workload deleted it and point an account session at the Gemini API.
+    #
+    # Note that sbx kit inspect --format yaml shows none of the workload's
+    # capabilities, so it cannot be used to check this.
+    # Read the settings, not the comments. The comments above deliberately
+    # name both of these, to say why they must not be here.
+    local settings
+    settings=$(grep -v '^[[:space:]]*#' "$spec")
+
+    run printf '%s\n' "$settings"
+    [[ "$output" != *lifecycle@1* ]]
+
+    # Nothing here may write the provider. A mixin command runs after the
+    # workload's, so re-adding one silently overrides it.
+    [[ "$output" != *modelProvider* ]]
+
+    # The network policy is the only capability this kit supplies.
+    run grep -c '^  - type: com.docker' "$spec"
+    [ "$output" = 1 ]
+}
+
+@test "antigravity workload name: matches the configured agent name" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+
+    # Measured: sbx ls reports "antigravity" in its AGENT column for a
+    # sandbox made from this workload.
+    [ "$(dr_agent_workload_name)" = antigravity ]
+
+    # The three spellings a reference can arrive in.
+    DR_ANTIGRAVITY_WORKLOAD=docker.io/sbx/antigravity:latest
+    [ "$(dr_agent_workload_name)" = antigravity ]
+    DR_ANTIGRAVITY_WORKLOAD=docker.io/sbx/antigravity@sha256:0d432f08075f
+    [ "$(dr_agent_workload_name)" = antigravity ]
+    # A local directory spelling. This is not share/antigravity-kit, which
+    # is the mixin: the mixin must not be named antigravity, or sbx refuses
+    # the composition. Here the basename is the name sbx reports.
+    DR_ANTIGRAVITY_WORKLOAD=/mnt/c/workloads/antigravity
+    [ "$(dr_agent_workload_name)" = antigravity ]
+}
+
+@test "antigravity installed agent: the kit name needs no special case" {
+    # Unlike hermes-local, where the workload is called hermes-agent, the
+    # workload name here equals the Draugr agent name. A mismatch can block
+    # dr-go or select the wrong memory layout, so assert both the match and
+    # that an unrelated name is still rejected.
+    DRAUGR_AGENT=antigravity
+    dr_agent_load
+
+    run dr_agent_installed_is_configured antigravity
+    [ "$status" -eq 0 ]
+
+    run dr_agent_installed_is_configured claude
+    [ "$status" -ne 0 ]
+}
+
+@test "antigravity sign-in: names the token and its empty marker" {
+    DRAUGR_AGENT=antigravity
+    dr_agent_load
+
+    run dr_agent_cred_files
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+
+    # Both files, and the second one is the marker. agy reports "not signed
+    # in" when the marker is missing, even beside a byte-identical token.
+    [[ "$output" == *".gemini/antigravity-cli/antigravity-oauth-token-unified"* ]]
+    [[ "$output" == *"antigravity-oauth-token-unified-session"* ]]
+
+    # Not these two. Measured: removing each left the session signed in, and
+    # carrying a file that is not needed widens what a recreate copies.
+    [[ "$output" != *installation_id* ]]
+    [[ "$output" != *jetski* ]]
+}
+
+@test "sign-in carry: an agent whose credential sbx holds carries nothing" {
+    local a
+    # Each in its own subshell, so a module cannot inherit the answer of
+    # the module loaded before it.
+    for a in claude codex hermes-local; do
+        run bash -c ". '$DR_ROOT/lib/common.sh'; DRAUGR_AGENT=$a; dr_agent_load; dr_agent_cred_files"
+        [ "$status" -ne 0 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "sign-in carry: a round trip keeps a file that is empty" {
+    local dir
+    DRAUGR_AGENT=antigravity
+    dr_agent_load
+    export DRAUGR_SANDBOX=carry-test
+    export DR_MOCK_MOUND="$DR_TMP/mound"
+    mkdir -p "$DR_MOCK_MOUND"
+
+    dir="$HOME/.gemini/antigravity-cli"
+    mkdir -p "$dir"
+    printf 'token-bytes' > "$dir/antigravity-oauth-token-unified"
+    : > "$dir/antigravity-oauth-token-unified-session"
+
+    local blob
+    blob=$(dr_cred_carry_read)
+    [ -n "$blob" ]
+
+    # The value must be base64 and nothing else. A stray sbx progress line
+    # in it would be written back into the mound as part of the archive.
+    [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]]
+
+    rm -f "$dir"/antigravity-oauth-token-unified*
+    [ ! -e "$dir/antigravity-oauth-token-unified" ]
+
+    printf '%s' "$blob" | dr_cred_carry_write
+
+    [ "$(cat "$dir/antigravity-oauth-token-unified")" = token-bytes ]
+    # The marker has to come back as a file, not as nothing. A carry that
+    # moved contents instead of an archive would pass the line above and
+    # fail here, and agy would report that it is not signed in.
+    [ -e "$dir/antigravity-oauth-token-unified-session" ]
+    [ ! -s "$dir/antigravity-oauth-token-unified-session" ]
+}
+
+@test "sign-in carry: nothing to carry when the files are absent" {
+    DRAUGR_AGENT=antigravity
+    dr_agent_load
+    export DRAUGR_SANDBOX=carry-test
+    export DR_MOCK_MOUND="$DR_TMP/mound"
+    mkdir -p "$DR_MOCK_MOUND" "$HOME/.gemini/antigravity-cli"
+
+    # Never signed in. The recreate must go ahead, so this reports nothing
+    # to carry rather than an error the caller would have to special-case.
+    run dr_cred_carry_read
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "sign-in carry: an agent that names no files reports nothing to carry" {
+    DRAUGR_AGENT=claude
+    dr_agent_load
+    export DRAUGR_SANDBOX=carry-test
+    export DR_MOCK_MOUND="$DR_TMP/mound"
+    mkdir -p "$DR_MOCK_MOUND"
+
+    run dr_cred_carry_read
+    [ "$status" -ne 0 ]
+}
+
+@test "antigravity kit: DR_ANTIGRAVITY_KIT moves the mixin" {
+    DRAUGR_AGENT=antigravity
+    dr_agent_load
+
+    # Unset, the kit comes from the installation.
+    [ "$(dr_agent_kit_ref)" = "$DRAUGR_SHARE/antigravity-kit" ]
+
+    # Set, it replaces that path. sbx.exe has to read the kit, and
+    # DRAUGR_SHARE cannot be redirected: lib/common.sh assigns it from the
+    # installation root in every process. tests/mound.bats needs this to run
+    # where the checkout is not on a Windows drive, as on the runner.
+    local alt="$DR_TMP/alt-kit"
+    mkdir -p "$alt"
+    DR_ANTIGRAVITY_KIT="$alt"
+    [ "$(dr_agent_kit_ref)" = "$alt" ]
+
+    # A path that is not there reports no kit, rather than naming a
+    # directory that dr-up would then fail to read. dr_agent_kit_required is
+    # true for this agent, so dr-up stops with its own message.
+    DR_ANTIGRAVITY_KIT="$DR_TMP/not-there"
+    run dr_agent_kit_ref
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}

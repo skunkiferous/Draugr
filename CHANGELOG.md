@@ -11,6 +11,29 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `DRAUGR_AGENT=antigravity` runs Google's Antigravity agent, `agy`, in a
+  mound. Set `DRAUGR_MODEL` to a model slug if you want one other than the
+  default; run `agy models` in the mound for the list your account allows.
+  Sign-in happens inside the mound: run `dr-go` and follow the URL `agy`
+  prints. sbx stores OAuth tokens only for `openai` and `anthropic`, so it
+  cannot carry a Google account session, and `dr-up --recreate` therefore
+  costs a new sign-in. A Gemini API key is supported as an alternative with
+  `sbx secret set -g google`, which bills a Gemini API account rather than
+  the Antigravity plan. See `share/antigravity-kit/README.md`.
+
+- `dr-up --recreate` carries an agent's sign-in into the new mound, for an
+  agent that signs in inside the mound and whose session sbx cannot hold.
+  Antigravity is the first. Claude Code and Codex are unaffected, because
+  sbx injects their credentials at creation. `dr-up` says
+  `carrying the <agent> sign-in into the new mound` when it does it, and
+  `DRAUGR_CRED_CARRY=off` turns it off, which is what you want if you
+  recreate a mound in order to drop a session. The value goes from the old
+  mound into one shell variable and into the new one on standard input. It
+  never reaches the host disk and is never an argument, so `DRAUGR_DEBUG`
+  does not print it. A failed carry costs one sign-in: `dr-up` warns and
+  continues. Agent modules name their own files with
+  `dr_agent_cred_files`, and the default names none.
+
 ### Removed
 
 ### Changed

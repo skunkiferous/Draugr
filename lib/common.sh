@@ -717,7 +717,7 @@ DR_NAMES_FILE="$DR_CONFIG_USER/names"
 # uses sbx 0.57.0. Draugr uses the list for agent arguments. For
 # hermes-local, dr_agent_workload_ref returns a kit reference. sbx reserves
 # kit.shortcuts.<name> for built-in agents.
-DR_AGENTS=(claude codex copilot cursor devin docker-agent droid hermes-local kiro opencode shell)
+DR_AGENTS=(antigravity claude codex copilot cursor devin docker-agent droid hermes-local kiro opencode shell)
 
 # dr_agent_args_key <agent>: build the argument key for one agent.
 # Uppercase the agent name and replace hyphens with underscores.
@@ -740,7 +740,7 @@ DR_KEYS=(
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_PULL DRAUGR_DATA_DELETE DRAUGR_DATA_CHMOD
     DRAUGR_DATA_DIFF_MAX
     DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_ON_MISSING_REPO
-    DRAUGR_STOP_ON_EXIT
+    DRAUGR_STOP_ON_EXIT DRAUGR_CRED_CARRY
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO
     DRAUGR_INCOMING_MAX_FILES DRAUGR_INCOMING_MAX_SIZE
@@ -4675,6 +4675,76 @@ dr_mound_sh() {
 dr_mound_run() {
     local script=$1; shift
     dr_sbx exec "$DRAUGR_SANDBOX" -- sh -c "$script" sh "$@"
+}
+
+# ---------------------------------------------------------------------------
+# Carry an agent sign-in across a recreate
+#
+# dr-up --recreate removes the mound and its home with it. For an agent
+# whose credentials sbx holds, creation injects them again and nothing is
+# lost. For the rest, the sign-in goes. These two functions move it.
+#
+# The value stays in memory. It leaves the mound on stdout, lives in one
+# shell variable, and goes back in on stdin. It never reaches the host
+# disk, and it is never an argument: dr_sbx gives every argument to
+# dr_debug, so an argument would be printed whenever DRAUGR_DEBUG is set.
+#
+# Nothing here prints the value. Keep it that way, and do not add a
+# dr_debug call that includes it.
+
+# Print a base64 archive of the agent's sign-in files, or return 1.
+#
+# Returning 1 is ordinary. The agent may name no files, or the user may
+# never have signed in. A caller treats that as "carry nothing" and must
+# not stop the recreate over it.
+dr_cred_carry_read() {
+    local raw out
+    local -a files=()
+    raw=$(dr_agent_cred_files) || return 1
+    [ -n "$raw" ] || return 1
+    mapfile -t files <<< "$raw"
+    [ ${#files[@]} -gt 0 ] || return 1
+
+    # tar -T reads the list on stdin, so a path that holds a space stays
+    # one path. Only files that exist go into the list, and an empty list
+    # ends the script with 1 instead of writing an empty archive.
+    #
+    # An archive, not the file contents, because a sign-in can depend on a
+    # file that is empty. See dr_agent_cred_files in lib/agents/antigravity.sh.
+    # $HOME and $f belong to the mound shell, not this one. Keep them in
+    # single quotes so they expand there. See dr_mound_sh.
+    # shellcheck disable=SC2016
+    out=$(dr_mound_sh '
+        cd "$HOME" || exit 1
+        list=
+        for f in "$@"; do
+            [ -e "$f" ] || continue
+            list=$list$f"
+"
+        done
+        [ -n "$list" ] || exit 1
+        printf "%s" "$list" | tar -cf - -T - | base64 -w0
+    ' "${files[@]}") || return 1
+
+    # sbx can write a line of its own on stdout, such as a note that it
+    # started the mound first. Keep the one line that is entirely base64.
+    out=$(printf '%s\n' "$out" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | tail -n 1)
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# Restore what dr_cred_carry_read produced, reading it on stdin.
+#
+# umask keeps a mode the archive does not carry away from the group and
+# other users. tar restores the recorded mode for the files it holds.
+dr_cred_carry_write() {
+    # $HOME is the mound's, as above.
+    # shellcheck disable=SC2016
+    dr_mound_run '
+        cd "$HOME" || exit 1
+        umask 077
+        base64 -d | tar -xf -
+    ' >/dev/null 2>&1
 }
 
 # dr_stage: create a temporary directory that sbx.exe can access.

@@ -1,0 +1,80 @@
+# syntax=docker/sandbox-kit:3
+#
+# dr-up adds share/antigravity-kit/spec.yaml for DRAUGR_AGENT=antigravity.
+# Docker publishes docker.io/sbx/antigravity and pins the image by digest.
+#
+# The published workload declares its own lifecycle capability with two
+# startup commands: one sets modelProvider for the Gemini API key path, the
+# other registers the sandbox MCP gateway. This kit therefore supplies the
+# network policy only.
+#
+# sbx kit inspect docker.io/sbx/antigravity:latest --format yaml does NOT
+# show them. It returns fifteen lines and no capabilities at all, which
+# reads as a workload that declares nothing. To see what a workload really
+# declares, compose a sandbox from it and read
+# /var/log/sbx-kit-startup.log, which names each command and its kit.
+#
+# After editing, run sbx kit validate share/antigravity-kit.
+schemaVersion: "3"
+kind: mixin
+
+# The directory name is this kit's name. A schema v3 mixin has no name
+# field, so the directory is the only place to set it. Keep it different
+# from "antigravity", which is the name of the published workload. sbx
+# refuses a composition that holds two kits of the same name, so a
+# matching directory name makes every sbx create fail.
+
+displayName: Google Antigravity
+description: Allows the Google sign-in and model endpoints, and blocks the agent's auto-updater.
+
+capabilities:
+  # Keep installation and runtime rules in the same network capability
+  # because sbx accepts each type only once per kit.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Measured with agy 1.6.4, by denying everything for one sandbox
+          # and reading sbx policy log.
+          #
+          # agy checks the account session here.
+          - play.googleapis.com
+          # The sign-in exchanges its authorization code here. The browser
+          # handles the callback on the host, so antigravity.google is not
+          # needed in the mound and stays denied.
+          - oauth2.googleapis.com
+          # The Gemini API, for the API key path only. An account session
+          # does not use it.
+          - generativelanguage.googleapis.com
+        deny:
+          # agy ships an auto-updater and runs it on its own: the image
+          # carries ~/.gemini/antigravity-cli/updater/update.lock and a
+          # last_check.timestamp, and the sandbox tried to reach the host
+          # below. An agent that replaces its own binary makes the digest
+          # pin on the image meaningless, and it can move configuration
+          # keys under a long-lived mound.
+          #
+          # A deny takes priority over an allow in schema v3, so this holds
+          # even where the machine policy permits the host. The balanced
+          # machine policy already denies run.app; this keeps the rule even
+          # for someone who runs allow-all.
+          #
+          # The project number in the name can change, so deny the domain
+          # as well as the host measured.
+          - antigravity-cli-auto-updater-974169037036.us-central1.run.app
+          - "**.run.app"
+
+  # Do NOT add a lifecycle capability that seeds modelProvider. The
+  # published workload already does it, and does it better.
+  #
+  # agy needs two things to use a Gemini API key: the key in GEMINI_API_KEY
+  # and modelProvider set to gemini in its settings file. The workload's own
+  # startup command sets that key with jq when SBX_CRED_GOOGLE_MODE is
+  # "apikey" and deletes it otherwise, so it preserves any other setting in
+  # the file and it reverses itself when the credential goes away.
+  #
+  # Draugr shipped its own copy of that command until it was measured
+  # running second. It rewrote the whole file rather than merging, and it
+  # triggered on any mode other than "none", so for any third value it would
+  # re-add modelProvider straight after the workload deleted it, and send an
+  # account session to the Gemini API.

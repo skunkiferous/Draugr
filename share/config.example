@@ -12,8 +12,8 @@
 
 # --- Which agent, and the size of the mound ---------------------------------
 
-# claude | codex | copilot | cursor | devin | docker-agent | droid |
-# hermes-local | kiro | opencode | shell
+# antigravity | claude | codex | copilot | cursor | devin | docker-agent |
+# droid | hermes-local | kiro | opencode | shell
 #
 # Draugr supports memory transfer for Claude Code and Codex. See lib/agents/.
 # dr-mem reports an error for other agents.
@@ -35,6 +35,23 @@
 #
 # Run dr-init --model-hook once to start the proxy on dr-up. See
 # docs/AGENT-SUPPORT.md.
+
+# antigravity runs Google's agy agent. It signs in INSIDE the mound: run
+# dr-go and follow the sign-in it prints. sbx cannot hold a Google account
+# session, so a dr-up --recreate needs a new sign-in.
+#
+#   DRAUGR_AGENT=antigravity
+#   DRAUGR_MODEL="gemini-helium-high"
+#
+# DRAUGR_MODEL is optional and names a model slug. The slug ends in a
+# thinking level: low, medium, high or xhigh. Run "agy models" in the mound
+# for the list your plan allows, because plans differ: Helium is on every
+# plan, while Neon and Carbon need a paid one. A key allows a different
+# list again. An unknown slug makes agy exit with an error.
+#
+# To use a Gemini API key instead of the account, bind it once with
+# "sbx secret set -g google". The key bills a Gemini API account rather
+# than the Antigravity plan. See share/antigravity-kit/README.md.
 
 # dr-go splits this value on spaces and passes the arguments to the agent.
 # Leave it empty to start the agent without extra arguments. Use the syntax
@@ -70,6 +87,7 @@
 #   DRAUGR_AGENT_ARGS_CLAUDE    DRAUGR_AGENT_ARGS_CODEX     DRAUGR_AGENT_ARGS_COPILOT
 #   DRAUGR_AGENT_ARGS_CURSOR    DRAUGR_AGENT_ARGS_DEVIN     DRAUGR_AGENT_ARGS_DROID
 #   DRAUGR_AGENT_ARGS_KIRO      DRAUGR_AGENT_ARGS_OPENCODE  DRAUGR_AGENT_ARGS_SHELL
+#   DRAUGR_AGENT_ARGS_ANTIGRAVITY
 #   DRAUGR_AGENT_ARGS_DOCKER_AGENT     (the hyphen becomes an underscore)
 #   DRAUGR_AGENT_ARGS_HERMES_LOCAL     (the same rule)
 #
@@ -269,6 +287,12 @@
 # This also stops services that use published ports or startup commands.
 # A measured idle mound held about 1.4 GB and restarted in four seconds.
 #DRAUGR_STOP_ON_EXIT=false
+
+# Carry the agent's sign-in across dr-up --recreate. This matters for an
+# agent that signs in inside the mound, such as antigravity, because sbx
+# cannot hold that session and a recreate would ask for it again. Set this
+# to off if you recreate a mound in order to drop a session.
+#DRAUGR_CRED_CARRY=on
 
 # Choose what happens in a directory that has no Git repository.
 # Clone mode requires a repository to keep the agent's work separate.

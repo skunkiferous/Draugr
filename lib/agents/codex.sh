@@ -351,6 +351,10 @@ dr_agent_signin() {
 # Codex reads plugins from local marketplaces. The Claude Code
 # cache and seed variables apply only to its own adapter.
 # ---------------------------------------------------------------------------
+# sbx holds the openai credential, including its OAuth session, and
+# injects it at creation. A recreate costs no sign-in.
+dr_agent_cred_files() { return 1; }
+
 dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { return 1; }
 dr_agent_plugin_seed_var()  { return 1; }

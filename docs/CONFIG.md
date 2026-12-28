@@ -336,7 +336,7 @@ place of `DRAUGR_AGENT_ARGS`.
 | `DRAUGR_AGENT_ARGS_DEVIN` | `DRAUGR_AGENT_ARGS_DROID` |
 | `DRAUGR_AGENT_ARGS_KIRO` | `DRAUGR_AGENT_ARGS_OPENCODE` |
 | `DRAUGR_AGENT_ARGS_SHELL` | `DRAUGR_AGENT_ARGS_DOCKER_AGENT` |
-| `DRAUGR_AGENT_ARGS_HERMES_LOCAL` | |
+| `DRAUGR_AGENT_ARGS_HERMES_LOCAL` | `DRAUGR_AGENT_ARGS_ANTIGRAVITY` |
 
 Use the agent name in uppercase and replace any hyphen with an underscore.
 For example, `docker-agent` uses `DRAUGR_AGENT_ARGS_DOCKER_AGENT`.
@@ -906,6 +906,26 @@ there. The agent could commit a scratch file that you wanted to ignore.
 
 If an ignore rule only applies on the host checkout, put it in
 `.git/info/exclude`. Git keeps that rule local to the checkout.
+
+### `DRAUGR_CRED_CARRY`
+Default `on`. Set it to `off` to stop `dr-up --recreate` carrying the
+agent's sign-in into the new mound.
+
+`--recreate` replaces the mound home, so a sign-in kept only in there is
+lost. For Claude Code and Codex that costs nothing, because sbx holds those
+credentials and injects them at creation. Antigravity signs in to a Google
+account inside the mound, and sbx cannot hold that session, so a recreate
+would ask for a new sign-in every time.
+
+With the default, `dr-up` reads the sign-in files before it removes the
+mound and writes them back after it creates the next one. It says
+`carrying the <agent> sign-in into the new mound` when it does. The value
+goes from the old mound into one shell variable and into the new mound on
+standard input. It is never written to the host, and never passed as an
+argument, so `DRAUGR_DEBUG` does not print it.
+
+Turn it off if you recreate a mound in order to drop a session. A failed
+carry costs one sign-in and nothing else: `dr-up` warns and continues.
 
 ### `DRAUGR_STOP_ON_EXIT`
 Default `false`. If set to `true`, `dr-go` stops the mound as soon as the
