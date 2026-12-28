@@ -324,7 +324,6 @@ dr_agent_mem_prepare_source() {
 # Stop import if the agent is writing a transcript or using the memory that
 # import will replace.
 dr_agent_mem_import_ready() { dr_agent_mem_quiesce "${1:-$DR_REPO}"; }
-dr_agent_mem_init() { return 0; }
 
 # Find the first project memory directory on Windows or WSL. Each
 # installation uses the project key for its own path.
@@ -396,9 +395,9 @@ dr_agent_signin() {
 # the seed at session start.
 # ---------------------------------------------------------------------------
 
-# sbx holds the anthropic credential and injects it at creation, so a
-# recreate costs no sign-in and there is nothing to carry.
-dr_agent_cred_files() { return 1; }
+# dr_agent_cred_files stays on the default, which carries nothing: sbx holds
+# the anthropic credential and injects it at creation, so a recreate costs
+# no sign-in.
 
 dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { printf 'CLAUDE_CODE_PLUGIN_CACHE_DIR'; }
@@ -441,20 +440,9 @@ dr_agent_plugin_cli() {
 
 dr_agent_model_supported() { return 0; }
 
-# Claude Code selects the local provider through environment variables.
-dr_agent_model_args() { return 0; }
-dr_agent_launch_args() { return 0; }
-
-# Claude Code needs no extra session variables. Clipboard behavior is untested.
-dr_agent_session_env() { return 0; }
-
-# dr-go handles the Claude Code continuation flags.
-# shellcheck disable=SC2034  # dr-go reads the prepared array and explanation.
-dr_agent_session_prepare() {
-    shift
-    DR_AGENT_SESSION_ARGS=("$@")
-    DR_AGENT_SESSION_DROPPED=
-}
+# dr_agent_model_args and dr_agent_session_env stay on the defaults, which
+# add nothing. Claude Code selects the local provider through the
+# environment variables below. Its clipboard behavior is untested.
 
 # dr_agent_model_env <url> <model> <fast>: one KEY=value on each line, for the rcfile.
 dr_agent_model_env() {
@@ -482,27 +470,21 @@ dr_agent_session_flags() { printf '%s\n' --continue -c; }
 # has no transcript.
 dr_agent_continue_args() { printf '%s\n' --continue; }
 
-# sbx recognizes claude directly. Claude Code requires no extra kit.
-dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
-
-# sbx mounts the shared store at ~/.claude/skills, so Draugr sends nothing.
-dr_agent_skills_attach() { return 0; }
-
-# The program in the mound is called claude, the same as the agent.
-dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
-dr_agent_kit_ref() { return 1; }
-
-# dr_agent_model_env sets ANTHROPIC_BASE_URL in the startup file. Claude
-# Code needs no further preparation.
-dr_agent_model_setup() { return 0; }
-
-# Claude Code reads instructions from the mounted repository. It needs no
-# separate persona file.
-dr_agent_persona_path()  { return 1; }
-dr_agent_persona_setup() { return 0; }
-
-# The plugin seed variable points Claude Code to the mounted library.
-dr_agent_plugin_attach() { return 0; }
+# These stay on the defaults:
+#
+#   dr_agent_workload_ref, dr_agent_command, dr_agent_kit_ref
+#       sbx recognizes claude directly, and the program in the mound has
+#       the same name. Claude Code needs no extra kit.
+#   dr_agent_skills_attach
+#       sbx mounts the shared store at ~/.claude/skills.
+#   dr_agent_model_setup
+#       dr_agent_model_env sets ANTHROPIC_BASE_URL in the startup file,
+#       and Claude Code needs no further preparation.
+#   dr_agent_persona_path, dr_agent_persona_setup
+#       Claude Code reads its instructions from the mounted repository.
+#   dr_agent_plugin_attach
+#       the plugin seed variable points Claude Code at the mounted library,
+#       so nothing is copied.
 
 # Print the answer because sbx exec can fail on its own. The caller treats
 # an empty result as unknown and keeps the continuation flag.

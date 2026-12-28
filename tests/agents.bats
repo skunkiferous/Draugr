@@ -25,23 +25,87 @@ modules() {
     find "$DR_ROOT/lib/agents" -name '*.sh' -type f | sort
 }
 
-@test "agents: every module defines every function in the interface" {
-    local missing=() module name fn
+# A module is no longer required to define every function: dr_agent_load
+# loads default.sh first, so a module defines only what differs. The test
+# that required completeness could not enforce it anyway. It sourced each
+# module in a SUBSHELL of a shell where common.sh had already loaded claude,
+# so every function was defined whoever had defined it, and it passed for a
+# module that defined a third of the interface. The two tests below check
+# what actually matters instead.
+
+@test "agents: default.sh defines every function a module overrides" {
+    local extra=() module name fn
+    local spec; spec=$(interface)
     for module in $(modules); do
         name=$(basename "$module" .sh)
-        for fn in $(interface); do
-            # One subshell for each module. In one shell, an earlier module can
-            # fill the gap of a later one. That is the exact bug.
-            if ! ( . "$module"; declare -F "$fn" >/dev/null ); then
-                missing+=("$name: $fn")
+        [ "$name" = default ] && continue
+        while IFS= read -r fn; do
+            printf '%s\n' "$spec" | grep -qxF "$fn" || extra+=("$name: $fn")
+        done < <(sed -n 's/^\(dr_agent_[a-z_]*\)() *{.*/\1/p' "$module" | sort -u)
+    done
+    if [ ${#extra[@]} -gt 0 ]; then
+        printf 'module functions that default.sh does not declare:\n' >&2
+        printf '  %s\n' "${extra[@]}" >&2
+        return 1
+    fi
+}
+
+# A module that repeats a default is not merely noise: it freezes that
+# answer. A later change to default.sh then reaches every agent except the
+# ones that copied the old body, and nothing reports it. Compare the bodies
+# rather than trusting anyone to notice, because the two files are far apart.
+#
+# Bash normalizes a function body, so this compares behavior and not layout.
+# A module that differs only in comments or indentation still counts as a
+# repeat, which is the intent.
+@test "agents: no module repeats a function that default.sh already defines" {
+    local repeats=() module name fn want got
+    for module in $(modules); do
+        name=$(basename "$module" .sh)
+        [ "$name" = default ] && continue
+        while IFS= read -r fn; do
+            want=$(bash -c ". '$DR_ROOT/lib/agents/default.sh'; declare -f $fn")
+            got=$(bash -c ". '$DR_ROOT/lib/agents/default.sh'
+                            . '$module'
+                            declare -f $fn")
+            [ "$want" = "$got" ] && repeats+=("$name: $fn")
+        done < <(sed -n 's/^\(dr_agent_[a-z_]*\)() *{.*/\1/p' "$module" | sort -u)
+    done
+    if [ ${#repeats[@]} -gt 0 ]; then
+        printf 'module functions identical to the one in default.sh:\n' >&2
+        printf '  %s\n' "${repeats[@]}" >&2
+        printf 'Delete them. dr_agent_load sources default.sh first.\n' >&2
+        return 1
+    fi
+}
+
+@test "agents: a module answers for itself, not for the one loaded before it" {
+    # The real bug, and the one the old test missed. common.sh loads an agent
+    # when the library loads, before any configuration is read, so that first
+    # module is normally claude. A module that leaves a function out used to
+    # keep claude's version: dr-mem called an Antigravity mound "Claude Code"
+    # and looked in ~/.claude/projects, which that image does not have.
+    #
+    # Compare what dr_agent_load produces against default.sh plus the module
+    # alone. Those must agree for every module and every answer here.
+    local m fn want got
+    for m in antigravity claude codex hermes-local; do
+        for fn in dr_agent_mem_label dr_agent_mem_supported dr_agent_plugin_supported; do
+            want=$(bash -c ". '$DR_ROOT/lib/agents/default.sh'
+                            . '$DR_ROOT/lib/agents/$m.sh'
+                            DRAUGR_AGENT=$m
+                            $fn && echo 0 || echo 1" 2>/dev/null | tail -n 1)
+            got=$(bash -c ". '$DR_ROOT/lib/common.sh' >/dev/null 2>&1
+                           DRAUGR_AGENT=$m
+                           dr_agent_load
+                           $fn && echo 0 || echo 1" 2>/dev/null | tail -n 1)
+            if [ "$want" != "$got" ]; then
+                printf 'agent %s: %s answered %s, but the module alone answers %s\n' \
+                    "$m" "$fn" "$got" "$want" >&2
+                return 1
             fi
         done
     done
-    if [ ${#missing[@]} -gt 0 ]; then
-        printf 'agent modules missing interface functions:\n' >&2
-        printf '  %s\n' "${missing[@]}" >&2
-        return 1
-    fi
 }
 
 @test "agents: the function search finds the module interface" {
@@ -1125,6 +1189,45 @@ skills_fixture() {
     done
 }
 
+@test "agent skills: copies every bundled Draugr skill to antigravity" {
+    skills_fixture
+    DRAUGR_AGENT=antigravity dr_agent_load
+    local out; out=$(dr_agent_skills_attach)
+    [ -n "$out" ]
+    [[ "$out" == *"_dr_skill draugr "* ]]
+    [[ "$out" == *"_dr_skill draugr-kit "* ]]
+
+    # The whole file, because the mound cannot read the host installation.
+    local want; want=$(base64 -w0 < "$DRAUGR_SHARE/skills/draugr/SKILL.md")
+    [[ "$out" == *"$want"* ]]
+}
+
+# agy reads ~/.agents/skills and Hermes reads ~/.hermes/skills. A copy to
+# the wrong directory leaves no trace: the agent simply has no skills.
+@test "agent skills: each agent is sent its own skills directory" {
+    skills_fixture
+    DRAUGR_AGENT=antigravity dr_agent_load
+    local out; out=$(dr_agent_skills_attach)
+    [[ "$out" == *'_dr_skill_dir="$HOME/.agents/skills"'* ]]
+    [[ "$out" != *".hermes/skills"* ]]
+
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    out=$(dr_agent_skills_attach)
+    [[ "$out" == *'_dr_skill_dir="$HOME/.hermes/skills"'* ]]
+    [[ "$out" != *".agents/skills"* ]]
+}
+
+@test "antigravity skills: reach the startup file" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+    skills_fixture
+    unset DRAUGR_MODEL
+    run dr_attach_rc antigravity
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"_dr_skill draugr "* ]]
+    [[ "$output" == *"_dr_skill_sweep "* ]]
+    [[ "$output" == *'_dr_skill_dir="$HOME/.agents/skills"'* ]]
+}
+
 @test "agent skills: copies every bundled Draugr skill to hermes-local" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
@@ -1168,7 +1271,7 @@ skills_fixture() {
 @test "agent skills: rejects oversized transfers before sending any skills" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
-    DR_HERMES_SKILLS_MAX=10
+    DR_SKILLS_MAX=10
     run dr_agent_skills_attach
     [ "$status" -ne 0 ]
     [[ "$output" == *"command arguments"* ]]

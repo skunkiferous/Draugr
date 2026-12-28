@@ -90,8 +90,6 @@ dr_agent_model_args() {
     printf '%s\n' --provider custom -m "$model"
 }
 
-dr_agent_launch_args() { return 0; }
-
 # ---------------------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------------------
@@ -113,22 +111,12 @@ dr_agent_session_present() {
                  else printf "none\n"; fi'
 }
 
-# shellcheck disable=SC2034  # dr-go reads the prepared array and explanation.
-dr_agent_session_prepare() {
-    shift
-    DR_AGENT_SESSION_ARGS=("$@")
-    DR_AGENT_SESSION_DROPPED=
-}
-
-dr_agent_session_env() { return 0; }
-
 # ---------------------------------------------------------------------------
 # Credentials
 # ---------------------------------------------------------------------------
 
-# The local model needs no vendor credentials. Return 1 so dr-doctor skips
-# sign-in advice.
-dr_agent_secret() { return 1; }
+# dr_agent_secret stays on the default, which reports no service: the local
+# model needs no vendor credential, so dr-doctor skips sign-in advice.
 
 # dr-doctor expects at least one line under the agent heading.
 dr_agent_signin() {
@@ -488,7 +476,6 @@ dr_agent_mem_prepare_source() {
 
 # Stop if a process has the files open.
 dr_agent_mem_import_ready() { dr_agent_mem_quiesce "${1:-$DR_REPO}"; }
-dr_agent_mem_init() { return 0; }
 
 # Look for the host's Hermes notes in the Windows profile and in WSL. The
 # path is independent of the repository.
@@ -581,14 +568,14 @@ dr_agent_persona_setup() {
 #
 # Hermes reads plugins only from ~/.hermes/plugins. Setting HERMES_HOME also
 # moves memory and sessions. Copy the enabled plugins into the mound when
-# the user attaches.
-# A local model needs no credential at all, so there is nothing to carry.
-dr_agent_cred_files() { return 1; }
+# the user attaches. Hermes has no plugin CLI that Draugr drives and no
+# library variable, so dr_agent_plugin_cache_var, dr_agent_plugin_seed_var
+# and dr_agent_plugin_cli stay on the defaults and report nothing.
+#
+# dr_agent_cred_files stays on the default, which carries nothing: a local
+# model needs no credential at all.
 
 dr_agent_plugin_supported() { return 0; }
-dr_agent_plugin_cache_var() { return 1; }
-dr_agent_plugin_seed_var()  { return 1; }
-dr_agent_plugin_cli()       { return 1; }
 
 # Copy enabled plugins and set the enabled list at each attach. Keep
 # matching copies. Remove only plugins with a Draugr stamp so plugins that
@@ -666,75 +653,12 @@ _dr_sweep() {
 SH
 }
 
-# Limit the combined size of the base64 arguments. The four Draugr skills
-# took about 24 KB in a test.
-DR_HERMES_SKILLS_MAX=${DR_HERMES_SKILLS_MAX:-262144}
-
 # dr_agent_skills_attach copies Draugr skills into ~/.hermes/skills. sbx
 # does not mount the shared store for Hermes. In tests, Hermes loaded a
 # directory with SKILL.md as source=local, trust=local and enabled.
 #
-# Copy only share/skills. Other agents can write to the shared store.
-# Copying that store directly bypasses review with dr-scan.
-dr_agent_skills_attach() {
-    local dir name total=0 size names='' b64 sum
-    dir=$DRAUGR_SHARE/skills
-    [ -d "$dir" ] || return 0
-
-    # Measure all skills together because they share one command line.
-    for name in "$dir"/*/; do
-        [ -f "${name}SKILL.md" ] || continue
-        size=$(wc -c < "${name}SKILL.md") || return 1
-        total=$((total + size))
-    done
-    [ "$total" -gt 0 ] || return 0
-    if [ "$total" -gt "$DR_HERMES_SKILLS_MAX" ]; then
-        dr_error "the skills in $dir total $total bytes. Draugr sends them as command arguments."
-        printf '  %sReduce the total size to %s bytes or less.%s\n' \
-            "$_DR_DIM" "$DR_HERMES_SKILLS_MAX" "$_DR_OFF" >&2
-        return 1
-    fi
-
-    _dr_hermes_skill_helpers
-    for name in "$dir"/*/; do
-        [ -f "${name}SKILL.md" ] || continue
-        b64=$(base64 -w0 < "${name}SKILL.md") || return 1
-        # Use a content hash to copy only new or changed skills.
-        sum=$(sha256sum < "${name}SKILL.md" | cut -d" " -f1) || return 1
-        name=${name%/}; name=${name##*/}
-        dr_simple_name "$name" || { dr_warn "skipping the skill $name: unusable name"; continue; }
-        names="$names $name"
-        printf '_dr_skill %s %s %s\n' \
-            "$(dr_shquote "$name")" "$(dr_shquote "$sum")" "$(dr_shquote "$b64")"
-    done
-    [ -n "$names" ] || return 0
-    printf '_dr_skill_sweep %s\n' "$(dr_shquote "${names# }")"
-}
-
-# Define the helpers once. Remove only directories with the Draugr stamp.
-# Hermes keeps 12 bundled categories in the same location.
-_dr_hermes_skill_helpers() {
-    cat <<'SH'
-_dr_skill() {
-    _n=$1; _s=$2; _b=$3; _d="$HOME/.hermes/skills/$_n"
-    if [ -f "$_d/.draugr-skill" ] && [ "$(cat "$_d/.draugr-skill")" = "$_s" ]; then return 0; fi
-    mkdir -p "$_d" || { printf '%s\n' "draugr: could not make $_d" >&2; return 0; }
-    if ! printf %s "$_b" | base64 -d > "$_d/SKILL.md"; then
-        printf '%s\n' "draugr: could not write the Draugr skill $_n" >&2
-        return 0
-    fi
-    printf '%s\n' "$_s" > "$_d/.draugr-skill"
-}
-_dr_skill_sweep() {
-    for _d in "$HOME"/.hermes/skills/*/; do
-        [ -f "$_d/.draugr-skill" ] || continue
-        _n=${_d%/}; _n=${_n##*/}
-        case " $1 " in *" $_n "*) continue ;; esac
-        rm -rf "$_d"
-    done
-}
-SH
-}
+# dr_skills_attach_script does the work, and DR_SKILLS_MAX caps the size.
+dr_agent_skills_attach() { dr_skills_attach_script .hermes/skills; }
 
 # Build the JSON array for plugins.enabled from names that passed
 # dr_simple_name.

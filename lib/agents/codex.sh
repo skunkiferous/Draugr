@@ -322,8 +322,8 @@ dr_agent_mem_status_extra() {
 
 # --- the host side ----------------------------------------------------------
 
-# Never scan or hash a global host home just to report project memory status.
-dr_agent_mem_host_dir() { return 1; }
+# dr_agent_mem_host_dir stays on the default, which finds nothing: never
+# scan or hash a global host home just to report project memory status.
 
 # A host database can hold several projects. Draugr cannot select
 # one project's context from that database.
@@ -349,16 +349,16 @@ dr_agent_signin() {
 
 # ---------------------------------------------------------------------------
 # Codex reads plugins from local marketplaces. The Claude Code
-# cache and seed variables apply only to its own adapter.
+# cache and seed variables apply only to its own adapter, so
+# dr_agent_plugin_cache_var, dr_agent_plugin_seed_var and
+# dr_agent_plugin_cli stay on the defaults and report nothing.
+#
+# dr_agent_cred_files stays on the default, which carries nothing: sbx holds
+# the openai credential, including its OAuth session, and injects it at
+# creation, so a recreate costs no sign-in.
 # ---------------------------------------------------------------------------
-# sbx holds the openai credential, including its OAuth session, and
-# injects it at creation. A recreate costs no sign-in.
-dr_agent_cred_files() { return 1; }
 
 dr_agent_plugin_supported() { return 0; }
-dr_agent_plugin_cache_var() { return 1; }
-dr_agent_plugin_seed_var()  { return 1; }
-dr_agent_plugin_cli()       { return 1; }
 
 # ---------------------------------------------------------------------------
 # Pass the local model provider as arguments for this invocation.
@@ -420,31 +420,27 @@ dr_agent_session_env() { printf 'WAYLAND_DISPLAY=none\n'; }
 # pair when it finds no saved session. It keeps the other arguments.
 dr_agent_continue_args() { printf '%s\n' resume --last; }
 
-# sbx recognizes codex directly. dr_kit_refs adds the generated plugin kit
-# separately.
-dr_agent_workload_ref() { printf '%s' "$DRAUGR_AGENT"; }
+# These stay on the defaults:
+#
+#   dr_agent_workload_ref, dr_agent_command, dr_agent_kit_ref
+#       sbx recognizes codex directly, and the program in the mound has the
+#       same name. dr_kit_refs adds the generated plugin kit separately.
+#   dr_agent_skills_attach
+#       sbx mounts the shared store at ~/.agents/skills.
+#   dr_agent_model_setup
+#       dr_agent_model_args passes the endpoint to Codex with -c for this
+#       session, so the startup file needs no command.
+#   dr_agent_persona_path, dr_agent_persona_setup
+#       Codex reads its instructions from the mounted repository.
+#   dr_agent_plugin_attach
+#       the generated kit installs Codex plugins when sbx creates the mound.
+#   dr_agent_session_flags
+#       let Codex choose the session when Draugr cannot tell which
+#       conversation applies to the current directory.
 
-# sbx mounts the shared store at ~/.agents/skills, so Draugr sends nothing.
-dr_agent_skills_attach() { return 0; }
-
-# The program in the mound is called codex, the same as the agent.
-dr_agent_command() { printf '%s' "$DRAUGR_AGENT"; }
-dr_agent_kit_ref() { return 1; }
-
-# dr_agent_model_args passes the endpoint to Codex with -c for this session.
-dr_agent_model_setup() { return 0; }
-
-# Codex reads instructions from the mounted repository. It needs no separate
-# persona file.
-dr_agent_persona_path()  { return 1; }
-dr_agent_persona_setup() { return 0; }
-
-# The generated kit installs Codex plugins when sbx creates the mound.
-dr_agent_plugin_attach() { return 0; }
-
-# Let Codex choose the session if Draugr cannot tell which
-# conversation applies to the current directory.
-dr_agent_session_flags()   { return 0; }
+# Look for a session file first. A state database can hold sessions for
+# several directories, so say unknown rather than guess, and let the caller
+# keep the resume argument.
 dr_agent_session_present() {
     dr_mound_sh 'command -v find >/dev/null 2>&1 || { printf "unknown\n"; exit 0; }
         for dir in sessions archived_sessions threads; do

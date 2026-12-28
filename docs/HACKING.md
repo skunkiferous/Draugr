@@ -382,9 +382,11 @@ the measured behavior in `lib/agents/<agent>.sh`.
 
 ```bash
 dr_agent_load() {
-    local agent=${DRAUGR_AGENT:-claude} file
+    local agent=${DRAUGR_AGENT:-claude} file default
+    default="$DRAUGR_ROOT/lib/agents/default.sh"
     file="$DRAUGR_ROOT/lib/agents/$agent.sh"
-    [ -f "$file" ] || file="$DRAUGR_ROOT/lib/agents/default.sh"
+    [ -f "$file" ] || file=$default
+    [ "$file" = "$default" ] || . "$default"
     . "$file"
 }
 ```
@@ -402,17 +404,23 @@ the receipt and packages in `DRAUGR_PLUGIN_STORE/codex`.
 - `lib/agents/default.sh` defines the interface and the fallback behavior
   for agents without a module. For example, it reports that memory
   transfers are unavailable.
-- Define every interface function in each module. If a function is
-  missing, a previous module can leave its implementation loaded.
-  `tests/agents.bats` checks this against the default module.
+- Define only what differs from the default. `dr_agent_load` sources
+  `default.sh` first, every time, so a module that leaves a function out
+  gets the default and never the module loaded before it.
+- Do not repeat a default. A copied body freezes that answer, so a later
+  change to `default.sh` reaches every agent except the one that copied
+  it. `tests/agents.bats` compares the bodies and fails on a repeat.
+  Record the reason the default is right as a comment instead.
 - `lib/common.sh` loads the default functions on source.
   `dr_load_config` loads the active module after reading configuration.
 - Pass paths to module functions as arguments. Use `dr_mound_sh` with
   single-quoted scripts to make the mound expand variables such as `$HOME`.
 
-To add an agent, copy `default.sh` and fill in the measured behavior.
-Add a case to `tests/agents.bats`. `dr_agent_known` reads the directory
-to find the supported modules.
+To add an agent, start from an empty module and add one function for each
+measured difference. Read `default.sh` for the interface, but do not copy
+it: every function you leave out already has a tested answer. Add a case
+to `tests/agents.bats`. `dr_agent_known` reads the directory to find the
+supported modules.
 
 ---
 

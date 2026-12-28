@@ -16,8 +16,9 @@
 #   openai and anthropic, so it cannot carry a Google account session. agy
 #   writes its token to ~/.gemini/antigravity-cli/antigravity-oauth-token-unified
 #   with mode 0600. That file survives a stop and a restart. It does NOT
-#   survive dr-up --recreate, which replaces the mound's home. A recreate
-#   therefore costs one sign-in. See docs/AGENT-SUPPORT.md.
+#   survive dr-up --recreate, which replaces the mound's home, so dr-up
+#   carries it across itself. See dr_agent_cred_files below and
+#   docs/AGENT-SUPPORT.md.
 #
 #   The image has no keyring. There is no dbus, no secret-tool and no
 #   /run/dbus, so the file above is the only place a session can live.
@@ -84,8 +85,6 @@ dr_agent_model_args() {
     printf '%s\n' --model "$model"
 }
 
-dr_agent_launch_args() { return 0; }
-
 # ---------------------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------------------
@@ -110,15 +109,6 @@ dr_agent_session_present() {
                  elif printf "%s" "$out" | grep -q "No saved conversations found"; then printf "none\n"
                  else printf "present\n"; fi'
 }
-
-# shellcheck disable=SC2034  # dr-go reads the prepared array and explanation.
-dr_agent_session_prepare() {
-    shift
-    DR_AGENT_SESSION_ARGS=("$@")
-    DR_AGENT_SESSION_DROPPED=
-}
-
-dr_agent_session_env() { return 0; }
 
 # ---------------------------------------------------------------------------
 # Credentials
@@ -162,18 +152,49 @@ dr_agent_cred_files() {
 }
 
 # ---------------------------------------------------------------------------
+# Skills
+# ---------------------------------------------------------------------------
+
+# sbx mounts the shared skills store for its built-in agents only. A mound
+# created for Antigravity has no ~/.agents at all, while a Codex mound on the
+# same host carries the store at ~/.agents/skills. Draugr cannot add that
+# mount itself: sbx refuses a host mount that reaches its own state tree.
+# See dr_skills_attach_script, which sends the files instead.
+#
+# agy reads ~/.agents/skills, the same path sbx uses for Claude and Codex.
+# A skill placed there appeared in the list the agent itself prints, beside
+# the skills agy ships and those a plugin installs.
+dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
+
+# ---------------------------------------------------------------------------
 # Memory and plugins
 # ---------------------------------------------------------------------------
 #
 # Both stay on the defaults, so dr-mem and dr-plugin refuse instead of
-# guessing. agy keeps conversations in ~/.gemini/antigravity-cli, with
-# conversations/ for the transcripts and conversation_summaries.db beside
-# them. Before dr-mem can claim support, that layout needs measuring in a
-# live mound: which files hold a conversation, whether the database can be
-# copied while agy runs, and what agy does with a transcript it did not
-# write. A guessed directory makes an import look like it worked while the
-# agent reads nothing.
+# guessing. What a live signed-in mound showed, for whoever implements them:
 #
-# agy has a plugin system with a builtin/ tree and ~/.gemini/antigravity-cli
-# for the rest. dr-plugin needs a cache variable and a read-only seed
-# variable to build a library. Neither is known for agy.
+# MEMORY. ~/.gemini/antigravity-cli holds one SQLite database per
+# conversation in conversations/<uuid>.db, mode 0600 and 480 KB each, with
+# conversation_summaries.db beside them. No write-ahead logs appeared, so
+# there is no -wal or -shm file to copy with them.
+#
+# conversation_summaries.workspace_uris records the directory the agent ran
+# in, as file:///c/Code/<project>, and app_data_dir is a second path column.
+# The per-conversation database carries the same URI. So a project that
+# moves orphans its conversations, in two files, exactly as Codex's
+# threads.cwd does, and an import has to rewrite both.
+#
+# PLUGINS. agy plugin install <directory> works offline and with no
+# sign-in, and stages into ~/.gemini/config/plugins/<name>/. It converts a
+# Claude Code package: installing an unchanged plugin from the Codex
+# library placed its skill and reported Source: claude-code. agy plugin
+# list --json reports installed plugins and whether each is enabled, so
+# the state can be read back.
+#
+# There is no cache or seed variable to point agy at a library.
+# ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR exists in the binary and looks like the
+# one, but install and list ignore it and still write to ~/.gemini/config.
+# So Antigravity cannot use the Claude Code path in dr-plugin. It needs the
+# Hermes shape: a read-only mount of the library and an install at attach.
+# Marketplace installs need an active sign-in, and the kit denies GitHub,
+# so fetching has to happen on the host, as it does for Codex.

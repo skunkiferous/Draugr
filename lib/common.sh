@@ -1470,12 +1470,31 @@ dr_load_config() {
 
 # Load the selected agent's module or the default. The first call
 # serves commands that read no configuration. dr_load_config reloads
-# it after selecting the final agent. Each module must define every
-# function so it replaces all answers from the first module.
+# it after selecting the final agent.
+#
+# Load default.sh first, every time, so the module that follows starts
+# from the defaults and not from the module loaded before it. Without
+# this, a module that leaves a function out keeps the EARLIER module's
+# version. Because the first load answers to DRAUGR_AGENT before the
+# configuration is read, that earlier module is normally claude, so a
+# slim module silently served Claude Code's answers: dr-mem reported
+# memory as supported, labelled it "Claude Code" and named
+# ~/.claude/projects, for an agent that has no such directory.
+#
+# This replaces the former rule that every module must define every
+# function. A rule like that holds only while someone remembers it, and
+# the test that was meant to enforce it could not: it sourced each module
+# in a subshell of a shell where common.sh had already loaded claude, so
+# every function looked defined whoever defined it.
 dr_agent_load() {
-    local agent=${DRAUGR_AGENT:-claude} file
+    local agent=${DRAUGR_AGENT:-claude} file default
+    default="$DRAUGR_ROOT/lib/agents/default.sh"
     file="$DRAUGR_ROOT/lib/agents/$agent.sh"
-    [ -f "$file" ] || file="$DRAUGR_ROOT/lib/agents/default.sh"
+    [ -f "$file" ] || file=$default
+    if [ "$file" != "$default" ]; then
+        # shellcheck disable=SC1090  # the path is known only at runtime
+        . "$default" || dr_die "could not load the agent module $default"
+    fi
     dr_debug "agent module: ${file#"$DRAUGR_ROOT"/}"
     # shellcheck disable=SC1090  # the path is known only at runtime
     . "$file" || dr_die "could not load the agent module $file"
@@ -4175,6 +4194,89 @@ dr_skills_dir() {
     local sbx_exe
     sbx_exe=$(dr_find_sbx) || return 1
     printf '%s/sandboxes/state/agent-skills' "$(dirname "$(dirname "$sbx_exe")")"
+}
+
+# Limit the combined size of the base64 arguments. The four Draugr skills
+# took about 24 KB in a test.
+DR_SKILLS_MAX=${DR_SKILLS_MAX:-262144}
+
+# dr_skills_attach_script <directory under HOME>: print the commands that
+# place every bundled Draugr skill in that directory inside the mound.
+#
+# An agent that sbx does not mount the shared store for can only receive
+# skills as file contents. Mounting the store instead does not work: sbx
+# refuses a host mount that reaches its own state tree, and answers
+#   overlaps Sandboxes configuration, data, state or credentials;
+#   choose a narrower host source or explicitly enable mounts.allowSensitiveState
+# The remedy it names would open sbx's credentials to every mount, so
+# Draugr does not use it. Measured by adding the mount sbx itself uses for
+# a built-in agent and watching creation fail.
+#
+# Copy only share/skills. Other agents can write to the shared store.
+# Copying that store directly bypasses review with dr-scan.
+dr_skills_attach_script() {
+    local rel=${1#/} dir name total=0 size names='' b64 sum
+    dir=$DRAUGR_SHARE/skills
+    [ -d "$dir" ] || return 0
+
+    # Measure all skills together because they share one command line.
+    for name in "$dir"/*/; do
+        [ -f "${name}SKILL.md" ] || continue
+        size=$(wc -c < "${name}SKILL.md") || return 1
+        total=$((total + size))
+    done
+    [ "$total" -gt 0 ] || return 0
+    if [ "$total" -gt "$DR_SKILLS_MAX" ]; then
+        dr_error "the skills in $dir total $total bytes. Draugr sends them as command arguments."
+        printf '  %sReduce the total size to %s bytes or less.%s\n' \
+            "$_DR_DIM" "$DR_SKILLS_MAX" "$_DR_OFF" >&2
+        return 1
+    fi
+
+    _dr_skill_helpers "$rel"
+    for name in "$dir"/*/; do
+        [ -f "${name}SKILL.md" ] || continue
+        b64=$(base64 -w0 < "${name}SKILL.md") || return 1
+        # Use a content hash to copy only new or changed skills.
+        sum=$(sha256sum < "${name}SKILL.md" | cut -d" " -f1) || return 1
+        name=${name%/}; name=${name##*/}
+        dr_simple_name "$name" || { dr_warn "skipping the skill $name: unusable name"; continue; }
+        names="$names $name"
+        printf '_dr_skill %s %s %s\n' \
+            "$(dr_shquote "$name")" "$(dr_shquote "$sum")" "$(dr_shquote "$b64")"
+    done
+    [ -n "$names" ] || return 0
+    printf '_dr_skill_sweep %s\n' "$(dr_shquote "${names# }")"
+}
+
+# Define the helpers once. Remove only directories with the Draugr stamp,
+# because an agent can ship bundled skills in the same location: Hermes
+# keeps 12 categories there.
+#
+# The directory is written with $HOME unexpanded, so the mound resolves it.
+_dr_skill_helpers() {
+    # shellcheck disable=SC2016  # $HOME is for the mound to expand, not us
+    printf '_dr_skill_dir="$HOME/%s"\n' "$1"
+    cat <<'SH'
+_dr_skill() {
+    _n=$1; _s=$2; _b=$3; _d="$_dr_skill_dir/$_n"
+    if [ -f "$_d/.draugr-skill" ] && [ "$(cat "$_d/.draugr-skill")" = "$_s" ]; then return 0; fi
+    mkdir -p "$_d" || { printf '%s\n' "draugr: could not make $_d" >&2; return 0; }
+    if ! printf %s "$_b" | base64 -d > "$_d/SKILL.md"; then
+        printf '%s\n' "draugr: could not write the Draugr skill $_n" >&2
+        return 0
+    fi
+    printf '%s\n' "$_s" > "$_d/.draugr-skill"
+}
+_dr_skill_sweep() {
+    for _d in "$_dr_skill_dir"/*/; do
+        [ -f "$_d/.draugr-skill" ] || continue
+        _n=${_d%/}; _n=${_n##*/}
+        case " $1 " in *" $_n "*) continue ;; esac
+        rm -rf "$_d"
+    done
+}
+SH
 }
 
 # dr_plugin_skills <plugin store>: list skills from installed plugins.

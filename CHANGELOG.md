@@ -16,8 +16,9 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   default; run `agy models` in the mound for the list your account allows.
   Sign-in happens inside the mound: run `dr-go` and follow the URL `agy`
   prints. sbx stores OAuth tokens only for `openai` and `anthropic`, so it
-  cannot carry a Google account session, and `dr-up --recreate` therefore
-  costs a new sign-in. A Gemini API key is supported as an alternative with
+  cannot carry a Google account session; `dr-up` carries it across a
+  `--recreate` itself, as the next entry describes. A Gemini API key is
+  supported as an alternative with
   `sbx secret set -g google`, which bills a Gemini API account rather than
   the Antigravity plan. See `share/antigravity-kit/README.md`.
 
@@ -34,11 +35,52 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   continues. Agent modules name their own files with
   `dr_agent_cred_files`, and the default names none.
 
+- Draugr's own skills now reach Antigravity. sbx mounts its shared skills
+  store only for the agents it builds in, so an Antigravity mound had no
+  `~/.agents` directory at all and the agent started without the guidance in
+  `share/skills`. Draugr copies those skills into `~/.agents/skills`, the
+  same directory sbx uses for Claude Code and Codex, and `agy` lists them
+  beside its own and any a plugin installs. Draugr cannot mount the shared
+  store instead: sbx refuses a host mount that reaches its own state tree,
+  and the setting it suggests would open its credentials to every mount.
+  `DR_SKILLS_MAX` caps the combined size and replaces
+  `DR_HERMES_SKILLS_MAX`, because Hermes and Antigravity now share one
+  implementation.
+
 ### Removed
+
+- The forty functions in `lib/agents/claude.sh`, `codex.sh`,
+  `antigravity.sh` and `hermes-local.sh` that repeated
+  `lib/agents/default.sh` word for word. They were needed while a missing
+  function meant the previous module's answer; now that `dr_agent_load`
+  loads the default first, a copy only freezes that answer, so a later
+  change to the default would reach every agent except the ones that
+  copied it. Behaviour is unchanged: with the default and the module both
+  loaded, every function of all four agents has the same body as before.
+  Where the default is right for a reason particular to the agent, that
+  reason stays as a comment. A new test in `tests/agents.bats` compares
+  each module's functions against the default and fails on a repeat, so
+  this cannot come back unnoticed.
 
 ### Changed
 
 ### Fixed
+
+- An agent module that left a function out served the answers of the module
+  loaded before it. `lib/common.sh` loads an agent when the library loads,
+  before any configuration is read, so that module is normally `claude`.
+  With `DRAUGR_AGENT=antigravity`, `dr-mem` therefore reported memory as
+  supported, labelled it `Claude Code` and named `~/.claude/projects`, a
+  directory the Antigravity image does not have; `dr-plugin` claimed support
+  for the same reason. `dr_agent_load` now loads `lib/agents/default.sh`
+  before the selected module, so a module answers only for itself and need
+  define only what differs. The agents that already defined the whole
+  interface are unaffected.
+
+- `lib/agents/default.sh` did not define `dr_agent_mem_quiesce`, although
+  `dr_agent_mem_quiesce_wait` calls it and three modules implement it. An
+  agent without a memory layout now reports that it has finished writing
+  rather than reaching a function that is not defined.
 
 ### Security
 

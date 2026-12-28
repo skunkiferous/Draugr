@@ -6,8 +6,11 @@
 # file layout or arguments. Attach, kits, dr-sync, dr-send, dr-data, and
 # clone mode still work.
 #
-# Each agent module must provide these functions. tests/agents.bats checks
-# each module against the definitions in this file.
+# This file is the interface. dr_agent_load sources it before every module,
+# so a module defines only what differs and inherits the rest. Do not repeat
+# one of these bodies in a module: the copy freezes that answer, and a later
+# change here would then reach every agent but that one. tests/agents.bats
+# compares the bodies and fails on a repeat.
 #
 #   dr_agent_mem_supported        0 when the memory layout of this agent is known
 #   dr_agent_mem_label            the name of the agent, for use in a sentence
@@ -16,6 +19,8 @@
 #                                 copies into it, so the two cannot drift apart
 #   dr_agent_mem_survey           a directory to list when dr_agent_mem_dir is
 #                                 missing, so that a wrong guess is visible
+#   dr_agent_mem_quiesce <repo>   0 when the agent has stopped writing, 1 while
+#                                 it is busy, 2 when the probe failed
 #   dr_agent_mem_present <repo>   0 when the mound holds data to export
 #   dr_agent_mem_list <repo>      "<sha256>  <name>" for each copied file, with
 #                                 names relative to the PACKED tree below
@@ -125,6 +130,16 @@ dr_agent_mem_survey() { printf '%s' "$DR_MOUND_HOME"; }
 dr_agent_mem_present() { return 1; }
 dr_agent_mem_list()    { return 0; }
 dr_agent_mem_pack()    { return 1; }
+
+# dr_agent_mem_quiesce <repo>: 0 when the agent has finished writing, 1 while
+# it is still busy, 2 when the probe itself failed. dr_agent_mem_quiesce_wait
+# in lib/common.sh retries status 1 and returns the others.
+#
+# An agent with no memory layout has nothing to wait for, so the default is
+# idle. This was missing while three modules defined it, and the gap was
+# invisible because dr_agent_load used to leave the previous module's
+# version in place. A module with no memory support then got claude's probe.
+dr_agent_mem_quiesce() { return 0; }
 dr_agent_mem_unpack()  { return 1; }
 
 # Filter a host source before it enters repository staging or the mound.

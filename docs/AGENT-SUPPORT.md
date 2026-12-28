@@ -487,9 +487,13 @@ context window of at least 64,000 tokens.
 
 Set `DRAUGR_AGENT=antigravity` and run `dr-up`. Draugr adds the mixin in
 `share/antigravity-kit` to the published workload
-`docker.io/sbx/antigravity:latest`. That workload declares no network
-policy, no credential and no lifecycle, so the mixin supplies all three.
-The program inside the mound is `agy`.
+`docker.io/sbx/antigravity:latest`. The workload declares a Google
+credential and a lifecycle of its own: it sets `modelProvider` for the
+API-key path and registers the sandbox MCP gateway. It declares no network
+policy, and that is what the mixin supplies. `sbx kit inspect` does not
+show a workload's capabilities, so read
+`/var/log/sbx-kit-startup.log` in a mound to see them. The program inside
+the mound is `agy`.
 
 ### Signing in
 
@@ -549,6 +553,27 @@ start and then fail on every request. The workload reads
 `SBX_CRED_GOOGLE_MODE`, which says `apikey` only once a key is bound, and
 removes the setting again for any other value. It edits the file with `jq`,
 so any other setting in it survives.
+
+### Skills
+
+`agy` reads `~/.agents/skills`, the same directory sbx mounts the shared
+store at for Claude Code and Codex. sbx does not mount it for Antigravity:
+a mound created for this agent has no `~/.agents` directory at all.
+
+Draugr copies the skills in `share/skills` into that directory when you
+attach, as it does for Hermes, and `agy` then lists them beside the skills
+it ships and any a plugin installs. The copy carries a `.draugr-skill`
+stamp, so Draugr replaces only what it placed and leaves anything you
+installed by hand alone. `DR_SKILLS_MAX` caps the combined size, because
+the files travel as command arguments.
+
+Draugr does not mount the shared store for this agent, for two reasons.
+sbx refuses a host mount that reaches its own state tree and answers
+`overlaps Sandboxes configuration, data, state or credentials`; the setting
+it suggests, `mounts.allowSensitiveState`, would open sbx's credentials to
+every mount. And the store is writable by other agents, so copying it
+whole would carry in files that never passed `dr-scan`. Skills you keep in
+the shared store therefore reach Claude Code and Codex but not Antigravity.
 
 ### Models
 
