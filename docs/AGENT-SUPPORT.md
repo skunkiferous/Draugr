@@ -574,6 +574,67 @@ it suggests, `mounts.allowSensitiveState`, would open sbx's credentials to
 every mount. And the store is writable by other agents, so copying it
 whole would carry in files that never passed `dr-scan`. Skills you keep in
 the shared store therefore reach Claude Code and Codex but not Antigravity.
+A skill that travels inside a plugin does reach it, because `agy` installs
+the plugin's skills with the plugin. See Plugins below.
+
+### Plugins
+
+Antigravity keeps no plugin library of its own. `agy plugin install` reads
+a Claude Code package directory and converts it, so Draugr installs the
+packages that `dr-plugin` already builds for Claude Code, and the
+Antigravity side holds only your choice of which ones this agent gets:
+
+```text
+$DRAUGR_PLUGIN_STORE/seed                      the packages
+$DRAUGR_PLUGIN_STORE/antigravity/library.json  which ones are enabled
+```
+
+So there is no second copy of a package and nothing to fetch for this
+agent. That matters, because a marketplace install needs an active sign-in
+and the kit denies GitHub.
+
+Choose plugins per agent, as you can for Codex:
+
+```bash
+dr-plugin list                                 # the library, and your choices
+dr-plugin enable simple-english@simple-english
+dr-plugin disable superpowers@superpowers-marketplace
+dr-plugin sync                                 # after updating the library
+dr-up && dr-go                                 # apply it
+```
+
+`add`, `update`, `remove` and `search` refuse here and name the command
+that does the work: `DRAUGR_AGENT=claude dr-plugin add <owner>/<repo>`.
+One library serves every agent, so a plugin is fetched once.
+
+At attach, Draugr runs `agy plugin install` for each enabled plugin and
+`agy plugin uninstall` for each one you disabled. It records the version
+and commit it installed in `~/.draugr/agy-plugins/<name>`, outside every
+directory `agy` manages, and skips a plugin whose package has not changed.
+That is worth doing: installing again is harmless and reports `replaced
+existing installation`, but it took 0.5 s for a one-skill plugin and 2.7 s
+for one with fourteen skills and a hook, while reading the installed list
+takes 0.2 s once. A plugin you installed in the mound by hand has no such
+record, so Draugr leaves it alone.
+
+When the mount still shows an older library than the one you enabled from,
+the startup file stops and tells you to run `dr-up --recreate`, rather than
+install a package that is not the one recorded.
+
+Two things to know. `agy` names a plugin from its manifest, not from the
+identity you enable; the two agreed for every plugin tested, including one
+that ships a Gemini manifest as well, and a mismatch is reported rather
+than ignored. And a converted plugin can bring hooks, which run code in the
+mound: `superpowers` installs fourteen skills and one hook, `superlite`
+eleven skills, seven agents and one hook. The mound is the boundary, as it
+is for Claude Code plugins.
+
+`dr_agent_plugin_cache_var` and `dr_agent_plugin_seed_var` stay on the
+defaults, because there is no variable to point `agy` at a library.
+`ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR` exists in the binary and looks like the
+one, but `install` and `list` ignore it and still write to
+`~/.gemini/config`. That is why this agent cannot use the Claude Code path
+in `dr-plugin`.
 
 ### Models
 
@@ -608,11 +669,12 @@ own tool calls inside that boundary.
 
 ### What is not supported
 
-`dr-mem` and `dr-plugin` refuse for this agent rather than guess. `agy`
-keeps conversations under `~/.gemini/antigravity-cli`, but which files hold
-one, and whether they can be copied while `agy` runs, has not been
-measured. A guessed directory makes an import look like it worked while the
-agent reads nothing.
+`dr-mem` refuses for this agent rather than guess. `agy` keeps
+conversations under `~/.gemini/antigravity-cli`, one SQLite database for
+each, but whether they can be copied while `agy` runs has not been
+measured, and each database records the directory the agent ran in, so a
+project that moves would orphan them. A guessed layout makes an import look
+like it worked while the agent reads nothing.
 
 ## Native configuration and optional workflows
 

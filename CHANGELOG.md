@@ -47,6 +47,24 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   `DR_HERMES_SKILLS_MAX`, because Hermes and Antigravity now share one
   implementation.
 
+- `dr-plugin` works for Antigravity. It keeps no library of its own: `agy
+  plugin install` reads a Claude Code package directory and converts it, so
+  Draugr installs the packages `dr-plugin` already builds for Claude Code,
+  and the Antigravity side records only which of them this agent gets, in
+  `$DRAUGR_PLUGIN_STORE/antigravity/library.json`. Nothing is fetched and no
+  package is stored twice, which matters because a marketplace install needs
+  an active sign-in and the kit denies GitHub. Choose per agent with
+  `dr-plugin enable <plugin>@<marketplace>` and `dr-plugin disable`, then
+  `dr-plugin sync` after the shared library changes; `add`, `update`,
+  `remove` and `search` refuse and name
+  `DRAUGR_AGENT=claude dr-plugin add <owner>/<repo>` instead. At attach
+  Draugr installs the enabled plugins and removes the ones you disabled,
+  skipping any whose package has not changed, and leaving alone a plugin you
+  installed in the mound by hand. A mount that still shows an older library
+  stops the attach instead of installing the wrong package. A converted
+  plugin can carry hooks, which run code in the mound. See
+  `docs/AGENT-SUPPORT.md`.
+
 ### Removed
 
 - The forty functions in `lib/agents/claude.sh`, `codex.sh`,

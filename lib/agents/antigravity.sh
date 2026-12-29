@@ -167,13 +167,13 @@ dr_agent_cred_files() {
 dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 
 # ---------------------------------------------------------------------------
-# Memory and plugins
+# Memory
 # ---------------------------------------------------------------------------
 #
-# Both stay on the defaults, so dr-mem and dr-plugin refuse instead of
-# guessing. What a live signed-in mound showed, for whoever implements them:
+# Memory stays on the defaults, so dr-mem refuses instead of guessing.
+# What a live signed-in mound showed, for whoever implements it:
 #
-# MEMORY. ~/.gemini/antigravity-cli holds one SQLite database per
+# ~/.gemini/antigravity-cli holds one SQLite database per
 # conversation in conversations/<uuid>.db, mode 0600 and 480 KB each, with
 # conversation_summaries.db beside them. No write-ahead logs appeared, so
 # there is no -wal or -shm file to copy with them.
@@ -183,18 +183,115 @@ dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 # The per-conversation database carries the same URI. So a project that
 # moves orphans its conversations, in two files, exactly as Codex's
 # threads.cwd does, and an import has to rewrite both.
+
+# ---------------------------------------------------------------------------
+# Plugins
+# ---------------------------------------------------------------------------
 #
-# PLUGINS. agy plugin install <directory> works offline and with no
-# sign-in, and stages into ~/.gemini/config/plugins/<name>/. It converts a
-# Claude Code package: installing an unchanged plugin from the Codex
-# library placed its skill and reported Source: claude-code. agy plugin
-# list --json reports installed plugins and whether each is enabled, so
-# the state can be read back.
+# Antigravity installs from the Claude library. See the block above
+# dr_claude_seed_dir in lib/common.sh for why there is no library of its
+# own, and lib/plugins/antigravity.sh for the commands that choose plugins.
 #
-# There is no cache or seed variable to point agy at a library.
+# agy has no cache or seed variable to point it at a library.
 # ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR exists in the binary and looks like the
 # one, but install and list ignore it and still write to ~/.gemini/config.
-# So Antigravity cannot use the Claude Code path in dr-plugin. It needs the
-# Hermes shape: a read-only mount of the library and an install at attach.
-# Marketplace installs need an active sign-in, and the kit denies GitHub,
-# so fetching has to happen on the host, as it does for Codex.
+# So Draugr runs agy plugin install at attach, as it copies for Hermes.
+dr_agent_plugin_supported() { return 0; }
+
+# Install the enabled plugins at each attach and remove the ones you
+# disabled. Touch only plugins that Draugr installed, so a plugin you
+# installed by hand in the mound stays.
+#
+# Measured costs, for why this skips a plugin that is already current:
+# installing again is harmless and reports "replaced existing
+# installation", but it takes 0.5 s for a small plugin and 2.7 s for one
+# with fourteen skills and a hook. Reading the installed list takes 0.2 s
+# once.
+dr_agent_plugin_attach() {
+    local root rows name version sha path mount
+    # Read the library even when nothing is enabled, because disabled
+    # plugins still have to be removed from the mound.
+    dr_is_true "${DRAUGR_PLUGIN_AUTO:-}" || return 0
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 0
+    root=${DRAUGR_PLUGIN_STORE%/}/antigravity
+    [ -f "$root/library.json" ] || return 0
+    rows=$(dr_antigravity_enabled_rows "$root")
+    if [ -n "$rows" ]; then
+        mount=$(dr_claude_seed_dir) || {
+            dr_error "the Antigravity library names plugins, but there is no Claude library to install them from"
+            return 1
+        }
+        mount=$(dr_path_mound "$mount") || {
+            dr_error "the Claude plugin library is not on a Windows drive"
+            return 1
+        }
+    fi
+
+    # Build the keep list as the script runs, so the sweep at the end
+    # knows exactly which plugins this attach wanted.
+    _dr_agy_plugin_helpers
+    printf '_dr_keep=""\n'
+    while IFS=$'\t' read -r name version sha path; do
+        [ -n "$name" ] || continue
+        printf '_dr_keep="$_dr_keep %s"\n' "$(dr_shquote "$name")"
+        printf '_dr_agy_install %s %s %s\n' \
+            "$(dr_shquote "$name")" "$(dr_shquote "$version $sha")" \
+            "$(dr_shquote "$mount/$path")"
+    done <<< "$rows"
+    printf '_dr_agy_sweep "$_dr_keep"\n'
+}
+
+# Define the helpers once in the startup file.
+#
+# The stamp files sit in ~/.draugr, outside every directory agy manages, so
+# that nothing Draugr writes can confuse agy's own records. Each holds the
+# version and commit that Draugr installed.
+#
+# agy plugin uninstall exits 1 for a plugin that is not installed, so read
+# the installed list first and remove only what is there.
+_dr_agy_plugin_helpers() {
+    cat <<'SH'
+_dr_agy_dir="$HOME/.draugr/agy-plugins"
+_dr_agy_list=$(agy plugin list --json 2>/dev/null | jq -r '.[]?.name' 2>/dev/null)
+_dr_agy_listed() { printf '%s\n' "$_dr_agy_list" | grep -qxF "$1"; }
+_dr_agy_install() {
+    _n=$1; _stamp=$2; _src=$3
+    if [ ! -d "$_src" ]; then
+        printf '%s\n' "draugr: the mounted library has no package for $_n." >&2
+        printf '%s\n' "draugr: the mount can still point to an older library." >&2
+        printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
+        exit 1
+    fi
+    if [ -f "$_dr_agy_dir/$_n" ] && [ "$(cat "$_dr_agy_dir/$_n")" = "$_stamp" ] \
+        && _dr_agy_listed "$_n"; then
+        return 0
+    fi
+    if ! agy plugin install "$_src" >/dev/null 2>&1; then
+        printf '%s\n' "draugr: could not install the plugin $_n from $_src" >&2
+        exit 1
+    fi
+    # agy names the plugin from its manifest. Report a name that does not
+    # match, because the sweep would then never remove this plugin.
+    _dr_agy_list=$(agy plugin list --json 2>/dev/null | jq -r '.[]?.name' 2>/dev/null)
+    if ! _dr_agy_listed "$_n"; then
+        printf '%s\n' "draugr: agy installed $_src but lists no plugin named $_n." >&2
+        printf '%s\n' "draugr: it lists: $(printf '%s' "$_dr_agy_list" | tr '\n' ' ')" >&2
+        printf '%s\n' "draugr: record the right name:  dr-plugin sync" >&2
+    fi
+    mkdir -p "$_dr_agy_dir" || exit 1
+    printf '%s\n' "$_stamp" > "$_dr_agy_dir/$_n"
+}
+_dr_agy_sweep() {
+    for _f in "$_dr_agy_dir"/*; do
+        [ -f "$_f" ] || continue
+        _n=${_f##*/}
+        case " $1 " in *" $_n "*) continue ;; esac
+        if _dr_agy_listed "$_n"; then
+            agy plugin uninstall "$_n" >/dev/null 2>&1 \
+                || printf '%s\n' "draugr: could not remove the plugin $_n" >&2
+        fi
+        rm -f "$_f"
+    done
+}
+SH
+}

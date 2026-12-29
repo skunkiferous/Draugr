@@ -14,6 +14,7 @@
 #   dr-plugin disable <plugin>@<mkt>     Disable a plugin at the next session.
 #   dr-plugin clean                     Delete older plugin versions.
 #   dr-plugin rollback                  Swap the current and previous library.
+#   dr-plugin sync                      Read the Claude library again (antigravity).
 #
 # Give add a marketplace repository and any plugin names to install.
 # If you omit plugin names, add installs every plugin that the repository lists.
@@ -63,10 +64,11 @@ action=${1:-status}
 case "$action" in
     -h|--help) dr_help "$0"; exit 0 ;;
     status|list|skills|kit|add|update|remove|enable|disable|clean|rollback) shift || : ;;
+    sync) shift || : ;;
     search) shift || : ;;
     *) dr_die "unknown action: $action" \
               "One of: status, list, skills, kit, add, update, remove, enable," \
-              "disable, clean, rollback, search" ;;
+              "disable, clean, rollback, search, sync" ;;
 esac
 
 # Read shared options before the action uses its positional arguments.
@@ -91,6 +93,16 @@ if [ "$DRAUGR_AGENT" = hermes-local ]; then
     # shellcheck source=../lib/plugins/hermes.sh
     . "$_dr_bin/../lib/plugins/hermes.sh"
     dr_hermes_plugins "$action" ${args[0]+"${args[@]}"}
+    exit $?
+fi
+
+# Antigravity keeps no packages. It installs the ones in the Claude
+# library, so these commands record choices rather than fetch anything.
+if [ "$DRAUGR_AGENT" = antigravity ]; then
+    # shellcheck source-path=SCRIPTDIR
+    # shellcheck source=../lib/plugins/antigravity.sh
+    . "$_dr_bin/../lib/plugins/antigravity.sh"
+    dr_antigravity_plugins "$action" ${args[0]+"${args[@]}"}
     exit $?
 fi
 

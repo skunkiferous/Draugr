@@ -223,6 +223,26 @@ if _auto_mount=$(dr_hermes_auto_mount); then
     create_args+=("$_win:ro")
 fi
 
+# Antigravity installs the packages of the Claude library, so the mount it
+# needs is that library. Its own root holds only the file of choices, and
+# that root is what a writable mount must not reach.
+if _bad_mount=$(dr_antigravity_mount_conflict); then
+    dr_die "a configured mount can give this mound write access to the Antigravity plugin choices" \
+        "the mount:   $_bad_mount" \
+        "the library: $(dr_plugin_library_root antigravity)" \
+        "Projects on this host share the library even if they use different agents." \
+        "A writable mount lets this mound change plugins that other projects install." \
+        "Give the mount the :ro suffix, or mount a path that does not reach the library." \
+        "DRAUGR_MOUNTS came from ${DR_ORIGIN[DRAUGR_MOUNTS]}."
+fi
+if _auto_mount=$(dr_antigravity_auto_mount); then
+    _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
+        "the Claude plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
+        "Antigravity installs its plugins from there." \
+        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+    create_args+=("$_win:ro")
+fi
+
 # Print the full sbx.exe path because it can be absent from the WSL PATH.
 # Use %q so Bash can read paths with spaces and backslashes when pasted.
 if [ -n "$print" ]; then

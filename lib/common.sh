@@ -4559,6 +4559,128 @@ dr_hermes_mount_conflict() {
     return 1
 }
 
+
+# ---------------------------------------------------------------------------
+# The Antigravity plugin library
+#
+# Antigravity has no library of its own. agy plugin install reads a Claude
+# Code package directory and converts it, so Draugr installs from the Claude
+# library that dr-plugin already builds. The Antigravity side keeps only the
+# choice of which of those plugins an Antigravity mound receives.
+#
+#   $DRAUGR_PLUGIN_STORE/seed               the packages, built for Claude
+#   $DRAUGR_PLUGIN_STORE/antigravity/library.json   which ones are enabled
+#
+# This avoids a second copy of every package, and it needs no fetching for
+# Antigravity: marketplace installs want a sign-in, and the kit denies
+# GitHub. It also means the mount this agent needs is the CLAUDE library.
+# dr_antigravity_mount_dir returns that path, not the Antigravity root.
+#
+# In a test, agy installed all five packages of a Claude library from a
+# read-only mount. It reported source=claude-code for four of them and
+# source=gemini-cli for the one that also ships gemini-extension.json. The
+# name it registered was the name in the package manifest every time.
+# ---------------------------------------------------------------------------
+
+# dr_claude_seed_dir prints the published files of the Claude library.
+# Return 1 when there is no library, which is also the answer when the
+# store holds only a Codex or Hermes library.
+dr_claude_seed_dir() {
+    local dir
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    dir=${DRAUGR_PLUGIN_STORE%/}/seed
+    [ -f "$dir/installed_plugins.json" ] || return 1
+    printf '%s' "$dir"
+}
+
+# dr_claude_library_rows prints one row for each plugin in the Claude
+# library: <id> <version> <commit> <path>. The path is relative to the seed
+# directory, so the same row describes the host copy and the mounted copy.
+#
+# Build the path from the identity and the version rather than from the
+# recorded installPath, which holds the path inside the build mound.
+dr_claude_library_rows() {
+    local dir
+    dir=$(dr_claude_seed_dir) || return 1
+    jq -r '.plugins // {} | to_entries[] |
+           (.key | split("@")) as $parts |
+           (.value[0] // {}) as $entry |
+           ($entry.version // "unknown") as $version |
+           [.key, $version, ($entry.gitCommitSha // "unknown"),
+            ("cache/" + $parts[1] + "/" + $parts[0] + "/" + $version)] | @tsv' \
+        "$dir/installed_plugins.json" 2>/dev/null | sort
+}
+
+# dr_antigravity_enabled_rows <library root> prints sorted
+# <name> <version> <commit> <path> rows for the enabled plugins. The name is
+# the one agy registers, recorded by dr-plugin when you enable the plugin.
+dr_antigravity_enabled_rows() {
+    jq -r '.plugins[]? | select(.enabled) |
+           [.name, .version, .sha, .path] | @tsv' \
+        "$1/library.json" 2>/dev/null | sort
+}
+
+# dr_antigravity_library_dir prints the Antigravity store root. Return 1
+# unless this project runs antigravity, automatic installation is on, and
+# the library holds at least one enabled plugin.
+dr_antigravity_library_dir() {
+    local root
+    [ "${DRAUGR_AGENT:-claude}" = antigravity ] || return 1
+    dr_is_true "${DRAUGR_PLUGIN_AUTO:-}" || return 1
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    root=${DRAUGR_PLUGIN_STORE%/}/antigravity
+    [ -f "$root/library.json" ] || return 1
+    [ -n "$(dr_antigravity_enabled_rows "$root")" ] || return 1
+    printf '%s' "$root"
+}
+
+# dr_antigravity_mount_dir prints the directory for the automatic mount.
+# This is the Claude library, because that is where the packages are.
+dr_antigravity_mount_dir() {
+    dr_antigravity_library_dir >/dev/null || return 1
+    dr_claude_seed_dir
+}
+
+# dr_antigravity_auto_mount prints the read-only mount for the packages.
+# Return 1 with no output when a read-only mount already covers them.
+dr_antigravity_auto_mount() {
+    local dir item path
+    dir=$(dr_antigravity_mount_dir) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        case "$item" in *:ro) path=${item%:ro} ;; *) continue ;; esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$path" != "$dir" ] || return 1
+        dr_path_contained "$path" "$dir" && return 1
+    done
+    printf '%s:ro' "$dir"
+}
+
+# dr_antigravity_mount_conflict reports a mount that can give the project
+# write access to the Antigravity library. The root sits inside the plugin
+# store, so a writable mount of the whole store is reported here too.
+dr_antigravity_mount_conflict() {
+    local root item path mode
+    root=$(dr_plugin_library_root antigravity) || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        mode=
+        case "$item" in
+            *:ro) mode=ro; path=${item%:ro} ;;
+            *:rw) mode=rw; path=${item%:rw} ;;
+            *)    path=$item ;;
+        esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$mode" != ro ] || continue
+        if [ "$path" = "$root" ] \
+            || dr_path_contained "$path" "$root" \
+            || dr_path_contained "$root" "$path"; then
+            printf '%s' "$item"
+            return 0
+        fi
+    done
+    return 1
+}
 # dr_codex_kit_dir prints the path for the generated kit. Keep it separate
 # from the kits that users edit.
 #

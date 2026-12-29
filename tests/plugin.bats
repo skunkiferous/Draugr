@@ -1304,3 +1304,302 @@ draugr-capabilities:clean' 0
     [ "$status" -eq 0 ]
     [ "$(cat "$_hp_stage/seed/gamma/.draugr-sha")" = "$guard_sha" ]
 }
+
+# ---------------------------------------------------------------------------
+# Antigravity plugins
+#
+# Antigravity keeps no packages. It installs the ones in the Claude library,
+# so the fixture builds a Claude library and a small file of choices beside
+# it. See lib/plugins/antigravity.sh.
+# ---------------------------------------------------------------------------
+
+setup_agy_store() {
+    REPO=$(dr_make_win_repo) || return 1
+    cd "$REPO" || return 1
+    STORE="$(dr_win_root)/draugr-test.${DR_TMP##*/}/store"
+    AROOT="$STORE/antigravity"
+    mkdir -p "$STORE/seed/cache/mkt1/alpha/1.0.0/.claude-plugin" \
+             "$STORE/seed/cache/mkt2/beta/2.0.0/.claude-plugin" \
+             "$AROOT"
+    printf '{"name":"alpha","version":"1.0.0"}\n' \
+        > "$STORE/seed/cache/mkt1/alpha/1.0.0/.claude-plugin/plugin.json"
+    printf '{"name":"beta","version":"2.0.0"}\n' \
+        > "$STORE/seed/cache/mkt2/beta/2.0.0/.claude-plugin/plugin.json"
+
+    # installPath records the path inside the build mound, which is why
+    # dr_claude_library_rows builds its own path instead of reading it.
+    cat > "$STORE/seed/installed_plugins.json" <<'JSON'
+{"version":2,"plugins":{
+ "alpha@mkt1":[{"scope":"user","installPath":"/home/agent/seed/cache/mkt1/alpha/1.0.0",
+   "version":"1.0.0","gitCommitSha":"1111111111111111111111111111111111111111"}],
+ "beta@mkt2":[{"scope":"user","installPath":"/home/agent/seed/cache/mkt2/beta/2.0.0",
+   "version":"2.0.0","gitCommitSha":"2222222222222222222222222222222222222222"}]
+}}
+JSON
+    cat > "$AROOT/library.json" <<'JSON'
+{"format":1,"plugins":[
+ {"id":"alpha@mkt1","name":"alpha","version":"1.0.0",
+  "sha":"1111111111111111111111111111111111111111",
+  "path":"cache/mkt1/alpha/1.0.0","enabled":true},
+ {"id":"beta@mkt2","name":"beta","version":"2.0.0",
+  "sha":"2222222222222222222222222222222222222222",
+  "path":"cache/mkt2/beta/2.0.0","enabled":false}
+]}
+JSON
+    export DRAUGR_PLUGIN_STORE=$STORE
+    export DRAUGR_PLUGIN_AUTO=true
+    export DRAUGR_AGENT=antigravity
+    export DRAUGR_MOUNTS=''
+    dr_agent_load
+}
+
+# Stand in for agy. It keeps the installed list in a file, names a plugin
+# from its manifest as agy does, and fails an uninstall of a plugin that is
+# not installed, which agy also does.
+agy_mock_install() {
+    mkdir -p "$DR_TMP/bin"
+    cat > "$DR_TMP/bin/agy" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$AGY_CALLS"
+: > "$AGY_STATE" 2>/dev/null || true
+case "$1 $2" in
+"plugin list")
+    printf '['
+    _first=1
+    while IFS= read -r _n; do
+        [ -n "$_n" ] || continue
+        [ "$_first" = 1 ] || printf ','
+        _first=0
+        printf '{"name":"%s","enabled":true,"version":"1.0.0"}' "$_n"
+    done < "$AGY_INSTALLED"
+    printf ']\n'
+    ;;
+"plugin install")
+    _n=$(sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "$3/.claude-plugin/plugin.json" | head -1)
+    [ -n "$_n" ] || exit 1
+    grep -qxF "$_n" "$AGY_INSTALLED" || printf '%s\n' "$_n" >> "$AGY_INSTALLED"
+    ;;
+"plugin uninstall")
+    grep -qxF "$3" "$AGY_INSTALLED" || exit 1
+    grep -vxF "$3" "$AGY_INSTALLED" > "$AGY_INSTALLED.next" || true
+    mv "$AGY_INSTALLED.next" "$AGY_INSTALLED"
+    ;;
+esac
+SH
+    chmod +x "$DR_TMP/bin/agy"
+    : > "$DR_TMP/installed"
+    : > "$DR_TMP/calls"
+}
+
+# Write the generated commands, pointing them at the fixture instead of the
+# mound, and run them in a temporary home.
+agy_attach_apply() {
+    local mount
+    mkdir -p "$DR_TMP/ahome"
+    dr_agent_plugin_attach > "$DR_TMP/attach.sh" || return 1
+    mount=$(dr_path_mound "$STORE/seed")
+    sed -i "s|$mount|$STORE/seed|g" "$DR_TMP/attach.sh"
+    HOME="$DR_TMP/ahome" AGY_CALLS="$DR_TMP/calls" \
+        AGY_INSTALLED="$DR_TMP/installed" AGY_STATE="$DR_TMP/state" \
+        PATH="$DR_TMP/bin:$PATH" sh "$DR_TMP/attach.sh"
+}
+
+@test "antigravity library: reads the Claude library and builds its own paths" {
+    setup_agy_store
+    run dr_claude_library_rows
+    [ "$status" -eq 0 ]
+    # The path comes from the identity and version, not from installPath.
+    [[ "$output" == *"alpha@mkt1"*"1.0.0"*"cache/mkt1/alpha/1.0.0"* ]]
+    [[ "$output" == *"beta@mkt2"*"2.0.0"*"cache/mkt2/beta/2.0.0"* ]]
+    [[ "$output" != *"/home/agent/"* ]]
+}
+
+@test "antigravity library: selects the library only for Antigravity projects" {
+    setup_agy_store
+    run dr_antigravity_library_dir
+    [ "$status" -eq 0 ]
+    [ "$output" = "$AROOT" ]
+
+    # Another agent must not pick up these choices.
+    DRAUGR_AGENT=claude
+    run dr_antigravity_library_dir
+    [ "$status" -ne 0 ]
+    DRAUGR_AGENT=codex
+    run dr_antigravity_library_dir
+    [ "$status" -ne 0 ]
+}
+
+@test "antigravity library: skips the mount when no plugin is enabled" {
+    setup_agy_store
+    run dr_antigravity_library_dir
+    [ "$status" -eq 0 ]
+
+    # Disable the only enabled plugin.
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).enabled=false' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+    run dr_antigravity_library_dir
+    [ "$status" -ne 0 ]
+    run dr_antigravity_auto_mount
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "antigravity library: mounts the Claude library, not its own root" {
+    setup_agy_store
+    run dr_antigravity_mount_dir
+    [ "$status" -eq 0 ]
+    # The packages live in the Claude library. Mounting the Antigravity
+    # root would carry the choices and no package at all.
+    [ "$output" = "$STORE/seed" ]
+    [ "$output" != "$AROOT" ]
+    [ "$output" != "$AROOT/seed" ]
+}
+
+@test "antigravity library: lists only enabled plugins" {
+    setup_agy_store
+    run dr_antigravity_enabled_rows "$AROOT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alpha* ]]
+    [[ "$output" != *beta* ]]
+}
+
+@test "antigravity library: reuses an existing read-only mount" {
+    setup_agy_store
+    run dr_antigravity_auto_mount
+    [ "$status" -eq 0 ]
+    [ "$output" = "$STORE/seed:ro" ]
+
+    # A read-only mount of the store already covers the packages.
+    DRAUGR_MOUNTS="$STORE:ro"
+    run dr_antigravity_auto_mount
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+
+    # A writable mount does not count as covering it.
+    DRAUGR_MOUNTS="$STORE"
+    run dr_antigravity_auto_mount
+    [ "$status" -eq 0 ]
+}
+
+@test "antigravity library: a writable mount of the store is a conflict" {
+    setup_agy_store
+    run dr_antigravity_mount_conflict
+    [ "$status" -ne 0 ]
+
+    DRAUGR_MOUNTS="$STORE:ro"
+    run dr_antigravity_mount_conflict
+    [ "$status" -ne 0 ]
+
+    # The choices live inside the store, so a writable mount of the store
+    # reaches them.
+    DRAUGR_MOUNTS="$STORE"
+    run dr_antigravity_mount_conflict
+    [ "$status" -eq 0 ]
+    [ "$output" = "$STORE" ]
+}
+
+@test "antigravity plugins: installs each enabled plugin from the mound path" {
+    setup_agy_store
+    run dr_agent_plugin_attach
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"_dr_agy_install alpha"* ]]
+    [[ "$output" != *"_dr_agy_install beta"* ]]
+    # The source must be the path inside the mound, not the host path.
+    [[ "$output" == *"$(dr_path_mound "$STORE/seed")/cache/mkt1/alpha/1.0.0"* ]]
+    [[ "$output" == *"_dr_agy_sweep"* ]]
+}
+
+@test "antigravity plugins: records the version and commit it installed" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    [ "$(cat "$DR_TMP/installed")" = alpha ]
+    # The stamp carries both, so a republished package at the same version
+    # is still installed again.
+    [ "$(cat "$DR_TMP/ahome/.draugr/agy-plugins/alpha")" \
+        = "1.0.0 1111111111111111111111111111111111111111" ]
+}
+
+@test "antigravity plugins: installs again only when the package changed" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
+
+    # Nothing changed, so attaching again must not install.
+    agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
+
+    # A new commit at the same version must install again.
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).sha="3333333333333333333333333333333333333333"' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+    agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 2 ]
+}
+
+@test "antigravity plugins: removes a plugin you disabled" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    [ "$(cat "$DR_TMP/installed")" = alpha ]
+
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).enabled=false' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+    agy_attach_apply
+    [ -z "$(cat "$DR_TMP/installed")" ]
+    run grep -c 'plugin uninstall alpha' "$DR_TMP/calls"
+    [ "$output" -eq 1 ]
+    [ ! -f "$DR_TMP/ahome/.draugr/agy-plugins/alpha" ]
+}
+
+@test "antigravity plugins: leaves a plugin you installed by hand" {
+    setup_agy_store
+    agy_mock_install
+    # No Draugr stamp for this one, so the sweep must not touch it.
+    printf 'handmade\n' > "$DR_TMP/installed"
+    agy_attach_apply
+    run grep -qxF handmade "$DR_TMP/installed"
+    [ "$status" -eq 0 ]
+    run grep 'plugin uninstall handmade' "$DR_TMP/calls"
+    [ "$status" -ne 0 ]
+}
+
+@test "antigravity plugins: stops when the mount has no package" {
+    setup_agy_store
+    agy_mock_install
+    mkdir -p "$DR_TMP/ahome"
+    dr_agent_plugin_attach > "$DR_TMP/attach.sh"
+    # Point the script at a package that is not there, as an old mount does.
+    sed -i "s|$(dr_path_mound "$STORE/seed")|$STORE/absent|g" "$DR_TMP/attach.sh"
+    run env HOME="$DR_TMP/ahome" AGY_CALLS="$DR_TMP/calls" \
+        AGY_INSTALLED="$DR_TMP/installed" AGY_STATE="$DR_TMP/state" \
+        PATH="$DR_TMP/bin:$PATH" sh "$DR_TMP/attach.sh"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no package for alpha"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+}
+
+@test "antigravity plugins: sends nothing when automatic installation is off" {
+    setup_agy_store
+    DRAUGR_PLUGIN_AUTO=false
+    run dr_agent_plugin_attach
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr-plugin: routes Antigravity before the Claude Code layout" {
+    # The Claude Code branch cannot serve Antigravity: agy ignores the cache
+    # directory variable, so the library it would build is never read.
+    local a c s
+    a=$(grep -n 'DRAUGR_AGENT" = antigravity' "$DR_ROOT/bin/dr-plugin" | cut -d: -f1)
+    c=$(grep -n 'This implementation uses the Claude Code layout' "$DR_ROOT/bin/dr-plugin" | cut -d: -f1)
+    [ -n "$a" ]
+    [ "$a" -lt "$c" ]
+
+    # Also before the search refusal, so Antigravity gives its own answer.
+    s=$(grep -n 'search requires the Hermes catalog' "$DR_ROOT/bin/dr-plugin" | cut -d: -f1)
+    [ "$a" -lt "$s" ]
+}
