@@ -1649,7 +1649,7 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     [ "$output" = 0 ]
 }
 
-@test "antigravity kit: declares no lifecycle, because the workload has one" {
+@test "antigravity kit: adds no startup command, because the workload has two" {
     local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
     [ -f "$spec" ]
 
@@ -1673,16 +1673,75 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     local settings
     settings=$(grep -v '^[[:space:]]*#' "$spec")
 
+    # The kit does declare a lifecycle, for the install phase that adds the
+    # missing tools. What it must never declare is a startup phase: that is
+    # the one that runs after the workload's own commands.
     run printf '%s\n' "$settings"
-    [[ "$output" != *lifecycle@1* ]]
+    [[ "$output" != *startup:* ]]
 
     # Nothing here may write the provider. A mixin command runs after the
     # workload's, so re-adding one silently overrides it.
     [[ "$output" != *modelProvider* ]]
 
-    # The network policy is the only capability this kit supplies.
+    # The network policy and the lifecycle, and nothing else. sbx accepts
+    # each capability type only once per kit.
     run grep -c '^  - type: com.docker' "$spec"
-    [ "$output" = 1 ]
+    [ "$output" = 2 ]
+}
+
+@test "antigravity kit: installs the tools the base image leaves out" {
+    # The published image is the same Debian 13 hardened base Hermes uses
+    # and leaves out the same tools. sqlite3 matters here in particular:
+    # every Antigravity conversation is a SQLite database, and the memory
+    # adapter copies them without reading them.
+    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml" package
+    [ -f "$spec" ]
+
+    run grep -nE '^[^#]*apt-get install' "$spec"
+    [ "$status" -eq 0 ]
+
+    # Read the whole folded YAML command. Package names span several lines
+    # and also appear in the comments above it.
+    run awk '/- command: >-/{c=1; next} /user:/{c=0} c' "$spec"
+    [ "$status" -eq 0 ]
+    for package in python3 python3-pip python3-venv xz-utils sqlite3 \
+                   file patch zip; do
+        [[ "$output" == *"$package"* ]] || {
+            printf 'the kit does not install %s\n' "$package" >&2
+            return 1
+        }
+    done
+
+    # Allow the package archives only while the kit installs. A runtime
+    # allow would leave the mound able to reach them for the whole session.
+    run awk '/^ *install:/{p=1} /^ *runtime:/{p=0} p && /deb.debian.org/{found=1}
+             END{exit !found}' "$spec"
+    [ "$status" -eq 0 ]
+    run awk '/^ *install:/{p="install"} /^ *runtime:/{p="runtime"}
+             p == "runtime" && /^[^#]*deb\.debian\.org/{print NR": "$0; found=1}
+             END{exit !found}' "$spec"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit allows the package archives at runtime:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
+@test "antigravity and hermes-local install the same tools" {
+    # One set of tools, so an agent finds the same mound whichever of the
+    # two it runs in. Compare the package lists, not a copy of one of them.
+    local agy hermes
+    agy=$(awk '/- command: >-/{c=1; next} /user:/{c=0} c' \
+          "$DR_ROOT/share/antigravity-kit/spec.yaml" |
+          tr ' ' '\n' | grep -E '^[a-z0-9][a-z0-9.+-]*$' | sort -u)
+    hermes=$(awk '/- command: >-/{c=1; next} /user:/{c=0} c' \
+          "$DR_ROOT/share/hermes-local/spec.yaml" |
+          tr ' ' '\n' | grep -E '^[a-z0-9][a-z0-9.+-]*$' | sort -u)
+    [ -n "$agy" ]
+    [ "$agy" = "$hermes" ] || {
+        printf 'the two kits install different packages:\n' >&2
+        diff <(printf '%s\n' "$hermes") <(printf '%s\n' "$agy") >&2
+        return 1
+    }
 }
 
 @test "antigravity workload name: matches the configured agent name" {

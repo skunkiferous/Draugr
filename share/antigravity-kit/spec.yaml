@@ -5,8 +5,9 @@
 #
 # The published workload declares its own lifecycle capability with two
 # startup commands: one sets modelProvider for the Gemini API key path, the
-# other registers the sandbox MCP gateway. This kit therefore supplies the
-# network policy only.
+# other registers the sandbox MCP gateway. This kit therefore adds no
+# startup command of its own. It supplies the network policy, and an
+# install phase that adds the tools the base image leaves out.
 #
 # sbx kit inspect docker.io/sbx/antigravity:latest --format yaml does NOT
 # show them. It returns fifteen lines and no capabilities at all, which
@@ -32,6 +33,19 @@ capabilities:
   # because sbx accepts each type only once per kit.
   - type: com.docker.sandbox/network-policy@1
     config:
+      # Allow the package archives only while the kit installs. dhi.io is
+      # the Docker Hardened Images archive this base image ships a source
+      # for, and apt fails without it.
+      #
+      # This adds nothing at runtime. Measured in the new mound: dhi.io
+      # answers 403 through the proxy. deb.debian.org answers 200, but that
+      # is the machine-wide sbx policy, which allows the Debian archives
+      # for every sandbox; a Claude mound with no such kit answered 200 for
+      # it too. Never deny **.debian.org from a kit.
+      install:
+        allow:
+          - deb.debian.org
+          - dhi.io
       runtime:
         allow:
           # Measured with agy 1.6.4, by denying everything for one sandbox
@@ -64,8 +78,35 @@ capabilities:
           - antigravity-cli-auto-updater-974169037036.us-central1.run.app
           - "**.run.app"
 
-  # Do NOT add a lifecycle capability that seeds modelProvider. The
-  # published workload already does it, and does it better.
+  # The base is the same Debian 13 hardened image Hermes uses, and it
+  # leaves out the same tools. Git, gh, curl, jq, rg, Vim, Make, less,
+  # tree, rsync and unzip are there; python3, pip, venv, xz, sqlite3,
+  # file, patch and zip are not. Install the same set the hermes-local kit
+  # installs, so an agent finds the same tools whichever mound it is in.
+  #
+  # sqlite3 matters twice over. Antigravity keeps every conversation in a
+  # SQLite database, and the adapter in lib/agents/antigravity.sh copies
+  # those databases without reading them. With sqlite3 in the mound you can
+  # look at what it moved.
+  #
+  # Use a virtual environment for Python packages, because Debian manages
+  # the system Python.
+  #
+  # This phase runs at image build, not at startup, so it adds nothing to
+  # the time a mound takes to start.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: >-
+            apt-get -o APT::Update::Error-Mode=any update &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+            python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+          user: "0"
+          description: Install python3 and the tools the base image leaves out
+
+  # Do NOT add a startup command to the lifecycle above, and in particular
+  # not one that seeds modelProvider. The published workload already does
+  # it, and does it better.
   #
   # agy needs two things to use a Gemini API key: the key in GEMINI_API_KEY
   # and modelProvider set to gemini in its settings file. The workload's own

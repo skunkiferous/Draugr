@@ -4,9 +4,11 @@ This kit runs Google's Antigravity agent, `agy`, in a mound. Set
 `DRAUGR_AGENT=antigravity` in your project configuration and run `dr-up`.
 
 Draugr adds this mixin to the published workload
-`docker.io/sbx/antigravity:latest`. That workload declares no network
-policy, no credential and no lifecycle, so everything the agent needs is in
-`spec.yaml` beside this file.
+`docker.io/sbx/antigravity:latest`. That workload declares a Google
+credential and a lifecycle with two startup commands of its own, but no
+network policy. The mixin in `spec.yaml` beside this file supplies the
+policy, and an install phase that adds the tools the base image leaves
+out.
 
 ## Signing in
 
@@ -105,13 +107,41 @@ sandbox and reading `sbx policy log`:
 your browser handles the callback on the host side, so the mound never
 needs it.
 
+## What the kit installs
+
+The base is the Debian 13 hardened image, which carries Git, `gh`, `curl`,
+`jq`, `rg`, Vim, Make, `less`, `tree`, `rsync` and `unzip`, and leaves out
+rather a lot. The kit adds the same set the `hermes-local` kit adds, so an
+agent finds the same mound whichever of the two it is in:
+
+    python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+
+Use a virtual environment for Python packages. Debian manages the system
+Python and `pip` refuses to install into it.
+
+`sqlite3` is there for a particular reason. Every Antigravity conversation
+is a SQLite database, and `dr-mem` copies those databases without reading
+them, so `sqlite3` is how you look at what it moved.
+
+The packages are fetched during the install phase, which runs when the
+image is built rather than when a mound starts, so a mound takes no longer
+to start.
+
+The network policy allows `deb.debian.org` and `dhi.io` for that phase
+only, and the rule adds nothing at runtime: `dhi.io` answers 403 through
+the proxy in a running mound. `deb.debian.org` answers 200 there, but that
+comes from the machine-wide sbx policy, which allows the Debian archives
+for every sandbox — a Claude mound with no such kit answers 200 for it as
+well. A kit must never deny `**.debian.org`, because a deny beats an allow
+and would break `apt` for the install phase too.
+
 ## What Draugr does not do yet
 
-`dr-mem` and `dr-plugin` refuse for this agent rather than guess. `agy`
-keeps conversations in `~/.gemini/antigravity-cli`, but which files hold
-one, and whether they can be copied while `agy` runs, has not been
-measured. A guessed directory makes an import look like it worked while the
-agent reads nothing.
+`dr-mem import --from-host` has nothing to read for this agent. An
+Antigravity store on your host holds conversations for every directory you
+have opened, keyed inside the databases, and Draugr cannot pick one
+project's conversations out of it. Use `dr-mem import --source` with a
+directory that holds conversations for this project.
 
 ## Checking the kit
 

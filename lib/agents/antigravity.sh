@@ -412,7 +412,7 @@ dr_agent_mem_import_ready() { dr_agent_mem_quiesce; }
 # them. tests/mem.bats compares this list against the one in
 # _dr_agy_state_script, because the two have to stay in step.
 dr_agent_mem_transcript_paths() {
-    printf '%s\n' conversations conversation_summaries.db \
+    printf '%s\n' conversations media_cas conversation_summaries.db \
         conversation_summaries.db-wal cache/last_conversations.json
 }
 

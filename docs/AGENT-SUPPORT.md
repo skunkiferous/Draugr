@@ -667,6 +667,29 @@ default argument. The mound is the boundary that matters here, the same
 reasoning Draugr applies to Claude, but it does mean the agent approves its
 own tool calls inside that boundary.
 
+### What the kit installs
+
+The base is the Debian 13 hardened image, the same one Hermes uses, and it
+leaves out the same tools. The kit installs the same set, so an agent finds
+the same mound whichever of the two it is in:
+
+```text
+python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+```
+
+Debian manages the system Python, so use a virtual environment for Python
+packages. `sqlite3` is there because every Antigravity conversation is a
+SQLite database and `dr-mem` copies them without reading them.
+
+The packages are fetched in the kit's install phase, when the image is
+built rather than when a mound starts, so a mound takes no longer to start.
+The network policy allows `deb.debian.org` and `dhi.io` for that phase
+only, and the rule adds nothing at runtime: `dhi.io` answers 403 through
+the proxy in a running mound. `deb.debian.org` answers 200 there, from the
+machine-wide sbx policy rather than from this kit — a Claude mound with no
+such kit answers 200 for it too. A kit must never deny `**.debian.org`: a
+deny beats an allow, so it would break the install phase as well.
+
 ### Conversations
 
 Antigravity has no memory feature. It keeps conversations, and nothing

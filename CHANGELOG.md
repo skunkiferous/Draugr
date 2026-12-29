@@ -83,6 +83,20 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   opened and Draugr cannot pick one project out of it. See
   `docs/AGENT-SUPPORT.md`.
 
+- The Antigravity kit installs the tools its base image leaves out:
+  `python3`, `python3-pip`, `python3-venv`, `xz-utils`, `sqlite3`, `file`,
+  `patch` and `zip`. That is the same set the `hermes-local` kit installs,
+  from the same Debian 13 hardened base, so an agent finds the same mound
+  whichever of the two it runs in, and a test compares the two lists rather
+  than trusting a copy. `sqlite3` matters here in particular, because every
+  Antigravity conversation is a SQLite database and `dr-mem` copies those
+  databases without reading them. The packages are fetched in the kit's
+  install phase, so a mound takes no longer to start, and the rule that
+  allows the archives adds nothing at runtime: `dhi.io` answers 403 through
+  the proxy in a running mound, and the 200 that `deb.debian.org` answers
+  comes from the machine-wide sbx policy, which answers the same in a mound
+  with no such kit.
+
 ### Removed
 
 - The forty functions in `lib/agents/claude.sh`, `codex.sh`,
