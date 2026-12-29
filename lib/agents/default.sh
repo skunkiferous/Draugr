@@ -19,6 +19,9 @@
 #                                 copies into it, so the two cannot drift apart
 #   dr_agent_mem_survey           a directory to list when dr_agent_mem_dir is
 #                                 missing, so that a wrong guess is visible
+#   dr_agent_mem_root <repo>      the one directory that holds every file the
+#                                 transfer moves, for a report that states a
+#                                 count. Defaults to the parent of mem_dir
 #   dr_agent_mem_quiesce <repo>   0 when the agent has stopped writing, 1 while
 #                                 it is busy, 2 when the probe failed
 #   dr_agent_mem_present <repo>   0 when the mound holds data to export
@@ -123,6 +126,24 @@ dr_agent_mem_label() { printf '%s' "${DRAUGR_AGENT:-the agent}"; }
 # directory if a caller needs a place to look.
 dr_agent_mem_dir()    { return 1; }
 dr_agent_mem_survey() { printf '%s' "$DR_MOUND_HOME"; }
+
+# dr_agent_mem_root <repo> is the one directory that holds EVERY file the
+# transfer moves, which is what a report should name beside a file count.
+# It is not always the memory directory: an adapter may copy a file that
+# sits beside it, as Claude Code does with its conversation and Antigravity
+# does with the record of a project. The default is the parent of
+# dr_agent_mem_dir, which is the path dr-mem reported before this function
+# existed, so an adapter that packs no further afield needs no override.
+dr_agent_mem_root() {
+    local dir
+    dir=$(dr_agent_mem_dir "$1") || return 1
+    # Strip the last element. A path with no slash is its own parent, which
+    # is the same answer dirname gives.
+    case "$dir" in
+        */*) printf '%s' "${dir%/*}" ;;
+        *)   printf '%s' "$dir" ;;
+    esac
+}
 
 # The default implements the entire interface for callers that reach it.
 # The agent lacks memory support, so pack and unpack return 1.

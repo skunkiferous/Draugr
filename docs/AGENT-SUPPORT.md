@@ -725,18 +725,37 @@ beside them as the index. It cannot be moved: the binary carries
 `ANTIGRAVITY_MEDIA_CAS_DIR`, and a prompt run with each of them pointing at
 an empty directory still wrote to the default home.
 
-What travels:
+What travels, relative to `~/.gemini`:
 
 ```text
-conversations/                   one database for each conversation
-conversation_summaries.db        the index, with its -wal log
-media_cas/                       images and other media a conversation used
-cache/last_conversations.json    the conversation --continue resumes
+antigravity-cli/conversations/            one database for each conversation
+antigravity-cli/conversation_summaries.db the index, with its -wal log
+antigravity-cli/media_cas/                images and other media a conversation used
+antigravity-cli/cache/
+  last_conversations.json                 the conversation --continue resumes
+  conversation_metadata.json              each conversation's summary and preview
+  agent_view_working_set.json             the conversations Agent View opens
+config/projects/<id>.json                 the project each conversation names
 ```
 
+The transfer is based at `~/.gemini`, one level above the store, because of
+that last line. Every conversation belongs to a project, and the record of
+the project is a sibling of the store rather than part of it. Without it
+`agy` resumes the conversation, answers, and then reports `Invalid
+Project`, telling you to `/fork` into a new one; it does not write the
+record again by itself. The records are copied one file at a time rather
+than as a directory, so a project you made in the mound with `/fork`
+survives an import that predates it.
+
 Everything else is this mound's own and stays behind: the sign-in,
-`installation_id`, `jetski_state.pbtxt`, `settings.json`, the plugins, the
-MCP gateway cache, logs, crash reports, presence locks and the updater.
+`installation_id`, `jetski_state.pbtxt`, `settings.json`, `config/config.json`,
+`config/mcp_config.json`, the plugins, the MCP gateway cache, logs, crash
+reports, presence locks and the updater. `config/` holds the project records
+**and** the plugins, and only the projects travel, because `dr-plugin`
+installs the plugins at attach and an import that replaced them would undo
+what you enabled. `cache/default_project_id.txt` stays too: which project
+the mound opens by default is its own choice, and each conversation carries
+its own project id.
 `implicit/` stays too; it holds one encrypted file per installation rather
 than per conversation, and its name appears in no database and in no log.
 `-shm` files stay behind because SQLite builds them again, and an old one
@@ -753,9 +772,11 @@ Three records key a conversation to the directory it ran in:
 `workspace_uris` and `app_data_dir` in the index, the same URI inside each
 conversation database, and `cache/last_conversations.json`, which maps a
 directory to its last conversation. Draugr copies them and does not rewrite
-them: the image has no `sqlite3` and no `python3`. So an export and an
-import work for the same project, and a project that moves orphans its
-conversations, exactly as Codex does.
+them. The kit does install `sqlite3`, so rewriting them is possible rather
+than impossible, but it would mean editing an agent's live databases, and
+no command asks for it. So an export and an import work for the same
+project, and a project that moves orphans its conversations, exactly as
+Codex does.
 
 ### What is not supported
 

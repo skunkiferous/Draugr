@@ -241,13 +241,19 @@ dr_mound_codex_dir() {
 
 # The same, for Antigravity. Its store sits at ~/.gemini/antigravity-cli and
 # cannot be moved, so there is no key and the repo is not an argument.
-# DR_AGYDIR is that store in the stand-in tree. Written here, not derived
-# from the module, for the same reason as above. A layout that only agrees
-# with itself is untested.
+# Written here, not derived from the module, for the same reason as above.
+# A layout that only agrees with itself is untested.
+#
+# Two paths, because the transfer is based at ~/.gemini: DR_GEMINIDIR is
+# that base, which also holds config/projects, and DR_AGYDIR is the store
+# inside it. A conversation names a project whose record lives in the
+# former, so a test that only knew the store could not see the bug this
+# split exists to prevent.
 dr_mound_agy_dir() {
     export DR_MOCK_MOUND="$DR_TMP/mound-fs"
-    DR_AGYDIR="$DR_MOCK_MOUND/home/agent/.gemini/antigravity-cli"
-    export DR_AGYDIR
+    DR_GEMINIDIR="$DR_MOCK_MOUND/home/agent/.gemini"
+    DR_AGYDIR="$DR_GEMINIDIR/antigravity-cli"
+    export DR_GEMINIDIR DR_AGYDIR
 }
 
 # A gitignored secret, with the .gitignore committed, so that the working tree

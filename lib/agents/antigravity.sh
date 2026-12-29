@@ -179,6 +179,24 @@ dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 # conversations/<uuid>.db, mode 0600 and 480 KB each, with
 # conversation_summaries.db beside them as the index.
 #
+# The transfer is based at ~/.gemini, one level ABOVE that store, because a
+# conversation needs a file that does not live in it. Each conversation
+# names a project, and the record of that project is
+# config/projects/<id>.json, a sibling of antigravity-cli. agy does NOT
+# recreate it: with the record deleted, a resumed conversation answered the
+# prompt but printed
+#   warning: project "default-cli-project" associated with conversation
+#   "<id>" is no longer valid
+# and left the directory empty afterwards. With the record in place the same
+# command printed no warning. So an import that leaves it behind produces a
+# mound whose conversations all report themselves invalid.
+#
+# The file list came from a real interactive session, not from agy -p. Print
+# mode writes fewer files: cache/conversation_metadata.json and
+# cache/agent_view_working_set.json never appeared until someone used the
+# agent for real, and the first of those holds a preview of every
+# conversation, so it is conversation content and travels as such.
+#
 # The store cannot be moved. The binary carries GEMINI_HOME,
 # ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_GEMINI_DIR and
 # ANTIGRAVITY_MEDIA_CAS_DIR, and a prompt run with each of them pointing at
@@ -190,18 +208,29 @@ dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 # conversation_summaries.workspace_uris holds it as file:///c/Code/<project>
 # with app_data_dir as a second path column, the per-conversation database
 # carries the same URI, and cache/last_conversations.json is a map from
-# directory to conversation id. The image has no sqlite3 and no python3, so
-# this adapter copies and does not rewrite. Moving a mound is a separate
-# command, still to be written.
+# directory to conversation id. This adapter copies and does not rewrite
+# them. The kit does install sqlite3, so rewriting is possible rather than
+# impossible, but it would mean editing an agent's live databases and no
+# command asks for it. Moving a mound is a separate command, still to be
+# written.
 dr_agent_mem_supported() { return 0; }
 dr_agent_mem_label()     { printf 'Antigravity'; }
 
-_dr_agy_home() { printf '%s/.gemini/antigravity-cli' "$DR_MOUND_HOME"; }
+# The base of the transfer, and the store inside it. Keep them apart: the
+# base is what pack and unpack work from, and the store is what a report
+# shows someone.
+_dr_agy_base()  { printf '%s/.gemini' "$DR_MOUND_HOME"; }
+_dr_agy_store() { printf '%s/.gemini/antigravity-cli' "$DR_MOUND_HOME"; }
 
-# dr-mem creates the PARENT of this directory and copies into it, so naming
-# conversations here makes the store root the base of the transfer.
-dr_agent_mem_dir()    { printf '%s/conversations' "$(_dr_agy_home)"; }
-dr_agent_mem_survey() { _dr_agy_home; }
+# Report where the conversations are, because that is what someone reading
+# dr-mem status wants to see.
+dr_agent_mem_dir()    { printf '%s/conversations' "$(_dr_agy_store)"; }
+dr_agent_mem_survey() { _dr_agy_store; }
+
+# The transfer reaches outside the store, so the default answer here, the
+# parent of the memory directory, would name antigravity-cli while the
+# count beside it included config/projects. Report the base instead.
+dr_agent_mem_root() { _dr_agy_base; }
 
 # dr_agent_mem_quiesce reports whether Antigravity is still writing.
 #
@@ -231,24 +260,27 @@ dr_agent_mem_quiesce() {
 
 # dr_agent_mem_present <repo> reports whether there is anything to export.
 dr_agent_mem_present() {
-    dr_mound_sh "$(_dr_agy_state_script)" present "$(_dr_agy_home)"
+    dr_mound_sh "$(_dr_agy_state_script)" present "$(_dr_agy_base)"
 }
 
 # dr_agent_mem_list <repo> prints "<sha256>  <name>" for each file that pack
 # copies. Preserve a failure so the caller can tell it from an empty mound.
 dr_agent_mem_list() {
-    dr_mound_sh "$(_dr_agy_state_script)" list "$(_dr_agy_home)"
+    dr_mound_sh "$(_dr_agy_state_script)" list "$(_dr_agy_base)"
 }
 
 # Select the same files in both directions, so that a list, an export and an
 # import can never disagree about what belongs to a conversation.
 #
 # What is left behind is this mound's own: the sign-in, installation_id,
-# jetski_state.pbtxt, settings.json, the plugins, the MCP gateway cache,
-# logs, crash reports, presence locks and the updater. implicit/ stays too.
-# It holds one encrypted file per installation, not per conversation: a
-# second conversation added none, and its name appears in no database and in
-# no log.
+# jetski_state.pbtxt, settings.json, the plugins and their data, the plugin
+# shims, the MCP gateway cache, persistent terminals, logs, crash reports,
+# presence locks, the updater and the daemon log. implicit/ stays too. It
+# holds one encrypted file per installation, not per conversation: a second
+# conversation added none, and its name appears in no database and in no
+# log. cache/default_project_id.txt stays as well: it is which project this
+# mound opens by default, each conversation already carries its own project
+# id, and a working mound was measured without the file present.
 _dr_agy_state_script() {
     cat <<'SH'
 set -eu
@@ -261,11 +293,28 @@ fi
 cd "$src"
 
 # The conversations, their index and its write-ahead log, the media they
-# refer to, and the file that --continue reads to find the last conversation
-# of a directory. A fixed list, so there is no name here to validate.
+# refer to, the file that --continue reads to find the last conversation of
+# a directory, the cached summaries and previews, and the set of
+# conversations Agent View has open.
+#
+# Then the project each conversation names. These are listed one file at a
+# time, through a glob, and NOT as the config/projects directory. That is
+# deliberate: unpack removes what it is about to replace, so naming the
+# directory would delete a project this mound created and the export does
+# not have. A file at a time leaves such a project alone, and a stale record
+# is harmless.
 items() {
-    for path in conversations media_cas conversation_summaries.db \
-                conversation_summaries.db-wal cache/last_conversations.json; do
+    for path in antigravity-cli/conversations antigravity-cli/media_cas \
+                antigravity-cli/conversation_summaries.db \
+                antigravity-cli/conversation_summaries.db-wal \
+                antigravity-cli/cache/last_conversations.json \
+                antigravity-cli/cache/conversation_metadata.json \
+                antigravity-cli/cache/agent_view_working_set.json; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] || printf '%s\n' "$path"
+    done
+    # A glob that matches nothing stays literal, and the test below rejects
+    # it for not existing.
+    for path in config/projects/*.json; do
         [ ! -e "$path" ] && [ ! -L "$path" ] || printf '%s\n' "$path"
     done
     return 0
@@ -326,8 +375,8 @@ SH
 dr_agent_mem_pack() {
     # Keep the shared adapter signature. Antigravity stores conversations by
     # home directory, so only the second argument is used here.
-    local stage=$2 home before after packed rc=0
-    home=$(_dr_agy_home)
+    local stage=$2 base before after packed rc=0
+    base=$(_dr_agy_base)
 
     # Wait briefly for the agent to exit. Closing a window can leave the
     # process running for a short time.
@@ -357,7 +406,7 @@ dr_agent_mem_pack() {
     # Return 2 when a command cannot list the files or copy them.
     before=$(dr_agent_mem_list) || return 2
     dr_mound_run 'rm -rf "$1"; mkdir -p "$1"' "$stage" || return 2
-    dr_mound_run "$(_dr_agy_state_script)" pack "$home" "$stage" || return 2
+    dr_mound_run "$(_dr_agy_state_script)" pack "$base" "$stage" || return 2
     # Probe again in case Antigravity started during the copy. If it did,
     # keep the staged files out of the store.
     dr_agent_mem_quiesce || return $?
@@ -376,13 +425,13 @@ dr_agent_mem_pack() {
 # and its plugins.
 dr_agent_mem_unpack() {
     # Keep $1 for the shared signature. This adapter uses the home path.
-    local stage=$2 home
-    home=$(_dr_agy_home)
+    local stage=$2 base
+    base=$(_dr_agy_base)
 
     # Make sure Antigravity is idle before replacing its databases, and
     # preserve the probe status when the check fails.
     dr_agent_mem_import_ready || return $?
-    dr_mound_run "$(_dr_agy_state_script)" unpack "$stage" "$home"
+    dr_mound_run "$(_dr_agy_state_script)" unpack "$stage" "$base"
 }
 
 # A whole Antigravity store also holds the sign-in and this mound's own
@@ -393,8 +442,15 @@ dr_agent_mem_unpack() {
 # this function and prints dr_agent_mem_host_hint instead.
 dr_agent_mem_prepare_source() {
     local source=$1 dest=$2 name
+    # Check both layouts. A packed export is based at .gemini, so the
+    # sign-in would sit under antigravity-cli/; someone pointing --source at
+    # a raw store would have it at the top. Refuse either.
     for name in antigravity-oauth-token-unified installation_id \
-                jetski_state.pbtxt settings.json; do
+                jetski_state.pbtxt settings.json \
+                antigravity-cli/antigravity-oauth-token-unified \
+                antigravity-cli/installation_id \
+                antigravity-cli/jetski_state.pbtxt \
+                antigravity-cli/settings.json; do
         [ ! -e "$source/$name" ] && [ ! -L "$source/$name" ] && continue
         dr_error "Draugr cannot import an entire Antigravity store"
         dr_warn "Run dr-mem import --source with a directory that holds conversations for this project."
@@ -408,12 +464,21 @@ dr_agent_mem_prepare_source() {
 # Wait for Antigravity to stop before replacing the databases.
 dr_agent_mem_import_ready() { dr_agent_mem_quiesce; }
 
-# Every path this adapter moves holds conversation content, so name all of
-# them. tests/mem.bats compares this list against the one in
-# _dr_agy_state_script, because the two have to stay in step.
+# Everything under antigravity-cli that this adapter moves is conversation
+# content, so name all of it. cache/conversation_metadata.json belongs here
+# in particular: it holds a preview of each conversation, which is the
+# conversation itself in miniature.
+#
+# config/projects is NOT a transcript. A project record is a name and an id,
+# with no conversation text in it. tests/mem.bats checks both halves of that
+# split, so the two lists cannot drift apart unnoticed.
 dr_agent_mem_transcript_paths() {
-    printf '%s\n' conversations media_cas conversation_summaries.db \
-        conversation_summaries.db-wal cache/last_conversations.json
+    printf '%s\n' antigravity-cli/conversations antigravity-cli/media_cas \
+        antigravity-cli/conversation_summaries.db \
+        antigravity-cli/conversation_summaries.db-wal \
+        antigravity-cli/cache/last_conversations.json \
+        antigravity-cli/cache/conversation_metadata.json \
+        antigravity-cli/cache/agent_view_working_set.json
 }
 
 # dr_agent_mem_status_extra <repo> reports what agy itself counts. A file

@@ -69,8 +69,16 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   everything it moves is conversation content, and `dr-mem` names all of it
   as a transcript and prints the command that deletes an export again. An
   export carries `conversations/`, `conversation_summaries.db` with its
-  write-ahead log, `media_cas/`, and `cache/last_conversations.json`, which
-  is the file `--continue` reads. The sign-in, `installation_id`,
+  write-ahead log, `media_cas/`, `cache/last_conversations.json`, which is
+  the file `--continue` reads, `cache/conversation_metadata.json`, which
+  holds the cached summary and preview of each conversation, and
+  `cache/agent_view_working_set.json`, which is the list Agent View opens.
+  It also carries the project each conversation names, which is a record in
+  `~/.gemini/config/projects`, a sibling of the store rather than part of
+  it. Without that record `agy` resumes the conversation and then reports
+  `Invalid Project`, and it does not write the record again. The records are
+  copied one file at a time, so a project you made in the mound with `/fork`
+  survives an import that predates it. The sign-in, `installation_id`,
   `settings.json`, the plugins, the logs and the presence locks stay in the
   mound, so an import does not sign you out or change how the mound is set
   up. Both databases use write-ahead logging, so `dr-mem` refuses while
@@ -113,6 +121,16 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   this cannot come back unnoticed.
 
 ### Changed
+
+- `dr-mem status` and the line `dr-mem import` ends with now name the
+  directory that holds every file they just counted, rather than the parent
+  of the memory directory. The two were the same until an adapter needed to
+  copy something further afield: Antigravity's export carries the record of
+  the project a conversation names, which is a sibling of its store, so the
+  old line counted twelve files and named a directory holding ten of them.
+  Agent modules answer with `dr_agent_mem_root`, whose default is the parent
+  of `dr_agent_mem_dir`, so the reports for Claude Code, Codex and
+  `hermes-local` are unchanged and a test pins each of them to that default.
 
 ### Fixed
 

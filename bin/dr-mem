@@ -140,7 +140,10 @@ if dr_sandbox_exists "$DRAUGR_SANDBOX" && { [ "$action" != status ] || [ "$(dr_s
            mound_unanswered ;;
     esac
 fi
-mem_dir=$(dr_agent_mem_dir "$DR_REPO")
+# The directory that holds every transferred file. It is not always the
+# parent of the memory directory, so ask the adapter rather than deriving
+# it, and report it wherever a file count needs a place.
+mem_root=$(dr_agent_mem_root "$DR_REPO")
 dr_mem_store_migrate "$DR_REPO"
 store_dir=$(dr_mem_store_dir "$DR_REPO")
 marker="$store_dir/.draugr-export"
@@ -209,7 +212,7 @@ status)
     # Read the mound's files only if it is already running.
     if [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ]; then
         printf '  %-6s %3s file(s)  %s\n' mound \
-            "$(list_mound | count_lines)" "$mem_dir"
+            "$(list_mound | count_lines)" "$mem_root"
     else
         printf '  %-6s %s\n' mound "$DRAUGR_SANDBOX is not running."
     fi
@@ -485,9 +488,10 @@ import)
         || dr_die "could not install the imported memory in $DRAUGR_SANDBOX"
     mound_sh 'rm -rf "$1"' "$DR_MOUND_STAGE" || :
 
-    # Report the parent path. An adapter can place files beside the memory
-    # directory, such as the Claude Code conversation.
-    dr_ok "imported $n file(s) into $(dirname "$mem_dir")"
+    # Report the root, not the memory directory. An adapter can place files
+    # beside it, such as the Claude Code conversation, or the record of the
+    # project an Antigravity conversation names.
+    dr_ok "imported $n file(s) into $mem_root"
     ;;
 
 # --- diff -------------------------------------------------------------------

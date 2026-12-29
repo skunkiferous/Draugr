@@ -157,6 +157,44 @@ modules() {
     [ "$(dirname "$dir")" = "/home/agent/.claude/projects/-c-src-myproject" ]
 }
 
+@test "agents: mem_root defaults to the parent of the memory directory" {
+    # dr-mem names this directory beside a file count, so it has to hold
+    # every file the transfer moves. For an adapter that copies no further
+    # than beside the memory directory, that is its parent, and the default
+    # must keep saying exactly what dr-mem said before the function existed.
+    local module dir
+    for module in claude codex hermes-local; do
+        DRAUGR_AGENT=$module dr_agent_load
+        DR_MOUND_HOME=/home/agent
+        dir=$(dr_agent_mem_dir /mnt/c/src/myproject)
+        [ "$(dr_agent_mem_root /mnt/c/src/myproject)" = "$(dirname "$dir")" ] || {
+            printf '%s: root %s is not the parent of %s\n' "$module" \
+                "$(dr_agent_mem_root /mnt/c/src/myproject)" "$dir" >&2
+            return 1
+        }
+    done
+
+    # An agent with no memory has no root either, rather than a path built
+    # from an empty string.
+    DRAUGR_AGENT=nosuchagent dr_agent_load
+    run dr_agent_mem_root /mnt/c/src/myproject
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "agents: Antigravity reports a root above its own store" {
+    DRAUGR_AGENT=antigravity dr_agent_load
+    DR_MOUND_HOME=/home/agent
+
+    # The transfer carries the record of the project a conversation names,
+    # and that record is a sibling of the store rather than part of it. The
+    # default answer here would be the store, which would leave dr-mem
+    # naming a directory that does not hold everything it just counted.
+    [ "$(dr_agent_mem_root /mnt/c/src/myproject)" = /home/agent/.gemini ]
+    [ "$(dr_agent_mem_dir /mnt/c/src/myproject)" \
+        = /home/agent/.gemini/antigravity-cli/conversations ]
+}
+
 # --- DRAUGR_AGENT_CONTINUE ---------------------------------------------------
 #
 # The key says "resume the last session". Each agent spells that differently,
