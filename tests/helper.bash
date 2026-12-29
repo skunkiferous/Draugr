@@ -239,6 +239,17 @@ dr_mound_codex_dir() {
     export DR_CODEXDIR
 }
 
+# The same, for Antigravity. Its store sits at ~/.gemini/antigravity-cli and
+# cannot be moved, so there is no key and the repo is not an argument.
+# DR_AGYDIR is that store in the stand-in tree. Written here, not derived
+# from the module, for the same reason as above. A layout that only agrees
+# with itself is untested.
+dr_mound_agy_dir() {
+    export DR_MOCK_MOUND="$DR_TMP/mound-fs"
+    DR_AGYDIR="$DR_MOCK_MOUND/home/agent/.gemini/antigravity-cli"
+    export DR_AGYDIR
+}
+
 # A gitignored secret, with the .gitignore committed, so that the working tree
 # is CLEAN. That is important. A dirty tree makes dr-go refuse for its own
 # reasons. A scan test that fails on the clean-tree test tests nothing.

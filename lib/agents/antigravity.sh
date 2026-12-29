@@ -170,19 +170,275 @@ dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 # Memory
 # ---------------------------------------------------------------------------
 #
-# Memory stays on the defaults, so dr-mem refuses instead of guessing.
-# What a live signed-in mound showed, for whoever implements it:
+# Antigravity has no memory feature. It keeps conversations and nothing
+# else, so every file this adapter moves is conversation content. That is
+# why dr_agent_mem_transcript_paths names all of them: dr-mem then reports
+# what an export put on the host, and the command that deletes it again.
 #
-# ~/.gemini/antigravity-cli holds one SQLite database per
-# conversation in conversations/<uuid>.db, mode 0600 and 480 KB each, with
-# conversation_summaries.db beside them. No write-ahead logs appeared, so
-# there is no -wal or -shm file to copy with them.
+# ~/.gemini/antigravity-cli holds one SQLite database per conversation in
+# conversations/<uuid>.db, mode 0600 and 480 KB each, with
+# conversation_summaries.db beside them as the index.
 #
-# conversation_summaries.workspace_uris records the directory the agent ran
-# in, as file:///c/Code/<project>, and app_data_dir is a second path column.
-# The per-conversation database carries the same URI. So a project that
-# moves orphans its conversations, in two files, exactly as Codex's
-# threads.cwd does, and an import has to rewrite both.
+# The store cannot be moved. The binary carries GEMINI_HOME,
+# ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_GEMINI_DIR and
+# ANTIGRAVITY_MEDIA_CAS_DIR, and a prompt run with each of them pointing at
+# an empty directory still wrote to the default home. So dr_agent_mem_init
+# stays on the default: there is no override to honour and none to refuse.
+#
+# A project that moves orphans its conversations, exactly as Codex's
+# threads.cwd does. Three records key them to the directory:
+# conversation_summaries.workspace_uris holds it as file:///c/Code/<project>
+# with app_data_dir as a second path column, the per-conversation database
+# carries the same URI, and cache/last_conversations.json is a map from
+# directory to conversation id. The image has no sqlite3 and no python3, so
+# this adapter copies and does not rewrite. Moving a mound is a separate
+# command, still to be written.
+dr_agent_mem_supported() { return 0; }
+dr_agent_mem_label()     { printf 'Antigravity'; }
+
+_dr_agy_home() { printf '%s/.gemini/antigravity-cli' "$DR_MOUND_HOME"; }
+
+# dr-mem creates the PARENT of this directory and copies into it, so naming
+# conversations here makes the store root the base of the transfer.
+dr_agent_mem_dir()    { printf '%s/conversations' "$(_dr_agy_home)"; }
+dr_agent_mem_survey() { _dr_agy_home; }
+
+# dr_agent_mem_quiesce reports whether Antigravity is still writing.
+#
+# Both databases are in write-ahead logging mode: byte 18 of each file
+# header, the write version, reads 2. A copy taken while a connection is
+# open can therefore miss the newest writes, and the log file belongs with
+# the database it came from.
+#
+# One probe covers every writer. The shared CLI server that --server, --hub
+# and Remote Control attach to runs as "agy server run", so pgrep -x agy
+# finds it as well as a session. That was measured by starting the server
+# and reading the same pid back from pgrep.
+#
+# Return 0 when Antigravity is idle, 1 while it runs, or 2 when the probe
+# cannot tell. A missing pgrep gives 2.
+dr_agent_mem_quiesce() {
+    # pgrep returns 1 for no match and 2 or 3 for its own errors. Only 1
+    # means the agent is idle.
+    dr_mound_sh 'command -v pgrep >/dev/null 2>&1 || exit 2
+                 pgrep -x agy >/dev/null 2>&1
+                 case $? in
+                     0) exit 1 ;;
+                     1) exit 0 ;;
+                     *) exit 2 ;;
+                 esac'
+}
+
+# dr_agent_mem_present <repo> reports whether there is anything to export.
+dr_agent_mem_present() {
+    dr_mound_sh "$(_dr_agy_state_script)" present "$(_dr_agy_home)"
+}
+
+# dr_agent_mem_list <repo> prints "<sha256>  <name>" for each file that pack
+# copies. Preserve a failure so the caller can tell it from an empty mound.
+dr_agent_mem_list() {
+    dr_mound_sh "$(_dr_agy_state_script)" list "$(_dr_agy_home)"
+}
+
+# Select the same files in both directions, so that a list, an export and an
+# import can never disagree about what belongs to a conversation.
+#
+# What is left behind is this mound's own: the sign-in, installation_id,
+# jetski_state.pbtxt, settings.json, the plugins, the MCP gateway cache,
+# logs, crash reports, presence locks and the updater. implicit/ stays too.
+# It holds one encrypted file per installation, not per conversation: a
+# second conversation added none, and its name appears in no database and in
+# no log.
+_dr_agy_state_script() {
+    cat <<'SH'
+set -eu
+action=$1; src=$2; dest=${3:-}
+if [ ! -d "$src" ]; then
+    [ "$action" = list ] && exit 0
+    exit 1
+fi
+[ ! -L "$src" ] || exit 1
+cd "$src"
+
+# The conversations, their index and its write-ahead log, the media they
+# refer to, and the file that --continue reads to find the last conversation
+# of a directory. A fixed list, so there is no name here to validate.
+items() {
+    for path in conversations media_cas conversation_summaries.db \
+                conversation_summaries.db-wal cache/last_conversations.json; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] || printf '%s\n' "$path"
+    done
+    return 0
+}
+
+# The names inside those directories come from the agent: a conversation is
+# named by its id and a media file by its hash. Reject a link, anything that
+# is neither a file nor a directory, and a name that sha256sum would escape.
+paths=$(items)
+for path in $paths; do
+    [ ! -L "$path" ] || exit 1
+    bad=$(find "$path" \( -type l -o ! -type f -a ! -type d \) -print -quit)
+    [ -z "$bad" ] || exit 1
+    bad=$(find "$path" -name '*[[:cntrl:]\\]*' -print -quit)
+    [ -z "$bad" ] || exit 1
+done
+
+case "$action" in
+    present) [ -n "$paths" ] ;;
+    list)
+        # Keep NUL separators until sha256sum reads the list. The shell
+        # splits only the fixed names above.
+        { for path in $paths; do find "$path" -type f -print0; done; } |
+            sort -z | xargs -0 -r sha256sum
+        ;;
+    pack|unpack)
+        [ ! -L "$dest" ] || exit 1
+        mkdir -p "$dest"
+        # Clear the old write-ahead log and shared-memory index before
+        # copying anything. SQLite would otherwise replay a log that belongs
+        # to the database being replaced. A separate pass keeps this right
+        # whatever order the list is in.
+        for path in $paths; do
+            case "$path" in *.db) rm -f "$dest/$path-wal" "$dest/$path-shm" ;; esac
+        done
+        for path in $paths; do
+            # Recreate the directory a nested file sits in, so the copy
+            # keeps the names that list reports on both sides.
+            parent=${path%/*}
+            [ "$parent" = "$path" ] || mkdir -p "$dest/$parent"
+            # Remove the destination first. cp -a would otherwise put a
+            # directory inside the directory already there, and a link left
+            # in place would send the copy out of the tree.
+            rm -rf "$dest/$path"
+            cp -a "$path" "$dest/$path"
+        done
+        ;;
+    *) exit 2 ;;
+esac
+SH
+}
+
+# dr_agent_mem_pack <repo> <stage> collects the conversations in <stage>.
+#
+# Return 0 after packing, 1 when it is unsafe to pack, or 2 when a probe
+# fails. Print the cause, and leave the previous store alone. See
+# "Pattern: a reporter with three answers" in docs/HACKING.md.
+dr_agent_mem_pack() {
+    # Keep the shared adapter signature. Antigravity stores conversations by
+    # home directory, so only the second argument is used here.
+    local stage=$2 home before after packed rc=0
+    home=$(_dr_agy_home)
+
+    # Wait briefly for the agent to exit. Closing a window can leave the
+    # process running for a short time.
+    dr_agent_mem_quiesce_wait || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        dr_warn "Antigravity conversations were not exported. The previous store is unchanged"
+        if [ "$rc" -eq 1 ]; then
+            printf '  %sAntigravity is running in %s.%s\n' \
+                "$_DR_DIM" "$DRAUGR_SANDBOX" "$_DR_OFF" >&2
+            printf '  %sA shared CLI server counts as running, even with no window open.%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            printf '  %sStop it in the mound with agy server stop, or stop the mound:  dr-stop && dr-mem export%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+        else
+            printf '  %sDraugr could not tell whether Antigravity is running.%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            printf '  %sIt stopped the export because the database copy could be incomplete.%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+        fi
+        # Keep the probe status, so the caller can tell a running agent from
+        # a state it could not read.
+        return "$rc"
+    fi
+
+    # Copy the write-ahead log with its database to include recent writes.
+    # SQLite rebuilds the shared-memory index, so that one stays behind.
+    # Return 2 when a command cannot list the files or copy them.
+    before=$(dr_agent_mem_list) || return 2
+    dr_mound_run 'rm -rf "$1"; mkdir -p "$1"' "$stage" || return 2
+    dr_mound_run "$(_dr_agy_state_script)" pack "$home" "$stage" || return 2
+    # Probe again in case Antigravity started during the copy. If it did,
+    # keep the staged files out of the store.
+    dr_agent_mem_quiesce || return $?
+    after=$(dr_agent_mem_list) || return 2
+    packed=$(dr_mound_sh "$(_dr_agy_state_script)" list "$stage") || return 2
+    # A hash can change through a process that started and stopped between
+    # the two probes. Return 1 when the three lists differ.
+    if [ "$before" != "$after" ] || [ "$before" != "$packed" ]; then
+        dr_error "Antigravity conversations changed during export. The store is unchanged"
+        return 1
+    fi
+}
+
+# dr_agent_mem_unpack <repo> <stage> puts the packed conversations back.
+# The same selection applies, so the mound keeps its sign-in, its settings
+# and its plugins.
+dr_agent_mem_unpack() {
+    # Keep $1 for the shared signature. This adapter uses the home path.
+    local stage=$2 home
+    home=$(_dr_agy_home)
+
+    # Make sure Antigravity is idle before replacing its databases, and
+    # preserve the probe status when the check fails.
+    dr_agent_mem_import_ready || return $?
+    dr_mound_run "$(_dr_agy_state_script)" unpack "$stage" "$home"
+}
+
+# A whole Antigravity store also holds the sign-in and this mound's own
+# settings. Refuse one, and ask for a directory that holds conversations.
+#
+# There is no host mode here. dr_agent_mem_host_dir stays on the default,
+# which finds nothing, so dr-mem import --from-host stops before it reaches
+# this function and prints dr_agent_mem_host_hint instead.
+dr_agent_mem_prepare_source() {
+    local source=$1 dest=$2 name
+    for name in antigravity-oauth-token-unified installation_id \
+                jetski_state.pbtxt settings.json; do
+        [ ! -e "$source/$name" ] && [ ! -L "$source/$name" ] && continue
+        dr_error "Draugr cannot import an entire Antigravity store"
+        dr_warn "Run dr-mem import --source with a directory that holds conversations for this project."
+        return 1
+    done
+    # Use the export selection to check and stage the source before it goes
+    # into the mound.
+    sh -c "$(_dr_agy_state_script)" sh pack "$source" "$dest"
+}
+
+# Wait for Antigravity to stop before replacing the databases.
+dr_agent_mem_import_ready() { dr_agent_mem_quiesce; }
+
+# Every path this adapter moves holds conversation content, so name all of
+# them. tests/mem.bats compares this list against the one in
+# _dr_agy_state_script, because the two have to stay in step.
+dr_agent_mem_transcript_paths() {
+    printf '%s\n' conversations conversation_summaries.db \
+        conversation_summaries.db-wal cache/last_conversations.json
+}
+
+# dr_agent_mem_status_extra <repo> reports what agy itself counts. A file
+# count cannot say how many conversations there are, because one
+# conversation is one database plus any media it refers to.
+dr_agent_mem_status_extra() {
+    local line
+    [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] || return 0
+    printf '\n%sconversations%s\n' "$_DR_BOLD" "$_DR_OFF"
+    line=$(dr_mound_sh 'agy conversations list --limit 1 2>/dev/null | head -1')
+    case "$line" in
+        Saved*)      printf '  %s\n' "$line" ;;
+        *"No saved"*) printf '  %snone in %s yet%s\n' \
+                         "$_DR_DIM" "$DRAUGR_SANDBOX" "$_DR_OFF" ;;
+        *)           printf '  %sAntigravity did not report its conversations.%s\n' \
+                         "$_DR_DIM" "$_DR_OFF" ;;
+    esac
+}
+
+# dr_agent_mem_host_dir stays on the default, which finds nothing. A host
+# store holds every directory you have used, keyed inside the databases, and
+# Draugr cannot select one project's conversations out of it.
+dr_agent_mem_host_hint() {
+    printf 'The Antigravity store holds conversations for every directory you have opened. Run dr-mem import --source with a directory that holds conversations for this project.'
+}
 
 # ---------------------------------------------------------------------------
 # Plugins

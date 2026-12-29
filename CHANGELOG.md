@@ -65,6 +65,24 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   plugin can carry hooks, which run code in the mound. See
   `docs/AGENT-SUPPORT.md`.
 
+- `dr-mem` works for Antigravity. The agent has no memory feature, so
+  everything it moves is conversation content, and `dr-mem` names all of it
+  as a transcript and prints the command that deletes an export again. An
+  export carries `conversations/`, `conversation_summaries.db` with its
+  write-ahead log, `media_cas/`, and `cache/last_conversations.json`, which
+  is the file `--continue` reads. The sign-in, `installation_id`,
+  `settings.json`, the plugins, the logs and the presence locks stay in the
+  mound, so an import does not sign you out or change how the mound is set
+  up. Both databases use write-ahead logging, so `dr-mem` refuses while
+  `agy` runs; a shared CLI server started by `--server`, `--hub` or Remote
+  Control counts as running even with no window open, and `dr-mem` says so.
+  Conversations are keyed to the directory the agent ran in, in three
+  records, and Draugr copies them without rewriting, so a project that
+  moves orphans them, as it does for Codex. `dr-mem import --from-host` is
+  not supported for this agent: a host store holds every directory you have
+  opened and Draugr cannot pick one project out of it. See
+  `docs/AGENT-SUPPORT.md`.
+
 ### Removed
 
 - The forty functions in `lib/agents/claude.sh`, `codex.sh`,

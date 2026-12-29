@@ -1457,12 +1457,239 @@ stop_fakes() {
 }
 
 @test "quiesce wait: all agents wait for writers before export" {
-    # Test all three adapters. Each needs to wait for the agent to exit.
+    # Test every adapter with memory support. Each needs to wait for the
+    # agent to exit.
     local module
-    for module in claude codex hermes-local; do
+    for module in claude codex hermes-local antigravity; do
         grep -q 'dr_agent_mem_quiesce_wait' "$DR_ROOT/lib/agents/$module.sh" || {
             printf '%s does not wait\n' "$module" >&2
             return 1
         }
     done
+}
+
+# --- Antigravity conversations ---------------------------------------------
+#
+# Antigravity has no memory. Everything it keeps is conversation content, in
+# one store that also holds the sign-in and this mound's own settings. These
+# tests check that pack, unpack and list agree on which half is which.
+
+setup_agy() {
+    REPO=$(dr_make_win_repo) || return 1
+    cd "$REPO" || return 1
+    export DRAUGR_AGENT=antigravity
+    # dr_load_config reloads the adapter in a normal command run. Reload it
+    # here after selecting Antigravity, so the test uses its file paths.
+    dr_agent_load
+    dr_mound_agy_dir
+    AGYDIR=$DR_AGYDIR
+    export DR_MOCK_STATE=running
+    mkdir -p "$AGYDIR"
+    return 0
+}
+
+# Everything a real store held after two conversations, including the files
+# that must stay behind.
+seed_agy() {
+    mkdir -p "$AGYDIR/conversations" "$AGYDIR/cache" "$AGYDIR/media_cas/cas" \
+             "$AGYDIR/implicit" "$AGYDIR/log" "$AGYDIR/presence"
+    printf 'first\n'  > "$AGYDIR/conversations/bb204a0a.db"
+    printf 'wal\n'    > "$AGYDIR/conversations/bb204a0a.db-wal"
+    printf 'second\n' > "$AGYDIR/conversations/b7554acc.db"
+    printf 'index\n'  > "$AGYDIR/conversation_summaries.db"
+    printf 'iwal\n'   > "$AGYDIR/conversation_summaries.db-wal"
+    printf 'ishm\n'   > "$AGYDIR/conversation_summaries.db-shm"
+    printf '{"/c/Code/x":"b7554acc"}\n' > "$AGYDIR/cache/last_conversations.json"
+    printf 'onboarded\n' > "$AGYDIR/cache/onboarding.json"
+    printf 'image\n'  > "$AGYDIR/media_cas/cas/abc123"
+    printf 'token\n'  > "$AGYDIR/antigravity-oauth-token-unified"
+    : > "$AGYDIR/antigravity-oauth-token-unified-session"
+    printf 'id\n'     > "$AGYDIR/installation_id"
+    printf 'steps\n'  > "$AGYDIR/jetski_state.pbtxt"
+    printf '{}\n'     > "$AGYDIR/settings.json"
+    printf 'blob\n'   > "$AGYDIR/implicit/aa82ebce.pb"
+    printf 'noise\n'  > "$AGYDIR/log/cli.log"
+    : > "$AGYDIR/presence/bb204a0a.lock"
+}
+
+@test "antigravity: the memory path is the conversations directory" {
+    setup_agy || skip "no writable Windows drive path"
+    run dr_agent_mem_dir "$REPO"
+    # No project key. The store is one directory for every project, and
+    # dr-mem creates the parent of this path.
+    [ "$output" = "/home/agent/.gemini/antigravity-cli/conversations" ]
+}
+
+@test "antigravity export: copies the conversations, the index and the media" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+
+    store=$(dr_mem_store_dir "$REPO")
+    [ -f "$store/memory/conversations/bb204a0a.db" ]
+    [ -f "$store/memory/conversations/bb204a0a.db-wal" ]
+    [ -f "$store/memory/conversations/b7554acc.db" ]
+    [ -f "$store/memory/conversation_summaries.db" ]
+    [ -f "$store/memory/conversation_summaries.db-wal" ]
+    [ -f "$store/memory/media_cas/cas/abc123" ]
+}
+
+@test "antigravity export: carries the file that --continue reads" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+
+    # last_conversations.json maps a directory to the conversation that
+    # --continue resumes. Without it an import leaves the agent with
+    # conversations it will not offer to continue.
+    store=$(dr_mem_store_dir "$REPO")
+    [ -f "$store/memory/cache/last_conversations.json" ]
+    grep -q b7554acc "$store/memory/cache/last_conversations.json"
+}
+
+@test "antigravity export: the sign-in and this mound's own files stay behind" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+
+    store=$(dr_mem_store_dir "$REPO")
+    # The sign-in. It belongs to the account, not to the conversation, and
+    # dr-up carries it across a recreate on its own.
+    [ ! -e "$store/memory/antigravity-oauth-token-unified" ]
+    [ ! -e "$store/memory/antigravity-oauth-token-unified-session" ]
+    # This installation and its onboarding answers.
+    [ ! -e "$store/memory/installation_id" ]
+    [ ! -e "$store/memory/jetski_state.pbtxt" ]
+    [ ! -e "$store/memory/settings.json" ]
+    [ ! -e "$store/memory/cache/onboarding.json" ]
+    # One encrypted file per installation, named after nothing in the
+    # databases. A second conversation added none.
+    [ ! -e "$store/memory/implicit/aa82ebce.pb" ]
+    # Diagnostics and runtime state.
+    [ ! -e "$store/memory/log/cli.log" ]
+    [ ! -e "$store/memory/presence/bb204a0a.lock" ]
+    # SQLite builds -shm again. An old one is worse than none.
+    [ ! -e "$store/memory/conversation_summaries.db-shm" ]
+}
+
+@test "antigravity export: skips the export from a store with no conversations" {
+    setup_agy || skip "no writable Windows drive path"
+    # A signed-in mound that has never been used.
+    printf 'token\n' > "$AGYDIR/antigravity-oauth-token-unified"
+    printf '{}\n'    > "$AGYDIR/settings.json"
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nothing to export"* ]]
+}
+
+@test "antigravity import: everything lands back where agy reads it" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+    rm -rf "$AGYDIR/conversations" "$AGYDIR/media_cas" \
+           "$AGYDIR/conversation_summaries.db" "$AGYDIR/cache/last_conversations.json"
+
+    run dr-mem import
+    [ "$status" -eq 0 ]
+    [ -f "$AGYDIR/conversations/bb204a0a.db" ]
+    [ -f "$AGYDIR/conversation_summaries.db" ]
+    [ -f "$AGYDIR/media_cas/cas/abc123" ]
+    grep -q b7554acc "$AGYDIR/cache/last_conversations.json"
+}
+
+@test "antigravity import: the mound keeps its sign-in and its settings" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+    printf 'newer\n' > "$AGYDIR/settings.json"
+
+    run dr-mem import
+    [ "$status" -eq 0 ]
+    grep -q token "$AGYDIR/antigravity-oauth-token-unified"
+    grep -q newer "$AGYDIR/settings.json"
+}
+
+@test "antigravity import: a stale write-ahead log does not survive" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+
+    # The store holds an index with its log. Replace the log in the mound
+    # with one from a later database, and remove it from the store, so the
+    # import must delete it rather than leave it beside the older index.
+    store=$(dr_mem_store_dir "$REPO")
+    rm -f "$store/memory/conversation_summaries.db-wal"
+    printf 'stale\n' > "$AGYDIR/conversation_summaries.db-wal"
+    printf 'stale\n' > "$AGYDIR/conversation_summaries.db-shm"
+
+    run dr-mem import --yes
+    [ "$status" -eq 0 ]
+    [ ! -e "$AGYDIR/conversation_summaries.db-wal" ]
+    [ ! -e "$AGYDIR/conversation_summaries.db-shm" ]
+}
+
+@test "antigravity import: a whole store is refused before transfer" {
+    setup_agy || skip "no writable Windows drive path"
+    printf '{}\n' > "$AGYDIR/settings.json"
+
+    # --source points at somebody's whole Antigravity store, sign-in and all.
+    src="$DR_TMP/someone-elses-agy"
+    mkdir -p "$src/conversations"
+    printf 'theirs\n' > "$src/conversations/cc99.db"
+    printf 'token\n'  > "$src/antigravity-oauth-token-unified"
+
+    run dr-mem import --yes --source "$src"
+    [ "$status" -ne 0 ]
+    [ ! -e "$AGYDIR/conversations/cc99.db" ]
+    # Make sure the import stopped before the upload.
+    ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
+}
+
+@test "antigravity check: reports unexported conversations" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    run dr-mem check
+    [ "$status" -eq 1 ]
+
+    dr-mem export >/dev/null 2>&1
+    run dr-mem check
+    [ "$status" -eq 0 ]
+}
+
+@test "antigravity: the transcript list names everything the export copies" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+    store=$(dr_mem_store_dir "$REPO")
+
+    # Nothing Antigravity keeps is a memory, so every exported file has to
+    # sit under a path the transcript list names. dr-mem uses that list to
+    # tell you what the export put on the host, and how to delete it.
+    local file path covered
+    while IFS= read -r file; do
+        covered=
+        while IFS= read -r path; do
+            case "$file" in "$path"|"$path"/*) covered=1 ;; esac
+        done < <(dr_agent_mem_transcript_paths)
+        [ -n "$covered" ] || {
+            printf 'exported but not named as a transcript: %s\n' "$file" >&2
+            return 1
+        }
+    done < <(cd "$store/memory" && find . -type f -printf '%P\n')
+}
+
+@test "dr_agent_mem_quiesce: reports a running Antigravity process" {
+    setup_agy || skip "no writable Windows drive path"
+    # The shared CLI server runs as agy too, so one name covers both.
+    export DR_MOCK_AGENT_RUNNING=agy
+    run dr_agent_mem_quiesce
+    [ "$status" -eq 1 ]
 }

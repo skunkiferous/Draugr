@@ -667,14 +667,62 @@ default argument. The mound is the boundary that matters here, the same
 reasoning Draugr applies to Claude, but it does mean the agent approves its
 own tool calls inside that boundary.
 
+### Conversations
+
+Antigravity has no memory feature. It keeps conversations, and nothing
+else, so everything `dr-mem` moves for this agent is conversation content.
+`dr-mem` says so when it exports, and prints the command that deletes the
+export again.
+
+The store is `~/.gemini/antigravity-cli`, one SQLite database per
+conversation in `conversations/<id>.db` with `conversation_summaries.db`
+beside them as the index. It cannot be moved: the binary carries
+`GEMINI_HOME`, `ANTIGRAVITY_APP_DATA_DIR`, `ANTIGRAVITY_GEMINI_DIR` and
+`ANTIGRAVITY_MEDIA_CAS_DIR`, and a prompt run with each of them pointing at
+an empty directory still wrote to the default home.
+
+What travels:
+
+```text
+conversations/                   one database for each conversation
+conversation_summaries.db        the index, with its -wal log
+media_cas/                       images and other media a conversation used
+cache/last_conversations.json    the conversation --continue resumes
+```
+
+Everything else is this mound's own and stays behind: the sign-in,
+`installation_id`, `jetski_state.pbtxt`, `settings.json`, the plugins, the
+MCP gateway cache, logs, crash reports, presence locks and the updater.
+`implicit/` stays too; it holds one encrypted file per installation rather
+than per conversation, and its name appears in no database and in no log.
+`-shm` files stay behind because SQLite builds them again, and an old one
+is worse than none.
+
+Both databases use write-ahead logging, so a copy taken while a connection
+is open can miss the newest writes. `dr-mem` refuses while `agy` runs and
+names what to stop. A **shared CLI server** counts as running even with no
+window open: `--server`, `--hub` and Remote Control all start one, and it
+runs as `agy server run`. Stop it with `agy server stop` in the mound, or
+stop the mound.
+
+Three records key a conversation to the directory it ran in:
+`workspace_uris` and `app_data_dir` in the index, the same URI inside each
+conversation database, and `cache/last_conversations.json`, which maps a
+directory to its last conversation. Draugr copies them and does not rewrite
+them: the image has no `sqlite3` and no `python3`. So an export and an
+import work for the same project, and a project that moves orphans its
+conversations, exactly as Codex does.
+
 ### What is not supported
 
-`dr-mem` refuses for this agent rather than guess. `agy` keeps
-conversations under `~/.gemini/antigravity-cli`, one SQLite database for
-each, but whether they can be copied while `agy` runs has not been
-measured, and each database records the directory the agent ran in, so a
-project that moves would orphan them. A guessed layout makes an import look
-like it worked while the agent reads nothing.
+`dr-mem import --from-host` has nothing to read. An Antigravity store on
+your host holds conversations for every directory you have opened, keyed
+inside the databases, and Draugr cannot select one project's conversations
+out of it. Use `dr-mem import --source` with a directory that holds
+conversations for this project.
+
+`DRAUGR_MODEL_FAST` does nothing here. Draugr uses one model for the whole
+session and says so rather than selecting a second one silently.
 
 ## Native configuration and optional workflows
 
