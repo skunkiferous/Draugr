@@ -6,8 +6,27 @@
 # The published workload declares its own lifecycle capability with two
 # startup commands: one sets modelProvider for the Gemini API key path, the
 # other registers the sandbox MCP gateway. This kit therefore adds no
-# startup command of its own. It supplies the network policy, and an
-# install phase that adds the tools the base image leaves out.
+# startup command of its own. It adds the rules below, and an install phase
+# that puts in the tools the base image leaves out.
+#
+# The workload ALSO declares a network policy of its own, which this kit
+# cannot remove: a mixin adds rules, it never takes them away. The composed
+# policy for a live mound held 22 allow rules, of which five names came
+# from here. Read the whole set with
+#   sbx policy ls
+#   sbx policy inspect <the kit policy for the sandbox>
+# The workload's own allows include accounts.google.com, aicode.googleapis.com,
+# cloudcode-pa.googleapis.com, daily-cloudcode-pa.googleapis.com,
+# storage.googleapis.com, safebrowsing.googleapis.com, www.gstatic.com,
+# lh3.googleusercontent.com, raw.githubusercontent.com, antigravity.google,
+# antigravity.google.com, antigravity-unleash.goog, and the auto-updater host
+# denied below.
+#
+# That last one is why the deny rules matter. The workload ALLOWS its own
+# updater; only a deny stops it, and in a live mound the log recorded
+#   denied: rule "kit:<sandbox>:deny" matched ... us-central1.run.app:443
+# So the allow list here is not the mound's whole reach. It is the part this
+# kit is responsible for.
 #
 # sbx kit inspect docker.io/sbx/antigravity:latest --format yaml does NOT
 # show them. It returns fifteen lines and no capabilities at all, which
@@ -53,9 +72,7 @@ capabilities:
           #
           # agy checks the account session here.
           - play.googleapis.com
-          # The sign-in exchanges its authorization code here. The browser
-          # handles the callback on the host, so antigravity.google is not
-          # needed in the mound and stays denied.
+          # The sign-in exchanges its authorization code here.
           - oauth2.googleapis.com
           # The Gemini API, for the API key path only. An account session
           # does not use it.

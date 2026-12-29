@@ -5,10 +5,10 @@ This kit runs Google's Antigravity agent, `agy`, in a mound. Set
 
 Draugr adds this mixin to the published workload
 `docker.io/sbx/antigravity:latest`. That workload declares a Google
-credential and a lifecycle with two startup commands of its own, but no
-network policy. The mixin in `spec.yaml` beside this file supplies the
-policy, and an install phase that adds the tools the base image leaves
-out.
+credential, a lifecycle with two startup commands, **and a network policy
+of its own**. The mixin in `spec.yaml` beside this file adds its own rules
+on top — a mixin can add but never remove — plus an install phase for the
+tools the base image leaves out. See "What the workload allows" below.
 
 ## Signing in
 
@@ -103,9 +103,31 @@ sandbox and reading `sbx policy log`:
 | `oauth2.googleapis.com` | the sign-in exchanges its authorization code |
 | `generativelanguage.googleapis.com` | the Gemini API, for the key path |
 
-`antigravity.google` is **not** allowed. It is the OAuth callback host, and
-your browser handles the callback on the host side, so the mound never
-needs it.
+### What the workload allows, which this kit cannot take back
+
+A mixin adds rules. It never removes them, and the published workload
+brings a network policy of its own. The composed policy for a live mound
+held **22 allow rules**, five names of which came from this kit. The rest
+are the workload's, among them `accounts.google.com`,
+`aicode.googleapis.com`, `cloudcode-pa.googleapis.com`,
+`daily-cloudcode-pa.googleapis.com`, `storage.googleapis.com`,
+`safebrowsing.googleapis.com`, `www.gstatic.com`,
+`lh3.googleusercontent.com`, `raw.githubusercontent.com`,
+`antigravity.google`, `antigravity.google.com` and
+`antigravity-unleash.goog`.
+
+So `antigravity.google` **is** reachable, by the workload's rule, even
+though this kit adds none for it. The browser handles the OAuth callback on
+the host side, so the mound does not need it, but the kit cannot close it.
+
+To see the whole set for a mound rather than only this kit's part:
+
+    sbx policy ls
+    sbx policy inspect <the kit policy for that sandbox>
+
+The workload also **allows its own auto-updater**. The deny above is the
+only reason it does not run, and a live mound logged it working:
+`denied: rule "kit:<sandbox>:deny" matched … us-central1.run.app:443`.
 
 ## What the kit installs
 

@@ -488,12 +488,13 @@ context window of at least 64,000 tokens.
 Set `DRAUGR_AGENT=antigravity` and run `dr-up`. Draugr adds the mixin in
 `share/antigravity-kit` to the published workload
 `docker.io/sbx/antigravity:latest`. The workload declares a Google
-credential and a lifecycle of its own: it sets `modelProvider` for the
-API-key path and registers the sandbox MCP gateway. It declares no network
-policy, and that is what the mixin supplies. `sbx kit inspect` does not
-show a workload's capabilities, so read
-`/var/log/sbx-kit-startup.log` in a mound to see them. The program inside
-the mound is `agy`.
+credential, a lifecycle of its own — it sets `modelProvider` for the
+API-key path and registers the sandbox MCP gateway — and a network policy.
+The mixin adds rules on top of that policy; a mixin can add rules but never
+remove them. `sbx kit inspect` does not show a workload's capabilities, so
+read `/var/log/sbx-kit-startup.log` in a mound for its startup commands and
+`sbx policy inspect` for the composed rules. The program inside the mound
+is `agy`.
 
 ### Signing in
 
@@ -653,14 +654,34 @@ timestamp, and a sandbox with every host denied tried to reach a Cloud Run
 updater. An agent that replaces its own binary makes the digest pin on the
 image meaningless and can move configuration keys under a long-lived mound.
 The kit denies that host and `**.run.app`. A deny beats an allow in schema
-v3, so this holds even where the machine policy permits them.
+v3, so this holds even where the machine policy permits them — and it has
+to, because **the workload allows its own updater**. The deny is the only
+thing that stops it, and a live mound recorded it working:
+`denied: rule "kit:<sandbox>:deny" matched … us-central1.run.app:443`.
 
-Three hosts are allowed, each measured by denying everything for one
+The kit allows three hosts, each measured by denying everything for one
 sandbox and reading `sbx policy log`: `play.googleapis.com` for the session
 check, `oauth2.googleapis.com` for the authorization-code exchange, and
-`generativelanguage.googleapis.com` for the Gemini API. `antigravity.google`
-is the OAuth callback host and is **not** allowed: your browser handles the
-callback on the host, so the mound never needs it.
+`generativelanguage.googleapis.com` for the Gemini API.
+
+Those three are not the mound's whole reach. The workload brings a network
+policy too, and a mixin cannot remove a rule, so the composed policy for a
+live mound held **22 allow rules** — five names from the kit, the rest from
+the workload, including `accounts.google.com`, `aicode.googleapis.com`,
+`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`,
+`storage.googleapis.com`, `safebrowsing.googleapis.com`, `www.gstatic.com`,
+`lh3.googleusercontent.com`, `raw.githubusercontent.com`,
+`antigravity.google`, `antigravity.google.com` and
+`antigravity-unleash.goog`. `antigravity.google` is the OAuth callback host
+and the kit adds no rule for it, because your browser handles the callback
+on the host — but the workload allows it, and the kit cannot close it.
+
+Read what a given mound actually permits, rather than this list:
+
+```bash
+sbx policy ls
+sbx policy inspect <the kit policy for that sandbox>
+```
 
 The workload runs `agy` with `--dangerously-skip-permissions` as its
 default argument. The mound is the boundary that matters here, the same

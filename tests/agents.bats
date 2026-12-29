@@ -1623,29 +1623,37 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 }
 
 @test "antigravity kit: blocks the auto-updater and declares no credential" {
-    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
+    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml" settings
     [ -f "$spec" ]
+
+    # Read the rules, not the comments. The comments name hosts on purpose,
+    # to record which ones the WORKLOAD allows and this kit does not, so a
+    # check that searched the whole file would pass or fail on prose.
+    settings=$(grep -v '^[[:space:]]*#' "$spec")
 
     # The measured hosts. agy checks the session at play.googleapis.com and
     # exchanges its authorization code at oauth2.googleapis.com.
-    grep -q 'play\.googleapis\.com' "$spec"
-    grep -q 'oauth2\.googleapis\.com' "$spec"
-    grep -q 'generativelanguage\.googleapis\.com' "$spec"
+    printf '%s\n' "$settings" | grep -q 'play\.googleapis\.com'
+    printf '%s\n' "$settings" | grep -q 'oauth2\.googleapis\.com'
+    printf '%s\n' "$settings" | grep -q 'generativelanguage\.googleapis\.com'
 
     # agy updates itself. A new binary makes the digest pin on the image
-    # meaningless, so the kit must deny the updater even where the machine
-    # policy allows it.
-    grep -q 'antigravity-cli-auto-updater' "$spec"
-    grep -q '"\*\*\.run\.app"' "$spec"
+    # meaningless, so the kit must deny the updater. The workload ALLOWS
+    # that host, and a mixin cannot remove a rule, so this deny is the only
+    # thing that stops it. A live mound logged the deny firing.
+    printf '%s\n' "$settings" | grep -q 'antigravity-cli-auto-updater'
+    printf '%s\n' "$settings" | grep -q '"\*\*\.run\.app"'
 
-    # The browser handles the callback on the host, so the mound needs no
-    # rule for it. A rule here would widen the mound for nothing.
-    run grep -c 'antigravity\.google$' "$spec"
+    # This kit adds no rule for the OAuth callback host, because the browser
+    # handles the callback on the host side. The workload allows it anyway,
+    # which is not something the kit can undo; the point of this check is
+    # that the kit does not widen the mound a second time for nothing.
+    run grep -c 'antigravity\.google' <<< "$settings"
     [ "$output" = 0 ]
 
     # No credential capability: sbx injects GEMINI_API_KEY on its own, and
     # declaring one here would bind a vendor secret the agent must not get.
-    run grep -c 'credential@1' "$spec"
+    run grep -c 'credential@1' <<< "$settings"
     [ "$output" = 0 ]
 }
 
