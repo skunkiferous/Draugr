@@ -35,6 +35,32 @@ _dr_ap_name() {
     printf '%s' "$name"
 }
 
+# Turn a plugin off, from the saved choice alone. A disable used to go
+# through _dr_ap_record, which reads the Claude library and stops when the
+# package is gone. That made a choice impossible to withdraw exactly when
+# withdrawing it mattered: the plugin stayed enabled, and every mound that
+# already had it kept running it. sync even advises disabling it here.
+_dr_ap_disable() {
+    local id=$1 tmp
+    if [ -f "$_ap_json" ] && jq -e --arg i "$id" \
+        '[.plugins[]? | select(.id == $i)] | length > 0' "$_ap_json" >/dev/null 2>&1
+    then
+        tmp="$_ap_json.next"
+        jq --arg i "$id" \
+            '.plugins = [.plugins[]? | if .id == $i then .enabled = false else . end]' \
+            "$_ap_json" > "$tmp" || dr_die "could not record $id"
+        mv "$tmp" "$_ap_json"
+        return 0
+    fi
+
+    # Nothing is saved for it. Record a disabled entry while the package is
+    # there, so an explicit "no" is kept, and explain when it is not.
+    _dr_ap_row "$id" >/dev/null || dr_die \
+        "nothing is chosen for $id, and the Claude plugin library does not hold it" \
+        "List what is there:  dr-plugin list"
+    _dr_ap_record "$id" false
+}
+
 # Print the row of the Claude library for one identity, or return 1.
 _dr_ap_row() {
     local id=$1 row
@@ -76,8 +102,17 @@ _dr_ap_record() {
 
 # Show where the packages come from and how this project receives them.
 _dr_ap_wiring() {
-    local dir mount
+    local dir mount bad
     dr_heading "library in this project"
+    # dr-up refuses while a mount can write to the store, whatever this
+    # project runs and whether or not automatic installation is on. Say so
+    # before the branches below, which used to return first and hide it.
+    if bad=$(dr_plugin_mount_conflict); then
+        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
+        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
+        return 0
+    fi
+
     if [ "$DRAUGR_AGENT" != antigravity ]; then
         printf '  %s\n' "This project runs $DRAUGR_AGENT, so these choices do not apply here." >&2
         return 0
@@ -91,6 +126,7 @@ _dr_ap_wiring() {
         printf '  %s\n' "No plugins are enabled. Draugr installs none and mounts nothing." >&2
         return 0
     fi
+    # Name the mount dr-up adds, or the configured mount that covers it.
     if mount=$(dr_antigravity_auto_mount); then
         printf '  %-14s %s\n' "mount" "dr-up adds $mount" >&2
     else
@@ -142,8 +178,13 @@ dr_antigravity_plugins() {
     enable|disable)
         [ $# -gt 0 ] || dr_die "$action needs a plugin identity, as <plugin>@<marketplace>" \
             "List what is available:  dr-plugin list"
-        [ "$action" = enable ] && enabled=true || enabled=false
-        for id in "$@"; do _dr_ap_record "$id" "$enabled"; done
+        for id in "$@"; do
+            if [ "$action" = enable ]; then
+                _dr_ap_record "$id" true
+            else
+                _dr_ap_disable "$id"
+            fi
+        done
         dr_ok "Recorded. Attach again to apply it:  dr-up && dr-go"
         ;;
     sync)

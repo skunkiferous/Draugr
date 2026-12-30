@@ -591,8 +591,16 @@ $DRAUGR_PLUGIN_STORE/antigravity/library.json  which ones are enabled
 ```
 
 So there is no second copy of a package and nothing to fetch for this
-agent. That matters, because a marketplace install needs an active sign-in
-and the kit denies GitHub.
+agent. That matters because a marketplace install needs an active sign-in,
+and because nothing fetched is nothing to review.
+
+The kit does not deny GitHub, and this paragraph used to say it did. The
+kit's only denials are the updater host and `**.run.app`. Whether a mound
+reaches GitHub is decided by the composed policy, and the published
+workload allows `raw.githubusercontent.com` itself, which a mixin cannot
+take away. Read the policy of the mound in front of you rather than this
+page: the command is under
+[What the kit blocks](#what-the-kit-blocks).
 
 Choose plugins per agent, as you can for Codex:
 
@@ -620,7 +628,25 @@ record, so Draugr leaves it alone.
 
 When the mount still shows an older library than the one you enabled from,
 the startup file stops and tells you to run `dr-up --recreate`, rather than
-install a package that is not the one recorded.
+install a package that is not the one recorded. It compares the commit the
+mounted library records for the package against the commit you enabled,
+because the package directory is named for the version: a fix published at
+the same version looks identical from the outside. Getting this wrong was
+worse than installing the old package once, because Draugr then recorded
+the *requested* commit against the old files and every later attach found
+the record already correct and skipped the update for good.
+
+The record in `~/.draugr/agy-plugins/<name>` says Draugr installed the
+plugin once. It does not say the plugin is still there, so Draugr checks
+the installed list as well, and installs again when the list does not
+answer. If `agy plugin list` fails, Draugr removes nothing at all and says
+so: an empty list and a failed query mean different things, and treating
+them alike would delete every record while the plugins stayed. If `agy
+plugin uninstall` fails, Draugr keeps the record so the next attach tries
+again, rather than forget a plugin that is still installed.
+
+`dr-plugin disable` needs only your saved choice. The package can be gone
+from the shared library — that is when you are most likely to want it off.
 
 Two things to know. `agy` names a plugin from its manifest, not from the
 identity you enable; the two agreed for every plugin tested, including one
@@ -653,11 +679,23 @@ path only, because an account session always talks to Google.
 timestamp, and a sandbox with every host denied tried to reach a Cloud Run
 updater. An agent that replaces its own binary makes the digest pin on the
 image meaningless and can move configuration keys under a long-lived mound.
-The kit denies that host and `**.run.app`. A deny beats an allow in schema
-v3, so this holds even where the machine policy permits them — and it has
-to, because **the workload allows its own updater**. The deny is the only
-thing that stops it, and a live mound recorded it working:
+
+The kit denies two names, and these are the only two it denies:
+
+```text
+antigravity-cli-auto-updater-974169037036.us-central1.run.app
+**.run.app
+```
+
+The project number in the first can change, which is why the second is
+there as well. A deny beats an allow in schema v3, so this holds even
+where the machine policy permits them — and it has to, because **the
+workload allows its own updater**. The deny is the only thing that stops
+it, and a live mound recorded it working:
 `denied: rule "kit:<sandbox>:deny" matched … us-central1.run.app:443`.
+
+Nothing else is denied. In particular the kit does not deny GitHub, and
+the workload allows `raw.githubusercontent.com` itself.
 
 The kit allows three hosts, each measured by denying everything for one
 sandbox and reading `sbx policy log`: `play.googleapis.com` for the session

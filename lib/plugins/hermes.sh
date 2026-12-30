@@ -282,8 +282,17 @@ _dr_hp_commit() {
 
 # Show how this project gets the library and how to enable it.
 _dr_hp_wiring() {
-    local dir mount
+    local dir mount bad
     dr_heading "library in this project"
+    # dr-up refuses while a mount can write to the store, whatever this
+    # project runs and whether or not automatic installation is on. Say so
+    # before the branches below, which used to return first and hide it.
+    if bad=$(dr_plugin_mount_conflict); then
+        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
+        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
+        return 0
+    fi
+
     if [ "$DRAUGR_AGENT" != hermes-local ]; then
         printf '  %s\n' "This project runs $DRAUGR_AGENT, so the Hermes library is not used here." >&2
         return 0
@@ -297,6 +306,7 @@ _dr_hp_wiring() {
         printf '  %s\n' "No plugins are enabled. Draugr skips the automatic mount." >&2
         return 0
     fi
+    # Name the mount dr-up adds, or the configured mount that covers it.
     if mount=$(dr_hermes_auto_mount); then
         printf '  %-14s %s\n' "mount" "dr-up adds $mount" >&2
     else

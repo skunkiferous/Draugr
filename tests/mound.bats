@@ -1697,6 +1697,169 @@ cred_fixture() {
     [[ "$output" == *"carrying the antigravity sign-in"* ]]
 }
 
+# --- what the receiving mound accepts in the archive -------------------------
+#
+# The archive is produced by the mound being replaced, which is the mound
+# someone recreates when they no longer trust it. These tests feed
+# dr_cred_carry_write the archives such a mound could send.
+
+AGY_TOKEN=.gemini/antigravity-cli/antigravity-oauth-token-unified
+AGY_MARK=.gemini/antigravity-cli/antigravity-oauth-token-unified-session
+
+# Build a base64 archive from a staging tree, naming the members to pack.
+# tar -T reads them on stdin, so a name with a space stays one name.
+cred_blob() {
+    local from=$1; shift
+    ( cd "$from" && printf '%s\n' "$@" | tar -cf - -T - | base64 -w0 )
+}
+
+# A clean home with the adapter loaded, ready to receive an archive.
+cred_receiver() {
+    export DR_MOCK_MOUND="$DR_TMP/mound-fs"
+    mkdir -p "$DR_MOCK_MOUND"
+    export DRAUGR_AGENT=antigravity
+    dr_load_common
+    dr_agent_load
+    rm -rf "${HOME:?}/.gemini"
+    CRED_SRC="$DR_TMP/cred-src"
+    rm -rf "$CRED_SRC"
+    mkdir -p "$CRED_SRC/.gemini/antigravity-cli"
+}
+
+@test "cred carry: an honest archive is restored, privately" {
+    cred_receiver
+    printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+
+    cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK" | dr_cred_carry_write
+    [ -f "$HOME/$AGY_TOKEN" ]
+    [ -e "$HOME/$AGY_MARK" ]
+    [ "$(cat "$HOME/$AGY_TOKEN")" = token-bytes ]
+    # The agent reports "not signed in" without the empty marker, so the
+    # carry has to preserve that a file exists and not only its content.
+    [ ! -s "$HOME/$AGY_MARK" ]
+}
+
+# The sending side archives only the files that exist, so one of the two
+# is a legitimate archive. Naming the full expected list on extraction
+# made tar fail the whole transfer over the absent member.
+@test "cred carry: the token without the marker still arrives" {
+    cred_receiver
+    printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
+
+    cred_blob "$CRED_SRC" "$AGY_TOKEN" | dr_cred_carry_write
+    [ -f "$HOME/$AGY_TOKEN" ]
+    [ ! -e "$HOME/$AGY_MARK" ]
+}
+
+@test "cred carry: a file beside the expected ones is refused whole" {
+    cred_receiver
+    printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+    printf 'pwned\n' > "$CRED_SRC/.bashrc"
+
+    run dr_cred_carry_write <<< "$(cred_blob "$CRED_SRC" \
+        "$AGY_TOKEN" "$AGY_MARK" .bashrc)"
+    [ "$status" -ne 0 ]
+    # Refused whole. The expected files must not arrive either, because a
+    # partial restore would leave the mound looking signed in.
+    [ ! -e "$HOME/.bashrc" ]
+    [ ! -e "$HOME/$AGY_TOKEN" ]
+}
+
+@test "cred carry: a path above the home is refused" {
+    cred_receiver
+    printf 'pwned\n' > "$CRED_SRC/.bashrc"
+
+    run dr_cred_carry_write <<< "$( cd "$CRED_SRC" &&
+        tar -cf - --transform 's|^\.bashrc|../evil|' .bashrc 2>/dev/null |
+        base64 -w0 )"
+    [ "$status" -ne 0 ]
+    [ ! -e "$DR_TMP/evil" ]
+    [ ! -e "$HOME/../evil" ]
+}
+
+@test "cred carry: an absolute path is refused" {
+    cred_receiver
+    printf 'pwned\n' > "$CRED_SRC/.bashrc"
+
+    run dr_cred_carry_write <<< "$( cd "$CRED_SRC" &&
+        tar -cf - --transform "s|^\\.bashrc|$DR_TMP/evil|" .bashrc 2>/dev/null |
+        base64 -w0 )"
+    [ "$status" -ne 0 ]
+    [ ! -e "$DR_TMP/evil" ]
+}
+
+# Keep the other expected file in the archive and real, so the refusal has
+# to come from the link and not from a member tar could not find.
+@test "cred carry: a link under an expected name is refused" {
+    cred_receiver
+    ln -s /etc/passwd "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+
+    run dr_cred_carry_write <<< "$(cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK")"
+    [ "$status" -ne 0 ]
+    [ ! -e "$HOME/$AGY_TOKEN" ]
+}
+
+@test "cred carry: a directory under an expected name is refused" {
+    cred_receiver
+    mkdir -p "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+
+    run dr_cred_carry_write <<< "$(cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK")"
+    [ "$status" -ne 0 ]
+    [ ! -e "$HOME/$AGY_TOKEN" ]
+}
+
+@test "cred carry: the mode comes from Draugr, not from the sender" {
+    cred_receiver
+    printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+    chmod 666 "$CRED_SRC/$AGY_TOKEN"
+
+    cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK" | dr_cred_carry_write
+    [ -f "$HOME/$AGY_TOKEN" ]
+    # tar would restore 666. The content is written into a new file under
+    # umask 077 instead, so a sign-in is never group or world readable.
+    [ "$(stat -c %a "$HOME/$AGY_TOKEN")" = 600 ]
+}
+
+@test "cred carry: an archive larger than the cap is refused" {
+    cred_receiver
+    head -c 2000000 /dev/zero > "$CRED_SRC/$AGY_TOKEN"
+    : > "$CRED_SRC/$AGY_MARK"
+
+    run dr_cred_carry_write <<< "$(cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK")"
+    [ "$status" -ne 0 ]
+    [ ! -e "$HOME/$AGY_TOKEN" ]
+}
+
+@test "cred carry: an empty transfer and junk are both refused" {
+    cred_receiver
+
+    run dr_cred_carry_write <<< ""
+    [ "$status" -ne 0 ]
+    run dr_cred_carry_write <<< "not base64 at all!!!"
+    [ "$status" -ne 0 ]
+    [ ! -e "$HOME/.gemini" ]
+}
+
+# The host side refuses an absurd blob before it holds it in a variable.
+@test "cred carry: the host refuses a blob that cannot be a sign-in" {
+    cred_receiver
+    DR_MOCK_STATE=running
+
+    # Make the mound hand back far more base64 than the cap allows. The
+    # read side has to drop it rather than pass it to the next command.
+    dr_agent_cred_files() { printf '%s\n' "$AGY_TOKEN"; }
+    dr_mound_sh() { head -c 3000000 /dev/zero | base64 -w0; }
+
+    run dr_cred_carry_read
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"larger than Draugr carries"* ]]
+}
+
 @test "dr-up: --recreate says nothing about a sign-in it cannot carry" {
     # Claude Code, whose credential sbx injects at creation. A message here
     # would tell the user about a step that does not happen.

@@ -1306,6 +1306,123 @@ skills_fixture() {
     [[ "$out" == *'.draugr-skill" ] || continue'* ]]
 }
 
+# --- what the generated skill commands do in the mound ------------------------
+
+# Run the generated commands in a temporary home. The tests above read the
+# text of the script; these run it, which is the only way to see what it
+# does to files that are already there.
+skills_apply() {
+    mkdir -p "$DR_TMP/shome"
+    dr_agent_skills_attach > "$DR_TMP/skills.sh" || return 1
+    HOME="$DR_TMP/shome" sh "$DR_TMP/skills.sh"
+}
+
+SKILLS_DIR_REL=.hermes/skills
+
+@test "agent skills: writes a bundled skill and stamps it" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    skills_apply
+    local d="$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
+    [ -f "$d/SKILL.md" ]
+    grep -q 'body one' "$d/SKILL.md"
+    [ "$(cat "$d/.draugr-skill")" \
+        = "$(sha256sum < "$DRAUGR_SHARE/skills/draugr/SKILL.md" | cut -d" " -f1)" ]
+}
+
+# This directory is shared with the agent and the user. Hermes ships 12
+# categories in it. Draugr used to write over whatever was there, which
+# changes what the agent does and leaves nothing to say what it replaced.
+@test "agent skills: refuses to replace a skill Draugr did not write" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local d="$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
+    mkdir -p "$d"
+    printf 'mine, not a Draugr skill\n' > "$d/SKILL.md"
+
+    run skills_apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not replacing the skill draugr"* ]]
+    grep -q 'mine, not a Draugr skill' "$d/SKILL.md"
+    [ ! -e "$d/.draugr-skill" ]
+
+    # The other bundled skill is unaffected, so one refusal does not stop
+    # the rest of the attach.
+    [ -f "$DR_TMP/shome/$SKILLS_DIR_REL/draugr-kit/SKILL.md" ]
+}
+
+# The control. Draugr must still update a skill it wrote itself, or the
+# refusal above would have turned off every write.
+@test "agent skills: updates a skill it wrote before" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    skills_apply
+    local d="$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
+
+    # Stand in for a changed bundle: a stamp that no longer matches.
+    printf 'an older content hash\n' > "$d/.draugr-skill"
+    : > "$d/SKILL.md"
+
+    skills_apply
+    grep -q 'body one' "$d/SKILL.md"
+}
+
+@test "agent skills: refuses a link where a skill should be" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$DR_TMP/shome/$SKILLS_DIR_REL" "$DR_TMP/outside"
+    printf 'untouched\n' > "$DR_TMP/outside/SKILL.md"
+    ln -s "$DR_TMP/outside" "$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
+
+    run skills_apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"holds a link"* ]]
+    [ "$(cat "$DR_TMP/outside/SKILL.md")" = untouched ]
+    [ ! -e "$DR_TMP/outside/.draugr-skill" ]
+}
+
+@test "agent skills: refuses a link in place of the skill file" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local d="$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
+    mkdir -p "$d" "$DR_TMP/outside"
+    printf 'untouched\n' > "$DR_TMP/outside/target"
+    ln -s "$DR_TMP/outside/target" "$d/SKILL.md"
+
+    run skills_apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"holds a link"* ]]
+    [ "$(cat "$DR_TMP/outside/target")" = untouched ]
+}
+
+@test "agent skills: the sweep removes a stamped skill no longer bundled" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    local gone="$DR_TMP/shome/$SKILLS_DIR_REL/gone"
+    mkdir -p "$gone"
+    printf 'whatever\n' > "$gone/SKILL.md"
+    printf 'some hash\n' > "$gone/.draugr-skill"
+
+    skills_apply
+    [ ! -e "$gone" ]
+}
+
+# rm -rf on a link with a trailing slash does not mean what it looks like
+# it means, and a link is not a directory Draugr made whatever it holds.
+@test "agent skills: the sweep leaves a link alone" {
+    skills_fixture
+    DRAUGR_AGENT=hermes-local dr_agent_load
+    mkdir -p "$DR_TMP/shome/$SKILLS_DIR_REL" "$DR_TMP/outside"
+    printf 'whatever\n' > "$DR_TMP/outside/SKILL.md"
+    printf 'some hash\n' > "$DR_TMP/outside/.draugr-skill"
+    ln -s "$DR_TMP/outside" "$DR_TMP/shome/$SKILLS_DIR_REL/gone"
+
+    skills_apply
+    [ -d "$DR_TMP/outside" ]
+    [ -f "$DR_TMP/outside/SKILL.md" ]
+    [ -L "$DR_TMP/shome/$SKILLS_DIR_REL/gone" ]
+}
+
 @test "agent skills: rejects oversized transfers before sending any skills" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
@@ -1768,6 +1885,62 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
              END{exit !found}' "$spec"
     [ "$status" -ne 0 ] || {
         printf 'the kit allows the package archives at runtime:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
+# The guide said the kit denies GitHub. It does not: its only denials are
+# the updater host and **.run.app, and the published workload allows
+# raw.githubusercontent.com, which a mixin cannot take away. A page that
+# names a block Draugr does not perform is worse than one that says
+# nothing, because someone plans around it.
+@test "antigravity kit: the guide names every host the kit denies, and no other" {
+    local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
+    local doc="$DR_ROOT/docs/AGENT-SUPPORT.md"
+    [ -f "$spec" ] && [ -f "$doc" ]
+
+    # Read the deny list from the spec rather than repeating it here, so a
+    # rule added later has to be documented before this passes. Drop the
+    # comments first: they discuss hosts that are deliberately not denied.
+    local denied host
+    # Strip the list marker and any quotes, but not the hyphens inside a
+    # host name. A tr that deleted every hyphen turned the updater host
+    # into a name no document could contain.
+    # Close the block on indentation. A match on the next "key:" ran past
+    # the end of the list, because the line after it starts with "- " too,
+    # and reported a capability type as a denied host.
+    denied=$(grep -v '^[[:space:]]*#' "$spec" |
+             awk 'match($0, /^[[:space:]]*/) && /deny:[[:space:]]*$/ {
+                      di = RLENGTH; d = 1; next
+                  }
+                  d {
+                      if ($0 ~ /^[[:space:]]*$/) next
+                      match($0, /^[[:space:]]*/)
+                      if (RLENGTH <= di) { d = 0; next }
+                      if ($0 ~ /^[[:space:]]*- /) print
+                  }' |
+             sed 's/^[[:space:]]*-[[:space:]]*//; s/^"//; s/"[[:space:]]*$//')
+    [ -n "$denied" ]
+
+    while IFS= read -r host; do
+        [ -n "$host" ] || continue
+        grep -qF "$host" "$doc" || {
+            printf 'the kit denies %s and docs/AGENT-SUPPORT.md does not say so\n' \
+                "$host" >&2
+            return 1
+        }
+    done <<< "$denied"
+
+    # The other direction. No GitHub host is denied, so the guide must not
+    # claim one is.
+    printf '%s\n' "$denied" | grep -qi github && {
+        printf 'the kit now denies a GitHub host; update the guide and this test\n' >&2
+        return 1
+    }
+    run grep -niE 'kit denies github|kit blocks github' "$doc"
+    [ "$status" -ne 0 ] || {
+        printf 'docs/AGENT-SUPPORT.md claims the kit denies GitHub:\n%s\n' \
+            "$output" >&2
         return 1
     }
 }

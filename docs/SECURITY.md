@@ -51,6 +51,33 @@ the entire store went unreported. One check now covers the store, does
 not require it to exist, and runs in `dr-up`, `dr-status`, `dr-doctor`
 and `dr-plugin status`.
 
+A mound can only install from the library its mount pointed at when the
+mound was built. If you publish a fix to a plugin afterwards, that mound
+still sees the old package. The package directory is named for the
+version, not the commit, so an unchanged version looks right. Draugr
+installed it and recorded the commit it had asked for, after which every
+later attach compared the same two values, found them equal, and skipped
+the update for good. The install now reads the commit out of the mounted
+library's own manifest and stops when it does not match, naming
+`dr-up --recreate`. A library that records no commit for a chosen plugin
+is refused the same way.
+
+Draugr keeps a record, per mound, of each plugin it installed there. The
+record says Draugr installed the plugin once. It does not say the plugin
+is still there, and anyone with a shell in the mound can remove one. Two
+failures used to erase the record anyway: a removal that failed, and a
+plugin listing that failed. The second is worse, because an empty list and
+a failed query were read the same, so one failed query deleted every
+record while the plugins stayed installed with their hooks live, and
+nothing afterwards knew Draugr had put them there. Draugr now keeps the
+record unless a removal succeeds, removes nothing while the listing has
+not answered, and installs again rather than trust a record alone.
+
+`dr-plugin disable` works from the saved choice by itself. It used to read
+the shared library first, which meant a package removed from that library
+could no longer be turned off — exactly when turning it off mattered.
+`dr-plugin enable` still requires the files, because it has to copy them.
+
 `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
 library access. If Draugr skips an untrusted file that sets one of these
 keys, it stops commands that act on the configuration.
@@ -142,6 +169,18 @@ loads. `dr-skills accept` records the contents of the store.
 These commands include hidden directories. Claude Code 2.1.221 listed
 a test skill named `.hidden-probe` alongside visible entries.
 In the same test, Claude Code did not read an entry nested one level deeper.
+
+For the agents sbx does not mount that store for, Draugr sends its own
+skills as file contents instead and writes them into the agent's skills
+directory inside the mound. That directory is shared: the agent can ship
+skills there — Hermes keeps 12 categories in it — and so can you. Draugr
+stamps what it writes, and removes only stamped directories. The write
+used to be less careful than the removal, so a Draugr skill whose name
+collided replaced a skill of yours and changed what the agent did with
+nothing left to say what it had replaced. Draugr now refuses to write into
+a directory holding a `SKILL.md` it did not stamp, and reports the
+collision; rename either side to resolve it. Both the write and the
+removal refuse to follow a link.
 
 `sbx skills import --help` describes five agent directories on the host
 that sbx merges into one store. Each agent has its own mount path.
@@ -442,6 +481,24 @@ any files. By default, rsync replaces a symlink at the destination with
 the file or directory from staging. In a test with rsync 3.2.7, the
 target of the link stayed intact. `tests/data.bats` guards against
 `--keep-dirlinks` because that flag makes rsync follow directory links.
+
+### The sign-in archive that crosses a recreate
+
+For an agent that signs in inside the mound, `dr-up --recreate` carries
+the sign-in into the new mound rather than make you sign in again.
+`DRAUGR_CRED_CARRY=off` turns that off. The archive comes out of the
+mound being replaced, which is the thing Draugr does not trust, so it is
+outside data even though both ends are Draugr's.
+
+The receiving mound used to unpack it straight into the home directory,
+which is enough for an archive holding `../`, an absolute path or a link
+to write wherever it points. That reaches `.bashrc` and every other file
+that runs on the next shell, in a mound you are about to work in. The
+agent module names the files it expects. The receiver now lists the
+archive first, refuses it whole if it holds any other name, refuses a link
+or a directory under an expected name, caps the size on both sides, and
+sets the mode itself rather than taking the sender's. One bad entry stops
+the carry, and a stopped carry costs one sign-in.
 
 ## Archives from another machine
 

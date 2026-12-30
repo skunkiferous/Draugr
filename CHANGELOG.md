@@ -53,7 +53,7 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   and the Antigravity side records only which of them this agent gets, in
   `$DRAUGR_PLUGIN_STORE/antigravity/library.json`. Nothing is fetched and no
   package is stored twice, which matters because a marketplace install needs
-  an active sign-in and the kit denies GitHub. Choose per agent with
+  an active sign-in and nothing fetched is nothing to review. Choose per agent with
   `dr-plugin enable <plugin>@<marketplace>` and `dr-plugin disable`, then
   `dr-plugin sync` after the shared library changes; `add`, `update`,
   `remove` and `search` refuse and name
@@ -193,6 +193,59 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   that warning. The probe behind the warning reads the full list whatever
   the setting says, for both agents, so a privacy setting can never present
   unexported work as nothing to lose.
+
+- The archive that carries a sign-in into a recreated mound is now checked
+  before anything is written. It comes out of the mound being replaced, so
+  it is outside data, and the receiving mound used to unpack it with `tar
+  -x` straight into the home directory. An archive holding `../`, an
+  absolute path, a link or any name the agent module did not ask for wrote
+  wherever it pointed, which reaches `.bashrc` and every dotfile that runs
+  on the next shell. Draugr now names the files it expects, refuses the
+  archive whole if it holds anything else, refuses a link or a directory
+  under an expected name, caps the size, and sets the mode itself rather
+  than taking the sender's. One bad entry stops the carry, which costs one
+  sign-in.
+
+- A mound no longer installs a plugin package older than the commit it was
+  asked for. A mount is fixed when the mound is built, so a library
+  republished afterwards still shows the old package, and the package
+  directory is named for the version, not the commit, so an unchanged
+  version looked right. Draugr installed it and then recorded the
+  *requested* commit against it, after which every later attach skipped the
+  update, a security fix included. The install now compares the mounted
+  library's own record of the commit and stops, naming `dr-up --recreate`.
+
+- Draugr no longer loses track of a plugin it installed in a mound. The
+  cleanup deleted its ownership record even when `agy plugin uninstall`
+  failed, so the plugin stayed with its hooks live and nothing afterwards
+  knew Draugr had put it there. A failed `agy plugin list` was also read as
+  an empty list, which made the cleanup delete every record while the
+  plugins remained. The record is now kept unless a removal succeeds,
+  nothing is removed while the list has not answered, and a failed list
+  reinstalls rather than trusts a record that only says Draugr installed
+  the plugin once.
+
+- `dr-plugin disable` works when the package is gone from the Claude
+  library. It went through the same code as `enable`, which reads that
+  library and stops when the package is missing, so a choice became
+  impossible to withdraw exactly when withdrawing it mattered: the plugin
+  stayed enabled and every mound that already had it kept running it.
+  `dr-plugin sync` even advised disabling it. A disable now works from the
+  saved choice alone, and `enable` still requires the files.
+
+- A bundled Draugr skill no longer replaces a skill Draugr did not write.
+  The directory it writes into is shared with the agent and the user —
+  Hermes ships 12 categories in it — and the cleanup had always been
+  careful to remove only stamped directories while the write was not, so a
+  Draugr skill whose name collided silently changed what the agent did. A
+  write into a directory holding an unstamped `SKILL.md` is now refused and
+  reported, and both the write and the cleanup refuse to follow a link.
+
+- `dr-plugin status` reports a writable mount of the plugin store before it
+  reports anything else. All three agent modules tested it only after
+  returning early for another agent, for `DRAUGR_PLUGIN_AUTO` being off, or
+  for no plugin being enabled, so the one command meant to explain the
+  wiring stayed silent about the thing that stops `dr-up`.
 
 - The Antigravity export no longer expands the names of the project records
   it selects. Those names come from a glob over `config/projects/*.json`,

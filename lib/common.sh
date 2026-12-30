@@ -4271,7 +4271,27 @@ _dr_skill_helpers() {
     cat <<'SH'
 _dr_skill() {
     _n=$1; _s=$2; _b=$3; _d="$_dr_skill_dir/$_n"
+    # A link writes outside the directory Draugr manages, so refuse to
+    # follow one rather than find out where it goes.
+    if [ -L "$_d" ] || [ -L "$_d/SKILL.md" ] || [ -L "$_d/.draugr-skill" ]; then
+        printf '%s\n' "draugr: not writing the skill $_n: $_d holds a link" >&2
+        return 0
+    fi
     if [ -f "$_d/.draugr-skill" ] && [ "$(cat "$_d/.draugr-skill")" = "$_s" ]; then return 0; fi
+    if [ -e "$_d" ] && [ ! -d "$_d" ]; then
+        printf '%s\n' "draugr: not writing the skill $_n: $_d is not a directory" >&2
+        return 0
+    fi
+    # Write only where Draugr wrote before. A skill already there belongs
+    # to the agent or to the user, and this directory is shared with both:
+    # Hermes ships 12 categories in it. Replacing a SKILL.md changes what
+    # the agent does, and leaves nothing to say what it used to say.
+    if [ ! -f "$_d/.draugr-skill" ] && [ -e "$_d/SKILL.md" ]; then
+        printf '%s\n' "draugr: not replacing the skill $_n, which Draugr did not write." >&2
+        printf '%s\n' "draugr: it is at $_d" >&2
+        printf '%s\n' "draugr: rename one of the two, then attach again." >&2
+        return 0
+    fi
     mkdir -p "$_d" || { printf '%s\n' "draugr: could not make $_d" >&2; return 0; }
     if ! printf %s "$_b" | base64 -d > "$_d/SKILL.md"; then
         printf '%s\n' "draugr: could not write the Draugr skill $_n" >&2
@@ -4281,10 +4301,16 @@ _dr_skill() {
 }
 _dr_skill_sweep() {
     for _d in "$_dr_skill_dir"/*/; do
-        [ -f "$_d/.draugr-skill" ] || continue
-        _n=${_d%/}; _n=${_n##*/}
+        _p=${_d%/}
+        # A link is not a directory Draugr made, whatever it points at,
+        # and rm -rf on one with a trailing slash does not mean what it
+        # looks like it means.
+        [ ! -L "$_p" ] || continue
+        [ -f "$_p/.draugr-skill" ] || continue
+        [ ! -L "$_p/.draugr-skill" ] || continue
+        _n=${_p##*/}
         case " $1 " in *" $_n "*) continue ;; esac
-        rm -rf "$_d"
+        rm -rf "$_p"
     done
 }
 SH
@@ -4897,6 +4923,21 @@ dr_mound_run() {
 #
 # Nothing here prints the value. Keep it that way, and do not add a
 # dr_debug call that includes it.
+#
+# The old mound produces the archive, so its content is whatever that
+# mound chose to put there. The mound being replaced is the one a user
+# recreates when they no longer trust it, so the receiving side treats the
+# archive as data from somewhere else: it decodes at most
+# DR_CRED_CARRY_MAX bytes, accepts only the member names the agent module
+# asked for, requires each to be a regular file, and extracts those names
+# and nothing else. An archive that fails any of those is dropped whole
+# and the new mound asks for a fresh sign-in, which costs one sign-in.
+#
+# A sign-in is a few kilobytes. The cap is far above that and well below
+# anything that would matter in memory, so a legitimate carry never meets
+# it. It is a bound on a hostile archive, not a size anyone should tune,
+# which is why it is a constant here and not a configuration key.
+declare -gr DR_CRED_CARRY_MAX=1048576
 
 # Print a base64 archive of the agent's sign-in files, or return 1.
 #
@@ -4936,6 +4977,16 @@ dr_cred_carry_read() {
     # started the mound first. Keep the one line that is entirely base64.
     out=$(printf '%s\n' "$out" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | tail -n 1)
     [ -n "$out" ] || return 1
+
+    # Refuse a blob that cannot be a sign-in before the host holds it.
+    # base64 is four characters for every three bytes, so compare against
+    # the cap in its encoded length. The receiving side checks the decoded
+    # size as well; this one keeps an absurd value out of a shell variable
+    # and off the next command's stdin.
+    if [ ${#out} -gt $(( DR_CRED_CARRY_MAX * 4 / 3 + 4 )) ]; then
+        dr_warn "the $DRAUGR_AGENT sign-in archive is larger than Draugr carries. Not carrying it"
+        return 1
+    fi
     printf '%s' "$out"
 }
 
@@ -4943,14 +4994,96 @@ dr_cred_carry_read() {
 #
 # umask keeps a mode the archive does not carry away from the group and
 # other users. tar restores the recorded mode for the files it holds.
+#
+# The archive came from the mound being replaced, so nothing here trusts
+# its shape. It is decoded to a temporary file one byte past the cap, so
+# a transfer that is too large is detected rather than silently cut; every
+# member is checked against the names this agent asked for and against
+# being a regular file; and the extraction names those members explicitly,
+# so a member added to the archive is not written even if the listing
+# somehow passed. Extracting the whole archive in the home directory would
+# have let the old mound place any file it liked in its replacement.
 dr_cred_carry_write() {
-    # $HOME is the mound's, as above.
+    local raw
+    local -a files=()
+    raw=$(dr_agent_cred_files) || return 1
+    [ -n "$raw" ] || return 1
+    mapfile -t files <<< "$raw"
+    [ ${#files[@]} -gt 0 ] || return 1
+
+    # $HOME, $1 and $work belong to the mound shell, not this one.
     # shellcheck disable=SC2016
     dr_mound_run '
         cd "$HOME" || exit 1
         umask 077
-        base64 -d | tar -xf -
-    ' >/dev/null 2>&1
+        max=$1; shift
+        [ "$#" -gt 0 ] || exit 1
+
+        work=$(mktemp -d) || exit 1
+        trap "rm -rf \"$work\"" EXIT INT TERM
+
+        # Cap the encoded stream at what the cap allows once decoded. A
+        # sender that goes past it has its archive cut, and a cut archive
+        # fails to list below rather than landing as a damaged file.
+        head -c "$(( max * 4 / 3 + 8 ))" | base64 -d > "$work/blob" 2>/dev/null
+        size=$(wc -c < "$work/blob") || exit 1
+        [ "$size" -gt 0 ] || exit 1
+        [ "$size" -le "$max" ] || exit 1
+
+        # Every member has to be one of the names the agent asked for.
+        # Comparing the whole name rejects an absolute path, a .. above
+        # the home directory, and any extra file, in one test.
+        tar -tf "$work/blob" > "$work/names" 2>/dev/null || exit 1
+        [ -s "$work/names" ] || exit 1
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            ok=0
+            for want in "$@"; do
+                if [ "$name" = "$want" ]; then ok=1; break; fi
+            done
+            [ "$ok" = 1 ] || exit 1
+        done < "$work/names"
+
+        # Unpack into an empty directory, naming the members from the
+        # listing just checked, so a member the listing did not show is
+        # not written either. Nothing is in place yet, so a link or a
+        # directory under an expected name can still be refused before the
+        # home directory changes.
+        #
+        # Name the listing and not the full expected list. A sign-in may
+        # legitimately be one file of the two, because the sending side
+        # archives only the files that exist, and naming an absent member
+        # makes tar fail the whole transfer.
+        mkdir -p "$work/tree" || exit 1
+        tar -xf "$work/blob" -C "$work/tree" -T "$work/names" || exit 1
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            [ ! -L "$work/tree/$name" ] || exit 1
+            [ -f "$work/tree/$name" ] || exit 1
+        done < "$work/names"
+
+        # Put each file in place. Walk the directories leading to it and
+        # refuse a link at any of them, so nothing is written through one.
+        for want in "$@"; do
+            [ -f "$work/tree/$want" ] || continue
+            built=
+            rest=$want
+            while [ "$rest" != "${rest#*/}" ]; do
+                part=${rest%%/*}
+                rest=${rest#*/}
+                [ -n "$part" ] || exit 1
+                built=${built:+$built/}$part
+                [ ! -L "$built" ] || exit 1
+                mkdir -p "$built" || exit 1
+                [ ! -L "$built" ] || exit 1
+            done
+            [ ! -L "$want" ] || exit 1
+            # Write the content into a new file rather than copying the
+            # archive entry, so the mode is this umask and not a mode the
+            # sending side chose.
+            cat "$work/tree/$want" > "$want" || exit 1
+        done
+    ' "$DR_CRED_CARRY_MAX" "${files[@]}" >/dev/null 2>&1
 }
 
 # dr_stage: create a temporary directory that sbx.exe can access.

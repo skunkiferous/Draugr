@@ -630,13 +630,25 @@ dr_agent_plugin_attach() {
     # Build the keep list as the script runs, so the sweep at the end
     # knows exactly which plugins this attach wanted.
     _dr_agy_plugin_helpers
+    # Name the manifest of the library this mound has mounted, so the
+    # install can check the package it is about to install against the
+    # commit this attach asked for.
+    [ -z "$rows" ] || printf '_dr_agy_manifest=%s\n' \
+        "$(dr_shquote "$mount/installed_plugins.json")"
     printf '_dr_keep=""\n'
     while IFS=$'\t' read -r name version sha path; do
         [ -n "$name" ] || continue
         printf '_dr_keep="$_dr_keep %s"\n' "$(dr_shquote "$name")"
-        printf '_dr_agy_install %s %s %s\n' \
+        # installed_plugins.json keys a package as <plugin>@<marketplace>.
+        # The path is cache/<marketplace>/<plugin>/<version>, so the key
+        # comes from the path rather than from the name agy registered,
+        # which can differ from the name in the Claude manifest.
+        printf '_dr_agy_install %s %s %s %s %s\n' \
             "$(dr_shquote "$name")" "$(dr_shquote "$version $sha")" \
-            "$(dr_shquote "$mount/$path")"
+            "$(dr_shquote "$mount/$path")" \
+            "$(dr_shquote "$(printf '%s' "$path" |
+                awk -F/ 'NF >= 4 { printf "%s@%s", $3, $2 }')")" \
+            "$(dr_shquote "$sha")"
     done <<< "$rows"
     printf '_dr_agy_sweep "$_dr_keep"\n'
 }
@@ -652,17 +664,65 @@ dr_agent_plugin_attach() {
 _dr_agy_plugin_helpers() {
     cat <<'SH'
 _dr_agy_dir="$HOME/.draugr/agy-plugins"
-_dr_agy_list=$(agy plugin list --json 2>/dev/null | jq -r '.[]?.name' 2>/dev/null)
+
+# Read the installed plugins, and record whether the query answered at
+# all. An empty list is an answer; a failed query is not. The two used to
+# look the same, because the status of the pipeline was discarded, so a
+# failed query read as "nothing is installed" and the sweep then deleted
+# Draugr's record of plugins that were still there.
+_dr_agy_refresh() {
+    # Clear the list before the query, so a failure cannot leave an earlier
+    # answer behind for the next reader to treat as current. _dr_agy_ok is
+    # the place that says the state is unknown, and the sweep is its only
+    # reader: everything else is safe with an empty list, because an empty
+    # list makes it install rather than skip. The clearing is redundant
+    # with that guard and no test fails without it. It is here so a reader
+    # added later cannot inherit a stale answer.
+    _dr_agy_ok=0
+    _dr_agy_list=
+    _dr_agy_raw=$(agy plugin list --json 2>/dev/null) || return 1
+    _dr_agy_list=$(printf '%s' "$_dr_agy_raw" | jq -r '.[]?.name' 2>/dev/null) \
+        || return 1
+    _dr_agy_ok=1
+    return 0
+}
+_dr_agy_refresh || printf '%s\n' \
+    "draugr: could not read the installed Antigravity plugins." >&2
 _dr_agy_listed() { printf '%s\n' "$_dr_agy_list" | grep -qxF "$1"; }
 _dr_agy_install() {
-    _n=$1; _stamp=$2; _src=$3
+    _n=$1; _stamp=$2; _src=$3; _key=$4; _sha=$5
     if [ ! -d "$_src" ]; then
         printf '%s\n' "draugr: the mounted library has no package for $_n." >&2
         printf '%s\n' "draugr: the mount can still point to an older library." >&2
         printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
         exit 1
     fi
-    if [ -f "$_dr_agy_dir/$_n" ] && [ "$(cat "$_dr_agy_dir/$_n")" = "$_stamp" ] \
+    # Check the mounted package against the commit this attach asked for.
+    # A mount is fixed when the mound is built, so a library republished
+    # since then still shows the old package here. Installing that and
+    # then recording the new commit would make every later attach skip the
+    # update, including one that carries a fix.
+    if [ -n "$_key" ] && [ -n "$_sha" ]; then
+        _have=$(jq -r --arg k "$_key" '.plugins[$k][0].gitCommitSha // ""' \
+                "$_dr_agy_manifest" 2>/dev/null)
+        if [ -z "$_have" ]; then
+            printf '%s\n' "draugr: the mounted library records no commit for $_n." >&2
+            printf '%s\n' "draugr: publish the library again:  dr-plugin sync" >&2
+            exit 1
+        fi
+        if [ "$_have" != "$_sha" ]; then
+            printf '%s\n' "draugr: the library copy of $_n is at $_have, not $_sha." >&2
+            printf '%s\n' "draugr: this mound sees an older library." >&2
+            printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
+            exit 1
+        fi
+    fi
+    # Skip the install only when the record matches AND the plugin is
+    # there now. The record says Draugr installed it once, which is not the
+    # same thing: somebody can remove a plugin by hand. A failed query
+    # leaves the list empty, which fails this check and installs again.
+    if [ -f "$_dr_agy_dir/$_n" ] \
+        && [ "$(cat "$_dr_agy_dir/$_n")" = "$_stamp" ] \
         && _dr_agy_listed "$_n"; then
         return 0
     fi
@@ -672,8 +732,9 @@ _dr_agy_install() {
     fi
     # agy names the plugin from its manifest. Report a name that does not
     # match, because the sweep would then never remove this plugin.
-    _dr_agy_list=$(agy plugin list --json 2>/dev/null | jq -r '.[]?.name' 2>/dev/null)
-    if ! _dr_agy_listed "$_n"; then
+    _dr_agy_refresh || printf '%s\n' \
+        "draugr: could not read the installed Antigravity plugins." >&2
+    if [ "$_dr_agy_ok" = 1 ] && ! _dr_agy_listed "$_n"; then
         printf '%s\n' "draugr: agy installed $_src but lists no plugin named $_n." >&2
         printf '%s\n' "draugr: it lists: $(printf '%s' "$_dr_agy_list" | tr '\n' ' ')" >&2
         printf '%s\n' "draugr: record the right name:  dr-plugin sync" >&2
@@ -682,13 +743,28 @@ _dr_agy_install() {
     printf '%s\n' "$_stamp" > "$_dr_agy_dir/$_n"
 }
 _dr_agy_sweep() {
+    # Remove nothing while the installed list is unknown. Deleting the
+    # record of a plugin that is still installed loses it for good: the
+    # next attach no longer knows Draugr put it there, so it is never
+    # removed and never reported.
+    if [ "$_dr_agy_ok" != 1 ]; then
+        printf '%s\n' "draugr: not removing any plugin, because the installed list did not answer." >&2
+        printf '%s\n' "draugr: Draugr keeps its record, so the next attach tries again." >&2
+        return 0
+    fi
     for _f in "$_dr_agy_dir"/*; do
         [ -f "$_f" ] || continue
         _n=${_f##*/}
         case " $1 " in *" $_n "*) continue ;; esac
         if _dr_agy_listed "$_n"; then
-            agy plugin uninstall "$_n" >/dev/null 2>&1 \
-                || printf '%s\n' "draugr: could not remove the plugin $_n" >&2
+            # Keep the record when the removal fails. It used to go either
+            # way, which left the plugin installed with its hooks live and
+            # nothing to say Draugr had put it there.
+            if ! agy plugin uninstall "$_n" >/dev/null 2>&1; then
+                printf '%s\n' "draugr: could not remove the plugin $_n" >&2
+                printf '%s\n' "draugr: keeping Draugr's record of it, so the next attach tries again." >&2
+                continue
+            fi
         fi
         rm -f "$_f"
     done

@@ -1452,6 +1452,10 @@ printf '%s\n' "$*" >> "$AGY_CALLS"
 : > "$AGY_STATE" 2>/dev/null || true
 case "$1 $2" in
 "plugin list")
+    # AGY_LIST_FAILS makes the query fail the way a broken agy would. An
+    # empty list and a failed query are different answers, and Draugr used
+    # to read them the same.
+    [ -n "${AGY_LIST_FAILS:-}" ] && exit 1
     printf '['
     _first=1
     while IFS= read -r _n; do
@@ -1468,6 +1472,9 @@ case "$1 $2" in
     grep -qxF "$_n" "$AGY_INSTALLED" || printf '%s\n' "$_n" >> "$AGY_INSTALLED"
     ;;
 "plugin uninstall")
+    # AGY_UNINSTALL_FAILS leaves the plugin installed and reports failure,
+    # so a test can check what Draugr does with its own record then.
+    [ -n "${AGY_UNINSTALL_FAILS:-}" ] && exit 1
     grep -qxF "$3" "$AGY_INSTALLED" || exit 1
     grep -vxF "$3" "$AGY_INSTALLED" > "$AGY_INSTALLED.next" || true
     mv "$AGY_INSTALLED.next" "$AGY_INSTALLED"
@@ -1619,12 +1626,145 @@ agy_attach_apply() {
     agy_attach_apply
     [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
 
-    # A new commit at the same version must install again.
-    jq '(.plugins[] | select(.id=="alpha@mkt1")).sha="3333333333333333333333333333333333333333"' \
-        "$AROOT/library.json" > "$AROOT/library.next"
-    mv "$AROOT/library.next" "$AROOT/library.json"
+    # A new commit at the same version must install again. A real
+    # republication moves two records: the choice in the Antigravity
+    # library, and the manifest of the Claude library this mound mounts.
+    # Moving only the first is a stale mount, which the test below covers.
+    agy_set_commit 3333333333333333333333333333333333333333 both
     agy_attach_apply
     [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 2 ]
+}
+
+# Point the recorded commit at a new value. "choice" moves only the
+# Antigravity library, "both" moves the mounted Claude manifest with it.
+agy_set_commit() {
+    local sha=$1 where=$2
+    jq --arg s "$sha" '(.plugins[] | select(.id=="alpha@mkt1")).sha=$s' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+    [ "$where" = both ] || return 0
+    jq --arg s "$sha" '.plugins["alpha@mkt1"][0].gitCommitSha=$s' \
+        "$STORE/seed/installed_plugins.json" > "$STORE/seed/ip.next"
+    mv "$STORE/seed/ip.next" "$STORE/seed/installed_plugins.json"
+}
+
+# The package directory is named for the version and not the commit, so an
+# older mount holding the same version looks right. Draugr installed it and
+# then wrote the requested commit as the stamp, after which every later
+# attach skipped the update, a security fix included.
+@test "antigravity plugins: refuses a mounted package at an older commit" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    local stamp="$DR_TMP/ahome/.draugr/agy-plugins/alpha"
+    [ "$(cat "$stamp")" = "1.0.0 1111111111111111111111111111111111111111" ]
+
+    # Move the choice forward and leave the mounted library where it was,
+    # which is what a mound built before the republication sees.
+    agy_set_commit 3333333333333333333333333333333333333333 choice
+
+    run agy_attach_apply
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the library copy of alpha is at"* ]]
+    [[ "$output" == *"dr-up --recreate"* ]]
+
+    # The old package must not be recorded under the new commit.
+    [ "$(cat "$stamp")" = "1.0.0 1111111111111111111111111111111111111111" ]
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
+}
+
+@test "antigravity plugins: refuses a mounted library that records no commit" {
+    setup_agy_store
+    agy_mock_install
+    jq 'del(.plugins["alpha@mkt1"][0].gitCommitSha)' \
+        "$STORE/seed/installed_plugins.json" > "$STORE/seed/ip.next"
+    mv "$STORE/seed/ip.next" "$STORE/seed/installed_plugins.json"
+
+    run agy_attach_apply
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"records no commit"* ]]
+    [ ! -e "$DR_TMP/ahome/.draugr/agy-plugins/alpha" ]
+}
+
+# A removal that failed used to delete Draugr's record anyway. The plugin
+# stayed installed with its hooks live, and nothing afterwards knew Draugr
+# had put it there, so it was never removed and never reported.
+@test "antigravity plugins: a failed removal keeps Draugr's record" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    local stamp="$DR_TMP/ahome/.draugr/agy-plugins/alpha"
+    [ -f "$stamp" ]
+
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).enabled=false' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+
+    AGY_UNINSTALL_FAILS=1 run agy_attach_apply
+    [[ "$output" == *"could not remove the plugin alpha"* ]]
+    [[ "$output" == *"next attach tries again"* ]]
+    # The record stays, and the plugin is still installed.
+    [ -f "$stamp" ]
+    [ "$(cat "$DR_TMP/installed")" = alpha ]
+
+    # The next attach, with a working agy, finishes the job.
+    agy_attach_apply
+    [ ! -e "$stamp" ]
+    [ -z "$(cat "$DR_TMP/installed")" ]
+}
+
+# An empty list and a failed query are different answers. Reading them the
+# same made a failed query look like "nothing is installed", and the sweep
+# then deleted every record while the plugins stayed.
+@test "antigravity plugins: a failed list removes nothing" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    local stamp="$DR_TMP/ahome/.draugr/agy-plugins/alpha"
+    [ -f "$stamp" ]
+
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).enabled=false' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+
+    AGY_LIST_FAILS=1 run agy_attach_apply
+    [[ "$output" == *"could not read the installed Antigravity plugins"* ]]
+    [[ "$output" == *"not removing any plugin"* ]]
+    [ -f "$stamp" ]
+    [ "$(cat "$DR_TMP/installed")" = alpha ]
+}
+
+# A record says Draugr installed the plugin once. It does not say the plugin
+# is there now, and a query that failed cannot show it either. Trusting the
+# record then left a project without a plugin it asks for, and said nothing.
+@test "antigravity plugins: a failed list installs again" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
+
+    # Nothing changed, so a working agy still does not install again.
+    agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 1 ]
+
+    AGY_LIST_FAILS=1 agy_attach_apply
+    [ "$(grep -c 'plugin install' "$DR_TMP/calls")" -eq 2 ]
+}
+
+# The control for the two above. With a working agy the sweep still
+# removes the plugin and its record, so neither test passes because the
+# sweep stopped working altogether.
+@test "antigravity plugins: a working agy still sweeps" {
+    setup_agy_store
+    agy_mock_install
+    agy_attach_apply
+    jq '(.plugins[] | select(.id=="alpha@mkt1")).enabled=false' \
+        "$AROOT/library.json" > "$AROOT/library.next"
+    mv "$AROOT/library.next" "$AROOT/library.json"
+
+    agy_attach_apply
+    [ ! -e "$DR_TMP/ahome/.draugr/agy-plugins/alpha" ]
+    [ -z "$(cat "$DR_TMP/installed")" ]
 }
 
 @test "antigravity plugins: removes a plugin you disabled" {
@@ -1676,6 +1816,78 @@ agy_attach_apply() {
     run dr_agent_plugin_attach
     [ "$status" -eq 0 ]
     [ -z "$output" ]
+}
+
+# --- withdrawing a choice -----------------------------------------------------
+
+# Run the Antigravity dr-plugin verbs against the fixture store.
+agy_plugin() {
+    . "$DR_ROOT/lib/plugins/antigravity.sh"
+    dr_antigravity_plugins "$@"
+}
+
+# Take the package out of the Claude library, which is what an uninstall
+# there leaves behind: a choice pointing at nothing.
+agy_drop_package() {
+    jq 'del(.plugins["alpha@mkt1"])' "$STORE/seed/installed_plugins.json" \
+        > "$STORE/seed/ip.next"
+    mv "$STORE/seed/ip.next" "$STORE/seed/installed_plugins.json"
+    rm -rf "$STORE/seed/cache/mkt1/alpha"
+}
+
+# A disable used to read the Claude library, so a package removed there made
+# the choice impossible to withdraw. The plugin stayed enabled and every
+# mound that already had it kept running it.
+@test "dr-plugin disable: turns a plugin off after its package is gone" {
+    setup_agy_store
+    agy_plugin enable alpha@mkt1
+    [ "$(jq -r '.plugins[] | select(.id=="alpha@mkt1").enabled' "$AROOT/library.json")" \
+        = true ]
+
+    agy_drop_package
+    run agy_plugin disable alpha@mkt1
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '.plugins[] | select(.id=="alpha@mkt1").enabled' "$AROOT/library.json")" \
+        = false ]
+    # A disabled plugin is no longer offered to a mound.
+    run dr_antigravity_enabled_rows "$AROOT"
+    [ -z "$output" ]
+}
+
+# The control. An enable needs the files, so it must still refuse, or the
+# fix above would have turned off the check for both verbs.
+@test "dr-plugin enable: still refuses when the package is gone" {
+    setup_agy_store
+    agy_plugin enable alpha@mkt1
+    agy_drop_package
+    run agy_plugin enable alpha@mkt1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not in the Claude plugin library"* ]]
+    # The earlier choice is untouched, so nothing is silently withdrawn.
+    [ "$(jq -r '.plugins[] | select(.id=="alpha@mkt1").enabled' "$AROOT/library.json")" \
+        = true ]
+}
+
+@test "dr-plugin disable: refuses an identity nothing has heard of" {
+    setup_agy_store
+    run agy_plugin disable nosuch@mkt1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nothing is chosen for nosuch@mkt1"* ]]
+}
+
+# Disabling one choice must not touch the others.
+@test "dr-plugin disable: leaves every other choice alone" {
+    setup_agy_store
+    agy_plugin enable alpha@mkt1
+    agy_plugin enable beta@mkt2
+    agy_drop_package
+    agy_plugin disable alpha@mkt1
+    [ "$(jq -r '.plugins[] | select(.id=="beta@mkt2").enabled' "$AROOT/library.json")" \
+        = true ]
+    [ "$(jq -r '.plugins | length' "$AROOT/library.json")" -eq 2 ]
+    # The recorded version and commit of the untouched choice stay put.
+    [ "$(jq -r '.plugins[] | select(.id=="beta@mkt2").sha' "$AROOT/library.json")" \
+        = 2222222222222222222222222222222222222222 ]
 }
 
 @test "dr-plugin: routes Antigravity before the Claude Code layout" {

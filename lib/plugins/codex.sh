@@ -169,6 +169,15 @@ _dr_cp_register() {
 _dr_cp_wiring() {
     local mount kit item path dir was bad covered=''
     dr_heading "library in this project"
+    # dr-up refuses while a mount can write to the store, whatever this
+    # project runs and whether or not automatic installation is on. Say so
+    # before the branches below, which used to return first and hide it.
+    if bad=$(dr_plugin_mount_conflict); then
+        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
+        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
+        return 0
+    fi
+
     if [ "$DRAUGR_AGENT" != codex ]; then
         printf '  %s\n' "This project runs $DRAUGR_AGENT, so the Codex library is not used here." >&2
         return 0
@@ -198,13 +207,6 @@ _dr_cp_wiring() {
     if ! dr_codex_library_dir >/dev/null; then
         printf '  %s\n' "No enabled plugins. The next build skips automatic installation." >&2
         _dr_cp_recorded
-        return 0
-    fi
-
-    # A writable overlap stops dr-up, so say that before anything else.
-    if bad=$(dr_plugin_mount_conflict); then
-        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
-        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
         return 0
     fi
 
