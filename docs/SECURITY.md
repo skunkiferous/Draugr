@@ -29,16 +29,27 @@ the mound can read those files too.
 
 A writable mount can let one project change the packages that other
 projects install. `dr-up` requires `:ro` on any entry in `DRAUGR_MOUNTS`
-that covers a plugin library, a parent or a subdirectory. With no suffix,
-sbx chooses the access mode, so Draugr rejects that entry too.
+that covers the plugin store, a parent or a subdirectory. With no suffix,
+sbx chooses the access mode, so Draugr rejects that entry too. A suffix
+Draugr does not recognise is treated as writable rather than trusted.
 
-When you set `DRAUGR_PLUGIN_STORE`, `dr-up` protects both the Codex and
-Hermes libraries in every project. This rule applies even if the project
-uses another agent or all plugins are disabled. The check once asked
-whether this project installs plugins. A project running a third agent
-could then mount either library with write access. `DRAUGR_PLUGIN_AUTO=false`
-stops automatic installation. It leaves access through your own mounts
-unchanged.
+When you set `DRAUGR_PLUGIN_STORE`, `dr-up` protects the whole store in
+every project. This rule applies even if the project uses another agent
+or all plugins are disabled. The check once asked whether this project
+installs plugins. A project running a third agent could then mount a
+library with write access. `DRAUGR_PLUGIN_AUTO=false` stops automatic
+installation. It leaves access through your own mounts unchanged.
+
+The check guards the store rather than one directory inside it. Draugr
+had one check per agent, each covering `$DRAUGR_PLUGIN_STORE/<agent>`,
+and that shape left two gaps. The packages Claude Code and Antigravity
+projects install sit at `$DRAUGR_PLUGIN_STORE/seed`, a sibling of those
+directories that belonged to no agent's check, so any project could mount
+them writable. Each check also gave up when its own directory was absent,
+so on a host whose store held only a Claude library, a writable mount of
+the entire store went unreported. One check now covers the store, does
+not require it to exist, and runs in `dr-up`, `dr-status`, `dr-doctor`
+and `dr-plugin status`.
 
 `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
 library access. If Draugr skips an untrusted file that sets one of these

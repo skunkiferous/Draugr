@@ -833,6 +833,7 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
     DRAUGR_AGENT                         # which agent and library to use
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
+    DRAUGR_CRED_CARRY                    # whether a sign-in survives a recreate
 )
 
 # Allow commands that report the configuration or remove a mound.
@@ -956,6 +957,16 @@ _dr_defaults() {
     # took 4.2s and a start of an already running mound took 0.36s.
     # For a project with no background services, you can turn it on.
     DRAUGR_STOP_ON_EXIT=false
+
+    # Carry the agent's sign-in into the mound that dr-up --recreate
+    # builds, so a rebuild does not ask you to sign in again.
+    #
+    # Set this to off when you recreate a mound to drop a session you no
+    # longer trust. Draugr takes only on and off, because a value it does
+    # not understand used to mean on, and a misspelled opt-out therefore
+    # carried the sign-in. Skipping the copy does not revoke the session.
+    # Revoke it with the provider if you suspect it is known to someone.
+    DRAUGR_CRED_CARRY=on
 
     # Choose what to do if the directory has no Git repository.
     # By default, stop so a mistyped path cannot create a repository.
@@ -4364,15 +4375,67 @@ dr_codex_plugin_skills() {
 # the whole host.
 
 # dr_plugin_library_root <agent> locates a shared library for any project.
-# Use this for write protection. dr_codex_library_dir and
-# dr_hermes_library_dir decide whether to install plugins. A project can
-# write through a mount even when it installs nothing.
+# Use this to name a library in a message. dr_plugin_mount_conflict does
+# the write protection. dr_codex_library_dir and dr_hermes_library_dir
+# decide whether to install plugins.
 dr_plugin_library_root() {
     local root
     [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
     root=${DRAUGR_PLUGIN_STORE%/}/$1
     [ -d "$root" ] || return 1
     printf '%s' "$root"
+}
+
+# dr_plugin_mount_conflict reports the first mount that can give this mound
+# write access to the shared plugin store. Return 1 if none conflict.
+#
+# Guard the whole store, not one agent's directory inside it. Draugr used
+# to have one check per agent, each guarding $DRAUGR_PLUGIN_STORE/<agent>.
+# The packages that Claude and Antigravity projects install sit at
+# $DRAUGR_PLUGIN_STORE/seed, which is a sibling of those directories and
+# belonged to no agent's check, so every project could mount it writable.
+# Guarding the store covers the published packages, the staging and build
+# directories and the previous publication at once, and a directory added
+# later needs no second check.
+#
+# A project can write through a mount even when it installs nothing, so
+# this check ignores the current agent and DRAUGR_PLUGIN_AUTO.
+#
+# Do not require the store to exist. The per-agent checks each gave up
+# when their directory was absent, so on a host whose store held only a
+# Claude library, a writable mount of the whole store passed unreported.
+# An absent directory is created by the next dr-plugin run, and the mount
+# reaches it then.
+#
+# Require :ro for the store, its parents and its subdirectories. A mount
+# with no suffix lets sbx choose the mode, and a suffix this function does
+# not know is treated as writable rather than trusted.
+dr_plugin_mount_conflict() {
+    local root item path mode
+    [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
+    root=${DRAUGR_PLUGIN_STORE%/}
+    [ -n "$root" ] || return 1
+    for item in ${DRAUGR_MOUNTS:-}; do
+        mode=
+        case "$item" in
+            *:ro) mode=ro; path=${item%:ro} ;;
+            *:rw) mode=rw; path=${item%:rw} ;;
+            *)    path=$item ;;
+        esac
+        path=${path%/}
+        [ -n "$path" ] || continue
+        [ "$mode" != ro ] || continue
+        # Compare the text first, because dr_path_contained resolves both
+        # sides and gives up when the store is not on disk yet. The text
+        # match still names an exact mount of a store that does not exist.
+        if [ "$path" = "$root" ] \
+            || dr_path_contained "$path" "$root" \
+            || dr_path_contained "$root" "$path"; then
+            printf '%s' "$item"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # dr_codex_library_dir prints the Codex store root. Return 1 unless this
@@ -4431,38 +4494,9 @@ dr_codex_library_digest() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# dr_codex_mount_conflict prints the first mount that can give the mound write
-# access to the shared library. Return 1 if none conflict.
-#
-# Require :ro for the library, its parents and its subdirectories. Without a
-# suffix, sbx chooses the mode. Write access to staging can also change the
-# next publication.
-dr_codex_mount_conflict() {
-    local root item path mode
-    root=$(dr_plugin_library_root codex) || return 1
-    for item in ${DRAUGR_MOUNTS:-}; do
-        mode=
-        case "$item" in
-            *:ro) mode=ro; path=${item%:ro} ;;
-            *:rw) mode=rw; path=${item%:rw} ;;
-            *)    path=$item ;;
-        esac
-        path=${path%/}
-        [ -n "$path" ] || continue
-        [ "$mode" != ro ] || continue
-        if [ "$path" = "$root" ] \
-            || dr_path_contained "$path" "$root" \
-            || dr_path_contained "$root" "$path"; then
-            printf '%s' "$item"
-            return 0
-        fi
-    done
-    return 1
-}
-
 # dr_codex_auto_mount prints the read-only mount for the published files. If a
 # read-only mount already covers that path, return 1 with no output.
-# dr_codex_mount_conflict handles writable mounts separately.
+# dr_plugin_mount_conflict handles writable mounts separately.
 # Report writable mounts separately in dr-up, dr-status and dr-plugin
 # status. Changing the automatic mount alone cannot remove write access.
 dr_codex_auto_mount() {
@@ -4518,7 +4552,7 @@ dr_hermes_enabled_rows() {
 # Return 1 with no output when a read-only mount already covers it.
 #
 # Writable overlap is not checked here. dr-up and dr-plugin status each
-# report that separately, through dr_hermes_mount_conflict.
+# report that separately, through dr_plugin_mount_conflict.
 dr_hermes_auto_mount() {
     local dir item path
     dir=$(dr_hermes_mount_dir) || return 1
@@ -4530,33 +4564,6 @@ dr_hermes_auto_mount() {
         dr_path_contained "$path" "$dir" && return 1
     done
     printf '%s:ro' "$dir"
-}
-
-# dr_hermes_mount_conflict reports a mount that can give the project write
-# access to plugins that other projects use.
-dr_hermes_mount_conflict() {
-    local root item path mode
-    root=$(dr_plugin_library_root hermes) || return 1
-    for item in ${DRAUGR_MOUNTS:-}; do
-        mode=
-        case "$item" in
-            *:ro) mode=ro; path=${item%:ro} ;;
-            *:rw) mode=rw; path=${item%:rw} ;;
-            *)    path=$item ;;
-        esac
-        path=${path%/}
-        [ -n "$path" ] || continue
-        [ "$mode" != ro ] || continue
-        # Look for writable mounts of both parent directories and
-        # subdirectories.
-        if [ "$path" = "$root" ] \
-            || dr_path_contained "$path" "$root" \
-            || dr_path_contained "$root" "$path"; then
-            printf '%s' "$item"
-            return 0
-        fi
-    done
-    return 1
 }
 
 
@@ -4656,31 +4663,6 @@ dr_antigravity_auto_mount() {
     printf '%s:ro' "$dir"
 }
 
-# dr_antigravity_mount_conflict reports a mount that can give the project
-# write access to the Antigravity library. The root sits inside the plugin
-# store, so a writable mount of the whole store is reported here too.
-dr_antigravity_mount_conflict() {
-    local root item path mode
-    root=$(dr_plugin_library_root antigravity) || return 1
-    for item in ${DRAUGR_MOUNTS:-}; do
-        mode=
-        case "$item" in
-            *:ro) mode=ro; path=${item%:ro} ;;
-            *:rw) mode=rw; path=${item%:rw} ;;
-            *)    path=$item ;;
-        esac
-        path=${path%/}
-        [ -n "$path" ] || continue
-        [ "$mode" != ro ] || continue
-        if [ "$path" = "$root" ] \
-            || dr_path_contained "$path" "$root" \
-            || dr_path_contained "$root" "$path"; then
-            printf '%s' "$item"
-            return 0
-        fi
-    done
-    return 1
-}
 # dr_codex_kit_dir prints the path for the generated kit. Keep it separate
 # from the kits that users edit.
 #

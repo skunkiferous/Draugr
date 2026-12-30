@@ -482,7 +482,7 @@ codex_lib() {
     codex_lib
     DRAUGR_MOUNTS="$LIB_ROOT:rw" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
-    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"write access to the shared plugin store"* ]]
     [[ "$output" == *":ro suffix"* ]]
     # The advice used to name DRAUGR_PLUGIN_AUTO=false. That setting silences
     # this check and leaves the writable mount in place, so it is not a fix.
@@ -493,7 +493,7 @@ codex_lib() {
     codex_lib
     DRAUGR_MOUNTS="${LIB_ROOT%/codex}:rw" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
-    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"write access to the shared plugin store"* ]]
 }
 
 # A writable mount of a directory INSIDE the library reaches staging, which
@@ -502,7 +502,7 @@ codex_lib() {
     codex_lib
     DRAUGR_MOUNTS="$LIB_ROOT/seed:rw" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
-    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"write access to the shared plugin store"* ]]
 }
 
 # No suffix leaves the mode to sbx, which is not a promise of read-only.
@@ -510,7 +510,7 @@ codex_lib() {
     codex_lib
     DRAUGR_MOUNTS="$LIB_ROOT" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
-    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"write access to the shared plugin store"* ]]
 }
 
 # The control: read-only is the promise, so it is accepted.
@@ -527,7 +527,7 @@ codex_lib() {
     codex_lib
     DRAUGR_MOUNTS="$LIB_ROOT:ro $LIB_ROOT/seed:rw" DR_MOCK_STATE=absent run dr-up --print
     [ "$status" -ne 0 ]
-    [[ "$output" == *"write access to the Codex plugin library"* ]]
+    [[ "$output" == *"write access to the shared plugin store"* ]]
 }
 
 # If the host already mounts a parent directory read-only, avoid a second
@@ -1671,6 +1671,30 @@ cred_fixture() {
     # as well as inactive.
     [[ "$output" != *"carrying the antigravity sign-in"* ]]
     [[ "$output" != *"restored the antigravity sign-in"* ]]
+}
+
+# A value Draugr does not understand used to mean on, so someone who wrote
+# no, false or 0 kept the sign-in while believing they had dropped it.
+@test "dr-up: --recreate refuses a DRAUGR_CRED_CARRY value it cannot read" {
+    cred_fixture
+    dr_mound_answers
+    DRAUGR_CRED_CARRY=no DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_CRED_CARRY"* ]]
+    [[ "$output" == *"Use on or off"* ]]
+
+    # Refusing is the point. The sign-in must not travel on the way out.
+    [[ "$output" != *"carrying the antigravity sign-in"* ]]
+}
+
+@test "dr-up: DRAUGR_CRED_CARRY=on carries the sign-in" {
+    # The control for the test above. on is the default, so this proves the
+    # refusal rejects the unknown value and not every value.
+    cred_fixture
+    dr_mound_answers
+    DRAUGR_CRED_CARRY=on DR_MOCK_STATE=running run dr-up --yes --recreate
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"carrying the antigravity sign-in"* ]]
 }
 
 @test "dr-up: --recreate says nothing about a sign-in it cannot carry" {

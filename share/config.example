@@ -292,6 +292,8 @@
 # agent that signs in inside the mound, such as antigravity, because sbx
 # cannot hold that session and a recreate would ask for it again. Set this
 # to off if you recreate a mound in order to drop a session.
+# on and off are the only values Draugr takes. Anything else stops dr-up,
+# so a misspelled opt-out cannot read as a refusal and carry the sign-in.
 #DRAUGR_CRED_CARRY=on
 
 # Choose what happens in a directory that has no Git repository.
@@ -313,6 +315,11 @@
 # Choose which transcripts to copy with memory: off, newest, or all.
 # --continue reads the newest transcript. Transcripts can be large,
 # and WSL may not release the disk space after you remove them.
+# Each agent reads this differently, because each stores its sessions
+# differently. Codex, Hermes and Antigravity keep them all together, so
+# newest does what all does. Antigravity refuses off: it has no memory
+# apart from its conversations, so use DRAUGR_MEM_SYNC there instead.
+# See docs/CONFIG.md for the table.
 #DRAUGR_MEM_TRANSCRIPTS=newest
 
 # Draugr stores each agent's memory in <project key>/<agent>/ here.

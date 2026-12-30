@@ -574,6 +574,103 @@ seed_codex() {
     [ -f "$store/memory/state_5.sqlite" ]
 }
 
+# Add the files dr_agent_mem_transcript_paths names, which seed_codex
+# leaves out.
+seed_codex_sessions() {
+    mkdir -p "$CODEXDIR/sessions/2026" "$CODEXDIR/archived_sessions"
+    printf 'a session\n'  > "$CODEXDIR/sessions/2026/s1.jsonl"
+    printf 'an old one\n' > "$CODEXDIR/archived_sessions/s0.jsonl"
+    printf 'index\n'      > "$CODEXDIR/session_index.jsonl"
+    printf 'history\n'    > "$CODEXDIR/history.jsonl"
+    printf 'threads\n'    > "$CODEXDIR/thread_history_1.sqlite"
+    printf 'wal\n'        > "$CODEXDIR/thread_history_1.sqlite-wal"
+}
+
+# Codex ignored DRAUGR_MEM_TRANSCRIPTS entirely, so a mound exported its
+# whole session history to the host however the key was set.
+@test "codex export: DRAUGR_MEM_TRANSCRIPTS=off leaves the sessions behind" {
+    setup_codex || skip "no writable Windows drive path"
+    seed_codex
+    seed_codex_sessions
+
+    DRAUGR_MEM_TRANSCRIPTS=off run dr-mem export
+    [ "$status" -eq 0 ]
+    store=$(dr_mem_store_dir "$REPO")
+
+    # The memory still travels. Codex keeps it in its own directories and
+    # databases, so off has something to leave behind.
+    [ -f "$store/memory/memories/MEMORY.md" ]
+    [ -f "$store/memory/state_5.sqlite" ]
+    [ -f "$store/memory/memories_1.sqlite" ]
+
+    # Every name dr_agent_mem_transcript_paths reports stays in the mound.
+    [ ! -e "$store/memory/sessions" ]
+    [ ! -e "$store/memory/archived_sessions" ]
+    [ ! -e "$store/memory/session_index.jsonl" ]
+    [ ! -e "$store/memory/history.jsonl" ]
+    [ ! -e "$store/memory/thread_history_1.sqlite" ]
+    [ ! -e "$store/memory/thread_history_1.sqlite-wal" ]
+}
+
+@test "codex export: newest and all both carry every session" {
+    # The control for the test above. Both values have to export the
+    # sessions, or that test would pass for the wrong reason.
+    setup_codex || skip "no writable Windows drive path"
+    seed_codex
+    seed_codex_sessions
+    store=$(dr_mem_store_dir "$REPO")
+
+    for _mode in newest all; do
+        rm -rf "$store"
+        DRAUGR_MEM_TRANSCRIPTS=$_mode run dr-mem export
+        [ "$status" -eq 0 ]
+        [ -f "$store/memory/sessions/2026/s1.jsonl" ]
+        [ -f "$store/memory/session_index.jsonl" ]
+        [ -f "$store/memory/thread_history_1.sqlite" ]
+    done
+}
+
+@test "codex export: an unreadable transcript setting is refused" {
+    setup_codex || skip "no writable Windows drive path"
+    seed_codex
+
+    DRAUGR_MEM_TRANSCRIPTS=none run dr-mem export
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_MEM_TRANSCRIPTS"* ]]
+    [[ "$output" == *"off, newest, or all"* ]]
+
+    # Nothing may be staged when the setting cannot be read.
+    store=$(dr_mem_store_dir "$REPO")
+    [ ! -e "$store/memory/memories/MEMORY.md" ]
+}
+
+# A privacy setting must not make a mound full of sessions look empty, or
+# dr-rm would delete them without the warning it exists to give.
+@test "codex: off still reports sessions as work to export" {
+    setup_codex || skip "no writable Windows drive path"
+    seed_codex_sessions
+
+    DRAUGR_MEM_TRANSCRIPTS=off run dr_agent_mem_present "$REPO"
+    [ "$status" -eq 0 ]
+}
+
+@test "codex import: an export made before off was set comes back whole" {
+    setup_codex || skip "no writable Windows drive path"
+    seed_codex
+    seed_codex_sessions
+    dr-mem export >/dev/null 2>&1
+    rm -rf "$CODEXDIR/memories" "$CODEXDIR/sessions" "$CODEXDIR"/*.sqlite \
+        "$CODEXDIR"/*.jsonl
+
+    # The key governs what leaves a mound. An import restores what the
+    # source holds, so setting off later must not strip the stored copy.
+    DRAUGR_MEM_TRANSCRIPTS=off run dr-mem import
+    [ "$status" -eq 0 ]
+    [ -f "$CODEXDIR/memories/MEMORY.md" ]
+    [ -f "$CODEXDIR/sessions/2026/s1.jsonl" ]
+    [ -f "$CODEXDIR/thread_history_1.sqlite" ]
+}
+
 @test "codex export: skips the export from an empty CODEX_HOME" {
     setup_codex || skip "no writable Windows drive path"
     printf 'yolo\n' > "$CODEXDIR/config.toml"
@@ -1570,6 +1667,167 @@ seed_agy() {
     store=$(dr_mem_store_dir "$REPO")/memory
     [ -f "$store/config/projects/default-cli-project.json" ]
     grep -q default-cli-project "$store/config/projects/default-cli-project.json"
+}
+
+# The project records are selected through a glob, so their names come
+# from the file system rather than from this script. Before the selection
+# split on newlines alone, a space in one of them split that record into
+# two paths and the export failed.
+@test "antigravity export: a project record with a space in its name travels" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    printf '{"id":"two words"}\n' > "$GEMDIR/config/projects/two words.json"
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+
+    store=$(dr_mem_store_dir "$REPO")/memory
+    [ -f "$store/config/projects/two words.json" ]
+    # The ordinary record must still be there. A selection that dropped
+    # everything would otherwise pass the line above by accident.
+    [ -f "$store/config/projects/default-cli-project.json" ]
+}
+
+@test "antigravity export: a glob character in a record name is not expanded" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    # A bracket pattern, not a star. Measured: with globbing on, the word
+    # config/projects/a*b.json expands to a list that still contains the
+    # file of that name, so a star proves nothing. a[xy]b.json cannot match
+    # its own name, so it is replaced by whatever the pattern does match.
+    # The decoy beside it is that match.
+    printf '{"id":"bracket"}\n' > "$GEMDIR/config/projects/a[xy]b.json"
+    printf '{"id":"decoy"}\n'   > "$GEMDIR/config/projects/axb.json"
+
+    run dr-mem export
+    [ "$status" -eq 0 ]
+
+    # The record reaches the store under its own name. Expanded a second
+    # time it would be gone and the decoy would stand in for it, which is
+    # the Invalid Project bug again: the project a conversation names is
+    # the one record that did not travel.
+    store=$(dr_mem_store_dir "$REPO")/memory
+    [ -f "$store/config/projects/a[xy]b.json" ]
+    grep -q bracket "$store/config/projects/a[xy]b.json"
+
+    # The decoy and the ordinary record travel too, so a selection that
+    # dropped everything cannot pass the lines above.
+    [ -f "$store/config/projects/axb.json" ]
+    [ -f "$store/config/projects/default-cli-project.json" ]
+}
+
+# The selection tested each entry for being a link but neither of the two
+# directories it is reached through. A link at either sends the copy out
+# of the tree.
+@test "antigravity export: a link on the way to the records is refused" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    mkdir -p "$DR_TMP/elsewhere"
+    printf '{"id":"planted"}\n' > "$DR_TMP/elsewhere/planted.json"
+    rm -rf "$GEMDIR/config/projects"
+    ln -s "$DR_TMP/elsewhere" "$GEMDIR/config/projects"
+
+    run dr-mem export
+    [ "$status" -ne 0 ]
+
+    store=$(dr_mem_store_dir "$REPO")/memory
+    [ ! -e "$store/config/projects/planted.json" ]
+}
+
+@test "antigravity export: a link in place of the config directory is refused" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    mkdir -p "$DR_TMP/elsewhere2/projects"
+    printf '{"id":"planted"}\n' > "$DR_TMP/elsewhere2/projects/planted.json"
+    rm -rf "$GEMDIR/config"
+    ln -s "$DR_TMP/elsewhere2" "$GEMDIR/config"
+
+    run dr-mem export
+    [ "$status" -ne 0 ]
+}
+
+# The same test on the receiving side. Unpack writes into a tree the other
+# side controls, and mkdir -p and cp both follow a link already there.
+@test "antigravity import: a link in place of the destination config is refused" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+
+    mkdir -p "$DR_TMP/outside"
+    rm -rf "$GEMDIR/config"
+    ln -s "$DR_TMP/outside" "$GEMDIR/config"
+
+    run dr-mem import --yes
+    [ "$status" -ne 0 ]
+    [ ! -e "$DR_TMP/outside/projects/default-cli-project.json" ]
+}
+
+# Antigravity keeps no memory apart from its conversations, so off would
+# transfer nothing while dr-mem check reported the mound as exported, and
+# dr-rm would then delete every conversation without its warning.
+@test "antigravity export: DRAUGR_MEM_TRANSCRIPTS=off is refused, not obeyed" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    DRAUGR_MEM_TRANSCRIPTS=off run dr-mem export
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_MEM_TRANSCRIPTS=off cannot work for Antigravity"* ]]
+    # Name the key that does work, or the refusal leaves nowhere to go.
+    [[ "$output" == *"DRAUGR_MEM_SYNC=manual"* ]]
+
+    # Refusing has to mean nothing left the mound. Before this check the
+    # adapter exported every conversation whatever the key said.
+    store=$(dr_mem_store_dir "$REPO")/memory
+    [ ! -e "$store/antigravity-cli/conversations/bb204a0a.db" ]
+}
+
+@test "antigravity import: DRAUGR_MEM_TRANSCRIPTS=off is refused too" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    dr-mem export >/dev/null 2>&1
+    rm -rf "$AGYDIR/conversations"
+
+    DRAUGR_MEM_TRANSCRIPTS=off run dr-mem import --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot work for Antigravity"* ]]
+    [ ! -e "$AGYDIR/conversations/bb204a0a.db" ]
+}
+
+@test "antigravity export: newest and all are both accepted" {
+    # The control. The refusal has to reject off alone, and newest is the
+    # default, so rejecting it would turn every export off.
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+    store=$(dr_mem_store_dir "$REPO")/memory
+
+    for _mode in newest all; do
+        rm -rf "$(dr_mem_store_dir "$REPO")"
+        DRAUGR_MEM_TRANSCRIPTS=$_mode run dr-mem export
+        [ "$status" -eq 0 ]
+        [ -f "$store/antigravity-cli/conversations/bb204a0a.db" ]
+        [ -f "$store/config/projects/default-cli-project.json" ]
+    done
+}
+
+@test "antigravity export: an unreadable transcript setting is refused" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    DRAUGR_MEM_TRANSCRIPTS=some run dr-mem export
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"use newest or all"* ]]
+}
+
+# The refusal must not reach the probe behind the unexported-work warning.
+# A mound whose setting is wrong still holds conversations, and dr-rm has
+# to say so before it deletes them.
+@test "antigravity: a refused setting still reports work to export" {
+    setup_agy || skip "no writable Windows drive path"
+    seed_agy
+
+    DRAUGR_MEM_TRANSCRIPTS=off run dr_agent_mem_present "$REPO"
+    [ "$status" -eq 0 ]
 }
 
 @test "antigravity export: carries what --continue and Agent View read" {

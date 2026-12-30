@@ -18,7 +18,7 @@ mound, because sbx holds OAuth tokens only for `openai` and `anthropic`.
 | Create, attach, shell, and suspend/resume through SSH | Shared workflow | Shared workflow |
 | Native arguments and per-agent defaults | Supported | Supported, including model and reasoning settings |
 | Continue on first use | Drops `--continue` only on known absence | Drops ordinary `resume --last` only on known absence |
-| Memory transfer | Project memory directory, and the conversation that `DRAUGR_MEM_TRANSCRIPTS` selects | Snapshot of memories, transcripts, indexes, and selected databases while Codex is idle |
+| Memory transfer | Project memory directory, and the conversation that `DRAUGR_MEM_TRANSCRIPTS` selects | Snapshot of memories, transcripts, indexes, and selected databases while Codex is idle. `DRAUGR_MEM_TRANSCRIPTS=off` keeps the sessions, the index and the thread history in the mound |
 | Conversation recovery after recreation | Supported: the newest transcript travels by default | Supported for the measured Codex layout |
 | Import from a host installation | Project memory directory | A source directory you review and supply |
 | Plugin lifecycle | Existing Claude seed library | Native CLI build and published local marketplaces |
@@ -745,7 +745,21 @@ the project is a sibling of the store rather than part of it. Without it
 Project`, telling you to `/fork` into a new one; it does not write the
 record again by itself. The records are copied one file at a time rather
 than as a directory, so a project you made in the mound with `/fork`
-survives an import that predates it.
+survives an import that predates it. That last line is a glob, so those
+names come from the file system rather than from Draugr: the selection
+splits on line breaks alone and expands no pattern, so a record named
+`two words.json` travels whole. The two directories on the way to it,
+`config` and `config/projects`, are tested for being links on both sides
+of a transfer, because a link at either would send a copy out of the tree.
+
+`DRAUGR_MEM_TRANSCRIPTS=off` is refused for this agent rather than obeyed.
+Antigravity has no memory to keep once the conversations are left out, so
+`off` would transfer nothing, `dr-mem check` would then report the mound
+as fully exported while it still held every conversation, and `dr-rm`
+would delete them without its warning. To keep conversations off the host,
+set `DRAUGR_MEM_SYNC=manual`, which still warns about unexported work, or
+`DRAUGR_MEM_SYNC=off`. `newest` is accepted and does what `all` does,
+because every conversation shares one index and one summary database.
 
 Everything else is this mound's own and stays behind: the sign-in,
 `installation_id`, `jetski_state.pbtxt`, `settings.json`, `config/config.json`,

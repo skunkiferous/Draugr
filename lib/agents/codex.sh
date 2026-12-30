@@ -97,17 +97,42 @@ dr_agent_mem_quiesce() {
                  esac'
 }
 
+# Resolve DRAUGR_MEM_TRANSCRIPTS for this adapter and reject a value it
+# cannot read, as the Claude Code module does. Print off or all.
+#
+# newest is accepted and does what all does. Codex keeps every session in
+# one index and one thread-history database, so there is no single newest
+# file to pick out of them. Exporting all of them gives more than was
+# asked for, not less, and newest is the default.
+#
+# off was ignored until this existed, so a mound exported its whole
+# session history to the host however the key was set.
+_dr_codex_mode() {
+    case "${DRAUGR_MEM_TRANSCRIPTS:-newest}" in
+        off)        printf 'off' ;;
+        newest|all) printf 'all' ;;
+        *) dr_error "DRAUGR_MEM_TRANSCRIPTS is \"$DRAUGR_MEM_TRANSCRIPTS\". Use off, newest, or all."
+           return 1 ;;
+    esac
+}
+
 # dr_agent_mem_present <repo> reports whether there is context to export.
 # A mound can hold session history even if Codex generated no memory.
+#
+# Ask for the full list whatever the transcript setting says. This is the
+# probe behind the warning about unexported work, and off must not make a
+# mound full of sessions look empty to dr-rm.
 dr_agent_mem_present() {
-    dr_mound_sh "$(_dr_codex_state_script)" present "$(_dr_codex_home)"
+    dr_mound_sh "$(_dr_codex_state_script)" present all "$(_dr_codex_home)"
 }
 
 # dr_agent_mem_list <repo> prints the names and hashes of the files that
 # pack copies. Return an error if the probe fails so the caller can
 # distinguish a failure from an empty mound.
 dr_agent_mem_list() {
-    dr_mound_sh "$(_dr_codex_state_script)" list "$(_dr_codex_home)"
+    local mode
+    mode=$(_dr_codex_mode) || return 1
+    dr_mound_sh "$(_dr_codex_state_script)" list "$mode" "$(_dr_codex_home)"
 }
 
 # Use the same file selection in both directions. Reject links before
@@ -115,7 +140,7 @@ dr_agent_mem_list() {
 _dr_codex_state_script() {
     cat <<'SH'
 set -eu
-action=$1; src=$2; dest=${3:-}
+action=$1; mode=$2; src=$3; dest=${4:-}
 if [ ! -d "$src" ]; then
     [ "$action" = list ] && exit 0
     exit 1
@@ -142,6 +167,19 @@ items() {
     return 0
 }
 
+# Report whether a selected root holds conversations rather than memory.
+# These are the names dr_agent_mem_transcript_paths reports, so the two
+# lists cannot drift: what dr-mem calls a transcript is what off leaves
+# behind.
+is_transcript() {
+    case "$1" in
+        sessions|archived_sessions) return 0 ;;
+        session_index.jsonl|history.jsonl) return 0 ;;
+        thread_history_*.sqlite|thread_history_*.sqlite-wal) return 0 ;;
+    esac
+    return 1
+}
+
 # Accept only simple names for the selected roots. Allow spaces in
 # child paths, but reject line breaks and names that sha256sum escapes.
 paths=$(items)
@@ -154,24 +192,38 @@ for path in $paths; do
     [ -z "$bad" ] || exit 1
 done
 
+# What this transfer moves. DRAUGR_MEM_TRANSCRIPTS=off keeps the
+# conversation files out of it and still moves the memory, which Codex
+# holds in separate directories and databases.
+#
+# present deliberately reads the full list instead. It is the probe behind
+# the warning about unexported work, and a privacy setting must not make a
+# mound full of sessions look empty to dr-rm.
+selected=$paths
+if [ "$mode" = off ]; then
+    selected=$(for path in $paths; do
+        is_transcript "$path" || printf '%s\n' "$path"
+    done)
+fi
+
 case "$action" in
     present) [ -n "$paths" ] ;;
     list)
         # Keep NUL separators until sha256sum reads the list.
         # The shell only splits the fixed root names above.
-        { for path in $paths; do find "$path" -type f -print0; done; } |
+        { for path in $selected; do find "$path" -type f -print0; done; } |
             sort -z | xargs -0 -r sha256sum
         ;;
     pack)
         mkdir -p "$dest"
-        for path in $paths; do cp -a "$path" "$dest/"; done
+        for path in $selected; do cp -a "$path" "$dest/"; done
         printf 'format=2\n' > "$dest/.draugr-codex-state"
         ;;
     unpack)
         # Remove the WAL and shared-memory index for the old database.
         [ ! -L "$dest" ] || exit 1
         mkdir -p "$dest"
-        for path in $paths; do
+        for path in $selected; do
             case "$path" in
                 *.sqlite) rm -f "$dest/$path-wal" "$dest/$path-shm" ;;
                 memories|memories_v2|sessions|archived_sessions) rm -rf "$dest/$path" ;;
@@ -201,8 +253,12 @@ SH
 dr_agent_mem_pack() {
     # Keep the shared adapter signature. Codex stores context by
     # home directory, so it only needs the second argument here.
-    local stage=$2 home before after packed rc=0
+    local stage=$2 home before after packed mode rc=0
     home=$(_dr_codex_home)
+
+    # Read the transcript setting before anything is staged, so a value
+    # this adapter cannot read never leaves a partial export behind.
+    mode=$(_dr_codex_mode) || return 1
 
     # Wait briefly for the agent to exit before copying its context. Closing
     # a window can leave the process running for a short time.
@@ -240,12 +296,13 @@ dr_agent_mem_pack() {
     # Return 2 if a command cannot list the files or pack them.
     before=$(dr_agent_mem_list) || return 2
     dr_mound_run 'rm -rf "$1"; mkdir -p "$1"' "$stage" || return 2
-    dr_mound_run "$(_dr_codex_state_script)" pack "$home" "$stage" || return 2
+    dr_mound_run "$(_dr_codex_state_script)" pack "$mode" "$home" "$stage" || return 2
     # Probe again in case Codex started during the copy. If it did,
     # keep the staged files out of the store.
     dr_agent_mem_quiesce || return $?
     after=$(dr_agent_mem_list) || return 2
-    packed=$(dr_mound_sh "$(_dr_codex_state_script)" list "$stage") || return 2
+    # Read the stage with the same mode, so the three lists are comparable.
+    packed=$(dr_mound_sh "$(_dr_codex_state_script)" list "$mode" "$stage") || return 2
     # The hashes can show changes from a process that started and
     # stopped between probes. Return 1 if the three lists differ.
     if [ "$before" != "$after" ] || [ "$before" != "$packed" ]; then
@@ -264,8 +321,12 @@ dr_agent_mem_unpack() {
 
     # Make sure that Codex is idle before replacing its files.
     # Preserve the probe status if the check fails.
+    #
+    # Restore everything the stage holds. DRAUGR_MEM_TRANSCRIPTS governs
+    # what leaves a mound, and an export made before it was set to off
+    # should still come back whole.
     dr_agent_mem_import_ready || return $?
-    dr_mound_run "$(_dr_codex_state_script)" unpack "$stage" "$home"
+    dr_mound_run "$(_dr_codex_state_script)" unpack all "$stage" "$home"
 }
 
 # A full host CODEX_HOME can hold multiple projects and sign-in files.
@@ -284,8 +345,10 @@ dr_agent_mem_prepare_source() {
         dr_warn "Draugr cannot tell whether this source contains the full conversation."
     fi
     # Use the export file list to check and stage the source before
-    # uploading it to the mound.
-    sh -c "$(_dr_codex_state_script)" sh pack "$source" "$dest"
+    # uploading it to the mound. Stage all of it, for the reason given in
+    # dr_agent_mem_unpack. Note that $mode here is the import kind, source
+    # or host, and not the transcript setting.
+    sh -c "$(_dr_codex_state_script)" sh pack all "$source" "$dest"
 }
 
 # Wait for Codex to stop before restoring Markdown and database files.

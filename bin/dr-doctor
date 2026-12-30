@@ -599,22 +599,17 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
 
     fi
 
-    # Report writable mounts for both libraries in every project. Even a
-    # project that installs no plugins can change files through a writable
-    # mount. Turning off automatic installation leaves the mount in place.
-    if _plug_bad=$(dr_codex_mount_conflict); then
-        bad "codex plugins" "a configured mount would make the library writable: $_plug_bad" \
-            "the library: $(dr_plugin_library_root codex)" \
+    # Report writable mounts of the shared plugin store in every project.
+    # Even a project that installs no plugins can change files through a
+    # writable mount. Turning off automatic installation leaves the mount
+    # in place. One check covers every agent, because the store holds the
+    # libraries of all of them and the packages they share.
+    if _plug_bad=$(dr_plugin_mount_conflict); then
+        bad "plugins" "a configured mount would make the plugin store writable: $_plug_bad" \
+            "the store: ${DRAUGR_PLUGIN_STORE%/}" \
             "A writable mount lets one project change plugins that other projects install." \
             "dr-up stops until you change the configuration." \
-            "Give the mount the :ro suffix, or mount a path that does not reach the library."
-    fi
-    if _plug_bad=$(dr_hermes_mount_conflict); then
-        bad "hermes plugins" "a configured mount would make the library writable: $_plug_bad" \
-            "the library: $(dr_plugin_library_root hermes)" \
-            "A writable mount lets one project change plugins that other projects install." \
-            "dr-up stops until you change the configuration." \
-            "Give the mount the :ro suffix, or mount a path that does not reach the library."
+            "Give the mount the :ro suffix, or mount a path that does not reach the store."
     fi
 
     # dr-doctor skips dr_config_require_resolved. Report an unknown agent

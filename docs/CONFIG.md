@@ -927,6 +927,17 @@ argument, so `DRAUGR_DEBUG` does not print it.
 Turn it off if you recreate a mound in order to drop a session. A failed
 carry costs one sign-in and nothing else: `dr-up` warns and continues.
 
+`on` and `off` are the only values. Any other one used to mean `on`, so
+`DRAUGR_CRED_CARRY=no` read as a refusal and carried the sign-in anyway;
+`dr-up` now stops and says so. This key is also guarded, so a command that
+acts stops rather than runs when Draugr skips an untrusted file that sets
+it. Both exist because dropping a session is the one thing the key is for,
+and a setting that fails quietly would fail in exactly that case.
+
+Skipping the copy does not revoke the session. It leaves the sign-in in
+the mound Draugr is about to delete. If you believe someone else has the
+session, revoke it with the provider.
+
 ### `DRAUGR_STOP_ON_EXIT`
 Default `false`. If set to `true`, `dr-go` stops the mound as soon as the
 sync, memory export, and data pull finish. Otherwise, sandboxd waits briefly
@@ -1058,10 +1069,32 @@ the memory.
 | `newest` | Memory, the newest transcript, and its session files. Claude Code uses that transcript for `--continue`. |
 | `all` | Memory and every project transcript |
 
-Hermes stores all sessions in one SQLite database. For `hermes-local`,
-`newest` exports all sessions, just like `all`. `dr-mem export` reports
-this. With `off`, it exports only notes and learned skills.
+Each agent stores its conversations differently, so each reads this key
+differently. The table says what every agent does with every value.
+
+| Agent | `off` | `newest` | `all` |
+|---|---|---|---|
+| `claude` | Memory only | The newest transcript and its session files | Every transcript |
+| `codex` | Memory only. Keeps `memories`, `memories_v2` and the state, memories, goals and queue databases | Every session, as `all` does | Every session |
+| `hermes-local` | Notes and learned skills only | Every session, as `all` does | Every session |
+| `antigravity` | Refused. See below | Every conversation, as `all` does | Every conversation |
+
+Codex, Hermes and Antigravity each keep every session in one shared
+database or index, so Draugr cannot pick the newest one out of it. For
+those agents `newest` does what `all` does. `dr-mem export` reports this.
 See [Hermes Agent on a local model](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
+
+Antigravity keeps no memory apart from its conversations, so `off` would
+transfer nothing at all. `dr-mem check` would then report the mound as
+fully exported while it still held every conversation, and `dr-rm` would
+delete them without a warning. Draugr refuses the value rather than set
+that trap. To keep Antigravity conversations off the host, set
+`DRAUGR_MEM_SYNC=manual`, which still warns about unexported work, or
+`DRAUGR_MEM_SYNC=off` to turn transfers off altogether.
+
+The key governs what leaves a mound. An import restores whatever the
+source holds, so setting `off` does not strip conversations out of an
+export you already made.
 
 On the test project, Markdown memory used 184 KB and one transcript used
 180 MB. With `all`, the store grows as more sessions are exported. Deleting
@@ -1155,11 +1188,14 @@ unless a read-only mount already covers it. When you attach, Draugr
 copies enabled plugins into `~/.hermes/plugins`. Hermes needs no generated
 plugin kit. With `false`, Draugr skips the automatic mount and copy.
 
-If a mount overlaps either plugin library, give it the `:ro` suffix.
+If a mount overlaps the plugin store, give it the `:ro` suffix.
 A writable mount lets one mound change packages that other projects use.
 When `DRAUGR_PLUGIN_STORE` is set, `dr-up` rejects overlapping mounts
-with `:rw` or no access suffix. This rule applies to every agent, even
-when automatic installation is off.
+with `:rw` or no access suffix. The check covers the whole store, its
+parents and its subdirectories, so it reaches the Claude packages in
+`seed` as well as each agent's own directory, and it does not wait for
+those directories to exist. This rule applies to every agent, even when
+automatic installation is off.
 
 Draugr writes the Codex kit in
 `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.

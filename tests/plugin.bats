@@ -797,16 +797,16 @@ SH
 
 @test "hermes library: a writable mount is a conflict" {
     setup_hermes_store
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -ne 0 ]
 
     # Write access lets this mound change plugins for every project that
     # shares the library.
     DRAUGR_MOUNTS="$HROOT/seed"
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
     DRAUGR_MOUNTS="$HROOT:rw"
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
 }
 
@@ -1033,12 +1033,27 @@ hermes_install_guard() {
     # Report the Hermes library in both dr-status and dr-doctor.
     run grep -n 'dr_hermes_library_dir' "$DR_ROOT/bin/dr-status"
     [ "$status" -eq 0 ]
-    run grep -n 'dr_hermes_mount_conflict' "$DR_ROOT/bin/dr-status"
+    run grep -n 'dr_plugin_mount_conflict' "$DR_ROOT/bin/dr-status"
     [ "$status" -eq 0 ]
     run grep -n 'hermes plugins' "$DR_ROOT/bin/dr-doctor"
     [ "$status" -eq 0 ]
-    run grep -n 'dr_hermes_mount_conflict' "$DR_ROOT/bin/dr-doctor"
+    run grep -n 'dr_plugin_mount_conflict' "$DR_ROOT/bin/dr-doctor"
     [ "$status" -eq 0 ]
+}
+
+# Every command that can act on a mount has to ask. A check nothing calls
+# protects nothing, and dr-up is the one that refuses to build.
+@test "plugin store: every command that should ask asks" {
+    local _f
+    for _f in bin/dr-up bin/dr-status bin/dr-doctor lib/plugins/codex.sh; do
+        run grep -n 'dr_plugin_mount_conflict' "$DR_ROOT/$_f"
+        [ "$status" -eq 0 ]
+    done
+
+    # dr-up stops; the others report. Check that dr-up stops.
+    run grep -n -A 1 'if _bad_mount=$(dr_plugin_mount_conflict)' "$DR_ROOT/bin/dr-up"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *dr_die* ]]
 }
 
 # Writing plugins.enabled skips the consent prompt. Reject any plugin whose
@@ -1146,7 +1161,7 @@ draugr-capabilities:clean' 0
     setup_hermes_store
     DRAUGR_AGENT=claude
     DRAUGR_MOUNTS="$HROOT:rw"
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
     [ "$output" = "$HROOT:rw" ]
 }
@@ -1156,7 +1171,7 @@ draugr-capabilities:clean' 0
     DRAUGR_PLUGIN_AUTO=false
     DRAUGR_MOUNTS="$HROOT:rw"
     # Disabling installation leaves the mount writable.
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
 }
 
@@ -1165,7 +1180,7 @@ draugr-capabilities:clean' 0
     jq '.plugins |= map(.enabled = false)' "$HROOT/seed/library.json" > "$HROOT/seed/l.next"
     mv "$HROOT/seed/l.next" "$HROOT/seed/library.json"
     DRAUGR_MOUNTS="$HROOT/seed"
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
 }
 
@@ -1174,7 +1189,7 @@ draugr-capabilities:clean' 0
     setup_hermes_store
     DRAUGR_AGENT=claude
     DRAUGR_MOUNTS="$HROOT:ro"
-    run dr_hermes_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -ne 0 ]
 }
 
@@ -1183,8 +1198,81 @@ draugr-capabilities:clean' 0
     DRAUGR_AGENT=hermes-local
     DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw"
     mkdir -p "$DRAUGR_PLUGIN_STORE/codex"
-    run dr_codex_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
+}
+
+# The packages a Claude or Antigravity project installs live in the store's
+# seed directory, which is a sibling of codex, hermes and antigravity. When
+# there was one conflict check per agent, each guarded only its own
+# directory and no check named seed, so every project could mount the
+# packages writable and change what other mounds install.
+@test "plugin store: a writable mount of the Claude packages is a conflict" {
+    setup_store
+    DRAUGR_AGENT=claude
+    DRAUGR_MOUNTS="$STORE/seed:rw"
+    run dr_plugin_mount_conflict
+    [ "$status" -eq 0 ]
+    [ "$output" = "$STORE/seed:rw" ]
+
+    # A mount with no suffix lets sbx choose the mode, so it counts too.
+    DRAUGR_MOUNTS="$STORE/seed"
+    run dr_plugin_mount_conflict
+    [ "$status" -eq 0 ]
+
+    # The control. Read-only access to the same path is what Draugr adds
+    # itself, so it must not be reported.
+    DRAUGR_MOUNTS="$STORE/seed:ro"
+    run dr_plugin_mount_conflict
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+# A project of any agent can write through a mount, so the check must not
+# read DRAUGR_AGENT or DRAUGR_PLUGIN_AUTO.
+@test "plugin store: the Claude packages are guarded for every agent" {
+    setup_store
+    DRAUGR_MOUNTS="$STORE/seed:rw"
+    for _agent in claude codex hermes-local antigravity; do
+        DRAUGR_AGENT=$_agent
+        DRAUGR_PLUGIN_AUTO=false
+        run dr_plugin_mount_conflict
+        [ "$status" -eq 0 ]
+    done
+}
+
+# The per-agent checks each gave up when their own directory was absent.
+# On a host whose store held only a Claude library, that left every check
+# silent and a writable mount of the whole store unreported.
+@test "plugin store: a writable mount is a conflict before any library exists" {
+    REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
+    cd "$REPO"
+    STORE="$(dr_win_root)/draugr-test.${DR_TMP##*/}/empty-store"
+    export DRAUGR_PLUGIN_STORE="$STORE"
+
+    # Name the store exactly. Nothing is on disk, so this is the case a
+    # check that resolved both paths first would miss.
+    DRAUGR_MOUNTS="$STORE:rw"
+    run dr_plugin_mount_conflict
+    [ "$status" -eq 0 ]
+    [ "$output" = "$STORE:rw" ]
+
+    # A parent of the store reaches it once dr-plugin creates it. This one
+    # needs the parent on disk, which it is.
+    mkdir -p "$STORE"
+    DRAUGR_MOUNTS="${STORE%/*}:rw"
+    run dr_plugin_mount_conflict
+    [ "$status" -eq 0 ]
+}
+
+@test "plugin store: no store setting means nothing to guard" {
+    REPO=$(dr_make_win_repo) || skip "no writable Windows drive path"
+    cd "$REPO"
+    unset DRAUGR_PLUGIN_STORE
+    DRAUGR_MOUNTS="$REPO:rw"
+    run dr_plugin_mount_conflict
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
 }
 
 @test "plugin library root: returns the path regardless of the current agent" {
@@ -1484,17 +1572,17 @@ agy_attach_apply() {
 
 @test "antigravity library: a writable mount of the store is a conflict" {
     setup_agy_store
-    run dr_antigravity_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -ne 0 ]
 
     DRAUGR_MOUNTS="$STORE:ro"
-    run dr_antigravity_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -ne 0 ]
 
     # The choices live inside the store, so a writable mount of the store
     # reaches them.
     DRAUGR_MOUNTS="$STORE"
-    run dr_antigravity_mount_conflict
+    run dr_plugin_mount_conflict
     [ "$status" -eq 0 ]
     [ "$output" = "$STORE" ]
 }

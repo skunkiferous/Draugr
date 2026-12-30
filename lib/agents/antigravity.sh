@@ -258,7 +258,50 @@ dr_agent_mem_quiesce() {
                  esac'
 }
 
+# Reject a DRAUGR_MEM_TRANSCRIPTS value this adapter cannot honour, the way
+# the Claude Code module does, and before anything is staged.
+#
+# off is refused rather than approximated. Antigravity keeps no memory
+# apart from its conversations, so off would transfer nothing at all,
+# dr-mem check would then call the mound fully exported while it still held
+# every conversation, and dr-rm would delete them without a warning. A
+# setting meant to protect conversations would destroy them.
+# DRAUGR_MEM_SYNC is the key that keeps them off the host: manual still
+# warns about unexported work, and off turns the transfer off entirely.
+#
+# newest cannot be honoured either, because every conversation shares one
+# summary database and one index and there is no single newest file to
+# pick out. It is accepted and does what all does, as it does for
+# hermes-local. That is safe because it exports more than asked, not less,
+# and it is the default.
+#
+# Every entry point that transfers asks: list, pack, unpack and
+# prepare_source. That is deliberate, because each is called from outside
+# this module and none can assume another ran first. It also means no test
+# can tell one of those four calls from the next: removing any single one
+# leaves the others, and a mutation of each was measured to change
+# nothing. What the tests do pin is this function, so the mechanism is
+# covered even though its four callers are not individually.
+_dr_agy_mode() {
+    case "${DRAUGR_MEM_TRANSCRIPTS:-newest}" in
+        newest|all) return 0 ;;
+        off)
+            dr_error "DRAUGR_MEM_TRANSCRIPTS=off cannot work for Antigravity"
+            dr_warn "Antigravity keeps no memory apart from its conversations, so off would transfer nothing."
+            dr_warn "dr-mem check would then report this mound as exported while it still held every conversation."
+            dr_warn "To keep conversations off the host, set DRAUGR_MEM_SYNC=manual, which still warns about unexported work, or DRAUGR_MEM_SYNC=off."
+            return 1 ;;
+        *)
+            dr_error "DRAUGR_MEM_TRANSCRIPTS is \"$DRAUGR_MEM_TRANSCRIPTS\". For Antigravity, use newest or all."
+            return 1 ;;
+    esac
+}
+
 # dr_agent_mem_present <repo> reports whether there is anything to export.
+#
+# This one does not ask _dr_agy_mode. It is the probe behind the warning
+# about unexported work, and a rejected setting must not make a mound full
+# of conversations look empty to dr-rm.
 dr_agent_mem_present() {
     dr_mound_sh "$(_dr_agy_state_script)" present "$(_dr_agy_base)"
 }
@@ -266,6 +309,7 @@ dr_agent_mem_present() {
 # dr_agent_mem_list <repo> prints "<sha256>  <name>" for each file that pack
 # copies. Preserve a failure so the caller can tell it from an empty mound.
 dr_agent_mem_list() {
+    _dr_agy_mode || return 1
     dr_mound_sh "$(_dr_agy_state_script)" list "$(_dr_agy_base)"
 }
 
@@ -320,10 +364,22 @@ items() {
     return 0
 }
 
+paths=$(items)
+
+# Split the list on newlines only, and turn globbing off, before any loop
+# below reads it. The fixed names above hold neither a space nor a glob
+# character, but config/projects/*.json comes from the file system: a
+# record named "my project.json" would otherwise split into two paths, and
+# a name holding * or ? would be expanded a second time, against whatever
+# the working directory holds. Set this after items(), because the glob
+# inside it has to expand.
+set -f
+IFS='
+'
+
 # The names inside those directories come from the agent: a conversation is
 # named by its id and a media file by its hash. Reject a link, anything that
 # is neither a file nor a directory, and a name that sha256sum would escape.
-paths=$(items)
 for path in $paths; do
     [ ! -L "$path" ] || exit 1
     bad=$(find "$path" \( -type l -o ! -type f -a ! -type d \) -print -quit)
@@ -332,16 +388,29 @@ for path in $paths; do
     [ -z "$bad" ] || exit 1
 done
 
+# Reject a link on the way to an entry, not only at the entry itself. The
+# loop above tests config/projects/<id>.json but never the two directories
+# it sits in, and a link at either would send a copy out of the tree. A
+# path that does not exist is not a link, so an absent directory passes.
+for path in antigravity-cli antigravity-cli/cache config config/projects; do
+    [ ! -L "$path" ] || exit 1
+done
+
 case "$action" in
     present) [ -n "$paths" ] ;;
     list)
-        # Keep NUL separators until sha256sum reads the list. The shell
-        # splits only the fixed names above.
+        # Keep NUL separators until sha256sum reads the list.
         { for path in $paths; do find "$path" -type f -print0; done; } |
             sort -z | xargs -0 -r sha256sum
         ;;
     pack|unpack)
         [ ! -L "$dest" ] || exit 1
+        # Test the same intermediate directories on the destination side.
+        # mkdir -p and cp follow a link that is already there, and unpack
+        # writes into a tree the other side controls.
+        for path in antigravity-cli antigravity-cli/cache config config/projects; do
+            [ ! -L "$dest/$path" ] || exit 1
+        done
         mkdir -p "$dest"
         # Clear the old write-ahead log and shared-memory index before
         # copying anything. SQLite would otherwise replay a log that belongs
@@ -377,6 +446,10 @@ dr_agent_mem_pack() {
     # home directory, so only the second argument is used here.
     local stage=$2 base before after packed rc=0
     base=$(_dr_agy_base)
+
+    # Check the transcript setting before anything is staged, so a value
+    # this adapter cannot honour never results in a partial export.
+    _dr_agy_mode || return 1
 
     # Wait briefly for the agent to exit. Closing a window can leave the
     # process running for a short time.
@@ -428,6 +501,11 @@ dr_agent_mem_unpack() {
     local stage=$2 base
     base=$(_dr_agy_base)
 
+    # Refuse the same settings the export refuses. A key that stops one
+    # direction and not the other would be harder to explain than a
+    # transfer that is off until the key is fixed.
+    _dr_agy_mode || return 1
+
     # Make sure Antigravity is idle before replacing its databases, and
     # preserve the probe status when the check fails.
     dr_agent_mem_import_ready || return $?
@@ -442,6 +520,7 @@ dr_agent_mem_unpack() {
 # this function and prints dr_agent_mem_host_hint instead.
 dr_agent_mem_prepare_source() {
     local source=$1 dest=$2 name
+    _dr_agy_mode || return 1
     # Check both layouts. A packed export is based at .gemini, so the
     # sign-in would sit under antigravity-cli/; someone pointing --source at
     # a raw store would have it at the top. Refuse either.

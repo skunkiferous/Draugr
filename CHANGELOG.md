@@ -152,6 +152,58 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Security
 
+- A writable mount of the shared plugin store is now refused in every
+  project, whatever agent it runs. Draugr had one check per agent, each
+  guarding `$DRAUGR_PLUGIN_STORE/<agent>`, and the packages that Claude
+  Code and Antigravity projects install sit at `$DRAUGR_PLUGIN_STORE/seed`,
+  a sibling of all three. No check named that path, so any project could
+  declare a writable mount of it and change the packages other mounds
+  install, hooks included. The same per-agent shape left a second hole: each
+  check gave up when its own directory was absent, so on a host whose store
+  held only a Claude library, a writable mount of the whole store was
+  reported by nobody. One check, `dr_plugin_mount_conflict`, now guards the
+  store itself, does not require it to exist, and ignores `DRAUGR_AGENT` and
+  `DRAUGR_PLUGIN_AUTO`, because a project can write through a mount even
+  when it installs nothing. `dr-up` refuses, and `dr-status`, `dr-doctor`
+  and `dr-plugin status` report. `dr-status` and `dr-doctor` gain the
+  Antigravity case, which only `dr-up` had checked.
+
+- `DRAUGR_CRED_CARRY` joins the guarded configuration keys, so Draugr stops
+  rather than acts when it skips an untrusted file that sets it. Recreating
+  a mound is how you drop a session you no longer trust, and until now a
+  skipped file holding `DRAUGR_CRED_CARRY=off` restored the default, which
+  carries the sign-in into the new mound. The key also took any value but
+  the exact string `off` as permission to carry, so `DRAUGR_CRED_CARRY=no`
+  read as a refusal and carried the sign-in anyway; `dr-up` now takes only
+  `on` and `off` and names the mistake. Skipping the copy does not revoke
+  the session: revoke it with the provider if you believe it is known to
+  someone else.
+
+- `DRAUGR_MEM_TRANSCRIPTS` now reaches Codex and Antigravity. Both ignored
+  it, so a mound exported its whole conversation history to the host however
+  the key was set. For Codex, `off` keeps `sessions`, `archived_sessions`,
+  `session_index.jsonl`, `history.jsonl` and the thread-history databases in
+  the mound and still exports the memory; `newest` does what `all` does,
+  because Codex keeps every session in one index. For Antigravity, `off` is
+  refused rather than obeyed: that agent keeps no memory apart from its
+  conversations, so `off` would transfer nothing, `dr-mem check` would then
+  call the mound fully exported while it still held every conversation, and
+  `dr-rm` would delete them without its warning. The message names
+  `DRAUGR_MEM_SYNC=manual`, which keeps conversations off the host and keeps
+  that warning. The probe behind the warning reads the full list whatever
+  the setting says, for both agents, so a privacy setting can never present
+  unexported work as nothing to lose.
+
+- The Antigravity export no longer expands the names of the project records
+  it selects. Those names come from a glob over `config/projects/*.json`,
+  and the loop that read the list split on spaces and expanded patterns a
+  second time, so a record named `two words.json` broke the export and one
+  holding `*` could have matched other files. The selection now splits on
+  line breaks alone with globbing off. Both sides of a transfer also test
+  `config` and `config/projects` for being links, which the previous check
+  did only for the final entry, so a link at either no longer sends a copy
+  out of the tree.
+
 ## [0.19.0] — 2026-12-27
 
 ### Added

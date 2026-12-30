@@ -202,8 +202,8 @@ _dr_cp_wiring() {
     fi
 
     # A writable overlap stops dr-up, so say that before anything else.
-    if bad=$(dr_codex_mount_conflict); then
-        printf '  %-14s %s\n' "REFUSED" "$bad would make the library writable" >&2
+    if bad=$(dr_plugin_mount_conflict); then
+        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
         printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
         return 0
     fi
