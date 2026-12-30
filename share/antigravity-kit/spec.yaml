@@ -95,6 +95,8 @@ capabilities:
   # GEMINI_API_KEY and modelProvider set to gemini. The workload sets
   # modelProvider only when SBX_CRED_GOOGLE_MODE is "apikey" and removes it
   # otherwise. It uses jq to preserve other values.
-  # An earlier Draugr command ran second and overwrote the file. It set
-  # modelProvider for every mode except "none". A third mode can therefore
-  # send an account session to the Gemini API.
+  # Draugr shipped such a command until a test showed it ran second. It
+  # overwrote the whole file instead of merging, and it set modelProvider
+  # for every mode except "none". For any third mode it would have put
+  # modelProvider back after the workload removed it, and sent an account
+  # session to the Gemini API. The command is gone; do not add it again.

@@ -472,15 +472,19 @@ target of the link stayed intact. `tests/data.bats` guards against
 By default, `dr-up --recreate` transfers sign-in files from the old mound
 to the new one. To skip the transfer, set `DRAUGR_CRED_CARRY=off`.
 
-Treat the archive from the old mound as untrusted. Earlier versions
-unpacked it directly into the new home directory. An unexpected path or
-link can redirect a write to `.bashrc` or another file that runs when
-a shell starts.
+Treat the archive from the old mound as untrusted. Both ends belong to
+Draugr, but the sending end is the mound, which is the part Draugr does
+not trust. Earlier versions unpacked it directly into the new home
+directory. A name holding `../`, an absolute path or a link can then
+redirect a write to `.bashrc` or another file that runs when a shell
+starts.
 
 Draugr limits the archive size before and after decoding. The new mound
-lists the archive and rejects names outside the agent's list.
-It extracts the listed files into a temporary directory. It rejects
-links and directories before it copies the files into the home directory.
+lists the archive first and compares every name with the list the agent
+module supplies. One unexpected name rejects the whole archive, not just
+that entry. It extracts the listed files into a temporary directory. It
+rejects links and directories before it copies the files into the home
+directory.
 The new mound sets permissions for new files. If Draugr rejects the
 archive, sign in again.
 

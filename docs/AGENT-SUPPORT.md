@@ -597,9 +597,14 @@ $DRAUGR_PLUGIN_STORE/seed                      shared packages
 $DRAUGR_PLUGIN_STORE/antigravity/library.json  your choices for Antigravity
 ```
 
-Review plugins before you enable them. A plugin can install hooks that
-run code inside the mound. In tests, `superpowers` installed 14 skills
-and one hook. `superlite` installed 11 skills, seven agents and one hook.
+A plugin can install hooks that run code inside the mound. In tests,
+`superpowers` installed 14 skills and one hook. `superlite` installed 11
+skills, seven agents and one hook.
+
+The mound is the boundary, the same as for Claude Code plugins. Draugr
+does not restrict what a plugin does once it is inside one. Judge a
+plugin by what it could do to that mound and to the files you mount into
+it, not by the fact that it carries a hook.
 
 Use `dr-plugin list` to see available packages. Only Hermes supports
 `dr-plugin search`. Use the Claude adapter for `add`, `update` and `remove`.
@@ -629,6 +634,11 @@ A package directory uses the version as its name. Two commits can share
 one version. If the mounted library still lists an older commit,
 Draugr stops before installation. Run `dr-up --recreate` to mount the
 current library.
+
+Draugr stops because the alternative is permanent. An earlier version
+installed the older files and then saved the commit it had asked for.
+Every later attach compared those two values, found them equal, and
+skipped the package. A fix published at the same version never arrived.
 
 Draugr skips installation only if the record matches and `agy plugin list`
 shows the plugin. In tests, listing plugins took 0.2 seconds.
@@ -708,7 +718,8 @@ sbx policy inspect <the kit policy for that sandbox>
 ```
 
 The workload starts `agy` with `--dangerously-skip-permissions` by
-default. The agent approves its own tool calls inside the mound.
+default. The agent approves its own tool calls inside the mound. The
+mound is the boundary, the same reasoning Draugr applies to Claude.
 
 ### What the kit installs
 
