@@ -11,6 +11,18 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+### Removed
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.20.0] — 2026-12-30
+
+### Added
+
 - `DRAUGR_AGENT=antigravity` runs Google's Antigravity agent, `agy`, in a
   mound. Set `DRAUGR_MODEL` to a model slug if you want one other than the
   default; run `agy models` in the mound for the list your account allows.
@@ -3395,7 +3407,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.20.0
 [0.19.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.19.0
 [0.18.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.18.0
 [0.17.1]: https://github.com/skunkiferous/draugr/releases/tag/v0.17.1
