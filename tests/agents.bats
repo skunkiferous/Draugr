@@ -1,9 +1,8 @@
 #!/usr/bin/env bats
 # Test which agent module Draugr loads and the functions each module provides.
 #
-# If a module omits a function defined by lib/agents/default.sh, Bash can
-# keep the version from the previous module. Then dr-mem can use the Claude
-# Code layout for a Codex mound. Test each module in its own shell.
+# Each module inherits functions from default.sh. Make sure that loading
+# a second agent replaces all overrides from the first agent.
 
 load helper
 
@@ -14,9 +13,8 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
-# The interface, read from default.sh, not listed here. Thus a new function in
-# the spec is automatically required of each module. Matches "name() {" at the
-# start of a line, because all of them use that form.
+# Read the function names from default.sh. All interface functions start
+# with "name() {" at the beginning of a line.
 interface() {
     sed -n 's/^\(dr_agent_[a-z_]*\)() *{.*/\1/p' "$DR_ROOT/lib/agents/default.sh" | sort -u
 }
@@ -25,13 +23,9 @@ modules() {
     find "$DR_ROOT/lib/agents" -name '*.sh' -type f | sort
 }
 
-# A module is no longer required to define every function: dr_agent_load
-# loads default.sh first, so a module defines only what differs. The test
-# that required completeness could not enforce it anyway. It sourced each
-# module in a SUBSHELL of a shell where common.sh had already loaded claude,
-# so every function was defined whoever had defined it, and it passed for a
-# module that defined a third of the interface. The two tests below check
-# what actually matters instead.
+# dr_agent_load loads default.sh first. Each module overrides only the
+# functions that differ. The old test ran in a subshell that already had
+# Claude Code functions, so it failed to detect missing definitions.
 
 @test "agents: default.sh defines every function a module overrides" {
     local extra=() module name fn
@@ -50,14 +44,9 @@ modules() {
     fi
 }
 
-# A module that repeats a default is not merely noise: it freezes that
-# answer. A later change to default.sh then reaches every agent except the
-# ones that copied the old body, and nothing reports it. Compare the bodies
-# rather than trusting anyone to notice, because the two files are far apart.
-#
-# Bash normalizes a function body, so this compares behavior and not layout.
-# A module that differs only in comments or indentation still counts as a
-# repeat, which is the intent.
+# A copy of a default function misses later fixes to default.sh. Compare the
+# function bodies that Bash prints. Bash removes comments and normalizes
+# indentation, so these changes alone do not count as overrides.
 @test "agents: no module repeats a function that default.sh already defines" {
     local repeats=() module name fn want got
     for module in $(modules); do
@@ -72,22 +61,20 @@ modules() {
         done < <(sed -n 's/^\(dr_agent_[a-z_]*\)() *{.*/\1/p' "$module" | sort -u)
     done
     if [ ${#repeats[@]} -gt 0 ]; then
-        printf 'module functions identical to the one in default.sh:\n' >&2
+        printf 'module functions that duplicate defaults in default.sh:\n' >&2
         printf '  %s\n' "${repeats[@]}" >&2
         printf 'Delete them. dr_agent_load sources default.sh first.\n' >&2
         return 1
     fi
 }
 
-@test "agents: a module answers for itself, not for the one loaded before it" {
-    # The real bug, and the one the old test missed. common.sh loads an agent
-    # when the library loads, before any configuration is read, so that first
-    # module is normally claude. A module that leaves a function out used to
-    # keep claude's version: dr-mem called an Antigravity mound "Claude Code"
-    # and looked in ~/.claude/projects, which that image does not have.
-    #
-    # Compare what dr_agent_load produces against default.sh plus the module
-    # alone. Those must agree for every module and every answer here.
+@test "agents: each module starts with the defaults after another agent loads" {
+    # common.sh usually loads claude before reading the configuration. An
+    # agent once inherited functions from the previous module. For example,
+    # dr-mem called an Antigravity mound "Claude Code" and looked in
+    # ~/.claude/projects.
+    # Compare each loaded module with a clean load of default.sh followed by
+    # that module.
     local m fn want got
     for m in antigravity claude codex hermes-local; do
         for fn in dr_agent_mem_label dr_agent_mem_supported dr_agent_plugin_supported; do
@@ -158,10 +145,8 @@ modules() {
 }
 
 @test "agents: mem_root defaults to the parent of the memory directory" {
-    # dr-mem names this directory beside a file count, so it has to hold
-    # every file the transfer moves. For an adapter that copies no further
-    # than beside the memory directory, that is its parent, and the default
-    # must keep saying exactly what dr-mem said before the function existed.
+    # The directory beside the file count must contain every transferred
+    # file. By default, dr-mem reports the parent of the memory directory.
     local module dir
     for module in claude codex hermes-local; do
         DRAUGR_AGENT=$module dr_agent_load
@@ -174,8 +159,7 @@ modules() {
         }
     done
 
-    # An agent with no memory has no root either, rather than a path built
-    # from an empty string.
+    # An agent without memory support returns no path.
     DRAUGR_AGENT=nosuchagent dr_agent_load
     run dr_agent_mem_root /mnt/c/src/myproject
     [ "$status" -ne 0 ]
@@ -186,10 +170,8 @@ modules() {
     DRAUGR_AGENT=antigravity dr_agent_load
     DR_MOUND_HOME=/home/agent
 
-    # The transfer carries the record of the project a conversation names,
-    # and that record is a sibling of the store rather than part of it. The
-    # default answer here would be the store, which would leave dr-mem
-    # naming a directory that does not hold everything it just counted.
+    # Include the project records alongside the Antigravity store. The
+    # default directory excludes these files from the reported path.
     [ "$(dr_agent_mem_root /mnt/c/src/myproject)" = /home/agent/.gemini ]
     [ "$(dr_agent_mem_dir /mnt/c/src/myproject)" \
         = /home/agent/.gemini/antigravity-cli/conversations ]
@@ -1235,14 +1217,15 @@ skills_fixture() {
     [[ "$out" == *"_dr_skill draugr "* ]]
     [[ "$out" == *"_dr_skill draugr-kit "* ]]
 
-    # The whole file, because the mound cannot read the host installation.
+    # Send the full file because the mound cannot read the host
+    # installation.
     local want; want=$(base64 -w0 < "$DRAUGR_SHARE/skills/draugr/SKILL.md")
     [[ "$out" == *"$want"* ]]
 }
 
-# agy reads ~/.agents/skills and Hermes reads ~/.hermes/skills. A copy to
-# the wrong directory leaves no trace: the agent simply has no skills.
-@test "agent skills: each agent is sent its own skills directory" {
+# agy reads ~/.agents/skills and Hermes reads ~/.hermes/skills. Files in the
+# wrong directory stay invisible to the agent.
+@test "agent skills: each agent gets its own skills directory" {
     skills_fixture
     DRAUGR_AGENT=antigravity dr_agent_load
     local out; out=$(dr_agent_skills_attach)
@@ -1308,9 +1291,8 @@ skills_fixture() {
 
 # --- what the generated skill commands do in the mound ------------------------
 
-# Run the generated commands in a temporary home. The tests above read the
-# text of the script; these run it, which is the only way to see what it
-# does to files that are already there.
+# Run the generated commands in a temporary home. The earlier tests inspect
+# the script. These tests inspect the files it changes.
 skills_apply() {
     mkdir -p "$DR_TMP/shome"
     dr_agent_skills_attach > "$DR_TMP/skills.sh" || return 1
@@ -1330,9 +1312,8 @@ SKILLS_DIR_REL=.hermes/skills
         = "$(sha256sum < "$DRAUGR_SHARE/skills/draugr/SKILL.md" | cut -d" " -f1)" ]
 }
 
-# This directory is shared with the agent and the user. Hermes ships 12
-# categories in it. Draugr used to write over whatever was there, which
-# changes what the agent does and leaves nothing to say what it replaced.
+# Preserve skills from the user or agent. Hermes ships 12 categories in this
+# directory.
 @test "agent skills: refuses to replace a skill Draugr did not write" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
@@ -1342,24 +1323,22 @@ SKILLS_DIR_REL=.hermes/skills
 
     run skills_apply
     [ "$status" -eq 0 ]
-    [[ "$output" == *"not replacing the skill draugr"* ]]
+    [[ "$output" == *"skipped the skill draugr. Another skill has the same name."* ]]
     grep -q 'mine, not a Draugr skill' "$d/SKILL.md"
     [ ! -e "$d/.draugr-skill" ]
 
-    # The other bundled skill is unaffected, so one refusal does not stop
-    # the rest of the attach.
+    # A name conflict must not block other skills.
     [ -f "$DR_TMP/shome/$SKILLS_DIR_REL/draugr-kit/SKILL.md" ]
 }
 
-# The control. Draugr must still update a skill it wrote itself, or the
-# refusal above would have turned off every write.
+# Draugr must still update its own skills.
 @test "agent skills: updates a skill it wrote before" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     skills_apply
     local d="$DR_TMP/shome/$SKILLS_DIR_REL/draugr"
 
-    # Stand in for a changed bundle: a stamp that no longer matches.
+    # A different hash simulates a change to the bundled skill.
     printf 'an older content hash\n' > "$d/.draugr-skill"
     : > "$d/SKILL.md"
 
@@ -1367,7 +1346,7 @@ SKILLS_DIR_REL=.hermes/skills
     grep -q 'body one' "$d/SKILL.md"
 }
 
-@test "agent skills: refuses a link where a skill should be" {
+@test "agent skills: rejects a link in place of a skill directory" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$DR_TMP/shome/$SKILLS_DIR_REL" "$DR_TMP/outside"
@@ -1376,7 +1355,7 @@ SKILLS_DIR_REL=.hermes/skills
 
     run skills_apply
     [ "$status" -eq 0 ]
-    [[ "$output" == *"holds a link"* ]]
+    [[ "$output" == *"is a link or contains one"* ]]
     [ "$(cat "$DR_TMP/outside/SKILL.md")" = untouched ]
     [ ! -e "$DR_TMP/outside/.draugr-skill" ]
 }
@@ -1391,11 +1370,11 @@ SKILLS_DIR_REL=.hermes/skills
 
     run skills_apply
     [ "$status" -eq 0 ]
-    [[ "$output" == *"holds a link"* ]]
+    [[ "$output" == *"is a link or contains one"* ]]
     [ "$(cat "$DR_TMP/outside/target")" = untouched ]
 }
 
-@test "agent skills: the sweep removes a stamped skill no longer bundled" {
+@test "agent skills: cleanup removes a marked skill after it leaves the bundle" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     local gone="$DR_TMP/shome/$SKILLS_DIR_REL/gone"
@@ -1407,9 +1386,8 @@ SKILLS_DIR_REL=.hermes/skills
     [ ! -e "$gone" ]
 }
 
-# rm -rf on a link with a trailing slash does not mean what it looks like
-# it means, and a link is not a directory Draugr made whatever it holds.
-@test "agent skills: the sweep leaves a link alone" {
+# A trailing slash can hide a link. Never pass the link to rm -rf.
+@test "agent skills: cleanup leaves symbolic links alone" {
     skills_fixture
     DRAUGR_AGENT=hermes-local dr_agent_load
     mkdir -p "$DR_TMP/shome/$SKILLS_DIR_REL" "$DR_TMP/outside"
@@ -1674,9 +1652,8 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 @test "antigravity workload: uses the published kit and the agy command" {
     DRAUGR_AGENT=antigravity dr_agent_load
 
-    # sbx has no built-in antigravity agent, so the name alone cannot reach
-    # the workload. Check against the list sbx prints, so this fails if the
-    # agent ever becomes built in and the mapping is no longer needed.
+    # sbx needs the published reference for Antigravity. Compare the list of
+    # built-in agents so the test fails if sbx adds Antigravity.
     [ "$(dr_agent_workload_ref)" = docker.io/sbx/antigravity:latest ]
     [ "$(dr_agent_workload_ref)" != antigravity ]
 
@@ -1707,13 +1684,12 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     [ "${lines[0]}" = --model ]
     [ "${lines[1]}" = gemini-4-neon-high ]
 
-    # A cloud model has no endpoint. An empty URL must add no variable,
-    # or the agent reads an address that is not there.
+    # With no custom URL, leave the endpoint variable unset.
     run dr_agent_model_env "" gemini-4-neon-high
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 
-    # A real endpoint does set one, for the API key path.
+    # An API key can use a custom endpoint.
     run dr_agent_model_env https://example.test/v1 gemini-helium
     [ "$output" = "GOOGLE_GEMINI_BASE_URL=https://example.test/v1" ]
 }
@@ -1724,14 +1700,12 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     # sbx knows a google service, so dr-doctor can recommend it.
     [ "$(dr_agent_secret)" = google ]
 
-    # Unlike Claude, the credential does not depend on DRAUGR_MODEL:
-    # DRAUGR_MODEL picks a Google model, not another vendor.
+    # Every model here uses the same Google credential.
     DRAUGR_MODEL=gemini-helium
     [ "$(dr_agent_secret)" = google ]
     unset DRAUGR_MODEL
 
-    # The account sign-in comes first, because it uses the plan the user
-    # already has. The key is the alternative, not the headline.
+    # Show the account sign-in before the optional Gemini API key.
     run dr_agent_signin google
     [ "$status" -eq 0 ]
     [[ "${lines[0]}" == *"Sign in to Antigravity inside a mound"* ]]
@@ -1763,16 +1737,16 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     agy_stub 'printf "No saved conversations found.\n"'
     [ "$(dr_agent_session_present)" = none ]
 
-    # The real shape with one conversation: a count line, then a table. The
-    # timestamp column is left out here on purpose.
+    # With one conversation, agy prints a count and a table. Omit the
+    # timestamp column here.
     agy_stub 'printf "Saved conversations: 1 (total 480.0 KB)\n\nID        SIZE      STATUS  TITLE\n5b734671  480.0 KB  idle    Reply ok\n"'
     [ "$(dr_agent_session_present)" = present ]
 
-    # A failed call must not read as "there is no session".
+    # If the query fails, the session state is unknown.
     agy_stub 'exit 1'
     [ "$(dr_agent_session_present)" = unknown ]
 
-    # Neither must an empty answer.
+    # An empty response also means unknown.
     agy_stub 'exit 0'
     [ "$(dr_agent_session_present)" = unknown ]
 }
@@ -1781,9 +1755,8 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     local spec="$DR_ROOT/share/antigravity-kit/spec.yaml" settings
     [ -f "$spec" ]
 
-    # Read the rules, not the comments. The comments name hosts on purpose,
-    # to record which ones the WORKLOAD allows and this kit does not, so a
-    # check that searched the whole file would pass or fail on prose.
+    # Read only the rules. Comments also name hosts that the workload
+    # allows.
     settings=$(grep -v '^[[:space:]]*#' "$spec")
 
     # The measured hosts. agy checks the session at play.googleapis.com and
@@ -1792,22 +1765,19 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     printf '%s\n' "$settings" | grep -q 'oauth2\.googleapis\.com'
     printf '%s\n' "$settings" | grep -q 'generativelanguage\.googleapis\.com'
 
-    # agy updates itself. A new binary makes the digest pin on the image
-    # meaningless, so the kit must deny the updater. The workload ALLOWS
-    # that host, and a mixin cannot remove a rule, so this deny is the only
-    # thing that stops it. A live mound logged the deny firing.
+    # Block the updater even with a fixed image digest. An update can
+    # replace the installed program. The project number in the host name can
+    # change.
     printf '%s\n' "$settings" | grep -q 'antigravity-cli-auto-updater'
     printf '%s\n' "$settings" | grep -q '"\*\*\.run\.app"'
 
-    # This kit adds no rule for the OAuth callback host, because the browser
-    # handles the callback on the host side. The workload allows it anyway,
-    # which is not something the kit can undo; the point of this check is
-    # that the kit does not widen the mound a second time for nothing.
+    # The host browser handles the OAuth callback. The workload already
+    # allows the callback host, so the kit needs no extra rule.
     run grep -c 'antigravity\.google' <<< "$settings"
     [ "$output" = 0 ]
 
-    # No credential capability: sbx injects GEMINI_API_KEY on its own, and
-    # declaring one here would bind a vendor secret the agent must not get.
+    # sbx supplies GEMINI_API_KEY. The mixin needs no credential
+    # declaration.
     run grep -c 'credential@1' <<< "$settings"
     [ "$output" = 0 ]
 }
@@ -1816,55 +1786,43 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
     [ -f "$spec" ]
 
-    # Measured by composing a sandbox from the workload and reading
-    # /var/log/sbx-kit-startup.log. The workload runs two startup commands
-    # of its own. The first sets modelProvider with jq when
-    # SBX_CRED_GOOGLE_MODE is "apikey" and deletes it for every other value,
-    # so it keeps any other setting in the file and reverses itself when the
-    # credential goes away. The second registers the sandbox MCP gateway.
-    #
-    # Draugr shipped a second copy of the first command until it was
-    # measured running after the workload's. It rewrote the whole settings
-    # file rather than merging, and it triggered on any mode other than
-    # "none", so a third value would re-add modelProvider straight after the
-    # workload deleted it and point an account session at the Gemini API.
-    #
-    # Note that sbx kit inspect --format yaml shows none of the workload's
-    # capabilities, so it cannot be used to check this.
-    # Read the settings, not the comments. The comments above deliberately
-    # name both of these, to say why they must not be here.
+    # In a test mound, /var/log/sbx-kit-startup.log showed two workload
+    # commands. One uses jq to set modelProvider when SBX_CRED_GOOGLE_MODE
+    # is "apikey" and remove it otherwise. It preserves other values. The
+    # second registers the sandbox MCP gateway.
+    # An earlier Draugr command ran after these commands and overwrote the
+    # file. It set modelProvider for every mode except "none". A third mode
+    # can send an account session to the Gemini API.
+    # sbx kit inspect --format yaml omits capabilities. Ignore comments in
+    # the mixin because they describe the workload commands.
     local settings
     settings=$(grep -v '^[[:space:]]*#' "$spec")
 
-    # The kit does declare a lifecycle, for the install phase that adds the
-    # missing tools. What it must never declare is a startup phase: that is
-    # the one that runs after the workload's own commands.
+    # The mixin needs an install phase for tools and no startup phase.
     run printf '%s\n' "$settings"
     [[ "$output" != *startup:* ]]
 
-    # Nothing here may write the provider. A mixin command runs after the
-    # workload's, so re-adding one silently overrides it.
+    # A mixin command that sets the provider can overwrite the workload
+    # configuration.
     [[ "$output" != *modelProvider* ]]
 
-    # The network policy and the lifecycle, and nothing else. sbx accepts
-    # each capability type only once per kit.
+    # Expect one network policy and one lifecycle. sbx rejects duplicate
+    # capability types.
     run grep -c '^  - type: com.docker' "$spec"
     [ "$output" = 2 ]
 }
 
 @test "antigravity kit: installs the tools the base image leaves out" {
-    # The published image is the same Debian 13 hardened base Hermes uses
-    # and leaves out the same tools. sqlite3 matters here in particular:
-    # every Antigravity conversation is a SQLite database, and the memory
-    # adapter copies them without reading them.
+    # Add the tools missing from the hardened Debian 13 image. Hermes uses
+    # the same base image.
     local spec="$DR_ROOT/share/antigravity-kit/spec.yaml" package
     [ -f "$spec" ]
 
     run grep -nE '^[^#]*apt-get install' "$spec"
     [ "$status" -eq 0 ]
 
-    # Read the whole folded YAML command. Package names span several lines
-    # and also appear in the comments above it.
+    # Read the entire YAML command. Package names span several lines and
+    # also appear in comments.
     run awk '/- command: >-/{c=1; next} /user:/{c=0} c' "$spec"
     [ "$status" -eq 0 ]
     for package in python3 python3-pip python3-venv xz-utils sqlite3 \
@@ -1875,8 +1833,7 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
         }
     done
 
-    # Allow the package archives only while the kit installs. A runtime
-    # allow would leave the mound able to reach them for the whole session.
+    # Limit access to the package archives to the install phase.
     run awk '/^ *install:/{p=1} /^ *runtime:/{p=0} p && /deb.debian.org/{found=1}
              END{exit !found}' "$spec"
     [ "$status" -eq 0 ]
@@ -1889,26 +1846,18 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     }
 }
 
-# The guide said the kit denies GitHub. It does not: its only denials are
-# the updater host and **.run.app, and the published workload allows
-# raw.githubusercontent.com, which a mixin cannot take away. A page that
-# names a block Draugr does not perform is worse than one that says
-# nothing, because someone plans around it.
+# The guide once claimed that the kit blocked GitHub. Only the updater host
+# and **.run.app appear in the deny list.
 @test "antigravity kit: the guide names every host the kit denies, and no other" {
     local spec="$DR_ROOT/share/antigravity-kit/spec.yaml"
     local doc="$DR_ROOT/docs/AGENT-SUPPORT.md"
     [ -f "$spec" ] && [ -f "$doc" ]
 
-    # Read the deny list from the spec rather than repeating it here, so a
-    # rule added later has to be documented before this passes. Drop the
-    # comments first: they discuss hosts that are deliberately not denied.
+    # Read the list from the kit so new rules also need documentation.
     local denied host
-    # Strip the list marker and any quotes, but not the hyphens inside a
-    # host name. A tr that deleted every hyphen turned the updater host
-    # into a name no document could contain.
-    # Close the block on indentation. A match on the next "key:" ran past
-    # the end of the list, because the line after it starts with "- " too,
-    # and reported a capability type as a denied host.
+    # Remove list markers and quotes. Keep hyphens inside host names. Use
+    # indentation to find the end of the list. The next capability also
+    # starts with "- " and once appeared as a denied host.
     denied=$(grep -v '^[[:space:]]*#' "$spec" |
              awk 'match($0, /^[[:space:]]*/) && /deny:[[:space:]]*$/ {
                       di = RLENGTH; d = 1; next
@@ -1931,10 +1880,9 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
         }
     done <<< "$denied"
 
-    # The other direction. No GitHub host is denied, so the guide must not
-    # claim one is.
+    # Keep the guide consistent with the absence of a GitHub deny rule.
     printf '%s\n' "$denied" | grep -qi github && {
-        printf 'the kit now denies a GitHub host; update the guide and this test\n' >&2
+        printf 'the kit now blocks a GitHub host. Update the guide and this test.\n' >&2
         return 1
     }
     run grep -niE 'kit denies github|kit blocks github' "$doc"
@@ -1946,8 +1894,8 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 }
 
 @test "antigravity and hermes-local install the same tools" {
-    # One set of tools, so an agent finds the same mound whichever of the
-    # two it runs in. Compare the package lists, not a copy of one of them.
+    # Compare the package lists directly so a change to either kit can fail
+    # this test.
     local agy hermes
     agy=$(awk '/- command: >-/{c=1; next} /user:/{c=0} c' \
           "$DR_ROOT/share/antigravity-kit/spec.yaml" |
@@ -1966,27 +1914,24 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
 @test "antigravity workload name: matches the configured agent name" {
     DRAUGR_AGENT=antigravity dr_agent_load
 
-    # Measured: sbx ls reports "antigravity" in its AGENT column for a
-    # sandbox made from this workload.
+    # sbx ls showed "antigravity" in the AGENT column for this workload.
     [ "$(dr_agent_workload_name)" = antigravity ]
 
-    # The three spellings a reference can arrive in.
+    # Test all three forms of the reference.
     DR_ANTIGRAVITY_WORKLOAD=docker.io/sbx/antigravity:latest
     [ "$(dr_agent_workload_name)" = antigravity ]
     DR_ANTIGRAVITY_WORKLOAD=docker.io/sbx/antigravity@sha256:0d432f08075f
     [ "$(dr_agent_workload_name)" = antigravity ]
-    # A local directory spelling. This is not share/antigravity-kit, which
-    # is the mixin: the mixin must not be named antigravity, or sbx refuses
-    # the composition. Here the basename is the name sbx reports.
+    # For a local workload, sbx reports the directory name. The mixin must
+    # use a different name, antigravity-kit, to avoid a conflict.
     DR_ANTIGRAVITY_WORKLOAD=/mnt/c/workloads/antigravity
     [ "$(dr_agent_workload_name)" = antigravity ]
 }
 
 @test "antigravity installed agent: the kit name needs no special case" {
-    # Unlike hermes-local, where the workload is called hermes-agent, the
-    # workload name here equals the Draugr agent name. A mismatch can block
-    # dr-go or select the wrong memory layout, so assert both the match and
-    # that an unrelated name is still rejected.
+    # The workload name matches the Draugr agent name. A mismatch can block
+    # dr-go or select the wrong memory layout. Test both a match and an
+    # unrelated name.
     DRAUGR_AGENT=antigravity
     dr_agent_load
 
@@ -2005,21 +1950,21 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
 
-    # Both files, and the second one is the marker. agy reports "not signed
-    # in" when the marker is missing, even beside a byte-identical token.
+    # Without the empty marker, agy reports "not signed in" even when the
+    # token is present.
     [[ "$output" == *".gemini/antigravity-cli/antigravity-oauth-token-unified"* ]]
     [[ "$output" == *"antigravity-oauth-token-unified-session"* ]]
 
-    # Not these two. Measured: removing each left the session signed in, and
-    # carrying a file that is not needed widens what a recreate copies.
+    # Removing either of these files left the session active. Exclude both
+    # from the transfer.
     [[ "$output" != *installation_id* ]]
     [[ "$output" != *jetski* ]]
 }
 
-@test "sign-in carry: an agent whose credential sbx holds carries nothing" {
+@test "sign-in transfer: agents with credentials in sbx skip the transfer" {
     local a
-    # Each in its own subshell, so a module cannot inherit the answer of
-    # the module loaded before it.
+    # Use a separate subshell for each agent to prevent one module from
+    # inheriting functions from another.
     for a in claude codex hermes-local; do
         run bash -c ". '$DR_ROOT/lib/common.sh'; DRAUGR_AGENT=$a; dr_agent_load; dr_agent_cred_files"
         [ "$status" -ne 0 ]
@@ -2027,7 +1972,7 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     done
 }
 
-@test "sign-in carry: a round trip keeps a file that is empty" {
+@test "sign-in transfer: the empty marker survives a round trip" {
     local dir
     DRAUGR_AGENT=antigravity
     dr_agent_load
@@ -2044,8 +1989,8 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     blob=$(dr_cred_carry_read)
     [ -n "$blob" ]
 
-    # The value must be base64 and nothing else. A stray sbx progress line
-    # in it would be written back into the mound as part of the archive.
+    # Accept only base64. A progress message from sbx can corrupt the
+    # archive.
     [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]]
 
     rm -f "$dir"/antigravity-oauth-token-unified*
@@ -2054,28 +1999,27 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     printf '%s' "$blob" | dr_cred_carry_write
 
     [ "$(cat "$dir/antigravity-oauth-token-unified")" = token-bytes ]
-    # The marker has to come back as a file, not as nothing. A carry that
-    # moved contents instead of an archive would pass the line above and
-    # fail here, and agy would report that it is not signed in.
+    # The transfer must recreate the empty marker. Copying only nonempty
+    # files loses the session.
     [ -e "$dir/antigravity-oauth-token-unified-session" ]
     [ ! -s "$dir/antigravity-oauth-token-unified-session" ]
 }
 
-@test "sign-in carry: nothing to carry when the files are absent" {
+@test "sign-in transfer: missing files produce no archive" {
     DRAUGR_AGENT=antigravity
     dr_agent_load
     export DRAUGR_SANDBOX=carry-test
     export DR_MOCK_MOUND="$DR_TMP/mound"
     mkdir -p "$DR_MOCK_MOUND" "$HOME/.gemini/antigravity-cli"
 
-    # Never signed in. The recreate must go ahead, so this reports nothing
-    # to carry rather than an error the caller would have to special-case.
+    # If the user never signed in, the rebuild must continue without a
+    # transfer.
     run dr_cred_carry_read
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
 
-@test "sign-in carry: an agent that names no files reports nothing to carry" {
+@test "sign-in transfer: an empty file list produces no archive" {
     DRAUGR_AGENT=claude
     dr_agent_load
     export DRAUGR_SANDBOX=carry-test
@@ -2090,21 +2034,19 @@ _dr_place \"\$1\" \"\$2\" \"\$3\"" sh "$2" "$3" "$4"
     DRAUGR_AGENT=antigravity
     dr_agent_load
 
-    # Unset, the kit comes from the installation.
+    # Without an override, use the installed kit.
     [ "$(dr_agent_kit_ref)" = "$DRAUGR_SHARE/antigravity-kit" ]
 
-    # Set, it replaces that path. sbx.exe has to read the kit, and
-    # DRAUGR_SHARE cannot be redirected: lib/common.sh assigns it from the
-    # installation root in every process. tests/mound.bats needs this to run
-    # where the checkout is not on a Windows drive, as on the runner.
+    # sbx.exe needs a Windows path. tests/mound.bats overrides the kit path
+    # when CI uses a Linux checkout. lib/common.sh resets DRAUGR_SHARE on
+    # every run.
     local alt="$DR_TMP/alt-kit"
     mkdir -p "$alt"
     DR_ANTIGRAVITY_KIT="$alt"
     [ "$(dr_agent_kit_ref)" = "$alt" ]
 
-    # A path that is not there reports no kit, rather than naming a
-    # directory that dr-up would then fail to read. dr_agent_kit_required is
-    # true for this agent, so dr-up stops with its own message.
+    # If the directory is missing, report no kit. dr_agent_kit_required
+    # makes dr-up stop with an error.
     DR_ANTIGRAVITY_KIT="$DR_TMP/not-there"
     run dr_agent_kit_ref
     [ "$status" -ne 0 ]

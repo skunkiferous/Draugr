@@ -9,28 +9,20 @@
 # sbx reserves kit.shortcuts.<name> for built-in agents. Antigravity is not
 # one of them, so dr_agent_workload_ref returns the published reference.
 #
-# Tests used agy 1.6.4 from the published workload. Two facts shape this
-# module:
-#
-#   The agent signs in INSIDE the mound. sbx holds OAuth tokens only for
-#   openai and anthropic, so it cannot carry a Google account session. agy
-#   writes its token to ~/.gemini/antigravity-cli/antigravity-oauth-token-unified
-#   with mode 0600. That file survives a stop and a restart. It does NOT
-#   survive dr-up --recreate, which replaces the mound's home, so dr-up
-#   carries it across itself. See dr_agent_cred_files below and
-#   docs/AGENT-SUPPORT.md.
-#
-#   The image has no keyring. There is no dbus, no secret-tool and no
-#   /run/dbus, so the file above is the only place a session can live.
+# Tests used agy 1.6.4 from the published workload. The agent signs in
+# inside the mound because sbx stores OAuth tokens only for openai and
+# anthropic. The image has no keyring, dbus, secret-tool or /run/dbus.
+# agy saves the token in
+# ~/.gemini/antigravity-cli/antigravity-oauth-token-unified with permissions
+# 0600. A restart preserves it. By default, dr-up --recreate copies it
+# before replacing the home directory. See dr_agent_cred_files and
+# docs/AGENT-SUPPORT.md.
 
-# The Docker workload uses schema v3, like the mixins that dr-init writes.
-# It declares a lifecycle capability of its own, which sets modelProvider
-# for the Gemini API key path and registers the sandbox MCP gateway. The
-# mixin in share/antigravity-kit adds the network policy and nothing else.
-#
-# sbx kit inspect --format yaml does not show a workload's capabilities, so
-# it cannot be used to check that. Compose a sandbox and read
-# /var/log/sbx-kit-startup.log instead.
+# The workload uses schema v3. At startup, it sets modelProvider for Gemini
+# API keys and registers the sandbox MCP gateway. The mixin in
+# share/antigravity-kit adds network rules and installs tools.
+# sbx kit inspect --format yaml omits workload capabilities. To see the
+# startup commands, read /var/log/sbx-kit-startup.log in a new mound.
 DR_ANTIGRAVITY_WORKLOAD=${DR_ANTIGRAVITY_WORKLOAD:-docker.io/sbx/antigravity:latest}
 
 dr_agent_workload_ref() { printf '%s' "$DR_ANTIGRAVITY_WORKLOAD"; }
@@ -38,15 +30,12 @@ dr_agent_workload_ref() { printf '%s' "$DR_ANTIGRAVITY_WORKLOAD"; }
 # Draugr calls the agent antigravity. The program in the mound is agy.
 dr_agent_command() { printf 'agy'; }
 
-# Every Antigravity project uses the same mixin from the Draugr
-# installation.
-#
-# DR_ANTIGRAVITY_KIT moves it, as DR_ANTIGRAVITY_WORKLOAD moves the
-# workload. DRAUGR_SHARE cannot do that job: lib/common.sh assigns it from
-# the installation root unconditionally, so every dr-* process recomputes
-# it and an exported value is ignored. sbx.exe has to be able to read the
-# kit path, so a checkout outside /mnt/<drive> needs somewhere else to put
-# it. tests/mound.bats relies on this to run where CI runs.
+# DR_ANTIGRAVITY_KIT selects a different path for the mixin.
+# DR_ANTIGRAVITY_WORKLOAD selects the workload. lib/common.sh sets
+# DRAUGR_SHARE from the installation root on every run, so exporting it has
+# no effect.
+# sbx.exe needs a path on a Windows drive. tests/mound.bats overrides the
+# kit path when the checkout is outside /mnt/<drive> in CI.
 DR_ANTIGRAVITY_KIT=${DR_ANTIGRAVITY_KIT:-}
 
 dr_agent_kit_ref() {
@@ -59,24 +48,21 @@ dr_agent_kit_ref() {
 # The model
 # ---------------------------------------------------------------------------
 
-# DRAUGR_MODEL names a model slug, which --model selects for the session.
+# Draugr passes the model name in DRAUGR_MODEL to agy with --model.
 # agy also reads GOOGLE_GEMINI_BASE_URL for a different endpoint.
 dr_agent_model_supported() { return 0; }
 
-# Send a custom endpoint through the environment. agy reads this variable
-# only on the API key path: an account session always talks to Google.
+# agy reads GOOGLE_GEMINI_BASE_URL only with an API key. An account session
+# always connects to Google.
 dr_agent_model_env() {
     local url=${1%/}
     [ -n "$url" ] || return 0
     printf 'GOOGLE_GEMINI_BASE_URL=%s\n' "$url"
 }
 
-# Select the model for this session. An unknown slug makes agy exit non-zero
-# with an ERROR status instead of falling back, so a typo is loud.
-#
-# agy takes a thinking level as a suffix on the slug, such as
-# gemini-helium-xhigh. Run "agy models" in the mound for the list this
-# account can use: a plan or a key decides which models appear.
+# An unknown model name makes agy exit with a nonzero status and report
+# ERROR. A name can include a thinking level, as in gemini-helium-xhigh. Run
+# "agy models" in the mound to list the models for this plan or key.
 dr_agent_model_args() {
     local model=$2
     if [ -n "${DRAUGR_MODEL_FAST:-}" ] && [ "$DRAUGR_MODEL_FAST" != "$model" ]; then
@@ -89,9 +75,8 @@ dr_agent_model_args() {
 # Sessions
 # ---------------------------------------------------------------------------
 
-# All of these need a conversation that already exists. --resume and -r are
-# aliases for --conversation, which takes an ID, so none of them can start a
-# session.
+# These flags require an existing conversation. --resume and -r are aliases
+# for --conversation, which takes an ID.
 dr_agent_session_flags() {
     printf '%s\n' --continue -c --conversation -r --resume
 }
@@ -99,10 +84,9 @@ dr_agent_session_flags() {
 # Continue the most recent conversation.
 dr_agent_continue_args() { printf '%s\n' --continue; }
 
-# Use agy conversations list. With no conversations it prints
-# "No saved conversations found." and nothing else. If the call into the
-# mound fails, say unknown and keep the request to continue: a failed probe
-# must never read as "there is no session".
+# With no conversations, agy prints only "No saved conversations found." If
+# the query fails, return unknown so the caller keeps the request to
+# continue.
 dr_agent_session_present() {
     dr_mound_sh 'out=$(agy conversations list --limit 1 2>/dev/null) || { printf "unknown\n"; exit 0; }
                  if [ -z "$out" ]; then printf "unknown\n"
@@ -114,37 +98,28 @@ dr_agent_session_present() {
 # Credentials
 # ---------------------------------------------------------------------------
 
-# sbx knows a google service, which holds a Gemini API key. The key is the
-# second path, not the first: it bills a Gemini API account instead of the
-# Antigravity plan, and the free tier carries fewer models.
-#
-# Unlike Claude, this does not depend on DRAUGR_MODEL. DRAUGR_MODEL selects
-# a Google model, not another vendor, so the credential is needed either way.
+# The google service in sbx stores a Gemini API key. A key uses a separate
+# billing account with fewer models on the free tier. Every DRAUGR_MODEL
+# choice here uses Google, so changing models does not change the service.
 dr_agent_secret() { printf 'google'; }
 
-# Lead with the account sign-in, because it uses the plan the user already
-# has and needs no key. agy is the workload entrypoint, so dr-go starts it
-# with the terminal attached and the sign-in happens in that session. The
-# printed URL stays clickable because Draugr does not capture the output.
+# Show the account sign-in first. It uses the existing plan without a key.
+# dr-go connects the terminal directly to agy so the URL stays clickable.
 dr_agent_signin() {
     printf 'Sign in to Antigravity inside a mound.\n'
-    printf '  Run dr-go. Then follow the sign-in agy prints.\n'
-    printf '  Open the URL in a browser and paste the code back.\n'
-    printf 'dr-up --recreate carries the sign-in over, unless DRAUGR_CRED_CARRY=off.\n'
-    printf 'Or use a Gemini API key instead:  sbx secret set -g %s\n' "$1"
-    printf 'A key bills the Gemini API, not the Antigravity plan.\n'
+    printf '  Run dr-go. In a browser, open the URL that agy prints.\n'
+    printf '  Sign in to Google. Paste the code into the terminal.\n'
+    printf 'By default, dr-up --recreate copies your sign-in. To skip the copy, set DRAUGR_CRED_CARRY=off.\n'
+    printf 'To use a Gemini API key, run sbx secret set -g %s on the host.\n' "$1"
+    printf 'With a key, Google bills your Gemini API account.\n'
 }
 
-# The two files that hold the account sign-in, measured with agy 1.6.4 by
-# copying them into a second mound and running agy login --status there.
-#
-# The second file is EMPTY. agy reports "not signed in" when it is missing,
-# even with a byte-identical token beside it, so it is a marker and the
-# carry has to preserve that a file exists, not only what is in it. That is
-# why dr_cred_carry_read moves an archive rather than file contents.
-#
-# installation_id and jetski_state.pbtxt sit in the same directory and are
-# NOT needed: removing each in turn left the session signed in.
+# Tests copied these files into a second mound and ran agy login --status
+# with agy 1.6.4. Without the empty marker, agy reported "not signed in"
+# even with the same token. dr_cred_carry_read uses an archive to preserve
+# empty files.
+# Removing installation_id and jetski_state.pbtxt separately left the
+# session active.
 dr_agent_cred_files() {
     printf '%s\n' \
         .gemini/antigravity-cli/antigravity-oauth-token-unified \
@@ -155,97 +130,73 @@ dr_agent_cred_files() {
 # Skills
 # ---------------------------------------------------------------------------
 
-# sbx mounts the shared skills store for its built-in agents only. A mound
-# created for Antigravity has no ~/.agents at all, while a Codex mound on the
-# same host carries the store at ~/.agents/skills. Draugr cannot add that
-# mount itself: sbx refuses a host mount that reaches its own state tree.
-# See dr_skills_attach_script, which sends the files instead.
-#
-# agy reads ~/.agents/skills, the same path sbx uses for Claude and Codex.
-# A skill placed there appeared in the list the agent itself prints, beside
-# the skills agy ships and those a plugin installs.
+# sbx mounts the shared skills store for built-in agents only. A new
+# Antigravity mound has no ~/.agents directory. sbx rejects manual mounts of
+# its state directory. dr_skills_attach_script copies the files into
+# ~/.agents/skills. In tests, agy listed them alongside its own skills and
+# those from plugins.
 dr_agent_skills_attach() { dr_skills_attach_script .agents/skills; }
 
 # ---------------------------------------------------------------------------
 # Memory
 # ---------------------------------------------------------------------------
 #
-# Antigravity has no memory feature. It keeps conversations and nothing
-# else, so every file this adapter moves is conversation content. That is
-# why dr_agent_mem_transcript_paths names all of them: dr-mem then reports
-# what an export put on the host, and the command that deletes it again.
+# Antigravity stores conversations and has no separate memory feature.
+# dr_agent_mem_transcript_paths lists the conversation data so dr-mem can
+# report what it exported and how to delete it.
 #
-# ~/.gemini/antigravity-cli holds one SQLite database per conversation in
-# conversations/<uuid>.db, mode 0600 and 480 KB each, with
-# conversation_summaries.db beside them as the index.
+# In tests, each SQLite database in
+# ~/.gemini/antigravity-cli/conversations/<uuid>.db used 480 KB and
+# permissions 0600. conversation_summaries.db indexes the conversations.
 #
-# The transfer is based at ~/.gemini, one level ABOVE that store, because a
-# conversation needs a file that does not live in it. Each conversation
-# names a project, and the record of that project is
-# config/projects/<id>.json, a sibling of antigravity-cli. agy does NOT
-# recreate it: with the record deleted, a resumed conversation answered the
-# prompt but printed
-#   warning: project "default-cli-project" associated with conversation
-#   "<id>" is no longer valid
-# and left the directory empty afterwards. With the record in place the same
-# command printed no warning. So an import that leaves it behind produces a
-# mound whose conversations all report themselves invalid.
+# Start at ~/.gemini to include config/projects/<id>.json alongside
+# antigravity-cli. Without the project record, agy still answered a resumed
+# prompt but printed this warning.
+# warning: project "default-cli-project" associated with conversation "<id>"
+# is no longer valid
 #
-# The file list came from a real interactive session, not from agy -p. Print
-# mode writes fewer files: cache/conversation_metadata.json and
-# cache/agent_view_working_set.json never appeared until someone used the
-# agent for real, and the first of those holds a preview of every
-# conversation, so it is conversation content and travels as such.
+# agy did not recreate the file. Restoring it removed the warning.
 #
-# The store cannot be moved. The binary carries GEMINI_HOME,
+# Use an interactive session to identify the files. In tests, agy -p omitted
+# cache/conversation_metadata.json and cache/agent_view_working_set.json.
+# The first file includes a preview of each conversation.
+#
+# Keep the default dr_agent_mem_init. Tests pointed GEMINI_HOME,
 # ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_GEMINI_DIR and
-# ANTIGRAVITY_MEDIA_CAS_DIR, and a prompt run with each of them pointing at
-# an empty directory still wrote to the default home. So dr_agent_mem_init
-# stays on the default: there is no override to honour and none to refuse.
+# ANTIGRAVITY_MEDIA_CAS_DIR at empty directories. agy still used its default
+# home.
 #
-# A project that moves orphans its conversations, exactly as Codex's
-# threads.cwd does. Three records key them to the directory:
-# conversation_summaries.workspace_uris holds it as file:///c/Code/<project>
-# with app_data_dir as a second path column, the per-conversation database
-# carries the same URI, and cache/last_conversations.json is a map from
-# directory to conversation id. This adapter copies and does not rewrite
-# them. The kit does install sqlite3, so rewriting is possible rather than
-# impossible, but it would mean editing an agent's live databases and no
-# command asks for it. Moving a mound is a separate command, still to be
-# written.
+# Moving the project breaks the link to its conversations, as with
+# threads.cwd in Codex. The index stores file:///c/Code/<project> in
+# conversation_summaries.workspace_uris and another path in app_data_dir.
+# Each conversation database contains the same URI.
+# cache/last_conversations.json maps a directory to a conversation ID. The
+# kit includes sqlite3, but Draugr copies the databases without editing
+# these paths.
 dr_agent_mem_supported() { return 0; }
 dr_agent_mem_label()     { printf 'Antigravity'; }
 
-# The base of the transfer, and the store inside it. Keep them apart: the
-# base is what pack and unpack work from, and the store is what a report
-# shows someone.
+# Pack and unpack start at the base directory. The store is one level below
+# it.
 _dr_agy_base()  { printf '%s/.gemini' "$DR_MOUND_HOME"; }
 _dr_agy_store() { printf '%s/.gemini/antigravity-cli' "$DR_MOUND_HOME"; }
 
-# Report where the conversations are, because that is what someone reading
-# dr-mem status wants to see.
+# Locate the conversation databases inside the store.
 dr_agent_mem_dir()    { printf '%s/conversations' "$(_dr_agy_store)"; }
 dr_agent_mem_survey() { _dr_agy_store; }
 
-# The transfer reaches outside the store, so the default answer here, the
-# parent of the memory directory, would name antigravity-cli while the
-# count beside it included config/projects. Report the base instead.
+# Report the base directory beside the file count. It includes both
+# antigravity-cli and config/projects.
 dr_agent_mem_root() { _dr_agy_base; }
 
-# dr_agent_mem_quiesce reports whether Antigravity is still writing.
-#
-# Both databases are in write-ahead logging mode: byte 18 of each file
-# header, the write version, reads 2. A copy taken while a connection is
-# open can therefore miss the newest writes, and the log file belongs with
-# the database it came from.
-#
-# One probe covers every writer. The shared CLI server that --server, --hub
-# and Remote Control attach to runs as "agy server run", so pgrep -x agy
-# finds it as well as a session. That was measured by starting the server
-# and reading the same pid back from pgrep.
-#
-# Return 0 when Antigravity is idle, 1 while it runs, or 2 when the probe
-# cannot tell. A missing pgrep gives 2.
+# Return 0 when agy is idle, 1 while it runs or 2 if the query fails. A
+# missing pgrep returns 2.
+# Byte 18 in both database headers is 2. SQLite uses a write-ahead log, so a
+# copy can miss recent changes while the connection stays open. Keep each
+# log with its database.
+# The shared server for --server, --hub and Remote Control runs as "agy
+# server run". In tests, pgrep -x agy found both interactive sessions and
+# the server process.
 dr_agent_mem_quiesce() {
     # pgrep returns 1 for no match and 2 or 3 for its own errors. Only 1
     # means the agent is idle.
@@ -258,38 +209,26 @@ dr_agent_mem_quiesce() {
                  esac'
 }
 
-# Reject a DRAUGR_MEM_TRANSCRIPTS value this adapter cannot honour, the way
-# the Claude Code module does, and before anything is staged.
+# Reject invalid DRAUGR_MEM_TRANSCRIPTS values before staging files. Each
+# caller can run independently, so list, pack, unpack and prepare_source all
+# call this function. Tests cover the function but cannot detect a missing
+# call in isolation.
 #
-# off is refused rather than approximated. Antigravity keeps no memory
-# apart from its conversations, so off would transfer nothing at all,
-# dr-mem check would then call the mound fully exported while it still held
-# every conversation, and dr-rm would delete them without a warning. A
-# setting meant to protect conversations would destroy them.
-# DRAUGR_MEM_SYNC is the key that keeps them off the host: manual still
-# warns about unexported work, and off turns the transfer off entirely.
+# Reject off. Antigravity stores only conversations. An empty export can
+# make dr-mem check report success and let dr-rm delete conversations
+# without warning. DRAUGR_MEM_SYNC=manual keeps the warning.
+# DRAUGR_MEM_SYNC=off disables transfers and the warning.
 #
-# newest cannot be honoured either, because every conversation shares one
-# summary database and one index and there is no single newest file to
-# pick out. It is accepted and does what all does, as it does for
-# hermes-local. That is safe because it exports more than asked, not less,
-# and it is the default.
-#
-# Every entry point that transfers asks: list, pack, unpack and
-# prepare_source. That is deliberate, because each is called from outside
-# this module and none can assume another ran first. It also means no test
-# can tell one of those four calls from the next: removing any single one
-# leaves the others, and a mutation of each was measured to change
-# nothing. What the tests do pin is this function, so the mechanism is
-# covered even though its four callers are not individually.
+# Like Hermes, Antigravity shares an index across conversations. Both newest
+# (the default) and all export every conversation.
 _dr_agy_mode() {
     case "${DRAUGR_MEM_TRANSCRIPTS:-newest}" in
         newest|all) return 0 ;;
         off)
-            dr_error "DRAUGR_MEM_TRANSCRIPTS=off cannot work for Antigravity"
-            dr_warn "Antigravity keeps no memory apart from its conversations, so off would transfer nothing."
-            dr_warn "dr-mem check would then report this mound as exported while it still held every conversation."
-            dr_warn "To keep conversations off the host, set DRAUGR_MEM_SYNC=manual, which still warns about unexported work, or DRAUGR_MEM_SYNC=off."
+            dr_error "Antigravity does not support DRAUGR_MEM_TRANSCRIPTS=off"
+            dr_warn "Antigravity stores only conversations. Both newest and all export every conversation."
+            dr_warn "An empty export can let dr-rm delete conversations without warning."
+            dr_warn "Set DRAUGR_MEM_SYNC=manual to stop automatic transfers. DRAUGR_MEM_SYNC=off also disables warnings about unexported work."
             return 1 ;;
         *)
             dr_error "DRAUGR_MEM_TRANSCRIPTS is \"$DRAUGR_MEM_TRANSCRIPTS\". For Antigravity, use newest or all."
@@ -297,11 +236,8 @@ _dr_agy_mode() {
     esac
 }
 
-# dr_agent_mem_present <repo> reports whether there is anything to export.
-#
-# This one does not ask _dr_agy_mode. It is the probe behind the warning
-# about unexported work, and a rejected setting must not make a mound full
-# of conversations look empty to dr-rm.
+# Report whether the mound holds conversations. Skip _dr_agy_mode here so an
+# invalid value cannot hide unexported work from dr-rm.
 dr_agent_mem_present() {
     dr_mound_sh "$(_dr_agy_state_script)" present "$(_dr_agy_base)"
 }
@@ -313,18 +249,14 @@ dr_agent_mem_list() {
     dr_mound_sh "$(_dr_agy_state_script)" list "$(_dr_agy_base)"
 }
 
-# Select the same files in both directions, so that a list, an export and an
-# import can never disagree about what belongs to a conversation.
-#
-# What is left behind is this mound's own: the sign-in, installation_id,
-# jetski_state.pbtxt, settings.json, the plugins and their data, the plugin
-# shims, the MCP gateway cache, persistent terminals, logs, crash reports,
-# presence locks, the updater and the daemon log. implicit/ stays too. It
-# holds one encrypted file per installation, not per conversation: a second
-# conversation added none, and its name appears in no database and in no
-# log. cache/default_project_id.txt stays as well: it is which project this
-# mound opens by default, each conversation already carries its own project
-# id, and a working mound was measured without the file present.
+# Use the same selection for lists, exports and imports. Leave the sign-in,
+# installation_id, jetski_state.pbtxt and settings.json in the mound. Also
+# exclude plugins, their data and shims, the MCP gateway cache, persistent
+# terminals, logs, crash reports, presence locks and the updater.
+# implicit/ holds one encrypted file per installation. A second conversation
+# added no file. Tests found no reference to the name in any database or
+# log. Leave cache/default_project_id.txt in the mound too. Each
+# conversation has its own project ID and agy works without this file.
 _dr_agy_state_script() {
     cat <<'SH'
 set -eu
@@ -336,17 +268,12 @@ fi
 [ ! -L "$src" ] || exit 1
 cd "$src"
 
-# The conversations, their index and its write-ahead log, the media they
-# refer to, the file that --continue reads to find the last conversation of
-# a directory, the cached summaries and previews, and the set of
-# conversations Agent View has open.
-#
-# Then the project each conversation names. These are listed one file at a
-# time, through a glob, and NOT as the config/projects directory. That is
-# deliberate: unpack removes what it is about to replace, so naming the
-# directory would delete a project this mound created and the export does
-# not have. A file at a time leaves such a project alone, and a stale record
-# is harmless.
+# Include the databases, index, log, media, cached summaries and previews.
+# Also include the last conversation per directory for --continue and the
+# conversations open in Agent View.
+# List project records individually. Unpack removes each destination before
+# copying. Replacing config/projects as a whole can delete projects that the
+# mound created after the export.
 items() {
     for path in antigravity-cli/conversations antigravity-cli/media_cas \
                 antigravity-cli/conversation_summaries.db \
@@ -356,8 +283,8 @@ items() {
                 antigravity-cli/cache/agent_view_working_set.json; do
         [ ! -e "$path" ] && [ ! -L "$path" ] || printf '%s\n' "$path"
     done
-    # A glob that matches nothing stays literal, and the test below rejects
-    # it for not existing.
+    # If the pattern matches nothing, the file test skips the literal
+    # pattern.
     for path in config/projects/*.json; do
         [ ! -e "$path" ] && [ ! -L "$path" ] || printf '%s\n' "$path"
     done
@@ -366,20 +293,15 @@ items() {
 
 paths=$(items)
 
-# Split the list on newlines only, and turn globbing off, before any loop
-# below reads it. The fixed names above hold neither a space nor a glob
-# character, but config/projects/*.json comes from the file system: a
-# record named "my project.json" would otherwise split into two paths, and
-# a name holding * or ? would be expanded a second time, against whatever
-# the working directory holds. Set this after items(), because the glob
-# inside it has to expand.
+# Let items expand config/projects/*.json once. Then split only at newlines
+# and disable further expansion. This preserves spaces in "my project.json"
+# and treats * and ? in names literally.
 set -f
 IFS='
 '
 
-# The names inside those directories come from the agent: a conversation is
-# named by its id and a media file by its hash. Reject a link, anything that
-# is neither a file nor a directory, and a name that sha256sum would escape.
+# agy names conversations by ID and media by hash. Accept only regular files
+# and directories. Reject links and names that sha256sum escapes.
 for path in $paths; do
     [ ! -L "$path" ] || exit 1
     bad=$(find "$path" \( -type l -o ! -type f -a ! -type d \) -print -quit)
@@ -388,10 +310,9 @@ for path in $paths; do
     [ -z "$bad" ] || exit 1
 done
 
-# Reject a link on the way to an entry, not only at the entry itself. The
-# loop above tests config/projects/<id>.json but never the two directories
-# it sits in, and a link at either would send a copy out of the tree. A
-# path that does not exist is not a link, so an absent directory passes.
+# Reject links at config and config/projects. A link at either directory can
+# redirect a copy even if the record itself is a regular file. Missing
+# directories are safe here.
 for path in antigravity-cli antigravity-cli/cache config config/projects; do
     [ ! -L "$path" ] || exit 1
 done
@@ -405,28 +326,24 @@ case "$action" in
         ;;
     pack|unpack)
         [ ! -L "$dest" ] || exit 1
-        # Test the same intermediate directories on the destination side.
-        # mkdir -p and cp follow a link that is already there, and unpack
-        # writes into a tree the other side controls.
+        # Reject links in the destination directories too. Both mkdir -p and
+        # cp can follow existing links.
         for path in antigravity-cli antigravity-cli/cache config config/projects; do
             [ ! -L "$dest/$path" ] || exit 1
         done
         mkdir -p "$dest"
-        # Clear the old write-ahead log and shared-memory index before
-        # copying anything. SQLite would otherwise replay a log that belongs
-        # to the database being replaced. A separate pass keeps this right
-        # whatever order the list is in.
+        # Clear old logs and shared-memory indexes before copying any file.
+        # Otherwise SQLite can replay a log from the previous database. A
+        # separate pass makes the order of the files irrelevant.
         for path in $paths; do
             case "$path" in *.db) rm -f "$dest/$path-wal" "$dest/$path-shm" ;; esac
         done
         for path in $paths; do
-            # Recreate the directory a nested file sits in, so the copy
-            # keeps the names that list reports on both sides.
+            # Recreate the parent directory to preserve the relative path.
             parent=${path%/*}
             [ "$parent" = "$path" ] || mkdir -p "$dest/$parent"
-            # Remove the destination first. cp -a would otherwise put a
-            # directory inside the directory already there, and a link left
-            # in place would send the copy out of the tree.
+            # Remove the destination first. Otherwise cp -a can nest
+            # directories or follow an existing link outside the tree.
             rm -rf "$dest/$path"
             cp -a "$path" "$dest/$path"
         done
@@ -447,8 +364,7 @@ dr_agent_mem_pack() {
     local stage=$2 base before after packed rc=0
     base=$(_dr_agy_base)
 
-    # Check the transcript setting before anything is staged, so a value
-    # this adapter cannot honour never results in a partial export.
+    # Reject invalid transcript values before copying any files.
     _dr_agy_mode || return 1
 
     # Wait briefly for the agent to exit. Closing a window can leave the
@@ -459,18 +375,18 @@ dr_agent_mem_pack() {
         if [ "$rc" -eq 1 ]; then
             printf '  %sAntigravity is running in %s.%s\n' \
                 "$_DR_DIM" "$DRAUGR_SANDBOX" "$_DR_OFF" >&2
-            printf '  %sA shared CLI server counts as running, even with no window open.%s\n' \
+            printf '  %sThe shared CLI server can run even when all windows are closed.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %sStop it in the mound with agy server stop, or stop the mound:  dr-stop && dr-mem export%s\n' \
+            printf '  %sIn the mound, run agy server stop. Or run dr-stop && dr-mem export on the host.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         else
             printf '  %sDraugr could not tell whether Antigravity is running.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %sIt stopped the export because the database copy could be incomplete.%s\n' \
+            printf '  %sDraugr stopped the export to avoid an incomplete database copy.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         fi
-        # Keep the probe status, so the caller can tell a running agent from
-        # a state it could not read.
+        # Preserve the status so the caller can distinguish a busy agent
+        # from a failed query.
         return "$rc"
     fi
 
@@ -485,8 +401,8 @@ dr_agent_mem_pack() {
     dr_agent_mem_quiesce || return $?
     after=$(dr_agent_mem_list) || return 2
     packed=$(dr_mound_sh "$(_dr_agy_state_script)" list "$stage") || return 2
-    # A hash can change through a process that started and stopped between
-    # the two probes. Return 1 when the three lists differ.
+    # A process can start and stop between queries. Compare all three lists
+    # to catch changes to file contents.
     if [ "$before" != "$after" ] || [ "$before" != "$packed" ]; then
         dr_error "Antigravity conversations changed during export. The store is unchanged"
         return 1
@@ -501,29 +417,25 @@ dr_agent_mem_unpack() {
     local stage=$2 base
     base=$(_dr_agy_base)
 
-    # Refuse the same settings the export refuses. A key that stops one
-    # direction and not the other would be harder to explain than a
-    # transfer that is off until the key is fixed.
+    # Reject the same transcript values on import and export.
     _dr_agy_mode || return 1
 
-    # Make sure Antigravity is idle before replacing its databases, and
-    # preserve the probe status when the check fails.
+    # Make sure that Antigravity is idle before replacing its databases.
+    # Preserve the status if the query fails.
     dr_agent_mem_import_ready || return $?
     dr_mound_run "$(_dr_agy_state_script)" unpack "$stage" "$base"
 }
 
-# A whole Antigravity store also holds the sign-in and this mound's own
-# settings. Refuse one, and ask for a directory that holds conversations.
-#
-# There is no host mode here. dr_agent_mem_host_dir stays on the default,
-# which finds nothing, so dr-mem import --from-host stops before it reaches
-# this function and prints dr_agent_mem_host_hint instead.
+# Reject a complete store because it includes credentials and local
+# configuration. The default dr_agent_mem_host_dir returns no directory, so
+# dr-mem import --from-host prints dr_agent_mem_host_hint before this
+# function runs.
 dr_agent_mem_prepare_source() {
     local source=$1 dest=$2 name
     _dr_agy_mode || return 1
-    # Check both layouts. A packed export is based at .gemini, so the
-    # sign-in would sit under antigravity-cli/; someone pointing --source at
-    # a raw store would have it at the top. Refuse either.
+    # Look for credentials and local files in both layouts. A raw store
+    # keeps them at the top level. An export starts at .gemini, one level
+    # above antigravity-cli/.
     for name in antigravity-oauth-token-unified installation_id \
                 jetski_state.pbtxt settings.json \
                 antigravity-cli/antigravity-oauth-token-unified \
@@ -543,14 +455,10 @@ dr_agent_mem_prepare_source() {
 # Wait for Antigravity to stop before replacing the databases.
 dr_agent_mem_import_ready() { dr_agent_mem_quiesce; }
 
-# Everything under antigravity-cli that this adapter moves is conversation
-# content, so name all of it. cache/conversation_metadata.json belongs here
-# in particular: it holds a preview of each conversation, which is the
-# conversation itself in miniature.
-#
-# config/projects is NOT a transcript. A project record is a name and an id,
-# with no conversation text in it. tests/mem.bats checks both halves of that
-# split, so the two lists cannot drift apart unnoticed.
+# Report every transferred path under antigravity-cli as conversation data.
+# cache/conversation_metadata.json includes previews. Omit config/projects
+# because a project record contains a name and ID without conversation text.
+# tests/mem.bats covers both cases.
 dr_agent_mem_transcript_paths() {
     printf '%s\n' antigravity-cli/conversations antigravity-cli/media_cas \
         antigravity-cli/conversation_summaries.db \
@@ -560,9 +468,8 @@ dr_agent_mem_transcript_paths() {
         antigravity-cli/cache/agent_view_working_set.json
 }
 
-# dr_agent_mem_status_extra <repo> reports what agy itself counts. A file
-# count cannot say how many conversations there are, because one
-# conversation is one database plus any media it refers to.
+# Ask agy for the number of conversations. One conversation can include
+# several files, such as a database and images.
 dr_agent_mem_status_extra() {
     local line
     [ "$(dr_sandbox_state "$DRAUGR_SANDBOX")" = running ] || return 0
@@ -577,9 +484,8 @@ dr_agent_mem_status_extra() {
     esac
 }
 
-# dr_agent_mem_host_dir stays on the default, which finds nothing. A host
-# store holds every directory you have used, keyed inside the databases, and
-# Draugr cannot select one project's conversations out of it.
+# Keep the default dr_agent_mem_host_dir. The host databases combine
+# projects and Draugr cannot select one project.
 dr_agent_mem_host_hint() {
     printf 'The Antigravity store holds conversations for every directory you have opened. Run dr-mem import --source with a directory that holds conversations for this project.'
 }
@@ -588,25 +494,19 @@ dr_agent_mem_host_hint() {
 # Plugins
 # ---------------------------------------------------------------------------
 #
-# Antigravity installs from the Claude library. See the block above
-# dr_claude_seed_dir in lib/common.sh for why there is no library of its
-# own, and lib/plugins/antigravity.sh for the commands that choose plugins.
-#
-# agy has no cache or seed variable to point it at a library.
-# ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR exists in the binary and looks like the
-# one, but install and list ignore it and still write to ~/.gemini/config.
-# So Draugr runs agy plugin install at attach, as it copies for Hermes.
+# Antigravity installs packages from the Claude library. See
+# dr_claude_seed_dir in lib/common.sh and the commands in
+# lib/plugins/antigravity.sh.
+# agy plugin install and list ignore ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR and
+# use ~/.gemini/config. No cache or seed variable selects a library, so
+# Draugr runs agy plugin install when you attach.
 dr_agent_plugin_supported() { return 0; }
 
-# Install the enabled plugins at each attach and remove the ones you
-# disabled. Touch only plugins that Draugr installed, so a plugin you
-# installed by hand in the mound stays.
-#
-# Measured costs, for why this skips a plugin that is already current:
-# installing again is harmless and reports "replaced existing
-# installation", but it takes 0.5 s for a small plugin and 2.7 s for one
-# with fourteen skills and a hook. Reading the installed list takes 0.2 s
-# once.
+# When you attach, install enabled plugins and remove disabled plugins that
+# Draugr installed. Leave manual installations alone during removal.
+# Skip current packages. In tests, listing plugins took 0.2 seconds.
+# Reinstallation reported "replaced existing installation" and took 0.5
+# seconds for a small plugin or 2.7 seconds for 14 skills and a hook.
 dr_agent_plugin_attach() {
     local root rows name version sha path mount
     # Read the library even when nothing is enabled, because disabled
@@ -618,7 +518,7 @@ dr_agent_plugin_attach() {
     rows=$(dr_antigravity_enabled_rows "$root")
     if [ -n "$rows" ]; then
         mount=$(dr_claude_seed_dir) || {
-            dr_error "the Antigravity library names plugins, but there is no Claude library to install them from"
+            dr_error "Draugr cannot install the enabled Antigravity plugins. The Claude plugin library is missing."
             return 1
         }
         mount=$(dr_path_mound "$mount") || {
@@ -627,22 +527,19 @@ dr_agent_plugin_attach() {
         }
     fi
 
-    # Build the keep list as the script runs, so the sweep at the end
-    # knows exactly which plugins this attach wanted.
+    # List the plugins to keep so the final pass can remove the others.
     _dr_agy_plugin_helpers
-    # Name the manifest of the library this mound has mounted, so the
-    # install can check the package it is about to install against the
-    # commit this attach asked for.
+    # Use the mounted manifest to compare each package with the requested
+    # commit.
     [ -z "$rows" ] || printf '_dr_agy_manifest=%s\n' \
         "$(dr_shquote "$mount/installed_plugins.json")"
     printf '_dr_keep=""\n'
     while IFS=$'\t' read -r name version sha path; do
         [ -n "$name" ] || continue
         printf '_dr_keep="$_dr_keep %s"\n' "$(dr_shquote "$name")"
-        # installed_plugins.json keys a package as <plugin>@<marketplace>.
-        # The path is cache/<marketplace>/<plugin>/<version>, so the key
-        # comes from the path rather than from the name agy registered,
-        # which can differ from the name in the Claude manifest.
+        # installed_plugins.json uses <plugin>@<marketplace> as the key.
+        # Read it from cache/<marketplace>/<plugin>/<version>. The name agy
+        # registers can differ from the Claude manifest.
         printf '_dr_agy_install %s %s %s %s %s\n' \
             "$(dr_shquote "$name")" "$(dr_shquote "$version $sha")" \
             "$(dr_shquote "$mount/$path")" \
@@ -653,31 +550,20 @@ dr_agent_plugin_attach() {
     printf '_dr_agy_sweep "$_dr_keep"\n'
 }
 
-# Define the helpers once in the startup file.
-#
-# The stamp files sit in ~/.draugr, outside every directory agy manages, so
-# that nothing Draugr writes can confuse agy's own records. Each holds the
-# version and commit that Draugr installed.
-#
-# agy plugin uninstall exits 1 for a plugin that is not installed, so read
-# the installed list first and remove only what is there.
+# Define the helpers once in the startup file. Store the installed version
+# and commit in ~/.draugr, outside the directories that agy manages.
+# agy plugin uninstall returns 1 for an absent plugin. List installed
+# plugins before removing any.
 _dr_agy_plugin_helpers() {
     cat <<'SH'
 _dr_agy_dir="$HOME/.draugr/agy-plugins"
 
-# Read the installed plugins, and record whether the query answered at
-# all. An empty list is an answer; a failed query is not. The two used to
-# look the same, because the status of the pipeline was discarded, so a
-# failed query read as "nothing is installed" and the sweep then deleted
-# Draugr's record of plugins that were still there.
+# Track the query status separately. An empty list means no plugins are
+# installed. Treating a failed query as an empty list once erased records
+# for installed plugins.
 _dr_agy_refresh() {
-    # Clear the list before the query, so a failure cannot leave an earlier
-    # answer behind for the next reader to treat as current. _dr_agy_ok is
-    # the place that says the state is unknown, and the sweep is its only
-    # reader: everything else is safe with an empty list, because an empty
-    # list makes it install rather than skip. The clearing is redundant
-    # with that guard and no test fails without it. It is here so a reader
-    # added later cannot inherit a stale answer.
+    # Clear the previous list before each query. If the query fails,
+    # _dr_agy_ok prevents removals and the empty list forces installation.
     _dr_agy_ok=0
     _dr_agy_list=
     _dr_agy_raw=$(agy plugin list --json 2>/dev/null) || return 1
@@ -693,34 +579,31 @@ _dr_agy_install() {
     _n=$1; _stamp=$2; _src=$3; _key=$4; _sha=$5
     if [ ! -d "$_src" ]; then
         printf '%s\n' "draugr: the mounted library has no package for $_n." >&2
-        printf '%s\n' "draugr: the mount can still point to an older library." >&2
+        printf '%s\n' "draugr: the mount can still point to an older version of the library." >&2
         printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
         exit 1
     fi
-    # Check the mounted package against the commit this attach asked for.
-    # A mount is fixed when the mound is built, so a library republished
-    # since then still shows the old package here. Installing that and
-    # then recording the new commit would make every later attach skip the
-    # update, including one that carries a fix.
+    # A mount can still show an older package after a library update.
+    # Compare commits before installation. Recording the new commit for old
+    # files can cause every later installation to skip a fix.
     if [ -n "$_key" ] && [ -n "$_sha" ]; then
         _have=$(jq -r --arg k "$_key" '.plugins[$k][0].gitCommitSha // ""' \
                 "$_dr_agy_manifest" 2>/dev/null)
         if [ -z "$_have" ]; then
             printf '%s\n' "draugr: the mounted library records no commit for $_n." >&2
-            printf '%s\n' "draugr: publish the library again:  dr-plugin sync" >&2
+            printf '%s\n' "draugr: make sure the Claude library records the commit. Then run dr-plugin sync on the host." >&2
             exit 1
         fi
         if [ "$_have" != "$_sha" ]; then
-            printf '%s\n' "draugr: the library copy of $_n is at $_have, not $_sha." >&2
-            printf '%s\n' "draugr: this mound sees an older library." >&2
+            printf '%s\n' "draugr: the mounted copy of $_n uses commit $_have. Draugr expected $_sha." >&2
+            printf '%s\n' "draugr: this mound uses a different copy of the library." >&2
             printf '%s\n' "draugr: recreate the mound:  dr-up --recreate" >&2
             exit 1
         fi
     fi
-    # Skip the install only when the record matches AND the plugin is
-    # there now. The record says Draugr installed it once, which is not the
-    # same thing: somebody can remove a plugin by hand. A failed query
-    # leaves the list empty, which fails this check and installs again.
+    # Skip installation only if the record matches and agy lists the plugin.
+    # Someone can remove a plugin manually. A failed query also triggers
+    # reinstallation.
     if [ -f "$_dr_agy_dir/$_n" ] \
         && [ "$(cat "$_dr_agy_dir/$_n")" = "$_stamp" ] \
         && _dr_agy_listed "$_n"; then
@@ -730,8 +613,8 @@ _dr_agy_install() {
         printf '%s\n' "draugr: could not install the plugin $_n from $_src" >&2
         exit 1
     fi
-    # agy names the plugin from its manifest. Report a name that does not
-    # match, because the sweep would then never remove this plugin.
+    # Report a name mismatch. Draugr cannot remove a plugin under the wrong
+    # name.
     _dr_agy_refresh || printf '%s\n' \
         "draugr: could not read the installed Antigravity plugins." >&2
     if [ "$_dr_agy_ok" = 1 ] && ! _dr_agy_listed "$_n"; then
@@ -743,13 +626,11 @@ _dr_agy_install() {
     printf '%s\n' "$_stamp" > "$_dr_agy_dir/$_n"
 }
 _dr_agy_sweep() {
-    # Remove nothing while the installed list is unknown. Deleting the
-    # record of a plugin that is still installed loses it for good: the
-    # next attach no longer knows Draugr put it there, so it is never
-    # removed and never reported.
+    # If the query failed, preserve all records. Without them, Draugr can no
+    # longer identify the plugins it installed.
     if [ "$_dr_agy_ok" != 1 ]; then
-        printf '%s\n' "draugr: not removing any plugin, because the installed list did not answer." >&2
-        printf '%s\n' "draugr: Draugr keeps its record, so the next attach tries again." >&2
+        printf '%s\n' "draugr: skipped plugin removal because the list of installed plugins is unavailable." >&2
+        printf '%s\n' "draugr: kept the records and will try again when you attach." >&2
         return 0
     fi
     for _f in "$_dr_agy_dir"/*; do
@@ -757,12 +638,11 @@ _dr_agy_sweep() {
         _n=${_f##*/}
         case " $1 " in *" $_n "*) continue ;; esac
         if _dr_agy_listed "$_n"; then
-            # Keep the record when the removal fails. It used to go either
-            # way, which left the plugin installed with its hooks live and
-            # nothing to say Draugr had put it there.
+            # If removal fails, keep the record so Draugr can try again. The
+            # plugin and its hooks can still run.
             if ! agy plugin uninstall "$_n" >/dev/null 2>&1; then
                 printf '%s\n' "draugr: could not remove the plugin $_n" >&2
-                printf '%s\n' "draugr: keeping Draugr's record of it, so the next attach tries again." >&2
+                printf '%s\n' "draugr: kept the record and will try again when you attach." >&2
                 continue
             fi
         fi

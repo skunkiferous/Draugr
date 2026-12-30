@@ -555,7 +555,7 @@ YAML
     codex_library
     DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-plugin status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"would make the plugin store writable"* ]]
+    [[ "$output" == *"can give the mound write access to the plugin store"* ]]
     [[ "$output" != *"added by dr-up"* ]]
 }
 
@@ -612,7 +612,7 @@ YAML
     codex_library
     DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-status
     [ "$status" -eq 0 ]
-    [[ "$output" == *"would make the plugin store writable"* ]]
+    [[ "$output" == *"can give the mound write access to the plugin store"* ]]
 }
 
 @test "dr-status: says nothing when the library has no enabled plugin" {

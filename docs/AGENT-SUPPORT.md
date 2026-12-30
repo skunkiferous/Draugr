@@ -6,19 +6,19 @@ and plugins. Git, data review, mounts, ports, dependencies, and Forge
 transport are shared. Other sbx agents can use those shared features.
 
 The `hermes-local` adapter runs Hermes Agent with a model on your machine.
-It supports fewer features than the other two adapters. You need no account.
+It supports fewer features than Claude Code and Codex. You need no
+account.
 [Hermes Agent on a local model](#hermes-agent-on-a-local-model)
 
-The `antigravity` adapter runs Google's `agy` agent. It signs in inside the
-mound, because sbx holds OAuth tokens only for `openai` and `anthropic`.
-[Google Antigravity](#google-antigravity)
+The [Google Antigravity](#google-antigravity) adapter runs `agy`.
+You sign in to your Google account inside the mound.
 
 | Capability | Claude Code | Codex |
 |---|---|---|
 | Create, attach, shell, and suspend/resume through SSH | Shared workflow | Shared workflow |
 | Native arguments and per-agent defaults | Supported | Supported, including model and reasoning settings |
 | Continue on first use | Drops `--continue` only on known absence | Drops ordinary `resume --last` only on known absence |
-| Memory transfer | Project memory directory, and the conversation that `DRAUGR_MEM_TRANSCRIPTS` selects | Snapshot of memories, transcripts, indexes, and selected databases while Codex is idle. `DRAUGR_MEM_TRANSCRIPTS=off` keeps the sessions, the index and the thread history in the mound |
+| Memory transfer | Project memory directory, and the conversation that `DRAUGR_MEM_TRANSCRIPTS` selects | Snapshot of memories, transcripts, indexes, and selected databases while Codex is idle. With `DRAUGR_MEM_TRANSCRIPTS=off`, sessions, the index and thread history stay in the mound. |
 | Conversation recovery after recreation | Supported: the newest transcript travels by default | Supported for the measured Codex layout |
 | Import from a host installation | Project memory directory | A source directory you review and supply |
 | Plugin lifecycle | Existing Claude seed library | Native CLI build and published local marketplaces |
@@ -56,12 +56,20 @@ Use one repository per Codex mound. The Codex home can hold context from
 every directory that Codex used. An export saves the selected context
 from that whole home. It cannot pick out one project's database records.
 
-The format-2 export selects `memories/`, `memories_v2/`, `sessions/`,
-`archived_sessions/`, `session_index.jsonl`, `history.jsonl`, and these databases
-with their matching WAL files: `state_*`, `thread_history_*`, `memories_*`,
-`goals_*`, and `queue_*`. Database names end in `.sqlite`. The export excludes the indexes
-of shared memory, logs, credentials, configuration, plugin caches, and connection secrets.
-Draugr refuses selected links and special files before staging or upload.
+By default, a format-2 export includes `memories/`, `memories_v2/`,
+`sessions/`, `archived_sessions/`, `session_index.jsonl` and `history.jsonl`.
+It also copies the SQLite databases and their write-ahead logs (WAL files).
+The database names start with `state_`, `thread_history_`, `memories_`,
+`goals_` or `queue_` and end in `.sqlite`.
+
+The export excludes shared memory indexes, application logs, credentials,
+configuration, plugin caches and connection secrets. Draugr rejects
+links and special files before it stages or uploads selected files.
+
+To exclude conversations from new exports, set `DRAUGR_MEM_TRANSCRIPTS=off`.
+Draugr leaves `sessions/`, `archived_sessions/`, `session_index.jsonl`,
+`history.jsonl` and the thread history databases and logs in the mound.
+An import still restores all files from an earlier export.
 
 Leave Codex and its background server before importing or exporting.
 Draugr stops if it finds an active writer or cannot check for one. Codex
@@ -485,285 +493,269 @@ context window of at least 64,000 tokens.
 
 ## Google Antigravity
 
-Set `DRAUGR_AGENT=antigravity` and run `dr-up`. Draugr adds the mixin in
-`share/antigravity-kit` to the published workload
-`docker.io/sbx/antigravity:latest`. The workload declares a Google
-credential, a lifecycle of its own — it sets `modelProvider` for the
-API-key path and registers the sandbox MCP gateway — and a network policy.
-The mixin adds rules on top of that policy; a mixin can add rules but never
-remove them. `sbx kit inspect` does not show a workload's capabilities, so
-read `/var/log/sbx-kit-startup.log` in a mound for its startup commands and
-`sbx policy inspect` for the composed rules. The program inside the mound
-is `agy`.
+Set `DRAUGR_AGENT=antigravity` in your project configuration. Run `dr-up`.
+
+Draugr starts with the published workload `docker.io/sbx/antigravity:latest`.
+The workload supplies the agent (`agy`), a Google credential and a network
+policy. At startup, it configures the Gemini API and registers the sandbox
+MCP gateway.
+
+Draugr adds a mixin, a kit that extends the workload.
+`share/antigravity-kit/spec.yaml` installs extra tools and adds network
+rules. A mixin cannot remove rules from the workload.
+
+`sbx kit inspect` omits the capabilities of the workload. To see the
+startup commands, read `/var/log/sbx-kit-startup.log` inside the mound.
 
 ### Signing in
 
-`agy` signs in **inside the mound**. sbx stores OAuth tokens for `openai`
-and `anthropic` only, so it cannot carry a Google account session the way
-it carries a Claude one.
+Run `dr-go` in your terminal. Do not pipe its output to another command.
+A pipe hides the sign-in link and prompt. `agy` reads the code from
+standard input.
 
-Run `dr-go`. `agy` starts with your terminal attached, prints a sign-in URL
-and waits for a code. Open the URL in a browser, sign in, and paste the
-code back. Your terminal is what makes that URL clickable, so do not pipe
-the output of `dr-go`: a pipe removes both the link and the prompt, because
-`agy` reads the code from standard input.
+1. In your browser, open the URL that `agy` prints.
+2. Sign in to your Google account.
+3. Paste the code into the terminal that runs `dr-go`.
 
-The session is a 0600 file at
-`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` in the mound.
-The image has no keyring: no dbus, no `secret-tool`, no `/run/dbus`.
+sbx stores OAuth tokens only for `openai` and `anthropic`.
+Antigravity saves your Google session inside the mound. The image has no
+keyring service, `secret-tool` or `/run/dbus`.
 
-A sign-in survives `sbx stop` and a restart. It does not survive
-`dr-up --recreate`, which replaces the mound's home, so `dr-up` carries it
-over: it reads the sign-in before removing the mound and writes it back
-into the new one. It prints `carrying the antigravity sign-in into the new
-mound` when it does. Set [`DRAUGR_CRED_CARRY=off`](CONFIG.md) to stop that,
-which is what you want if you are recreating in order to drop a session.
+The session needs two files in `~/.gemini/antigravity-cli/`.
+`antigravity-oauth-token-unified` holds the token with permissions `0600`.
+`antigravity-oauth-token-unified-session` is empty. Without this file,
+`agy` reports that you need to sign in again, even if the token is valid.
 
-The value never reaches the host disk and is never an argument, so
-`DRAUGR_DEBUG` does not print it. Draugr does not store the token: holding
-a live OAuth token would make Draugr its keeper, and a mound can read the
-obvious places it would go. A failed carry costs one sign-in and nothing
-else, and `dr-up` continues.
+You stay signed in after `sbx stop` and a restart. By default,
+`dr-up --recreate` copies both files before it replaces the home directory.
+It restores them in the new mound. Draugr keeps the token in memory
+during the transfer. It never writes the token to the host disk or
+passes it as a command argument. `DRAUGR_DEBUG` does not print it.
 
-The sign-in is **two** files, and the second is empty.
-`antigravity-oauth-token-unified-session` holds nothing, but `agy` reports
-that it is not signed in when it is missing, even beside a byte-identical
-token. `installation_id` and `jetski_state.pbtxt` sit in the same directory
-and are not part of it: removing each in turn left the session signed in.
+If you want to start without the old session, set `DRAUGR_CRED_CARRY=off`
+before you run `dr-up --recreate`. This does not revoke the session.
+If someone else has the token, revoke the session with Google.
+
+During the copy, `dr-up` prints
+`carrying the antigravity sign-in into the new mound`. If the restore
+fails, `dr-up` warns you and continues. Sign in again with `dr-go`.
+Tests showed that the session still worked after removal of
+`installation_id` and `jetski_state.pbtxt`.
 
 ### A Gemini API key instead
 
-The account path spends the Antigravity plan you already have. A key is the
-alternative and bills a Gemini API account instead, where the free tier
-carries fewer models: Helium and Hydrogen are free, Neon and Carbon are
-not.
+When you sign in with a Google account, you use your Antigravity plan.
+If you use an API key, Google bills your Gemini API account.
+The free API tier includes Helium and Hydrogen. Neon and Carbon require
+a paid plan.
+
+To use an API key, run this command on the host.
 
 ```bash
 sbx secret set -g google
 ```
 
-`agy` needs the key in `GEMINI_API_KEY` **and** `modelProvider` set to
-`gemini` in `~/.gemini/antigravity-cli/settings.json`. The key alone does
-nothing. The published workload writes that setting itself, on every
-container start, and Draugr's kit leaves it alone.
+`agy` needs both the key in `GEMINI_API_KEY` and `modelProvider` set to
+`gemini` in `~/.gemini/antigravity-cli/settings.json`. Without a key, sbx
+sets `GEMINI_API_KEY` to the placeholder `proxy-managed`. If you force
+`modelProvider` to `gemini` with this placeholder, every request fails.
 
-That condition is the point. sbx always sets `GEMINI_API_KEY`, and with
-nothing bound its value is the sentinel `proxy-managed` — not empty, and
-not a key. Writing the setting whenever the variable exists would let `agy`
-start and then fail on every request. The workload reads
-`SBX_CRED_GOOGLE_MODE`, which says `apikey` only once a key is bound, and
-removes the setting again for any other value. It edits the file with `jq`,
-so any other setting in it survives.
+At each start, the workload sets `modelProvider` to `gemini` only when
+`SBX_CRED_GOOGLE_MODE` is `apikey`. Otherwise, it removes `modelProvider`.
+It uses `jq` to preserve the rest of the file.
 
 ### Skills
 
-`agy` reads `~/.agents/skills`, the same directory sbx mounts the shared
-store at for Claude Code and Codex. sbx does not mount it for Antigravity:
-a mound created for this agent has no `~/.agents` directory at all.
+`agy` reads `~/.agents/skills`. sbx mounts the shared skills store there
+for Codex and at `~/.claude/skills` for Claude Code. A new Antigravity
+mound has no `~/.agents` directory.
 
-Draugr copies the skills in `share/skills` into that directory when you
-attach, as it does for Hermes, and `agy` then lists them beside the skills
-it ships and any a plugin installs. The copy carries a `.draugr-skill`
-stamp, so Draugr replaces only what it placed and leaves anything you
-installed by hand alone. `DR_SKILLS_MAX` caps the combined size, because
-the files travel as command arguments.
+When you attach, Draugr copies the skills from `share/skills` into
+`~/.agents/skills`. `agy` lists these skills alongside its own skills and
+those from plugins. Draugr marks each copy with `.draugr-skill`.
+If a skill with the same name lacks this marker, Draugr leaves it alone.
+`DR_SKILLS_MAX` limits the total size because Draugr sends the files as
+command arguments.
 
-Draugr does not mount the shared store for this agent, for two reasons.
-sbx refuses a host mount that reaches its own state tree and answers
-`overlaps Sandboxes configuration, data, state or credentials`; the setting
-it suggests, `mounts.allowSensitiveState`, would open sbx's credentials to
-every mount. And the store is writable by other agents, so copying it
-whole would carry in files that never passed `dr-scan`. Skills you keep in
-the shared store therefore reach Claude Code and Codex but not Antigravity.
-A skill that travels inside a plugin does reach it, because `agy` installs
-the plugin's skills with the plugin. See Plugins below.
+sbx rejects mounts that include its state directory with the message
+`overlaps Sandboxes configuration, data, state or credentials`.
+Do not enable `mounts.allowSensitiveState` to mount the shared store.
+This can expose sbx credentials through other mounts.
+
+On older mounts, other agents can write to the shared store. Copying the
+entire store can bring in files that bypassed `dr-scan`. To give
+Antigravity a skill from a plugin, enable the plugin.
 
 ### Plugins
 
-Antigravity keeps no plugin library of its own. `agy plugin install` reads
-a Claude Code package directory and converts it, so Draugr installs the
-packages that `dr-plugin` already builds for Claude Code, and the
-Antigravity side holds only your choice of which ones this agent gets:
+`agy plugin install` converts Claude Code packages. Antigravity uses the
+packages that `dr-plugin` already builds for Claude Code. This avoids
+duplicate downloads and the sign-in that a marketplace install requires.
 
 ```text
-$DRAUGR_PLUGIN_STORE/seed                      the packages
-$DRAUGR_PLUGIN_STORE/antigravity/library.json  which ones are enabled
+$DRAUGR_PLUGIN_STORE/seed                      shared packages
+$DRAUGR_PLUGIN_STORE/antigravity/library.json  your choices for Antigravity
 ```
 
-So there is no second copy of a package and nothing to fetch for this
-agent. That matters because a marketplace install needs an active sign-in,
-and because nothing fetched is nothing to review.
+Review plugins before you enable them. A plugin can install hooks that
+run code inside the mound. In tests, `superpowers` installed 14 skills
+and one hook. `superlite` installed 11 skills, seven agents and one hook.
 
-The kit does not deny GitHub, and this paragraph used to say it did. The
-kit's only denials are the updater host and `**.run.app`. Whether a mound
-reaches GitHub is decided by the composed policy, and the published
-workload allows `raw.githubusercontent.com` itself, which a mixin cannot
-take away. Read the policy of the mound in front of you rather than this
-page: the command is under
-[What the kit blocks](#what-the-kit-blocks).
+Use `dr-plugin list` to see available packages. Only Hermes supports
+`dr-plugin search`. Use the Claude adapter for `add`, `update` and `remove`.
+For example, to add a package, run
+`DRAUGR_AGENT=claude dr-plugin add <owner>/<repo>`.
 
-Choose plugins per agent, as you can for Codex:
+In an Antigravity project, choose which plugins to install.
 
 ```bash
-dr-plugin list                                 # the library, and your choices
+dr-plugin list                                 # Show packages and your choices.
 dr-plugin enable simple-english@simple-english
 dr-plugin disable superpowers@superpowers-marketplace
-dr-plugin sync                                 # after updating the library
-dr-up && dr-go                                 # apply it
+dr-plugin sync                                 # Refresh plugin versions.
+dr-up && dr-go                                 # Apply the changes.
 ```
 
-`add`, `update`, `remove` and `search` refuse here and name the command
-that does the work: `DRAUGR_AGENT=claude dr-plugin add <owner>/<repo>`.
-One library serves every agent, so a plugin is fetched once.
+`dr-plugin disable` uses your saved choice. It works even if the package
+is gone from the shared library.
 
-At attach, Draugr runs `agy plugin install` for each enabled plugin and
-`agy plugin uninstall` for each one you disabled. It records the version
-and commit it installed in `~/.draugr/agy-plugins/<name>`, outside every
-directory `agy` manages, and skips a plugin whose package has not changed.
-That is worth doing: installing again is harmless and reports `replaced
-existing installation`, but it took 0.5 s for a one-skill plugin and 2.7 s
-for one with fourteen skills and a hook, while reading the installed list
-takes 0.2 s once. A plugin you installed in the mound by hand has no such
-record, so Draugr leaves it alone.
+When you attach, Draugr runs `agy plugin install` for enabled plugins and
+`agy plugin uninstall` for plugins you disabled. It saves the version
+and commit in `~/.draugr/agy-plugins/<name>`, outside the directories
+that `agy` manages. Draugr leaves plugins without a record alone during
+removal.
 
-When the mount still shows an older library than the one you enabled from,
-the startup file stops and tells you to run `dr-up --recreate`, rather than
-install a package that is not the one recorded. It compares the commit the
-mounted library records for the package against the commit you enabled,
-because the package directory is named for the version: a fix published at
-the same version looks identical from the outside. Getting this wrong was
-worse than installing the old package once, because Draugr then recorded
-the *requested* commit against the old files and every later attach found
-the record already correct and skipped the update for good.
+A package directory uses the version as its name. Two commits can share
+one version. If the mounted library still lists an older commit,
+Draugr stops before installation. Run `dr-up --recreate` to mount the
+current library.
 
-The record in `~/.draugr/agy-plugins/<name>` says Draugr installed the
-plugin once. It does not say the plugin is still there, so Draugr checks
-the installed list as well, and installs again when the list does not
-answer. If `agy plugin list` fails, Draugr removes nothing at all and says
-so: an empty list and a failed query mean different things, and treating
-them alike would delete every record while the plugins stayed. If `agy
-plugin uninstall` fails, Draugr keeps the record so the next attach tries
-again, rather than forget a plugin that is still installed.
+Draugr skips installation only if the record matches and `agy plugin list`
+shows the plugin. In tests, listing plugins took 0.2 seconds.
+Reinstallation reported `replaced existing installation` and took
+0.5 seconds for one skill or 2.7 seconds for 14 skills and a hook.
 
-`dr-plugin disable` needs only your saved choice. The package can be gone
-from the shared library — that is when you are most likely to want it off.
+If `agy plugin list` fails, Draugr retries installation and skips removals
+while the list remains unavailable. If `agy plugin uninstall` fails,
+Draugr keeps the record and tries again the next time you attach.
 
-Two things to know. `agy` names a plugin from its manifest, not from the
-identity you enable; the two agreed for every plugin tested, including one
-that ships a Gemini manifest as well, and a mismatch is reported rather
-than ignored. And a converted plugin can bring hooks, which run code in the
-mound: `superpowers` installs fourteen skills and one hook, `superlite`
-eleven skills, seven agents and one hook. The mound is the boundary, as it
-is for Claude Code plugins.
+`agy` reads the plugin name from its manifest, the file that describes
+the package. Draugr reports a name mismatch. In tests, every name matched,
+even for a package with a Gemini manifest.
 
-`dr_agent_plugin_cache_var` and `dr_agent_plugin_seed_var` stay on the
-defaults, because there is no variable to point `agy` at a library.
-`ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR` exists in the binary and looks like the
-one, but `install` and `list` ignore it and still write to
-`~/.gemini/config`. That is why this agent cannot use the Claude Code path
-in `dr-plugin`.
+`agy plugin install` and `agy plugin list` ignore
+`ANTIGRAVITY_PLUGIN_CLI_CONFIG_DIR` and still use `~/.gemini/config`.
+The adapter keeps the defaults for `dr_agent_plugin_cache_var` and
+`dr_agent_plugin_seed_var` because no variable selects the library.
 
 ### Models
 
-`DRAUGR_MODEL` names a model slug, which Draugr passes as `--model`. Run
-`agy models` in the mound for the list your plan or key allows; the two
-differ. A slug can carry a thinking level, as in `gemini-helium-xhigh`. An
-unknown slug makes `agy` exit with an error rather than fall back.
+Run `agy models` in the mound to see which models your plan or key allows.
+The lists can differ. Set `DRAUGR_MODEL` to a model name from the list.
+The name can include a thinking level, as in `gemini-helium-xhigh`.
+Draugr passes the name to `agy` with `--model`. If `agy` does not
+recognize the name, it exits with an error.
 
-`DRAUGR_MODEL_URL` sets `GOOGLE_GEMINI_BASE_URL`. That applies to the key
-path only, because an account session always talks to Google.
+If you use an API key, `DRAUGR_MODEL_URL` sets the server address in
+`GOOGLE_GEMINI_BASE_URL`. An account session always connects to Google.
 
 ### What the kit blocks
 
-`agy` updates itself: the image carries an updater lock and a check
-timestamp, and a sandbox with every host denied tried to reach a Cloud Run
-updater. An agent that replaces its own binary makes the digest pin on the
-image meaningless and can move configuration keys under a long-lived mound.
+The workload allows `agy` to update itself. An update can change the
+program and its configuration even if you keep the same image.
+The image includes an updater lock and a timestamp for the last update
+request. In a sandbox that blocked all hosts, `agy` tried to reach the
+Cloud Run updater.
 
-The kit denies two names, and these are the only two it denies:
+The kit blocks only these two names.
 
 ```text
 antigravity-cli-auto-updater-974169037036.us-central1.run.app
 **.run.app
 ```
 
-The project number in the first can change, which is why the second is
-there as well. A deny beats an allow in schema v3, so this holds even
-where the machine policy permits them — and it has to, because **the
-workload allows its own updater**. The deny is the only thing that stops
-it, and a live mound recorded it working:
+The second rule covers changes to the project number in the first name.
+In schema v3, a deny rule takes priority over an allow rule, even if the
+machine policy allows the host. A test mound logged
 `denied: rule "kit:<sandbox>:deny" matched … us-central1.run.app:443`.
 
-Nothing else is denied. In particular the kit does not deny GitHub, and
-the workload allows `raw.githubusercontent.com` itself.
+The kit adds three allow rules for a running mound. Tests identified them
+with `sbx policy log` while the sandbox blocked all hosts.
 
-The kit allows three hosts, each measured by denying everything for one
-sandbox and reading `sbx policy log`: `play.googleapis.com` for the session
-check, `oauth2.googleapis.com` for the authorization-code exchange, and
-`generativelanguage.googleapis.com` for the Gemini API.
+| Host | Purpose |
+| --- | --- |
+| `play.googleapis.com` | Confirm that the account session is active |
+| `oauth2.googleapis.com` | Exchange the sign-in code for a token |
+| `generativelanguage.googleapis.com` | Use the Gemini API with a key |
 
-Those three are not the mound's whole reach. The workload brings a network
-policy too, and a mixin cannot remove a rule, so the composed policy for a
-live mound held **22 allow rules** — five names from the kit, the rest from
-the workload, including `accounts.google.com`, `aicode.googleapis.com`,
-`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`,
-`storage.googleapis.com`, `safebrowsing.googleapis.com`, `www.gstatic.com`,
-`lh3.googleusercontent.com`, `raw.githubusercontent.com`,
-`antigravity.google`, `antigravity.google.com` and
-`antigravity-unleash.goog`. `antigravity.google` is the OAuth callback host
-and the kit adds no rule for it, because your browser handles the callback
-on the host — but the workload allows it, and the kit cannot close it.
+The combined policy in a test mound had 22 allow rules. The kit supplied
+five names, including two for installation. The workload supplied the
+rest. These included `accounts.google.com`, `aicode.googleapis.com`,
+`cloudcode-pa.googleapis.com` and `daily-cloudcode-pa.googleapis.com`.
+It also allowed `storage.googleapis.com`, `safebrowsing.googleapis.com`,
+`www.gstatic.com`, `lh3.googleusercontent.com`, `antigravity.google`,
+`antigravity.google.com` and `antigravity-unleash.goog`.
 
-Read what a given mound actually permits, rather than this list:
+The kit does not block GitHub. The workload allows
+`raw.githubusercontent.com`. It also allows `antigravity.google`, even
+though the browser on your host handles the OAuth callback there.
+
+To see which hosts your mound can reach, find its kit policy and inspect it.
 
 ```bash
 sbx policy ls
 sbx policy inspect <the kit policy for that sandbox>
 ```
 
-The workload runs `agy` with `--dangerously-skip-permissions` as its
-default argument. The mound is the boundary that matters here, the same
-reasoning Draugr applies to Claude, but it does mean the agent approves its
-own tool calls inside that boundary.
+The workload starts `agy` with `--dangerously-skip-permissions` by
+default. The agent approves its own tool calls inside the mound.
 
 ### What the kit installs
 
-The base is the Debian 13 hardened image, the same one Hermes uses, and it
-leaves out the same tools. The kit installs the same set, so an agent finds
-the same mound whichever of the two it is in:
+The hardened Debian 13 image includes Git, `gh`, `curl`, `jq`, `rg`, Vim,
+Make, `less`, `tree`, `rsync` and `unzip`. The kit adds the same tools as
+the `hermes-local` kit when it builds the image. Installation adds no
+time to mound startup.
 
 ```text
 python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
 ```
 
-Debian manages the system Python, so use a virtual environment for Python
-packages. `sqlite3` is there because every Antigravity conversation is a
-SQLite database and `dr-mem` copies them without reading them.
+Use a virtual environment for Python packages. Debian manages the system
+Python, so `pip` refuses to install packages there.
 
-The packages are fetched in the kit's install phase, when the image is
-built rather than when a mound starts, so a mound takes no longer to start.
-The network policy allows `deb.debian.org` and `dhi.io` for that phase
-only, and the rule adds nothing at runtime: `dhi.io` answers 403 through
-the proxy in a running mound. `deb.debian.org` answers 200 there, from the
-machine-wide sbx policy rather than from this kit — a Claude mound with no
-such kit answers 200 for it too. A kit must never deny `**.debian.org`: a
-deny beats an allow, so it would break the install phase as well.
+Antigravity stores each conversation in a SQLite database. `dr-mem` copies
+the databases without reading their contents. Use `sqlite3` to inspect them.
+
+The kit allows `deb.debian.org` and `dhi.io` only during installation.
+In a running test mound, the proxy returned HTTP 403 for `dhi.io`.
+The machine policy allowed `deb.debian.org`, which returned HTTP 200 in
+both this mound and a Claude mound without the kit.
+
+Do not block `**.debian.org` in a kit. A deny rule overrides the install
+rule and prevents `apt` from downloading packages.
 
 ### Conversations
 
-Antigravity has no memory feature. It keeps conversations, and nothing
-else, so everything `dr-mem` moves for this agent is conversation content.
-`dr-mem` says so when it exports, and prints the command that deletes the
-export again.
+Antigravity saves conversations and has no separate memory feature.
+By default, `dr-mem` exports every conversation. It prints a command
+that deletes the conversation files from the current and previous exports.
 
-The store is `~/.gemini/antigravity-cli`, one SQLite database per
-conversation in `conversations/<id>.db` with `conversation_summaries.db`
-beside them as the index. It cannot be moved: the binary carries
-`GEMINI_HOME`, `ANTIGRAVITY_APP_DATA_DIR`, `ANTIGRAVITY_GEMINI_DIR` and
-`ANTIGRAVITY_MEDIA_CAS_DIR`, and a prompt run with each of them pointing at
-an empty directory still wrote to the default home.
+Antigravity uses a shared index, so `newest` works the same as `all`.
+Draugr rejects `DRAUGR_MEM_TRANSCRIPTS=off`.
+An empty export can make `dr-mem check` report that all work is safe.
+Then `dr-rm` can delete conversations without warning.
 
-What travels, relative to `~/.gemini`:
+To prevent automatic exports, set `DRAUGR_MEM_SYNC=manual`. Draugr still
+warns you about work you did not export. To turn off transfers and that
+warning, set `DRAUGR_MEM_SYNC=off`.
+
+The store is in `~/.gemini/antigravity-cli`. Tests set `GEMINI_HOME`,
+`ANTIGRAVITY_APP_DATA_DIR`, `ANTIGRAVITY_GEMINI_DIR` and
+`ANTIGRAVITY_MEDIA_CAS_DIR` to empty directories in turn.
+`agy` still wrote to the default location.
+
+`dr-mem` copies these paths relative to `~/.gemini`.
 
 ```text
 antigravity-cli/conversations/            one database for each conversation
@@ -776,70 +768,53 @@ antigravity-cli/cache/
 config/projects/<id>.json                 the project each conversation names
 ```
 
-The transfer is based at `~/.gemini`, one level above the store, because of
-that last line. Every conversation belongs to a project, and the record of
-the project is a sibling of the store rather than part of it. Without it
-`agy` resumes the conversation, answers, and then reports `Invalid
-Project`, telling you to `/fork` into a new one; it does not write the
-record again by itself. The records are copied one file at a time rather
-than as a directory, so a project you made in the mound with `/fork`
-survives an import that predates it. That last line is a glob, so those
-names come from the file system rather than from Draugr: the selection
-splits on line breaks alone and expands no pattern, so a record named
-`two words.json` travels whole. The two directories on the way to it,
-`config` and `config/projects`, are tested for being links on both sides
-of a transfer, because a link at either would send a copy out of the tree.
+Each conversation refers to a project in `config/projects`, outside
+`antigravity-cli`. Without the record, `agy` can resume and answer a
+prompt but then reports `Invalid Project`. It suggests `/fork` and
+does not recreate the missing record.
 
-`DRAUGR_MEM_TRANSCRIPTS=off` is refused for this agent rather than obeyed.
-Antigravity has no memory to keep once the conversations are left out, so
-`off` would transfer nothing, `dr-mem check` would then report the mound
-as fully exported while it still held every conversation, and `dr-rm`
-would delete them without its warning. To keep conversations off the host,
-set `DRAUGR_MEM_SYNC=manual`, which still warns about unexported work, or
-`DRAUGR_MEM_SYNC=off`. `newest` is accepted and does what `all` does,
-because every conversation shares one index and one summary database.
+Draugr copies each project record separately. This preserves projects
+that you created with `/fork` after the export. Draugr splits the list
+only at line breaks and treats names such as `two words.json` literally.
+It rejects symbolic links at `config` and `config/projects` on both sides
+of the transfer. A link can redirect the copy outside the intended directory.
 
-Everything else is this mound's own and stays behind: the sign-in,
-`installation_id`, `jetski_state.pbtxt`, `settings.json`, `config/config.json`,
-`config/mcp_config.json`, the plugins, the MCP gateway cache, logs, crash
-reports, presence locks and the updater. `config/` holds the project records
-**and** the plugins, and only the projects travel, because `dr-plugin`
-installs the plugins at attach and an import that replaced them would undo
-what you enabled. `cache/default_project_id.txt` stays too: which project
-the mound opens by default is its own choice, and each conversation carries
-its own project id.
-`implicit/` stays too; it holds one encrypted file per installation rather
-than per conversation, and its name appears in no database and in no log.
-`-shm` files stay behind because SQLite builds them again, and an old one
-is worse than none.
+Draugr copies only project records from `config/`. The mound keeps its plugins,
+`config/config.json` and `config/mcp_config.json`. This preserves the
+plugins that `dr-plugin` installs when you attach.
 
-Both databases use write-ahead logging, so a copy taken while a connection
-is open can miss the newest writes. `dr-mem` refuses while `agy` runs and
-names what to stop. A **shared CLI server** counts as running even with no
-window open: `--server`, `--hub` and Remote Control all start one, and it
-runs as `agy server run`. Stop it with `agy server stop` in the mound, or
-stop the mound.
+The sign-in, `installation_id`, `jetski_state.pbtxt` and `settings.json`
+stay in the mound. So do the MCP gateway cache, logs, crash reports,
+presence locks and updater. `cache/default_project_id.txt` selects the
+default project for this mound. Each conversation already has a project ID.
+`implicit/` holds one encrypted file per installation. Tests found no
+reference to its name in the databases or logs.
 
-Three records key a conversation to the directory it ran in:
-`workspace_uris` and `app_data_dir` in the index, the same URI inside each
-conversation database, and `cache/last_conversations.json`, which maps a
-directory to its last conversation. Draugr copies them and does not rewrite
-them. The kit does install `sqlite3`, so rewriting them is possible rather
-than impossible, but it would mean editing an agent's live databases, and
-no command asks for it. So an export and an import work for the same
-project, and a project that moves orphans its conversations, exactly as
-Codex does.
+SQLite writes recent changes to a separate log before it updates the
+database. Draugr copies the `-wal` log. SQLite rebuilds the `-shm` file.
+A copy can miss recent changes while the database is open.
+
+Stop `agy` before you transfer conversations. `dr-mem` refuses the transfer
+while `agy` runs. The shared CLI server can run as `agy server run` even
+with no window open. `--server`, `--hub` and Remote Control start this
+server. Run `agy server stop` in the mound or stop the mound.
+
+Keep the same project path when you import. The index stores the path in
+`workspace_uris` and `app_data_dir`. Each conversation database also
+stores the directory URI. `cache/last_conversations.json` maps each
+directory to its last conversation. Draugr copies these records without
+editing the databases. If you move the project, `agy` loses the link to
+its conversations.
 
 ### What is not supported
 
-`dr-mem import --from-host` has nothing to read. An Antigravity store on
-your host holds conversations for every directory you have opened, keyed
-inside the databases, and Draugr cannot select one project's conversations
-out of it. Use `dr-mem import --source` with a directory that holds
-conversations for this project.
+`dr-mem import --from-host` does not support Antigravity. The host store
+includes conversations from every directory you opened. Draugr cannot
+select one project from those databases. Use `dr-mem import --source`
+with a directory that holds conversations for this project.
 
-`DRAUGR_MODEL_FAST` does nothing here. Draugr uses one model for the whole
-session and says so rather than selecting a second one silently.
+Antigravity uses one model for the entire session. If you select a
+different model with `DRAUGR_MODEL_FAST`, Draugr warns you and ignores it.
 
 ## Native configuration and optional workflows
 

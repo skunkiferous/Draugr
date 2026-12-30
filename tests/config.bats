@@ -454,9 +454,9 @@ DRAUGR_EXCLUSIVE=true
     [[ "$output" == *"refusing to act"* ]]
 }
 
-# Recreating a mound is how someone drops a session they no longer trust.
-# A skipped file holding the opt-out restored the default, which carries
-# the sign-in into the new mound, so this key belongs in the guarded list.
+# If Draugr skips a file that sets DRAUGR_CRED_CARRY=off, the default can
+# restore an unwanted session. This key must stop commands that act on the
+# configuration.
 @test "untrusted config: dr-scan stops if Draugr skips DRAUGR_CRED_CARRY" {
     h6_repo 'DRAUGR_CRED_CARRY=off
 ' || skip "no writable Windows drive path"

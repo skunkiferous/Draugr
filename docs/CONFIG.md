@@ -173,9 +173,11 @@ Keeping shell code out of the file lets `dr-name` rewrite it safely.
 ## The agent and the mound
 
 ### `DRAUGR_AGENT`
-The default is `claude`. Draugr recognizes `claude`, `codex`, `copilot`,
-`cursor`, `devin`, `docker-agent`, `droid`, `hermes-local`, `kiro`, `opencode`
-and `shell`. For `hermes-local`, Draugr passes a kit reference to
+The default is `claude`. Draugr recognizes `antigravity`, `claude`,
+`codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`,
+`hermes-local`, `kiro`, `opencode` and `shell`.
+
+For `antigravity` and `hermes-local`, Draugr passes a kit reference to
 `sbx create`. For the other agents, it passes the name.
 
 If a name is missing from this list, Draugr asks the installed version of
@@ -193,6 +195,7 @@ the agent. [Agent support matrix](AGENT-SUPPORT.md)
 | `claude` | `~/.claude/projects/<PATH-KEY>/memory/` for each project | Memory and transcript transfers |
 | `codex` | Selected memories, transcripts, indexes, and databases in `$CODEX_HOME` | Copies the selected context for the mound when Codex is idle |
 | `hermes-local` | Notes, learned skills and the session database in `~/.hermes` | Transfers notes and learned skills. An import with `state.db` replaces all sessions |
+| `antigravity` | Conversations in `~/.gemini/antigravity-cli` and project records in `~/.gemini/config/projects` | Copies all conversations and project records while `agy` is idle |
 | Other agents | Untested | Reports that transfers are unavailable |
 
 You can attach to agents without a memory module. Set `DRAUGR_MEM_SYNC=off`
@@ -208,10 +211,15 @@ DRAUGR_SANDBOX=draugr-myproject-codex
 DRAUGR_REMOTE=draugr-codex
 ```
 
-sbx keeps credentials on the host and its proxy signs requests for the
-agent. You can sign in after creation. For Claude Code, sign in inside
-the mound. For Codex, run `sbx secret set -g openai --oauth` on Windows.
-`dr-doctor` reports a missing credential.
+For credentials that sbx keeps on the host, its proxy signs requests
+for the agent. You can sign in after creation. For Claude Code, sign in
+inside the mound. For Codex, run `sbx secret set -g openai --oauth` on
+Windows. `dr-doctor` reports a missing credential.
+
+For [Antigravity](AGENT-SUPPORT.md#google-antigravity), run `dr-go`
+and follow the Google sign-in instructions. The session stays inside
+the mound. See [`DRAUGR_CRED_CARRY`](#draugr_cred_carry) for rebuilds.
+
 [Agent support](AGENT-SUPPORT.md)
 
 ### `DRAUGR_AGENT_ARGS`
@@ -229,8 +237,8 @@ Arguments on the command line replace the configured value for one run.
 | `dr-go --bare` | No configured agent arguments |
 | `dr-go -- --model opus` | `--model opus` |
 
-Use the spelling that the agent accepts. To resume, Claude Code takes
-`--continue` and Codex takes the subcommand `resume --last`.
+To resume a session, Claude Code, Hermes and Antigravity use `--continue`.
+Codex uses the subcommand `resume --last`.
 
 ```bash
 DRAUGR_AGENT_ARGS="resume --last"     # dr-go resumes the last Codex thread
@@ -299,6 +307,8 @@ Draugr supplies the resume arguments for the configured agent.
 |---|---|
 | `claude` | `--continue` |
 | `codex` | `resume --last` |
+| `hermes-local` | `--continue` |
+| `antigravity` | `--continue` |
 
 For Codex, the subcommand goes before the other arguments.
 With `DRAUGR_AGENT_ARGS_CODEX="--model gpt-6.1-sol"`, Draugr runs
@@ -908,35 +918,28 @@ If an ignore rule only applies on the host checkout, put it in
 `.git/info/exclude`. Git keeps that rule local to the checkout.
 
 ### `DRAUGR_CRED_CARRY`
-Default `on`. Set it to `off` to stop `dr-up --recreate` carrying the
-agent's sign-in into the new mound.
+Default `on`. When `dr-up --recreate` replaces the home directory,
+Draugr copies the agent's sign-in files to the new mound. Antigravity
+needs these files because sbx cannot store a Google account session.
+For Claude Code and Codex, sbx supplies the credentials at creation.
 
-`--recreate` replaces the mound home, so a sign-in kept only in there is
-lost. For Claude Code and Codex that costs nothing, because sbx holds those
-credentials and injects them at creation. Antigravity signs in to a Google
-account inside the mound, and sbx cannot hold that session, so a recreate
-would ask for a new sign-in every time.
+If you want a new session, set `DRAUGR_CRED_CARRY=off` before you recreate
+the mound. This leaves the sign-in in the mound that Draugr deletes.
+It does not revoke the session. If you suspect that someone else has
+the token, revoke the session with the provider.
 
-With the default, `dr-up` reads the sign-in files before it removes the
-mound and writes them back after it creates the next one. It says
-`carrying the <agent> sign-in into the new mound` when it does. The value
-goes from the old mound into one shell variable and into the new mound on
-standard input. It is never written to the host, and never passed as an
-argument, so `DRAUGR_DEBUG` does not print it.
+Use only `on` or `off`. For example, `DRAUGR_CRED_CARRY=no` stops the
+rebuild. If Draugr skips an untrusted file that sets this key, it stops
+commands that act on the configuration.
 
-Turn it off if you recreate a mound in order to drop a session. A failed
-carry costs one sign-in and nothing else: `dr-up` warns and continues.
+Before it removes the old mound, `dr-up` reads the files and prints
+`carrying the <agent> sign-in into the new mound` if it can copy them.
+Draugr keeps the files in a shell variable and sends them to the new
+mound through standard input. It never writes the token to the host disk
+or passes it as an argument, so `DRAUGR_DEBUG` does not print it.
 
-`on` and `off` are the only values. Any other one used to mean `on`, so
-`DRAUGR_CRED_CARRY=no` read as a refusal and carried the sign-in anyway;
-`dr-up` now stops and says so. This key is also guarded, so a command that
-acts stops rather than runs when Draugr skips an untrusted file that sets
-it. Both exist because dropping a session is the one thing the key is for,
-and a setting that fails quietly would fail in exactly that case.
-
-Skipping the copy does not revoke the session. It leaves the sign-in in
-the mound Draugr is about to delete. If you believe someone else has the
-session, revoke it with the provider.
+If the restore fails, `dr-up` warns you and continues. Sign in again
+in the new mound.
 
 ### `DRAUGR_STOP_ON_EXIT`
 Default `false`. If set to `true`, `dr-go` stops the mound as soon as the
@@ -1060,41 +1063,32 @@ Default `auto`.
 | `off` | Turn off transfers, the memory status section, and the guard for unexported memory. |
 
 ### `DRAUGR_MEM_TRANSCRIPTS`
-Default `newest`. This key selects which conversation files travel with
-the memory.
-
-| Value | Contents |
-|---|---|
-| `off` | Memory only, as in older releases |
-| `newest` | Memory, the newest transcript, and its session files. Claude Code uses that transcript for `--continue`. |
-| `all` | Memory and every project transcript |
-
-Each agent stores its conversations differently, so each reads this key
-differently. The table says what every agent does with every value.
+Default `newest`. This key selects which conversations Draugr exports
+with the memory. Claude Code uses the newest transcript for `--continue`.
+Codex, Hermes and Antigravity share a database or index across sessions.
+For these agents, `newest` exports all sessions.
 
 | Agent | `off` | `newest` | `all` |
 |---|---|---|---|
-| `claude` | Memory only | The newest transcript and its session files | Every transcript |
-| `codex` | Memory only. Keeps `memories`, `memories_v2` and the state, memories, goals and queue databases | Every session, as `all` does | Every session |
-| `hermes-local` | Notes and learned skills only | Every session, as `all` does | Every session |
-| `antigravity` | Refused. See below | Every conversation, as `all` does | Every conversation |
+| `claude` | Memory only | The newest transcript and its session files | Every project transcript |
+| `codex` | Memory only | Every session | Every session |
+| `hermes-local` | Notes and learned skills only | Every session | Every session |
+| `antigravity` | Draugr refuses the transfer | Every conversation | Every conversation |
 
-Codex, Hermes and Antigravity each keep every session in one shared
-database or index, so Draugr cannot pick the newest one out of it. For
-those agents `newest` does what `all` does. `dr-mem export` reports this.
-See [Hermes Agent on a local model](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
+With `off`, Codex still exports `memories`, `memories_v2` and the state,
+memories, goals and queue databases.
+See also [Hermes Agent on a local model](AGENT-SUPPORT.md#hermes-agent-on-a-local-model).
 
-Antigravity keeps no memory apart from its conversations, so `off` would
-transfer nothing at all. `dr-mem check` would then report the mound as
-fully exported while it still held every conversation, and `dr-rm` would
-delete them without a warning. Draugr refuses the value rather than set
-that trap. To keep Antigravity conversations off the host, set
-`DRAUGR_MEM_SYNC=manual`, which still warns about unexported work, or
-`DRAUGR_MEM_SYNC=off` to turn transfers off altogether.
+Antigravity has no separate memory. With `off`, an empty export can make
+`dr-mem check` report that all work is safe. Then `dr-rm` can delete
+conversations without warning. Draugr rejects this combination.
 
-The key governs what leaves a mound. An import restores whatever the
-source holds, so setting `off` does not strip conversations out of an
-export you already made.
+To stop automatic transfers for Antigravity, set `DRAUGR_MEM_SYNC=manual`.
+Draugr still warns you about work you did not export.
+To turn off transfers and that warning, set `DRAUGR_MEM_SYNC=off`.
+
+For agents that accept `off`, this value does not remove conversations
+from earlier exports. An import still restores those conversations.
 
 On the test project, Markdown memory used 184 KB and one transcript used
 180 MB. With `all`, the store grows as more sessions are exported. Deleting
@@ -1169,8 +1163,8 @@ Like Codex, Hermes uses a build lock and keeps a copy for rollback.
 ### `DRAUGR_PLUGIN_AUTO`
 
 The default is `true`. This key controls automatic installation for
-Codex and Hermes. Claude Code reads its library through `DRAUGR_ENV`
-when the session starts.
+Codex, Hermes and Antigravity. Claude Code reads its library through
+`DRAUGR_ENV` when the session starts.
 
 With `true`, `dr-up` automatically mounts the library and generates a kit
 when it creates a Codex mound. The kit registers each marketplace and
@@ -1188,14 +1182,19 @@ unless a read-only mount already covers it. When you attach, Draugr
 copies enabled plugins into `~/.hermes/plugins`. Hermes needs no generated
 plugin kit. With `false`, Draugr skips the automatic mount and copy.
 
+For Antigravity, `dr-up` mounts `$DRAUGR_PLUGIN_STORE/seed` read-only
+when you enable plugins. When you attach, `agy` converts and installs
+the Claude Code packages you chose in `antigravity/library.json`.
+With `false`, Draugr skips the automatic mount and installation.
+See [Antigravity plugins](AGENT-SUPPORT.md#plugins).
+
 If a mount overlaps the plugin store, give it the `:ro` suffix.
 A writable mount lets one mound change packages that other projects use.
 When `DRAUGR_PLUGIN_STORE` is set, `dr-up` rejects overlapping mounts
-with `:rw` or no access suffix. The check covers the whole store, its
-parents and its subdirectories, so it reaches the Claude packages in
-`seed` as well as each agent's own directory, and it does not wait for
-those directories to exist. This rule applies to every agent, even when
-automatic installation is off.
+with `:rw` or no access suffix. This covers the store, its parents and
+its subdirectories, including the shared packages in `seed`.
+This rule also covers an empty or missing store. It applies to every
+agent, even when automatic installation is off.
 
 Draugr writes the Codex kit in
 `~/.config/draugr/generated-kits/codex-plugins-<digest of the library path>`.

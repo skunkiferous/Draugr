@@ -284,12 +284,11 @@ _dr_hp_commit() {
 _dr_hp_wiring() {
     local dir mount bad
     dr_heading "library in this project"
-    # dr-up refuses while a mount can write to the store, whatever this
-    # project runs and whether or not automatic installation is on. Say so
-    # before the branches below, which used to return first and hide it.
+    # Report writable mounts before any early return. They block dr-up for
+    # every agent, even when automatic installation is off.
     if bad=$(dr_plugin_mount_conflict); then
-        printf '  %-14s %s\n' "REFUSED" "$bad would make the plugin store writable" >&2
-        printf '  %s\n' "dr-up stops while this is set. Give the mount the :ro suffix." >&2
+        printf '  %-14s %s\n' "REFUSED" "$bad can give the mound write access to the plugin store" >&2
+        printf '  %s\n' "Add the :ro suffix to the mount before you run dr-up." >&2
         return 0
     fi
 

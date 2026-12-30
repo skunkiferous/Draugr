@@ -599,13 +599,11 @@ if repo=$(git rev-parse --show-toplevel 2>/dev/null); then
 
     fi
 
-    # Report writable mounts of the shared plugin store in every project.
-    # Even a project that installs no plugins can change files through a
-    # writable mount. Turning off automatic installation leaves the mount
-    # in place. One check covers every agent, because the store holds the
-    # libraries of all of them and the packages they share.
+    # Report writable mounts of the shared plugin store for every agent.
+    # Even projects that install no plugins can change files through a
+    # mount.
     if _plug_bad=$(dr_plugin_mount_conflict); then
-        bad "plugins" "a configured mount would make the plugin store writable: $_plug_bad" \
+        bad "plugins" "a configured mount can give the mound write access to the plugin store: $_plug_bad" \
             "the store: ${DRAUGR_PLUGIN_STORE%/}" \
             "A writable mount lets one project change plugins that other projects install." \
             "dr-up stops until you change the configuration." \

@@ -1619,11 +1619,10 @@ forge_key_project() {
     [[ "$output" != *'Forge key'* ]]
 }
 
-# --- dr-up: carrying the agent sign-in across a recreate ---------------------
+# Sign-in transfers during dr-up --recreate
 #
-# --recreate replaces the mound home. For an agent that signs in inside the
-# mound, that costs a sign-in unless dr-up moves the files. These tests use
-# DR_MOCK_MOUND, so the mock runs the read and the write against a fixture.
+# A rebuild replaces the home directory. DR_MOCK_MOUND lets the mock read
+# sign-in files from a test directory and write them back.
 
 # Put an antigravity sign-in in the fixture home and select that agent.
 cred_fixture() {
@@ -1633,18 +1632,12 @@ cred_fixture() {
     : > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"
     export DRAUGR_AGENT=antigravity
 
-    # The kit directory has to sit under /mnt/<drive>, because dr-up converts
-    # its path for sbx.exe. The checkout is on a Windows drive on this host
-    # but NOT on the runner, nor in the CI parity fixture, which copies the
-    # tree to /tmp. There dr-up dies converting the kit path.
-    #
-    # dr_make_win_repo puts the repo under /mnt/<drive>, and CI provides a
-    # writable /mnt/c/Temp for exactly that, so the repo's parent converts.
-    # Read it from $REPO, because dr_make_win_repo exports DR_WIN_TMP inside
-    # a command substitution and that export never reaches a test.
-    #
-    # DRAUGR_SHARE cannot be used to move the kit: lib/common.sh assigns it
-    # unconditionally, so the dr-up process recomputes it and ignores ours.
+    # dr-up needs a kit under /mnt/<drive> so sbx.exe can read it. CI can
+    # use a Linux checkout or a copy under /tmp. Put the kit beside the test
+    # repository under /mnt/c/Temp.
+    # Use $REPO to find the parent. dr_make_win_repo exports DR_WIN_TMP
+    # inside a command substitution, so the test cannot read it. dr-up also
+    # resets DRAUGR_SHARE from the installation root.
     local kit; kit="$(dirname "$REPO")/antigravity-kit"
     cp -r "$DR_ROOT/share/antigravity-kit" "$kit"
     export DR_ANTIGRAVITY_KIT="$kit"
@@ -1656,7 +1649,7 @@ cred_fixture() {
     DR_MOCK_STATE=running run dr-up --yes --recreate
     [ "$status" -eq 0 ]
 
-    # Both halves. The message alone could print while the write failed.
+    # Require both messages to catch a failed restore.
     [[ "$output" == *"carrying the antigravity sign-in"* ]]
     [[ "$output" == *"restored the antigravity sign-in"* ]]
 }
@@ -1667,15 +1660,13 @@ cred_fixture() {
     DRAUGR_CRED_CARRY=off DR_MOCK_STATE=running run dr-up --yes --recreate
     [ "$status" -eq 0 ]
 
-    # Recreating is also how someone drops a session, so off must be silent
-    # as well as inactive.
+    # With off, skip the transfer and its progress messages.
     [[ "$output" != *"carrying the antigravity sign-in"* ]]
     [[ "$output" != *"restored the antigravity sign-in"* ]]
 }
 
-# A value Draugr does not understand used to mean on, so someone who wrote
-# no, false or 0 kept the sign-in while believing they had dropped it.
-@test "dr-up: --recreate refuses a DRAUGR_CRED_CARRY value it cannot read" {
+# Earlier versions treated no, false and 0 as on and copied the session.
+@test "dr-up: --recreate rejects an invalid DRAUGR_CRED_CARRY value" {
     cred_fixture
     dr_mound_answers
     DRAUGR_CRED_CARRY=no DR_MOCK_STATE=running run dr-up --yes --recreate
@@ -1683,13 +1674,12 @@ cred_fixture() {
     [[ "$output" == *"DRAUGR_CRED_CARRY"* ]]
     [[ "$output" == *"Use on or off"* ]]
 
-    # Refusing is the point. The sign-in must not travel on the way out.
+    # Reject the value before reading the sign-in.
     [[ "$output" != *"carrying the antigravity sign-in"* ]]
 }
 
 @test "dr-up: DRAUGR_CRED_CARRY=on carries the sign-in" {
-    # The control for the test above. on is the default, so this proves the
-    # refusal rejects the unknown value and not every value.
+    # Make sure that dr-up still accepts the default value explicitly.
     cred_fixture
     dr_mound_answers
     DRAUGR_CRED_CARRY=on DR_MOCK_STATE=running run dr-up --yes --recreate
@@ -1697,17 +1687,16 @@ cred_fixture() {
     [[ "$output" == *"carrying the antigravity sign-in"* ]]
 }
 
-# --- what the receiving mound accepts in the archive -------------------------
+# Sign-in archives from the old mound
 #
-# The archive is produced by the mound being replaced, which is the mound
-# someone recreates when they no longer trust it. These tests feed
-# dr_cred_carry_write the archives such a mound could send.
+# Treat the old mound as untrusted. Send each test archive directly to
+# dr_cred_carry_write.
 
 AGY_TOKEN=.gemini/antigravity-cli/antigravity-oauth-token-unified
 AGY_MARK=.gemini/antigravity-cli/antigravity-oauth-token-unified-session
 
-# Build a base64 archive from a staging tree, naming the members to pack.
-# tar -T reads them on stdin, so a name with a space stays one name.
+# Build a base64 archive from the staging directory. tar -T reads one path
+# per line from standard input.
 cred_blob() {
     local from=$1; shift
     ( cd "$from" && printf '%s\n' "$@" | tar -cf - -T - | base64 -w0 )
@@ -1726,7 +1715,7 @@ cred_receiver() {
     mkdir -p "$CRED_SRC/.gemini/antigravity-cli"
 }
 
-@test "cred carry: an honest archive is restored, privately" {
+@test "sign-in transfer: restores a valid archive with private permissions" {
     cred_receiver
     printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1735,15 +1724,14 @@ cred_receiver() {
     [ -f "$HOME/$AGY_TOKEN" ]
     [ -e "$HOME/$AGY_MARK" ]
     [ "$(cat "$HOME/$AGY_TOKEN")" = token-bytes ]
-    # The agent reports "not signed in" without the empty marker, so the
-    # carry has to preserve that a file exists and not only its content.
+    # Without the empty marker, agy reports "not signed in". Preserve the
+    # empty file.
     [ ! -s "$HOME/$AGY_MARK" ]
 }
 
-# The sending side archives only the files that exist, so one of the two
-# is a legitimate archive. Naming the full expected list on extraction
-# made tar fail the whole transfer over the absent member.
-@test "cred carry: the token without the marker still arrives" {
+# The sender copies only existing files. Accept a token without its marker
+# even though agy needs both for sign-in.
+@test "sign-in transfer: accepts a token without the marker" {
     cred_receiver
     printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
 
@@ -1752,7 +1740,7 @@ cred_receiver() {
     [ ! -e "$HOME/$AGY_MARK" ]
 }
 
-@test "cred carry: a file beside the expected ones is refused whole" {
+@test "sign-in transfer: rejects the entire archive if it contains an extra file" {
     cred_receiver
     printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1761,13 +1749,13 @@ cred_receiver() {
     run dr_cred_carry_write <<< "$(cred_blob "$CRED_SRC" \
         "$AGY_TOKEN" "$AGY_MARK" .bashrc)"
     [ "$status" -ne 0 ]
-    # Refused whole. The expected files must not arrive either, because a
-    # partial restore would leave the mound looking signed in.
+    # Reject the entire archive. Even the expected files must stay out of
+    # the new mound.
     [ ! -e "$HOME/.bashrc" ]
     [ ! -e "$HOME/$AGY_TOKEN" ]
 }
 
-@test "cred carry: a path above the home is refused" {
+@test "sign-in transfer: rejects a path above the home directory" {
     cred_receiver
     printf 'pwned\n' > "$CRED_SRC/.bashrc"
 
@@ -1779,7 +1767,7 @@ cred_receiver() {
     [ ! -e "$HOME/../evil" ]
 }
 
-@test "cred carry: an absolute path is refused" {
+@test "sign-in transfer: rejects an absolute path" {
     cred_receiver
     printf 'pwned\n' > "$CRED_SRC/.bashrc"
 
@@ -1790,9 +1778,8 @@ cred_receiver() {
     [ ! -e "$DR_TMP/evil" ]
 }
 
-# Keep the other expected file in the archive and real, so the refusal has
-# to come from the link and not from a member tar could not find.
-@test "cred carry: a link under an expected name is refused" {
+# Include the other expected file so only the link can cause the rejection.
+@test "sign-in transfer: rejects a link with an expected name" {
     cred_receiver
     ln -s /etc/passwd "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1802,7 +1789,7 @@ cred_receiver() {
     [ ! -e "$HOME/$AGY_TOKEN" ]
 }
 
-@test "cred carry: a directory under an expected name is refused" {
+@test "sign-in transfer: rejects a directory with an expected name" {
     cred_receiver
     mkdir -p "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1812,7 +1799,7 @@ cred_receiver() {
     [ ! -e "$HOME/$AGY_TOKEN" ]
 }
 
-@test "cred carry: the mode comes from Draugr, not from the sender" {
+@test "sign-in transfer: Draugr sets file permissions" {
     cred_receiver
     printf 'token-bytes' > "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1820,12 +1807,12 @@ cred_receiver() {
 
     cred_blob "$CRED_SRC" "$AGY_TOKEN" "$AGY_MARK" | dr_cred_carry_write
     [ -f "$HOME/$AGY_TOKEN" ]
-    # tar would restore 666. The content is written into a new file under
-    # umask 077 instead, so a sign-in is never group or world readable.
+    # The archive specifies 666. Writing a new file under umask 077 must
+    # restrict access to its owner.
     [ "$(stat -c %a "$HOME/$AGY_TOKEN")" = 600 ]
 }
 
-@test "cred carry: an archive larger than the cap is refused" {
+@test "sign-in transfer: rejects an archive over the size limit" {
     cred_receiver
     head -c 2000000 /dev/zero > "$CRED_SRC/$AGY_TOKEN"
     : > "$CRED_SRC/$AGY_MARK"
@@ -1835,7 +1822,7 @@ cred_receiver() {
     [ ! -e "$HOME/$AGY_TOKEN" ]
 }
 
-@test "cred carry: an empty transfer and junk are both refused" {
+@test "sign-in transfer: rejects empty or invalid data" {
     cred_receiver
 
     run dr_cred_carry_write <<< ""
@@ -1845,24 +1832,24 @@ cred_receiver() {
     [ ! -e "$HOME/.gemini" ]
 }
 
-# The host side refuses an absurd blob before it holds it in a variable.
-@test "cred carry: the host refuses a blob that cannot be a sign-in" {
+# Reject an oversized archive before forwarding it to the new mound.
+@test "sign-in transfer: the host rejects an oversized archive" {
     cred_receiver
     DR_MOCK_STATE=running
 
-    # Make the mound hand back far more base64 than the cap allows. The
-    # read side has to drop it rather than pass it to the next command.
+    # Make the mock return more base64 data than the size limit allows. The
+    # reader must discard it.
     dr_agent_cred_files() { printf '%s\n' "$AGY_TOKEN"; }
     dr_mound_sh() { head -c 3000000 /dev/zero | base64 -w0; }
 
     run dr_cred_carry_read
     [ "$status" -ne 0 ]
-    [[ "$output" == *"larger than Draugr carries"* ]]
+    [[ "$output" == *"sign-in archive exceeds the"* ]]
 }
 
 @test "dr-up: --recreate says nothing about a sign-in it cannot carry" {
-    # Claude Code, whose credential sbx injects at creation. A message here
-    # would tell the user about a step that does not happen.
+    # sbx supplies the Claude Code credential at creation. dr-up must not
+    # claim that it copied the sign-in.
     export DR_MOCK_MOUND="$DR_TMP/mound-fs"
     mkdir -p "$DR_MOCK_MOUND"
     export DRAUGR_AGENT=claude

@@ -3,46 +3,34 @@
 # dr-up adds share/antigravity-kit/spec.yaml for DRAUGR_AGENT=antigravity.
 # Docker publishes docker.io/sbx/antigravity and pins the image by digest.
 #
-# The published workload declares its own lifecycle capability with two
-# startup commands: one sets modelProvider for the Gemini API key path, the
-# other registers the sandbox MCP gateway. This kit therefore adds no
-# startup command of its own. It adds the rules below, and an install phase
-# that puts in the tools the base image leaves out.
+# At startup, the workload sets modelProvider for Gemini API keys and
+# registers the sandbox MCP gateway. This mixin installs tools and adds
+# network rules. It needs no startup command.
+# A mixin cannot remove workload rules. In tests, the combined policy had 22
+# allow rules. This kit supplied five names. To see the full policy, run
+# both commands.
+# sbx policy ls
+# sbx policy inspect <the kit policy for the sandbox>
 #
-# The workload ALSO declares a network policy of its own, which this kit
-# cannot remove: a mixin adds rules, it never takes them away. The composed
-# policy for a live mound held 22 allow rules, of which five names came
-# from here. Read the whole set with
-#   sbx policy ls
-#   sbx policy inspect <the kit policy for the sandbox>
-# The workload's own allows include accounts.google.com, aicode.googleapis.com,
+# The workload allows accounts.google.com, aicode.googleapis.com,
 # cloudcode-pa.googleapis.com, daily-cloudcode-pa.googleapis.com,
 # storage.googleapis.com, safebrowsing.googleapis.com, www.gstatic.com,
 # lh3.googleusercontent.com, raw.githubusercontent.com, antigravity.google,
-# antigravity.google.com, antigravity-unleash.goog, and the auto-updater host
-# denied below.
+# antigravity.google.com and antigravity-unleash.goog.
+# The workload also allows its own updater. The deny rule below blocked it
+# in a test mound. The log showed this message.
+# denied: rule "kit:<sandbox>:deny" matched ... us-central1.run.app:443
 #
-# That last one is why the deny rules matter. The workload ALLOWS its own
-# updater; only a deny stops it, and in a live mound the log recorded
-#   denied: rule "kit:<sandbox>:deny" matched ... us-central1.run.app:443
-# So the allow list here is not the mound's whole reach. It is the part this
-# kit is responsible for.
-#
-# sbx kit inspect docker.io/sbx/antigravity:latest --format yaml does NOT
-# show them. It returns fifteen lines and no capabilities at all, which
-# reads as a workload that declares nothing. To see what a workload really
-# declares, compose a sandbox from it and read
-# /var/log/sbx-kit-startup.log, which names each command and its kit.
-#
+# sbx kit inspect docker.io/sbx/antigravity:latest --format yaml returned 15
+# lines and omitted the capabilities. To see each startup command and its
+# kit, read /var/log/sbx-kit-startup.log in a new mound.
 # After editing, run sbx kit validate share/antigravity-kit.
 schemaVersion: "3"
 kind: mixin
 
-# The directory name is this kit's name. A schema v3 mixin has no name
-# field, so the directory is the only place to set it. Keep it different
-# from "antigravity", which is the name of the published workload. sbx
-# refuses a composition that holds two kits of the same name, so a
-# matching directory name makes every sbx create fail.
+# Schema v3 uses the directory name for a mixin. Keep it different from the
+# workload name "antigravity". sbx create rejects two kits with the same
+# name.
 
 displayName: Google Antigravity
 description: Allows the Google sign-in and model endpoints, and blocks the agent's auto-updater.
@@ -52,65 +40,47 @@ capabilities:
   # because sbx accepts each type only once per kit.
   - type: com.docker.sandbox/network-policy@1
     config:
-      # Allow the package archives only while the kit installs. dhi.io is
-      # the Docker Hardened Images archive this base image ships a source
-      # for, and apt fails without it.
-      #
-      # This adds nothing at runtime. Measured in the new mound: dhi.io
-      # answers 403 through the proxy. deb.debian.org answers 200, but that
-      # is the machine-wide sbx policy, which allows the Debian archives
-      # for every sandbox; a Claude mound with no such kit answered 200 for
-      # it too. Never deny **.debian.org from a kit.
+      # Allow package downloads during installation only. The base image
+      # lists the Docker Hardened Images archive at dhi.io. apt needs access
+      # to it.
+      # In a running test mound, the proxy returned HTTP 403 for dhi.io. The
+      # machine policy allowed deb.debian.org, which returned HTTP 200 here
+      # and in a Claude mound. Never block **.debian.org in a kit. That also
+      # blocks installation.
       install:
         allow:
           - deb.debian.org
           - dhi.io
       runtime:
         allow:
-          # Measured with agy 1.6.4, by denying everything for one sandbox
-          # and reading sbx policy log.
-          #
-          # agy checks the account session here.
+          # Tests with agy 1.6.4 blocked all hosts and read sbx policy log.
+          # agy uses this host to test the account session.
           - play.googleapis.com
           # The sign-in exchanges its authorization code here.
           - oauth2.googleapis.com
-          # The Gemini API, for the API key path only. An account session
-          # does not use it.
+          # Only sessions with an API key use the Gemini API.
           - generativelanguage.googleapis.com
         deny:
-          # agy ships an auto-updater and runs it on its own: the image
-          # carries ~/.gemini/antigravity-cli/updater/update.lock and a
-          # last_check.timestamp, and the sandbox tried to reach the host
-          # below. An agent that replaces its own binary makes the digest
-          # pin on the image meaningless, and it can move configuration
-          # keys under a long-lived mound.
-          #
-          # A deny takes priority over an allow in schema v3, so this holds
-          # even where the machine policy permits the host. The balanced
-          # machine policy already denies run.app; this keeps the rule even
-          # for someone who runs allow-all.
-          #
-          # The project number in the name can change, so deny the domain
-          # as well as the host measured.
+          # agy updates itself. The image includes
+          # ~/.gemini/antigravity-cli/updater/update.lock and
+          # last_check.timestamp. In tests, agy tried to reach the host
+          # below. An update can change the program and its configuration
+          # even with a fixed image digest.
+          # In schema v3, a deny rule overrides an allow rule. The balanced
+          # machine policy already blocks run.app. Keep this rule for
+          # machines that use allow-all.
+          # Block the domain too because the project number can change.
           - antigravity-cli-auto-updater-974169037036.us-central1.run.app
           - "**.run.app"
 
-  # The base is the same Debian 13 hardened image Hermes uses, and it
-  # leaves out the same tools. Git, gh, curl, jq, rg, Vim, Make, less,
-  # tree, rsync and unzip are there; python3, pip, venv, xz, sqlite3,
-  # file, patch and zip are not. Install the same set the hermes-local kit
-  # installs, so an agent finds the same tools whichever mound it is in.
-  #
-  # sqlite3 matters twice over. Antigravity keeps every conversation in a
-  # SQLite database, and the adapter in lib/agents/antigravity.sh copies
-  # those databases without reading them. With sqlite3 in the mound you can
-  # look at what it moved.
-  #
-  # Use a virtual environment for Python packages, because Debian manages
-  # the system Python.
-  #
-  # This phase runs at image build, not at startup, so it adds nothing to
-  # the time a mound takes to start.
+  # The hardened Debian 13 image includes Git, gh, curl, jq, rg, Vim, Make,
+  # less, tree, rsync and unzip. Add the same tools as hermes-local during
+  # the image build to avoid delays at startup.
+  # Antigravity stores each conversation in a SQLite database.
+  # lib/agents/antigravity.sh copies the databases without reading their
+  # contents. Use sqlite3 to inspect them.
+  # Use a virtual environment for Python packages. Debian manages the system
+  # Python.
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
@@ -121,18 +91,10 @@ capabilities:
           user: "0"
           description: Install python3 and the tools the base image leaves out
 
-  # Do NOT add a startup command to the lifecycle above, and in particular
-  # not one that seeds modelProvider. The published workload already does
-  # it, and does it better.
-  #
-  # agy needs two things to use a Gemini API key: the key in GEMINI_API_KEY
-  # and modelProvider set to gemini in its settings file. The workload's own
-  # startup command sets that key with jq when SBX_CRED_GOOGLE_MODE is
-  # "apikey" and deletes it otherwise, so it preserves any other setting in
-  # the file and it reverses itself when the credential goes away.
-  #
-  # Draugr shipped its own copy of that command until it was measured
-  # running second. It rewrote the whole file rather than merging, and it
-  # triggered on any mode other than "none", so for any third value it would
-  # re-add modelProvider straight after the workload deleted it, and send an
-  # account session to the Gemini API.
+  # Do not add a startup command for modelProvider. agy needs both
+  # GEMINI_API_KEY and modelProvider set to gemini. The workload sets
+  # modelProvider only when SBX_CRED_GOOGLE_MODE is "apikey" and removes it
+  # otherwise. It uses jq to preserve other values.
+  # An earlier Draugr command ran second and overwrote the file. It set
+  # modelProvider for every mode except "none". A third mode can therefore
+  # send an account session to the Gemini API.

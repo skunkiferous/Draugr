@@ -97,16 +97,10 @@ dr_agent_mem_quiesce() {
                  esac'
 }
 
-# Resolve DRAUGR_MEM_TRANSCRIPTS for this adapter and reject a value it
-# cannot read, as the Claude Code module does. Print off or all.
-#
-# newest is accepted and does what all does. Codex keeps every session in
-# one index and one thread-history database, so there is no single newest
-# file to pick out of them. Exporting all of them gives more than was
-# asked for, not less, and newest is the default.
-#
-# off was ignored until this existed, so a mound exported its whole
-# session history to the host however the key was set.
+# Read DRAUGR_MEM_TRANSCRIPTS and print off or all. Reject unknown values.
+# Codex shares one index and one thread history database across sessions, so
+# newest (the default) exports all sessions. Earlier versions exported every
+# session even with off.
 _dr_codex_mode() {
     case "${DRAUGR_MEM_TRANSCRIPTS:-newest}" in
         off)        printf 'off' ;;
@@ -116,12 +110,9 @@ _dr_codex_mode() {
     esac
 }
 
-# dr_agent_mem_present <repo> reports whether there is context to export.
-# A mound can hold session history even if Codex generated no memory.
-#
-# Ask for the full list whatever the transcript setting says. This is the
-# probe behind the warning about unexported work, and off must not make a
-# mound full of sessions look empty to dr-rm.
+# dr_agent_mem_present <repo> looks for any work to export. Include all
+# sessions even when Codex generated no memory. Selecting off must not hide
+# sessions from the dr-rm warning.
 dr_agent_mem_present() {
     dr_mound_sh "$(_dr_codex_state_script)" present all "$(_dr_codex_home)"
 }
@@ -167,10 +158,8 @@ items() {
     return 0
 }
 
-# Report whether a selected root holds conversations rather than memory.
-# These are the names dr_agent_mem_transcript_paths reports, so the two
-# lists cannot drift: what dr-mem calls a transcript is what off leaves
-# behind.
+# Match the same paths as dr_agent_mem_transcript_paths. With off, leave
+# these conversation files in the mound.
 is_transcript() {
     case "$1" in
         sessions|archived_sessions) return 0 ;;
@@ -192,13 +181,9 @@ for path in $paths; do
     [ -z "$bad" ] || exit 1
 done
 
-# What this transfer moves. DRAUGR_MEM_TRANSCRIPTS=off keeps the
-# conversation files out of it and still moves the memory, which Codex
-# holds in separate directories and databases.
-#
-# present deliberately reads the full list instead. It is the probe behind
-# the warning about unexported work, and a privacy setting must not make a
-# mound full of sessions look empty to dr-rm.
+# With DRAUGR_MEM_TRANSCRIPTS=off, export only the separate memory
+# directories and databases. Keep the full list for present so dr-rm can
+# warn about unexported sessions.
 selected=$paths
 if [ "$mode" = off ]; then
     selected=$(for path in $paths; do
@@ -256,8 +241,7 @@ dr_agent_mem_pack() {
     local stage=$2 home before after packed mode rc=0
     home=$(_dr_codex_home)
 
-    # Read the transcript setting before anything is staged, so a value
-    # this adapter cannot read never leaves a partial export behind.
+    # Reject invalid transcript values before copying any files.
     mode=$(_dr_codex_mode) || return 1
 
     # Wait briefly for the agent to exit before copying its context. Closing
@@ -319,12 +303,10 @@ dr_agent_mem_unpack() {
     local stage=$2 home
     home=$(_dr_codex_home)
 
-    # Make sure that Codex is idle before replacing its files.
-    # Preserve the probe status if the check fails.
-    #
-    # Restore everything the stage holds. DRAUGR_MEM_TRANSCRIPTS governs
-    # what leaves a mound, and an export made before it was set to off
-    # should still come back whole.
+    # Make sure that Codex is idle before replacing files. Preserve the
+    # status if the query fails.
+    # Restore the entire export. DRAUGR_MEM_TRANSCRIPTS=off affects new
+    # exports only.
     dr_agent_mem_import_ready || return $?
     dr_mound_run "$(_dr_codex_state_script)" unpack all "$stage" "$home"
 }
@@ -344,10 +326,8 @@ dr_agent_mem_prepare_source() {
     else
         dr_warn "Draugr cannot tell whether this source contains the full conversation."
     fi
-    # Use the export file list to check and stage the source before
-    # uploading it to the mound. Stage all of it, for the reason given in
-    # dr_agent_mem_unpack. Note that $mode here is the import kind, source
-    # or host, and not the transcript setting.
+    # Use the export list to select and stage all source files before
+    # upload. Here $mode identifies the import source (source or host).
     sh -c "$(_dr_codex_state_script)" sh pack all "$source" "$dest"
 }
 
@@ -385,8 +365,8 @@ dr_agent_mem_status_extra() {
 
 # --- the host side ----------------------------------------------------------
 
-# dr_agent_mem_host_dir stays on the default, which finds nothing: never
-# scan or hash a global host home just to report project memory status.
+# Keep the default dr_agent_mem_host_dir. Reporting project memory must
+# never scan or hash the entire host home directory.
 
 # A host database can hold several projects. Draugr cannot select
 # one project's context from that database.
@@ -411,14 +391,11 @@ dr_agent_signin() {
 }
 
 # ---------------------------------------------------------------------------
-# Codex reads plugins from local marketplaces. The Claude Code
-# cache and seed variables apply only to its own adapter, so
-# dr_agent_plugin_cache_var, dr_agent_plugin_seed_var and
-# dr_agent_plugin_cli stay on the defaults and report nothing.
-#
-# dr_agent_cred_files stays on the default, which carries nothing: sbx holds
-# the openai credential, including its OAuth session, and injects it at
-# creation, so a recreate costs no sign-in.
+# Codex reads plugins from local marketplaces. Only Claude Code uses the
+# cache and seed variables. The defaults for dr_agent_plugin_cache_var,
+# dr_agent_plugin_seed_var and dr_agent_plugin_cli return no values.
+# Keep the default dr_agent_cred_files. sbx supplies the openai credential
+# and OAuth session each time it creates a mound.
 # ---------------------------------------------------------------------------
 
 dr_agent_plugin_supported() { return 0; }
@@ -483,7 +460,7 @@ dr_agent_session_env() { printf 'WAYLAND_DISPLAY=none\n'; }
 # pair when it finds no saved session. It keeps the other arguments.
 dr_agent_continue_args() { printf '%s\n' resume --last; }
 
-# These stay on the defaults:
+# These functions use the defaults.
 #
 #   dr_agent_workload_ref, dr_agent_command, dr_agent_kit_ref
 #       sbx recognizes codex directly, and the program in the mound has the
@@ -501,9 +478,9 @@ dr_agent_continue_args() { printf '%s\n' resume --last; }
 #       let Codex choose the session when Draugr cannot tell which
 #       conversation applies to the current directory.
 
-# Look for a session file first. A state database can hold sessions for
-# several directories, so say unknown rather than guess, and let the caller
-# keep the resume argument.
+# Look for a session file first. The state database can hold several
+# directories. If the result is uncertain, return unknown so the caller
+# keeps the resume argument.
 dr_agent_session_present() {
     dr_mound_sh 'command -v find >/dev/null 2>&1 || { printf "unknown\n"; exit 0; }
         for dir in sessions archived_sessions threads; do

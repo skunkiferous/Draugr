@@ -6,24 +6,21 @@
 # file layout or arguments. Attach, kits, dr-sync, dr-send, dr-data, and
 # clone mode still work.
 #
-# This file is the interface. dr_agent_load sources it before every module,
-# so a module defines only what differs and inherits the rest. Do not repeat
-# one of these bodies in a module: the copy freezes that answer, and a later
-# change here would then reach every agent but that one. tests/agents.bats
-# compares the bodies and fails on a repeat.
+# This file defines the interface. dr_agent_load loads it before each
+# module. Override only the functions that differ. A copied function misses
+# later fixes to the default. tests/agents.bats rejects duplicate function
+# bodies.
 #
 #   dr_agent_mem_supported        0 when the memory layout of this agent is known
 #   dr_agent_mem_label            the name of the agent, for use in a sentence
-#   dr_agent_mem_dir <repo>       the directory in the mound that holds memory,
-#                                 for reports. dr-mem creates its PARENT and
-#                                 copies into it, so the two cannot drift apart
-#   dr_agent_mem_survey           a directory to list when dr_agent_mem_dir is
-#                                 missing, so that a wrong guess is visible
-#   dr_agent_mem_root <repo>      the one directory that holds every file the
-#                                 transfer moves, for a report that states a
-#                                 count. Defaults to the parent of mem_dir
-#   dr_agent_mem_quiesce <repo>   0 when the agent has stopped writing, 1 while
-#                                 it is busy, 2 when the probe failed
+#   dr_agent_mem_dir <repo>       the memory directory in the mound
+#   dr_agent_mem_survey           a directory to list if the expected
+#                                 memory directory is missing
+#   dr_agent_mem_root <repo>      the directory beside the file count in
+#                                 reports. It contains all transferred
+#                                 files. The default is the parent of
+#                                 the memory directory
+#   dr_agent_mem_quiesce <repo>   0 if idle, 1 if busy, 2 if the query fails
 #   dr_agent_mem_present <repo>   0 when the mound holds data to export
 #   dr_agent_mem_list <repo>      "<sha256>  <name>" for each copied file, with
 #                                 names relative to the PACKED tree below
@@ -48,10 +45,9 @@
 #                                 It is for each agent, because it differs: sbx
 #                                 runs the OAuth flow for some services and
 #                                 refuses for others
-#   dr_agent_cred_files           the files that hold this agent's sign-in,
-#                                 one on each line, relative to the mound
-#                                 home. dr-up carries them across a
-#                                 recreate. 1 when there is nothing to carry
+#   dr_agent_cred_files           sign-in files for dr-up --recreate.
+#                                 List one path per line relative to the
+#                                 mound home. Return 1 for an empty list
 #   dr_agent_plugin_supported     0 when this agent has a plugin library that
 #                                 Draugr can build. If not, dr-plugin refuses
 #   dr_agent_plugin_cache_var     the variable that sends the plugin CLI of the
@@ -127,18 +123,14 @@ dr_agent_mem_label() { printf '%s' "${DRAUGR_AGENT:-the agent}"; }
 dr_agent_mem_dir()    { return 1; }
 dr_agent_mem_survey() { printf '%s' "$DR_MOUND_HOME"; }
 
-# dr_agent_mem_root <repo> is the one directory that holds EVERY file the
-# transfer moves, which is what a report should name beside a file count.
-# It is not always the memory directory: an adapter may copy a file that
-# sits beside it, as Claude Code does with its conversation and Antigravity
-# does with the record of a project. The default is the parent of
-# dr_agent_mem_dir, which is the path dr-mem reported before this function
-# existed, so an adapter that packs no further afield needs no override.
+# dr_agent_mem_root <repo> gives the directory to show beside a file count.
+# It must include all transferred files. The default parent directory
+# includes Claude Code conversations. Antigravity needs a higher directory
+# to include project records.
 dr_agent_mem_root() {
     local dir
     dir=$(dr_agent_mem_dir "$1") || return 1
-    # Strip the last element. A path with no slash is its own parent, which
-    # is the same answer dirname gives.
+    # Remove the last component. Keep a path without a slash unchanged.
     case "$dir" in
         */*) printf '%s' "${dir%/*}" ;;
         *)   printf '%s' "$dir" ;;
@@ -152,14 +144,11 @@ dr_agent_mem_present() { return 1; }
 dr_agent_mem_list()    { return 0; }
 dr_agent_mem_pack()    { return 1; }
 
-# dr_agent_mem_quiesce <repo>: 0 when the agent has finished writing, 1 while
-# it is still busy, 2 when the probe itself failed. dr_agent_mem_quiesce_wait
-# in lib/common.sh retries status 1 and returns the others.
-#
-# An agent with no memory layout has nothing to wait for, so the default is
-# idle. This was missing while three modules defined it, and the gap was
-# invisible because dr_agent_load used to leave the previous module's
-# version in place. A module with no memory support then got claude's probe.
+# dr_agent_mem_quiesce <repo> returns 0 for idle, 1 for busy or 2 if the
+# query fails. dr_agent_mem_quiesce_wait in lib/common.sh retries only
+# status 1.
+# Report idle for agents without memory support. Before this default, some
+# agents inherited the Claude Code query from a previous module.
 dr_agent_mem_quiesce() { return 0; }
 dr_agent_mem_unpack()  { return 1; }
 
@@ -192,16 +181,12 @@ dr_agent_signin() {
     printf 'Or let sbx prompt for scope and service:  sbx secret set\n'
 }
 
-# dr_agent_cred_files: the files that hold this agent's sign-in, one on each
-# line, relative to the mound home.
-#
-# dr-up --recreate replaces the mound home, so a sign-in that lives only in
-# there is lost. For an agent whose credentials sbx holds, that costs
-# nothing: sbx injects them again at creation. This list is for the rest.
-#
-# The default carries nothing. A module that returns paths is saying those
-# files are enough to restore the sign-in, which has to be measured: an
-# agent can keep part of its session somewhere else.
+# dr_agent_cred_files lists sign-in files relative to the home directory in
+# the mound, one path per line. dr-up --recreate replaces that directory.
+# sbx supplies its own credentials again at creation, so the default lists
+# no files.
+# Before adding paths, make sure that the files restore a session in a new
+# mound. Some agents store session data elsewhere too.
 dr_agent_cred_files() { return 1; }
 
 # To build a plugin library, Draugr needs the agent's directory layout,

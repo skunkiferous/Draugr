@@ -395,9 +395,8 @@ dr_agent_signin() {
 # the seed at session start.
 # ---------------------------------------------------------------------------
 
-# dr_agent_cred_files stays on the default, which carries nothing: sbx holds
-# the anthropic credential and injects it at creation, so a recreate costs
-# no sign-in.
+# Keep the default dr_agent_cred_files. sbx supplies the anthropic
+# credential each time it creates a mound.
 
 dr_agent_plugin_supported() { return 0; }
 dr_agent_plugin_cache_var() { printf 'CLAUDE_CODE_PLUGIN_CACHE_DIR'; }
@@ -440,9 +439,9 @@ dr_agent_plugin_cli() {
 
 dr_agent_model_supported() { return 0; }
 
-# dr_agent_model_args and dr_agent_session_env stay on the defaults, which
-# add nothing. Claude Code selects the local provider through the
-# environment variables below. Its clipboard behavior is untested.
+# The defaults for dr_agent_model_args and dr_agent_session_env add nothing.
+# Claude Code selects the local provider through the environment variables
+# below. Its clipboard behavior is untested.
 
 # dr_agent_model_env <url> <model> <fast>: one KEY=value on each line, for the rcfile.
 dr_agent_model_env() {
@@ -470,7 +469,7 @@ dr_agent_session_flags() { printf '%s\n' --continue -c; }
 # has no transcript.
 dr_agent_continue_args() { printf '%s\n' --continue; }
 
-# These stay on the defaults:
+# These functions use the defaults.
 #
 #   dr_agent_workload_ref, dr_agent_command, dr_agent_kit_ref
 #       sbx recognizes claude directly, and the program in the mound has

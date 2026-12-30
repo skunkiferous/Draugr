@@ -833,7 +833,7 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
     DRAUGR_AGENT                         # which agent and library to use
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
-    DRAUGR_CRED_CARRY                    # whether a sign-in survives a recreate
+    DRAUGR_CRED_CARRY                    # copy sign-in files during dr-up --recreate
 )
 
 # Allow commands that report the configuration or remove a mound.
@@ -958,14 +958,11 @@ _dr_defaults() {
     # For a project with no background services, you can turn it on.
     DRAUGR_STOP_ON_EXIT=false
 
-    # Carry the agent's sign-in into the mound that dr-up --recreate
-    # builds, so a rebuild does not ask you to sign in again.
-    #
-    # Set this to off when you recreate a mound to drop a session you no
-    # longer trust. Draugr takes only on and off, because a value it does
-    # not understand used to mean on, and a misspelled opt-out therefore
-    # carried the sign-in. Skipping the copy does not revoke the session.
-    # Revoke it with the provider if you suspect it is known to someone.
+    # By default, dr-up --recreate copies the sign-in to the new mound. Set
+    # this key to off to skip the copy. Accept only on and off so a typo
+    # cannot cause an unwanted transfer.
+    # Skipping the copy does not revoke the session. If you suspect that
+    # someone else has the token, revoke the session with the provider.
     DRAUGR_CRED_CARRY=on
 
     # Choose what to do if the directory has no Git repository.
@@ -1479,24 +1476,15 @@ dr_load_config() {
 # lib/agents/default.sh defines the interface and handles other agents.
 # ---------------------------------------------------------------------------
 
-# Load the selected agent's module or the default. The first call
-# serves commands that read no configuration. dr_load_config reloads
-# it after selecting the final agent.
-#
-# Load default.sh first, every time, so the module that follows starts
-# from the defaults and not from the module loaded before it. Without
-# this, a module that leaves a function out keeps the EARLIER module's
-# version. Because the first load answers to DRAUGR_AGENT before the
-# configuration is read, that earlier module is normally claude, so a
-# slim module silently served Claude Code's answers: dr-mem reported
-# memory as supported, labelled it "Claude Code" and named
-# ~/.claude/projects, for an agent that has no such directory.
-#
-# This replaces the former rule that every module must define every
-# function. A rule like that holds only while someone remembers it, and
-# the test that was meant to enforce it could not: it sourced each module
-# in a subshell of a shell where common.sh had already loaded claude, so
-# every function looked defined whoever defined it.
+# Load the selected agent module or use the default. The first call supports
+# commands that read no configuration. dr_load_config reloads the module
+# after selecting the final agent.
+# Load default.sh before each module. Otherwise missing functions can come
+# from the previous module, usually claude. For example, dr-mem once
+# reported Claude Code memory in ~/.claude/projects for an agent without
+# memory support.
+# Earlier tests ran each module in a subshell that already had Claude Code
+# functions. They failed to detect missing definitions.
 dr_agent_load() {
     local agent=${DRAUGR_AGENT:-claude} file default
     default="$DRAUGR_ROOT/lib/agents/default.sh"
@@ -4207,22 +4195,17 @@ dr_skills_dir() {
     printf '%s/sandboxes/state/agent-skills' "$(dirname "$(dirname "$sbx_exe")")"
 }
 
-# Limit the combined size of the base64 arguments. The four Draugr skills
-# took about 24 KB in a test.
+# Limit the total size of the skill files before base64 encoding.
+# The four Draugr skills took about 24 KB in a test.
 DR_SKILLS_MAX=${DR_SKILLS_MAX:-262144}
 
-# dr_skills_attach_script <directory under HOME>: print the commands that
-# place every bundled Draugr skill in that directory inside the mound.
-#
-# An agent that sbx does not mount the shared store for can only receive
-# skills as file contents. Mounting the store instead does not work: sbx
-# refuses a host mount that reaches its own state tree, and answers
+# dr_skills_attach_script <directory under HOME> prints commands to copy
+# bundled skills into the mound. Use it when sbx does not mount the shared
+# store. In tests, mounting the same path manually failed with this message.
 #   overlaps Sandboxes configuration, data, state or credentials;
 #   choose a narrower host source or explicitly enable mounts.allowSensitiveState
-# The remedy it names would open sbx's credentials to every mount, so
-# Draugr does not use it. Measured by adding the mount sbx itself uses for
-# a built-in agent and watching creation fail.
-#
+# Do not enable mounts.allowSensitiveState. It can expose sbx credentials
+# through other mounts.
 # Copy only share/skills. Other agents can write to the shared store.
 # Copying that store directly bypasses review with dr-scan.
 dr_skills_attach_script() {
@@ -4260,36 +4243,32 @@ dr_skills_attach_script() {
     printf '_dr_skill_sweep %s\n' "$(dr_shquote "${names# }")"
 }
 
-# Define the helpers once. Remove only directories with the Draugr stamp,
-# because an agent can ship bundled skills in the same location: Hermes
-# keeps 12 categories there.
-#
-# The directory is written with $HOME unexpanded, so the mound resolves it.
+# Define the helpers once. Remove only directories with the Draugr marker.
+# Hermes includes 12 categories of skills in the same directory.
+# Leave $HOME for the shell in the mound to expand.
 _dr_skill_helpers() {
     # shellcheck disable=SC2016  # $HOME is for the mound to expand, not us
     printf '_dr_skill_dir="$HOME/%s"\n' "$1"
     cat <<'SH'
 _dr_skill() {
     _n=$1; _s=$2; _b=$3; _d="$_dr_skill_dir/$_n"
-    # A link writes outside the directory Draugr manages, so refuse to
-    # follow one rather than find out where it goes.
+    # Reject links that can redirect writes outside the skills directory.
     if [ -L "$_d" ] || [ -L "$_d/SKILL.md" ] || [ -L "$_d/.draugr-skill" ]; then
-        printf '%s\n' "draugr: not writing the skill $_n: $_d holds a link" >&2
+        printf '%s\n' "draugr: skipped the skill $_n because $_d is a link or contains one" >&2
         return 0
     fi
     if [ -f "$_d/.draugr-skill" ] && [ "$(cat "$_d/.draugr-skill")" = "$_s" ]; then return 0; fi
     if [ -e "$_d" ] && [ ! -d "$_d" ]; then
-        printf '%s\n' "draugr: not writing the skill $_n: $_d is not a directory" >&2
+        printf '%s\n' "draugr: skipped the skill $_n because $_d is not a directory" >&2
         return 0
     fi
-    # Write only where Draugr wrote before. A skill already there belongs
-    # to the agent or to the user, and this directory is shared with both:
-    # Hermes ships 12 categories in it. Replacing a SKILL.md changes what
-    # the agent does, and leaves nothing to say what it used to say.
+    # Preserve an existing SKILL.md without a Draugr marker. Replacing a
+    # skill from the user or agent changes the instructions the agent
+    # follows.
     if [ ! -f "$_d/.draugr-skill" ] && [ -e "$_d/SKILL.md" ]; then
-        printf '%s\n' "draugr: not replacing the skill $_n, which Draugr did not write." >&2
-        printf '%s\n' "draugr: it is at $_d" >&2
-        printf '%s\n' "draugr: rename one of the two, then attach again." >&2
+        printf '%s\n' "draugr: skipped the skill $_n. Another skill has the same name." >&2
+        printf '%s\n' "draugr: the existing skill is in $_d" >&2
+        printf '%s\n' "draugr: rename one of the skills and attach again." >&2
         return 0
     fi
     mkdir -p "$_d" || { printf '%s\n' "draugr: could not make $_d" >&2; return 0; }
@@ -4302,9 +4281,8 @@ _dr_skill() {
 _dr_skill_sweep() {
     for _d in "$_dr_skill_dir"/*/; do
         _p=${_d%/}
-        # A link is not a directory Draugr made, whatever it points at,
-        # and rm -rf on one with a trailing slash does not mean what it
-        # looks like it means.
+        # Strip the trailing slash before testing for a link. Never pass a
+        # link to rm -rf.
         [ ! -L "$_p" ] || continue
         [ -f "$_p/.draugr-skill" ] || continue
         [ ! -L "$_p/.draugr-skill" ] || continue
@@ -4412,30 +4390,17 @@ dr_plugin_library_root() {
     printf '%s' "$root"
 }
 
-# dr_plugin_mount_conflict reports the first mount that can give this mound
+# dr_plugin_mount_conflict reports the first mount that can give the mound
 # write access to the shared plugin store. Return 1 if none conflict.
-#
-# Guard the whole store, not one agent's directory inside it. Draugr used
-# to have one check per agent, each guarding $DRAUGR_PLUGIN_STORE/<agent>.
-# The packages that Claude and Antigravity projects install sit at
-# $DRAUGR_PLUGIN_STORE/seed, which is a sibling of those directories and
-# belonged to no agent's check, so every project could mount it writable.
-# Guarding the store covers the published packages, the staging and build
-# directories and the previous publication at once, and a directory added
-# later needs no second check.
-#
-# A project can write through a mount even when it installs nothing, so
-# this check ignores the current agent and DRAUGR_PLUGIN_AUTO.
-#
-# Do not require the store to exist. The per-agent checks each gave up
-# when their directory was absent, so on a host whose store held only a
-# Claude library, a writable mount of the whole store passed unreported.
-# An absent directory is created by the next dr-plugin run, and the mount
-# reaches it then.
-#
-# Require :ro for the store, its parents and its subdirectories. A mount
-# with no suffix lets sbx choose the mode, and a suffix this function does
-# not know is treated as writable rather than trusted.
+# Protect the entire store. Earlier rules for $DRAUGR_PLUGIN_STORE/<agent>
+# missed the shared Claude and Antigravity packages in
+# $DRAUGR_PLUGIN_STORE/seed. This rule also covers builds, staging
+# directories and the previous release.
+# A project can write through a mount even when it installs nothing. Ignore
+# the current agent and DRAUGR_PLUGIN_AUTO. Include the store before it
+# exists because a mount can reach it once dr-plugin creates it.
+# Require :ro for the store, its parents and its subdirectories. Without a
+# suffix, sbx chooses the mode. Treat unknown modes as writable.
 dr_plugin_mount_conflict() {
     local root item path mode
     [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
@@ -4451,9 +4416,8 @@ dr_plugin_mount_conflict() {
         path=${path%/}
         [ -n "$path" ] || continue
         [ "$mode" != ro ] || continue
-        # Compare the text first, because dr_path_contained resolves both
-        # sides and gives up when the store is not on disk yet. The text
-        # match still names an exact mount of a store that does not exist.
+        # Compare the paths as text first. An exact match works even when
+        # dr_path_contained cannot resolve a missing directory.
         if [ "$path" = "$root" ] \
             || dr_path_contained "$path" "$root" \
             || dr_path_contained "$root" "$path"; then
@@ -4520,11 +4484,10 @@ dr_codex_library_digest() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# dr_codex_auto_mount prints the read-only mount for the published files. If a
-# read-only mount already covers that path, return 1 with no output.
-# dr_plugin_mount_conflict handles writable mounts separately.
-# Report writable mounts separately in dr-up, dr-status and dr-plugin
-# status. Changing the automatic mount alone cannot remove write access.
+# dr_codex_auto_mount prints the read-only mount for published files. If a
+# read-only mount already covers that path, return 1 without output.
+# dr_plugin_mount_conflict reports writable mounts separately. Changing the
+# automatic mount alone cannot remove write access.
 dr_codex_auto_mount() {
     local dir item path
     dir=$(dr_codex_mount_dir) || return 1
@@ -4575,10 +4538,8 @@ dr_hermes_enabled_rows() {
 }
 
 # dr_hermes_auto_mount prints the read-only mount for the published library.
-# Return 1 with no output when a read-only mount already covers it.
-#
-# Writable overlap is not checked here. dr-up and dr-plugin status each
-# report that separately, through dr_plugin_mount_conflict.
+# If a read-only mount already covers it, return 1 without output.
+# dr_plugin_mount_conflict reports writable mounts separately.
 dr_hermes_auto_mount() {
     local dir item path
     dir=$(dr_hermes_mount_dir) || return 1
@@ -4596,28 +4557,19 @@ dr_hermes_auto_mount() {
 # ---------------------------------------------------------------------------
 # The Antigravity plugin library
 #
-# Antigravity has no library of its own. agy plugin install reads a Claude
-# Code package directory and converts it, so Draugr installs from the Claude
-# library that dr-plugin already builds. The Antigravity side keeps only the
-# choice of which of those plugins an Antigravity mound receives.
-#
-#   $DRAUGR_PLUGIN_STORE/seed               the packages, built for Claude
-#   $DRAUGR_PLUGIN_STORE/antigravity/library.json   which ones are enabled
-#
-# This avoids a second copy of every package, and it needs no fetching for
-# Antigravity: marketplace installs want a sign-in, and the kit denies
-# GitHub. It also means the mount this agent needs is the CLAUDE library.
-# dr_antigravity_mount_dir returns that path, not the Antigravity root.
-#
-# In a test, agy installed all five packages of a Claude library from a
-# read-only mount. It reported source=claude-code for four of them and
-# source=gemini-cli for the one that also ships gemini-extension.json. The
-# name it registered was the name in the package manifest every time.
+# agy plugin install converts Claude Code packages in
+# $DRAUGR_PLUGIN_STORE/seed. dr_antigravity_mount_dir returns this
+# directory. $DRAUGR_PLUGIN_STORE/antigravity/library.json stores only the
+# choices for Antigravity. Reusing the packages avoids another download and
+# the sign-in that marketplace installs require.
+# In tests, agy installed all five packages from a read-only mount. It
+# reported source=claude-code for four and source=gemini-cli for the package
+# with gemini-extension.json. Each registered name matched the package
+# manifest.
 # ---------------------------------------------------------------------------
 
-# dr_claude_seed_dir prints the published files of the Claude library.
-# Return 1 when there is no library, which is also the answer when the
-# store holds only a Codex or Hermes library.
+# dr_claude_seed_dir prints the path to the published Claude packages.
+# Return 1 if the store lacks a Claude library.
 dr_claude_seed_dir() {
     local dir
     [ -n "${DRAUGR_PLUGIN_STORE:-}" ] || return 1
@@ -4626,12 +4578,10 @@ dr_claude_seed_dir() {
     printf '%s' "$dir"
 }
 
-# dr_claude_library_rows prints one row for each plugin in the Claude
-# library: <id> <version> <commit> <path>. The path is relative to the seed
-# directory, so the same row describes the host copy and the mounted copy.
-#
-# Build the path from the identity and the version rather than from the
-# recorded installPath, which holds the path inside the build mound.
+# dr_claude_library_rows prints <id> <version> <commit> <path> for each
+# plugin. Build the path relative to the seed directory from the ID and
+# version. This works on both the host and the mound. The recorded
+# installPath points inside the build mound.
 dr_claude_library_rows() {
     local dir
     dir=$(dr_claude_seed_dir) || return 1
@@ -4644,9 +4594,9 @@ dr_claude_library_rows() {
         "$dir/installed_plugins.json" 2>/dev/null | sort
 }
 
-# dr_antigravity_enabled_rows <library root> prints sorted
-# <name> <version> <commit> <path> rows for the enabled plugins. The name is
-# the one agy registers, recorded by dr-plugin when you enable the plugin.
+# dr_antigravity_enabled_rows <library root> prints sorted <name> <version>
+# <commit> <path> rows for enabled plugins. dr-plugin saves the name for agy
+# when you enable the plugin.
 dr_antigravity_enabled_rows() {
     jq -r '.plugins[]? | select(.enabled) |
            [.name, .version, .sha, .path] | @tsv' \
@@ -4910,40 +4860,24 @@ dr_mound_run() {
 }
 
 # ---------------------------------------------------------------------------
-# Carry an agent sign-in across a recreate
+# Transfer a sign-in when dr-up --recreate replaces the home directory
 #
-# dr-up --recreate removes the mound and its home with it. For an agent
-# whose credentials sbx holds, creation injects them again and nothing is
-# lost. For the rest, the sign-in goes. These two functions move it.
-#
-# The value stays in memory. It leaves the mound on stdout, lives in one
-# shell variable, and goes back in on stdin. It never reaches the host
-# disk, and it is never an argument: dr_sbx gives every argument to
-# dr_debug, so an argument would be printed whenever DRAUGR_DEBUG is set.
-#
-# Nothing here prints the value. Keep it that way, and do not add a
-# dr_debug call that includes it.
-#
-# The old mound produces the archive, so its content is whatever that
-# mound chose to put there. The mound being replaced is the one a user
-# recreates when they no longer trust it, so the receiving side treats the
-# archive as data from somewhere else: it decodes at most
-# DR_CRED_CARRY_MAX bytes, accepts only the member names the agent module
-# asked for, requires each to be a regular file, and extracts those names
-# and nothing else. An archive that fails any of those is dropped whole
-# and the new mound asks for a fresh sign-in, which costs one sign-in.
-#
-# A sign-in is a few kilobytes. The cap is far above that and well below
-# anything that would matter in memory, so a legitimate carry never meets
-# it. It is a bound on a hostile archive, not a size anyone should tune,
-# which is why it is a constant here and not a configuration key.
+# sbx supplies the credentials it manages each time it creates a mound.
+# These functions transfer sign-in files for other agents.
+# Read the archive from standard output into one shell variable. Send it
+# through standard input to the new mound. Never save it to the host disk,
+# log it or pass it as an argument. With DRAUGR_DEBUG set, dr_sbx prints
+# every argument through dr_debug.
+# Treat the old mound as untrusted. The new mound limits the archive size
+# and accepts only regular files with names from the agent module. If the
+# archive fails these tests, the user must sign in again.
+# A typical sign-in uses a few kilobytes. DR_CRED_CARRY_MAX limits data from
+# an untrusted source, so keep it constant.
 declare -gr DR_CRED_CARRY_MAX=1048576
 
-# Print a base64 archive of the agent's sign-in files, or return 1.
-#
-# Returning 1 is ordinary. The agent may name no files, or the user may
-# never have signed in. A caller treats that as "carry nothing" and must
-# not stop the recreate over it.
+# Print a base64 archive of the sign-in files or return 1. If the agent
+# lists no files or the user never signed in, continue the rebuild without a
+# transfer.
 dr_cred_carry_read() {
     local raw out
     local -a files=()
@@ -4952,14 +4886,12 @@ dr_cred_carry_read() {
     mapfile -t files <<< "$raw"
     [ ${#files[@]} -gt 0 ] || return 1
 
-    # tar -T reads the list on stdin, so a path that holds a space stays
-    # one path. Only files that exist go into the list, and an empty list
-    # ends the script with 1 instead of writing an empty archive.
-    #
-    # An archive, not the file contents, because a sign-in can depend on a
-    # file that is empty. See dr_agent_cred_files in lib/agents/antigravity.sh.
-    # $HOME and $f belong to the mound shell, not this one. Keep them in
-    # single quotes so they expand there. See dr_mound_sh.
+    # tar -T reads one path per line, so spaces stay in the name. Include
+    # only existing files. If none exist, return 1. An archive preserves the
+    # empty marker that Antigravity needs. See dr_agent_cred_files in
+    # lib/agents/antigravity.sh.
+    # Keep $HOME and $f in single quotes so the shell in the mound expands
+    # them. See dr_mound_sh.
     # shellcheck disable=SC2016
     out=$(dr_mound_sh '
         cd "$HOME" || exit 1
@@ -4978,31 +4910,22 @@ dr_cred_carry_read() {
     out=$(printf '%s\n' "$out" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | tail -n 1)
     [ -n "$out" ] || return 1
 
-    # Refuse a blob that cannot be a sign-in before the host holds it.
-    # base64 is four characters for every three bytes, so compare against
-    # the cap in its encoded length. The receiving side checks the decoded
-    # size as well; this one keeps an absurd value out of a shell variable
-    # and off the next command's stdin.
+    # Reject oversized archives before sending them to the new mound. Base64
+    # uses four characters per three bytes. The receiver also measures the
+    # decoded archive.
     if [ ${#out} -gt $(( DR_CRED_CARRY_MAX * 4 / 3 + 4 )) ]; then
-        dr_warn "the $DRAUGR_AGENT sign-in archive is larger than Draugr carries. Not carrying it"
+        dr_warn "the $DRAUGR_AGENT sign-in archive exceeds the $DR_CRED_CARRY_MAX byte limit. Sign in again in the new mound."
         return 1
     fi
     printf '%s' "$out"
 }
 
-# Restore what dr_cred_carry_read produced, reading it on stdin.
-#
-# umask keeps a mode the archive does not carry away from the group and
-# other users. tar restores the recorded mode for the files it holds.
-#
-# The archive came from the mound being replaced, so nothing here trusts
-# its shape. It is decoded to a temporary file one byte past the cap, so
-# a transfer that is too large is detected rather than silently cut; every
-# member is checked against the names this agent asked for and against
-# being a regular file; and the extraction names those members explicitly,
-# so a member added to the archive is not written even if the listing
-# somehow passed. Extracting the whole archive in the home directory would
-# have let the old mound place any file it liked in its replacement.
+# Read the archive from standard input. Limit the encoded input and reject a
+# decoded archive over the limit. Compare every name with the list from the
+# agent module.
+# Extract only the listed files into a temporary directory. Reject links and
+# directories before writing files in the home directory. Use umask 077 for
+# new files so the sender cannot grant other users access.
 dr_cred_carry_write() {
     local raw
     local -a files=()
@@ -5022,17 +4945,15 @@ dr_cred_carry_write() {
         work=$(mktemp -d) || exit 1
         trap "rm -rf \"$work\"" EXIT INT TERM
 
-        # Cap the encoded stream at what the cap allows once decoded. A
-        # sender that goes past it has its archive cut, and a cut archive
-        # fails to list below rather than landing as a damaged file.
+        # Allow enough input to detect an archive that exceeds the decoded
+        # size limit.
         head -c "$(( max * 4 / 3 + 8 ))" | base64 -d > "$work/blob" 2>/dev/null
         size=$(wc -c < "$work/blob") || exit 1
         [ "$size" -gt 0 ] || exit 1
         [ "$size" -le "$max" ] || exit 1
 
-        # Every member has to be one of the names the agent asked for.
-        # Comparing the whole name rejects an absolute path, a .. above
-        # the home directory, and any extra file, in one test.
+        # Require an exact match for each name. This rejects absolute paths,
+        # parent directory references and extra files.
         tar -tf "$work/blob" > "$work/names" 2>/dev/null || exit 1
         [ -s "$work/names" ] || exit 1
         while IFS= read -r name; do
@@ -5044,16 +4965,10 @@ dr_cred_carry_write() {
             [ "$ok" = 1 ] || exit 1
         done < "$work/names"
 
-        # Unpack into an empty directory, naming the members from the
-        # listing just checked, so a member the listing did not show is
-        # not written either. Nothing is in place yet, so a link or a
-        # directory under an expected name can still be refused before the
-        # home directory changes.
-        #
-        # Name the listing and not the full expected list. A sign-in may
-        # legitimately be one file of the two, because the sending side
-        # archives only the files that exist, and naming an absent member
-        # makes tar fail the whole transfer.
+        # Extract only the names from the list into an empty directory.
+        # Reject links and directories before writing to the home directory.
+        # The sender includes only existing files. If we ask tar for an
+        # absent file, the entire transfer fails.
         mkdir -p "$work/tree" || exit 1
         tar -xf "$work/blob" -C "$work/tree" -T "$work/names" || exit 1
         while IFS= read -r name; do
@@ -5062,8 +4977,7 @@ dr_cred_carry_write() {
             [ -f "$work/tree/$name" ] || exit 1
         done < "$work/names"
 
-        # Put each file in place. Walk the directories leading to it and
-        # refuse a link at any of them, so nothing is written through one.
+        # Reject links in every parent directory before writing the file.
         for want in "$@"; do
             [ -f "$work/tree/$want" ] || continue
             built=
@@ -5078,9 +4992,8 @@ dr_cred_carry_write() {
                 [ ! -L "$built" ] || exit 1
             done
             [ ! -L "$want" ] || exit 1
-            # Write the content into a new file rather than copying the
-            # archive entry, so the mode is this umask and not a mode the
-            # sending side chose.
+            # Copy only the contents. The local umask sets permissions on
+            # new files.
             cat "$work/tree/$want" > "$want" || exit 1
         done
     ' "$DR_CRED_CARRY_MAX" "${files[@]}" >/dev/null 2>&1

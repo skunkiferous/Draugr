@@ -115,8 +115,8 @@ dr_agent_session_present() {
 # Credentials
 # ---------------------------------------------------------------------------
 
-# dr_agent_secret stays on the default, which reports no service: the local
-# model needs no vendor credential, so dr-doctor skips sign-in advice.
+# The default dr_agent_secret reports no service. The local model needs no
+# vendor credential, so dr-doctor skips sign-in advice.
 
 # dr-doctor expects at least one line under the agent heading.
 dr_agent_signin() {
@@ -567,13 +567,11 @@ dr_agent_persona_setup() {
 # There is no marketplace to register.
 #
 # Hermes reads plugins only from ~/.hermes/plugins. Setting HERMES_HOME also
-# moves memory and sessions. Copy the enabled plugins into the mound when
-# the user attaches. Hermes has no plugin CLI that Draugr drives and no
-# library variable, so dr_agent_plugin_cache_var, dr_agent_plugin_seed_var
-# and dr_agent_plugin_cli stay on the defaults and report nothing.
-#
-# dr_agent_cred_files stays on the default, which carries nothing: a local
-# model needs no credential at all.
+# moves memory and sessions. Copy enabled plugins when the user attaches.
+# Hermes supplies no library variable or usable plugin command. The defaults
+# for dr_agent_plugin_cache_var, dr_agent_plugin_seed_var and
+# dr_agent_plugin_cli return no values.
+# Keep the default dr_agent_cred_files. A local model needs no credential.
 
 dr_agent_plugin_supported() { return 0; }
 

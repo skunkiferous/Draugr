@@ -1,178 +1,172 @@
 # Google Antigravity in a mound
 
-This kit runs Google's Antigravity agent, `agy`, in a mound. Set
-`DRAUGR_AGENT=antigravity` in your project configuration and run `dr-up`.
+Set `DRAUGR_AGENT=antigravity` in your project configuration. Run `dr-up`.
 
-Draugr adds this mixin to the published workload
-`docker.io/sbx/antigravity:latest`. That workload declares a Google
-credential, a lifecycle with two startup commands, **and a network policy
-of its own**. The mixin in `spec.yaml` beside this file adds its own rules
-on top — a mixin can add but never remove — plus an install phase for the
-tools the base image leaves out. See "What the workload allows" below.
+Draugr starts with the published workload `docker.io/sbx/antigravity:latest`.
+The workload supplies the agent (`agy`), a Google credential and a network
+policy. At startup, it configures the Gemini API and registers the sandbox
+MCP gateway.
+
+Draugr adds a mixin, a kit that extends the workload.
+`share/antigravity-kit/spec.yaml` installs extra tools and adds network
+rules. A mixin cannot remove rules from the workload.
 
 ## Signing in
 
-Antigravity signs in **inside the mound**. sbx stores OAuth tokens only for
-`openai` and `anthropic`, so it cannot hold a Google account session for
-you.
+Run `dr-go` in your terminal. Do not pipe its output to another command.
+A pipe hides the sign-in link and prompt. `agy` reads the code from
+standard input.
 
-Run `dr-go`. `agy` starts with your terminal attached, prints a sign-in URL
-and waits. Open the URL in a browser, sign in, and paste the code back.
+1. In your browser, open the URL that `agy` prints.
+2. Sign in to your Google account.
+3. Paste the code into the terminal that runs `dr-go`.
 
-Your terminal makes that URL clickable, so do not pipe the output of
-`dr-go` through anything. A pipe takes away both the link and the prompt:
-`agy` reads the code from standard input.
+sbx stores OAuth tokens only for `openai` and `anthropic`.
+Antigravity saves your Google session inside the mound. The image has no
+keyring service, `secret-tool` or `/run/dbus`.
 
-The session lives in
-`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` inside the
-mound, with mode 0600. The image has no keyring, so there is nowhere else
-for it to go.
+The session needs two files in `~/.gemini/antigravity-cli/`.
+`antigravity-oauth-token-unified` holds the token with permissions `0600`.
+`antigravity-oauth-token-unified-session` is empty. Without this file,
+`agy` reports that you need to sign in again, even if the token is valid.
 
-A sign-in survives `sbx stop` and a restart. It does not survive
-`dr-up --recreate`, which replaces the mound's home, so `dr-up` carries it
-over: it reads the sign-in before removing the mound and writes it into the
-new one. Set `DRAUGR_CRED_CARRY=off` to stop that, which is what you want
-if you are recreating in order to drop a session.
+You stay signed in after `sbx stop` and a restart. By default,
+`dr-up --recreate` copies both files before it replaces the home directory.
+It restores them in the new mound. Draugr keeps the token in memory
+during the transfer. It never writes the token to the host disk or
+passes it as a command argument. `DRAUGR_DEBUG` does not print it.
 
-The value never reaches the host disk and is never an argument, so
-`DRAUGR_DEBUG` does not print it. Draugr does not store the token: that
-would make Draugr the keeper of a live OAuth token, and the obvious places
-to put it are readable from a mound.
-
-The sign-in is **two** files, and the second is empty.
-`antigravity-oauth-token-unified-session` holds nothing, but `agy` reports
-that it is not signed in when it is missing, even beside a byte-identical
-token.
+If you want to start without the old session, set `DRAUGR_CRED_CARRY=off`
+before you run `dr-up --recreate`. This does not revoke the session.
+If someone else has the token, revoke the session with Google.
 
 ## Using a Gemini API key instead
 
-The account path uses the Antigravity plan you already have. A key is the
-alternative, and it bills a Gemini API account instead. The free tier of
-that API carries fewer models: Helium and Hydrogen are free, while Neon and
-Carbon are not.
+When you sign in with a Google account, you use your Antigravity plan.
+If you use an API key, Google bills your Gemini API account.
+The free API tier includes Helium and Hydrogen. Neon and Carbon require
+a paid plan.
 
-Bind a key and sbx supplies it:
+To use an API key, run this command on the host.
 
-    sbx secret set -g google
+```bash
+sbx secret set -g google
+```
 
-`agy` needs two things to use a key: the key itself in `GEMINI_API_KEY`,
-and `modelProvider` set to `gemini` in
-`~/.gemini/antigravity-cli/settings.json`. Setting the key alone does
-nothing. The published workload writes that setting itself, on every
-container start, and this kit leaves it alone.
+`agy` needs both the key in `GEMINI_API_KEY` and `modelProvider` set to
+`gemini` in `~/.gemini/antigravity-cli/settings.json`. Without a key, sbx
+sets `GEMINI_API_KEY` to the placeholder `proxy-managed`. If you force
+`modelProvider` to `gemini` with this placeholder, every request fails.
 
-That condition matters. sbx always sets `GEMINI_API_KEY`, and with nothing
-bound its value is the sentinel `proxy-managed`, which is neither empty nor
-a key. Writing the setting whenever the variable exists would let `agy`
-start and then fail on every request. The workload reads
-`SBX_CRED_GOOGLE_MODE` instead, which says `apikey` only once a key is
-bound, and removes the setting again for any other value.
+At each start, the workload sets `modelProvider` to `gemini` only when
+`SBX_CRED_GOOGLE_MODE` is `apikey`. Otherwise, it removes `modelProvider`.
+It uses `jq` to preserve the rest of the file.
 
-It edits the file with `jq`, so any setting you added by hand survives.
-Draugr shipped a second command that did the same job until it was measured
-running after the workload's, overwriting the whole file. Do not add one
-back. See the note in `spec.yaml`.
+Do not add a second startup command for `modelProvider`. An earlier
+version ran after the workload and overwrote the entire file.
+See `spec.yaml`.
 
 ## Choosing a model
 
-`DRAUGR_MODEL` names a model slug, which Draugr passes as `--model`. Run
-`agy models` in the mound for the list your plan or key allows; it differs
-between the two. A slug can carry a thinking level, as in
-`gemini-helium-xhigh`. An unknown slug makes `agy` exit with an error
-rather than fall back, so a typo is loud.
+Run `agy models` in the mound to see which models your plan or key allows.
+The lists can differ. Set `DRAUGR_MODEL` to a model name from the list.
+The name can include a thinking level, as in `gemini-helium-xhigh`.
+Draugr passes the name to `agy` with `--model`. If `agy` does not
+recognize the name, it exits with an error.
 
-`DRAUGR_MODEL_URL` sets `GOOGLE_GEMINI_BASE_URL` for a different endpoint.
-That applies to the API key path only; an account session always talks to
-Google.
+If you use an API key, `DRAUGR_MODEL_URL` sets the server address in
+`GOOGLE_GEMINI_BASE_URL`. An account session always connects to Google.
 
 ## What the kit blocks
 
-`agy` updates itself. The image carries an updater lock and a check
-timestamp, and a sandbox with everything denied tried to reach a Cloud Run
-updater. An agent that replaces its own binary makes the digest pin on the
-image meaningless, and it can move configuration keys under a long-lived
-mound. The kit denies that host and `**.run.app`. A deny beats an allow in
-schema v3, so the rule holds even on a machine policy that permits them.
+The workload allows `agy` to update itself. An update can change the
+program and its configuration even if you keep the same image.
+The image includes an updater lock and a timestamp for the last update
+request. In a sandbox that blocked all hosts, `agy` tried to reach the
+Cloud Run updater.
 
-The kit allows three hosts, each one measured by denying everything for a
-sandbox and reading `sbx policy log`:
+The kit blocks only these two names.
 
-| Host | Why |
-| --- | --- |
-| `play.googleapis.com` | `agy` checks the account session |
-| `oauth2.googleapis.com` | the sign-in exchanges its authorization code |
-| `generativelanguage.googleapis.com` | the Gemini API, for the key path |
+```text
+antigravity-cli-auto-updater-974169037036.us-central1.run.app
+**.run.app
+```
 
-### What the workload allows, which this kit cannot take back
-
-A mixin adds rules. It never removes them, and the published workload
-brings a network policy of its own. The composed policy for a live mound
-held **22 allow rules**, five names of which came from this kit. The rest
-are the workload's, among them `accounts.google.com`,
-`aicode.googleapis.com`, `cloudcode-pa.googleapis.com`,
-`daily-cloudcode-pa.googleapis.com`, `storage.googleapis.com`,
-`safebrowsing.googleapis.com`, `www.gstatic.com`,
-`lh3.googleusercontent.com`, `raw.githubusercontent.com`,
-`antigravity.google`, `antigravity.google.com` and
-`antigravity-unleash.goog`.
-
-So `antigravity.google` **is** reachable, by the workload's rule, even
-though this kit adds none for it. The browser handles the OAuth callback on
-the host side, so the mound does not need it, but the kit cannot close it.
-
-To see the whole set for a mound rather than only this kit's part:
-
-    sbx policy ls
-    sbx policy inspect <the kit policy for that sandbox>
-
-The workload also **allows its own auto-updater**. The deny above is the
-only reason it does not run, and a live mound logged it working:
+The second rule covers changes to the project number in the first name.
+In schema v3, a deny rule takes priority over an allow rule, even if the
+machine policy allows the host. A test mound logged
 `denied: rule "kit:<sandbox>:deny" matched … us-central1.run.app:443`.
+
+The kit adds three allow rules for a running mound. Tests identified them
+with `sbx policy log` while the sandbox blocked all hosts.
+
+| Host | Purpose |
+| --- | --- |
+| `play.googleapis.com` | Confirm that the account session is active |
+| `oauth2.googleapis.com` | Exchange the sign-in code for a token |
+| `generativelanguage.googleapis.com` | Use the Gemini API with a key |
+
+The combined policy in a test mound had 22 allow rules. The kit supplied
+five names, including two for installation. The workload supplied the
+rest. These included `accounts.google.com`, `aicode.googleapis.com`,
+`cloudcode-pa.googleapis.com` and `daily-cloudcode-pa.googleapis.com`.
+It also allowed `storage.googleapis.com`, `safebrowsing.googleapis.com`,
+`www.gstatic.com`, `lh3.googleusercontent.com`, `antigravity.google`,
+`antigravity.google.com` and `antigravity-unleash.goog`.
+
+The kit does not block GitHub. The workload allows
+`raw.githubusercontent.com`. It also allows `antigravity.google`, even
+though the browser on your host handles the OAuth callback there.
+
+To see which hosts your mound can reach, find its kit policy and inspect it.
+
+```bash
+sbx policy ls
+sbx policy inspect <the kit policy for that sandbox>
+```
 
 ## What the kit installs
 
-The base is the Debian 13 hardened image, which carries Git, `gh`, `curl`,
-`jq`, `rg`, Vim, Make, `less`, `tree`, `rsync` and `unzip`, and leaves out
-rather a lot. The kit adds the same set the `hermes-local` kit adds, so an
-agent finds the same mound whichever of the two it is in:
+The hardened Debian 13 image includes Git, `gh`, `curl`, `jq`, `rg`, Vim,
+Make, `less`, `tree`, `rsync` and `unzip`. The kit adds the same tools as
+the `hermes-local` kit when it builds the image. Installation adds no
+time to mound startup.
 
-    python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+```text
+python3 python3-pip python3-venv xz-utils sqlite3 file patch zip
+```
 
 Use a virtual environment for Python packages. Debian manages the system
-Python and `pip` refuses to install into it.
+Python, so `pip` refuses to install packages there.
 
-`sqlite3` is there for a particular reason. Every Antigravity conversation
-is a SQLite database, and `dr-mem` copies those databases without reading
-them, so `sqlite3` is how you look at what it moved.
+Antigravity stores each conversation in a SQLite database. `dr-mem` copies
+the databases without reading their contents. Use `sqlite3` to inspect them.
 
-The packages are fetched during the install phase, which runs when the
-image is built rather than when a mound starts, so a mound takes no longer
-to start.
+The kit allows `deb.debian.org` and `dhi.io` only during installation.
+In a running test mound, the proxy returned HTTP 403 for `dhi.io`.
+The machine policy allowed `deb.debian.org`, which returned HTTP 200 in
+both this mound and a Claude mound without the kit.
 
-The network policy allows `deb.debian.org` and `dhi.io` for that phase
-only, and the rule adds nothing at runtime: `dhi.io` answers 403 through
-the proxy in a running mound. `deb.debian.org` answers 200 there, but that
-comes from the machine-wide sbx policy, which allows the Debian archives
-for every sandbox — a Claude mound with no such kit answers 200 for it as
-well. A kit must never deny `**.debian.org`, because a deny beats an allow
-and would break `apt` for the install phase too.
+Do not block `**.debian.org` in a kit. A deny rule overrides the install
+rule and prevents `apt` from downloading packages.
 
-## What Draugr does not do yet
+## Importing conversations
 
-`dr-mem import --from-host` has nothing to read for this agent. An
-Antigravity store on your host holds conversations for every directory you
-have opened, keyed inside the databases, and Draugr cannot pick one
-project's conversations out of it. Use `dr-mem import --source` with a
-directory that holds conversations for this project.
+`dr-mem import --from-host` does not support Antigravity. The host store
+includes conversations from every directory you opened. Draugr cannot
+select one project from those databases. Use `dr-mem import --source`
+with a directory that holds conversations for this project.
+
+See [Google Antigravity](../../docs/AGENT-SUPPORT.md#google-antigravity)
+for details about conversations, plugins and skills.
 
 ## Checking the kit
 
-Run this from the Draugr checkout, because the path is relative to it.
+Run this command from the Draugr checkout.
 
     sbx kit validate share/antigravity-kit
 
-A valid kit reports `share/antigravity-kit — valid (directory)`. Run the same
-command from another directory and sbx reports that OCI references are not
-supported for validation. That error means sbx did not find the path and
-read the argument as the name of a published kit. Check the directory you
-are in before you look for a fault in the kit.
+A valid kit reports `share/antigravity-kit — valid (directory)`.
+If sbx reports that it cannot validate OCI references, make sure that
+you are in the Draugr checkout. When sbx cannot find the directory, it
+reads the path as the name of a published kit.

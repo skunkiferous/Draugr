@@ -239,16 +239,12 @@ dr_mound_codex_dir() {
     export DR_CODEXDIR
 }
 
-# The same, for Antigravity. Its store sits at ~/.gemini/antigravity-cli and
-# cannot be moved, so there is no key and the repo is not an argument.
-# Written here, not derived from the module, for the same reason as above.
-# A layout that only agrees with itself is untested.
-#
-# Two paths, because the transfer is based at ~/.gemini: DR_GEMINIDIR is
-# that base, which also holds config/projects, and DR_AGYDIR is the store
-# inside it. A conversation names a project whose record lives in the
-# former, so a test that only knew the store could not see the bug this
-# split exists to prevent.
+# Define the expected Antigravity paths independently of the adapter. The
+# store always uses ~/.gemini/antigravity-cli, so this helper needs no
+# repository argument.
+# DR_GEMINIDIR is the base directory for transfers. It contains both the
+# store (DR_AGYDIR) and config/projects. Tests need both paths to detect
+# missing project records.
 dr_mound_agy_dir() {
     export DR_MOCK_MOUND="$DR_TMP/mound-fs"
     DR_GEMINIDIR="$DR_MOCK_MOUND/home/agent/.gemini"

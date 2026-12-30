@@ -830,7 +830,7 @@ codex_lib() {
     DRAUGR_PLUGIN_AUTO=true dr_codex_kit_sync
     DRAUGR_MOUNTS="$DRAUGR_PLUGIN_STORE/codex:rw" run dr-doctor
     [ "$status" -ne 0 ]
-    [[ "$output" == *"would make the plugin store writable"* ]]
+    [[ "$output" == *"can give the mound write access to the plugin store"* ]]
 }
 
 @test "dr-doctor: an enabled library with the feature off is a warning" {
@@ -951,7 +951,7 @@ codex_lib() {
     export DRAUGR_MOUNTS="$store/hermes:rw"
 
     run dr-doctor
-    [[ "$output" == *"would make the plugin store writable"* ]]
+    [[ "$output" == *"can give the mound write access to the plugin store"* ]]
     [[ "$output" == *"$store/hermes:rw"* ]]
 }
 
@@ -964,7 +964,7 @@ codex_lib() {
     export DRAUGR_MOUNTS="$store/hermes:ro"
 
     run dr-doctor
-    [[ "$output" != *"would make the plugin store writable"* ]]
+    [[ "$output" != *"can give the mound write access to the plugin store"* ]]
 }
 
 @test "dr-doctor: keeps write protection in the suggested fix" {
@@ -977,6 +977,6 @@ codex_lib() {
     export DRAUGR_MOUNTS="$store/hermes:rw"
 
     run dr-doctor
-    [[ "$output" == *"would make the plugin store writable"* ]]
+    [[ "$output" == *"can give the mound write access to the plugin store"* ]]
     [[ "$output" == *"does not reach the store"* ]]
 }

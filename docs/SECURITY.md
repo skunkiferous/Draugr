@@ -27,56 +27,42 @@ workspace, staged packages that can fail validation and the previous
 publication in `seed.old`. If you mount the parent directory yourself,
 the mound can read those files too.
 
-A writable mount can let one project change the packages that other
-projects install. `dr-up` requires `:ro` on any entry in `DRAUGR_MOUNTS`
-that covers the plugin store, a parent or a subdirectory. With no suffix,
-sbx chooses the access mode, so Draugr rejects that entry too. A suffix
-Draugr does not recognise is treated as writable rather than trusted.
+Use the `:ro` suffix on any mount that covers the plugin store, a parent
+directory or a subdirectory. A writable mount lets one project change
+packages that other projects install. Without a suffix, sbx chooses the
+access mode. Draugr treats unknown modes as writable.
 
-When you set `DRAUGR_PLUGIN_STORE`, `dr-up` protects the whole store in
-every project. This rule applies even if the project uses another agent
-or all plugins are disabled. The check once asked whether this project
-installs plugins. A project running a third agent could then mount a
-library with write access. `DRAUGR_PLUGIN_AUTO=false` stops automatic
-installation. It leaves access through your own mounts unchanged.
+When you set `DRAUGR_PLUGIN_STORE`, `dr-up` rejects overlapping mounts
+without `:ro`. `dr-status`, `dr-doctor` and `dr-plugin status` also
+report these mounts. The rule applies to every agent, even if you set
+`DRAUGR_PLUGIN_AUTO=false`. Turning off automatic installation leaves
+your own mounts in place.
 
-The check guards the store rather than one directory inside it. Draugr
-had one check per agent, each covering `$DRAUGR_PLUGIN_STORE/<agent>`,
-and that shape left two gaps. The packages Claude Code and Antigravity
-projects install sit at `$DRAUGR_PLUGIN_STORE/seed`, a sibling of those
-directories that belonged to no agent's check, so any project could mount
-them writable. Each check also gave up when its own directory was absent,
-so on a host whose store held only a Claude library, a writable mount of
-the entire store went unreported. One check now covers the store, does
-not require it to exist, and runs in `dr-up`, `dr-status`, `dr-doctor`
-and `dr-plugin status`.
+Earlier versions protected individual agent directories only when they
+existed. This left the shared Claude Code and Antigravity packages in
+`$DRAUGR_PLUGIN_STORE/seed` open to writable mounts. On a host with only
+a Claude library, a writable mount of the entire store also passed.
+Draugr now protects the store even before you create it.
 
-A mound can only install from the library its mount pointed at when the
-mound was built. If you publish a fix to a plugin afterwards, that mound
-still sees the old package. The package directory is named for the
-version, not the commit, so an unchanged version looks right. Draugr
-installed it and recorded the commit it had asked for, after which every
-later attach compared the same two values, found them equal, and skipped
-the update for good. The install now reads the commit out of the mounted
-library's own manifest and stops when it does not match, naming
-`dr-up --recreate`. A library that records no commit for a chosen plugin
-is refused the same way.
+An Antigravity mound can still see an older library after an update.
+The package directory name identifies the version. A fix can change
+the commit without changing that version. Earlier versions recorded the
+requested commit even if they installed an older package. This caused
+Draugr to skip the fix on later connections.
 
-Draugr keeps a record, per mound, of each plugin it installed there. The
-record says Draugr installed the plugin once. It does not say the plugin
-is still there, and anyone with a shell in the mound can remove one. Two
-failures used to erase the record anyway: a removal that failed, and a
-plugin listing that failed. The second is worse, because an empty list and
-a failed query were read the same, so one failed query deleted every
-record while the plugins stayed installed with their hooks live, and
-nothing afterwards knew Draugr had put them there. Draugr now keeps the
-record unless a removal succeeds, removes nothing while the listing has
-not answered, and installs again rather than trust a record alone.
+Draugr compares the requested commit with the commit in the mounted
+library. If the commit is missing or differs, installation stops.
+If the mound still sees an older library, run `dr-up --recreate`.
 
-`dr-plugin disable` works from the saved choice by itself. It used to read
-the shared library first, which meant a package removed from that library
-could no longer be turned off — exactly when turning it off mattered.
-`dr-plugin enable` still requires the files, because it has to copy them.
+Draugr records which plugins it installs in each Antigravity mound.
+Someone with shell access can remove a plugin, so Draugr also reads
+the installed list. If the query fails, Draugr skips removals and
+reinstalls enabled plugins. If removal fails, Draugr keeps the record
+and tries again the next time you attach. Earlier versions lost records
+after either failure. Some plugins and their hooks stayed active.
+
+`dr-plugin disable` uses your saved choice even if the package is gone
+from the shared library. `dr-plugin enable` still needs the package files.
 
 `DRAUGR_PLUGIN_AUTO`, `DRAUGR_PLUGIN_STORE` and `DRAUGR_AGENT` affect
 library access. If Draugr skips an untrusted file that sets one of these
@@ -170,17 +156,16 @@ These commands include hidden directories. Claude Code 2.1.221 listed
 a test skill named `.hidden-probe` alongside visible entries.
 In the same test, Claude Code did not read an entry nested one level deeper.
 
-For the agents sbx does not mount that store for, Draugr sends its own
-skills as file contents instead and writes them into the agent's skills
-directory inside the mound. That directory is shared: the agent can ship
-skills there — Hermes keeps 12 categories in it — and so can you. Draugr
-stamps what it writes, and removes only stamped directories. The write
-used to be less careful than the removal, so a Draugr skill whose name
-collided replaced a skill of yours and changed what the agent did with
-nothing left to say what it had replaced. Draugr now refuses to write into
-a directory holding a `SKILL.md` it did not stamp, and reports the
-collision; rename either side to resolve it. Both the write and the
-removal refuse to follow a link.
+If sbx does not mount the shared store, Draugr copies its own skills into
+the agent's skills directory in the mound. You and the agent can also
+install skills there. For example, Hermes includes 12 categories of skills.
+
+Draugr marks each directory it creates with `.draugr-skill`.
+It removes only marked directories. Earlier versions sometimes overwrote
+a skill with the same name. Draugr now skips an unmarked directory that
+contains `SKILL.md` and reports the name. If the names match, rename one
+of the skills and attach again. Draugr refuses to follow symbolic links
+when it writes or removes skills.
 
 `sbx skills import --help` describes five agent directories on the host
 that sbx merges into one store. Each agent has its own mount path.
@@ -482,23 +467,22 @@ the file or directory from staging. In a test with rsync 3.2.7, the
 target of the link stayed intact. `tests/data.bats` guards against
 `--keep-dirlinks` because that flag makes rsync follow directory links.
 
-### The sign-in archive that crosses a recreate
+### Sign-in files during a rebuild
 
-For an agent that signs in inside the mound, `dr-up --recreate` carries
-the sign-in into the new mound rather than make you sign in again.
-`DRAUGR_CRED_CARRY=off` turns that off. The archive comes out of the
-mound being replaced, which is the thing Draugr does not trust, so it is
-outside data even though both ends are Draugr's.
+By default, `dr-up --recreate` transfers sign-in files from the old mound
+to the new one. To skip the transfer, set `DRAUGR_CRED_CARRY=off`.
 
-The receiving mound used to unpack it straight into the home directory,
-which is enough for an archive holding `../`, an absolute path or a link
-to write wherever it points. That reaches `.bashrc` and every other file
-that runs on the next shell, in a mound you are about to work in. The
-agent module names the files it expects. The receiver now lists the
-archive first, refuses it whole if it holds any other name, refuses a link
-or a directory under an expected name, caps the size on both sides, and
-sets the mode itself rather than taking the sender's. One bad entry stops
-the carry, and a stopped carry costs one sign-in.
+Treat the archive from the old mound as untrusted. Earlier versions
+unpacked it directly into the new home directory. An unexpected path or
+link can redirect a write to `.bashrc` or another file that runs when
+a shell starts.
+
+Draugr limits the archive size before and after decoding. The new mound
+lists the archive and rejects names outside the agent's list.
+It extracts the listed files into a temporary directory. It rejects
+links and directories before it copies the files into the home directory.
+The new mound sets permissions for new files. If Draugr rejects the
+archive, sign in again.
 
 ## Archives from another machine
 

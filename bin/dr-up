@@ -27,9 +27,8 @@ recreate=
 print=
 force=
 skip_deps=
-# Holds the agent sign-in between removing a mound and creating the next
-# one. It is set only on the --recreate path and cleared after the
-# restore. Never print it: see dr_cred_carry_read in lib/common.sh.
+# Keep the sign-in in memory during --recreate. Clear it after the restore.
+# Never print it. See dr_cred_carry_read in lib/common.sh.
 _cred_blob=
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -181,11 +180,9 @@ if [ -n "$DRAUGR_MOUNTS" ]; then
     done
 fi
 
-# A writable mount lets one mound change packages and enable plugins for every
-# project that uses the store. Require explicit read-only access.
-# Protect the whole store in every project. A project that uses another agent
-# can still change plugins through a writable mount. Turning off automatic
-# installation leaves that access in place.
+# Require :ro for the entire plugin store. Even a mound with automatic
+# installation off can change plugins for other projects through a writable
+# mount.
 if _bad_mount=$(dr_plugin_mount_conflict); then
     dr_die "a configured mount can give this mound write access to the shared plugin store" \
         "the mount: $_bad_mount" \
@@ -201,27 +198,25 @@ fi
 if _auto_mount=$(dr_codex_auto_mount); then
     _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
         "the Codex plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
-        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+        "Set DRAUGR_PLUGIN_STORE to a directory on a Windows drive."
     create_args+=("$_win:ro")
 fi
 
-# Add the read-only library mount only for Hermes projects that use it. The
-# writable-mount check above already covered every project.
+# Add the read-only library mount only for Hermes projects that use it.
 if _auto_mount=$(dr_hermes_auto_mount); then
     _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
         "the Hermes plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
-        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+        "Set DRAUGR_PLUGIN_STORE to a directory on a Windows drive."
     create_args+=("$_win:ro")
 fi
 
-# Antigravity installs the packages of the Claude library, so the mount it
-# needs is that library. Its own root holds only the file of choices. Both
-# sit inside the store the check above guards.
+# Mount the Claude library for Antigravity. Its own directory holds only
+# plugin choices. The rule above protects both directories.
 if _auto_mount=$(dr_antigravity_auto_mount); then
     _win=$(dr_path_win "${_auto_mount%:ro}") || dr_die \
         "the Claude plugin library is not on a Windows drive: ${_auto_mount%:ro}" \
-        "Antigravity installs its plugins from there." \
-        "sbx can only mount Windows paths. See DRAUGR_PLUGIN_STORE in your configuration."
+        "Antigravity needs this library to install plugins." \
+        "Set DRAUGR_PLUGIN_STORE to a directory on a Windows drive."
     create_args+=("$_win:ro")
 fi
 
@@ -367,25 +362,20 @@ if [ -n "$recreate" ] && [ "$state" != absent ]; then
     dr_confirm "Remove and recreate $DRAUGR_SANDBOX? This deletes all uncommitted work inside it." \
         || dr_die "cancelled"
 
-    # Read the agent's sign-in before the mound goes, and say so. A
-    # recreate is also how someone drops a session they no longer trust,
-    # so this must be visible and DRAUGR_CRED_CARRY=off must stop it.
-    #
-    # A failed read is not an error. It means the agent names no files or
-    # nobody has signed in, and the recreate goes ahead either way.
-    #
-    # Take only on and off. Any other value used to mean on, so a
-    # misspelled opt-out such as DRAUGR_CRED_CARRY=no carried the sign-in
-    # into the new mound while reading as a refusal.
+    # Tell the user when Draugr copies the sign-in. A user can rebuild to
+    # discard a session, so reject misspellings such as
+    # DRAUGR_CRED_CARRY=no. Earlier versions treated them as on.
+    # If the agent lists no files or the user never signed in, continue
+    # without a transfer.
     case "${DRAUGR_CRED_CARRY:-on}" in
         on|off) ;;
         *) dr_die "DRAUGR_CRED_CARRY is \"$DRAUGR_CRED_CARRY\". Use on or off." \
-               "on carries the agent's sign-in into the mound this rebuild creates." \
-               "off leaves it behind, so the new mound asks you to sign in again." \
+               "Use on to copy the agent's sign-in to the new mound." \
+               "Use off to start without the old session." \
                "DRAUGR_CRED_CARRY came from ${DR_ORIGIN[DRAUGR_CRED_CARRY]}." ;;
     esac
     if [ "${DRAUGR_CRED_CARRY:-on}" = off ]; then
-        dr_debug "DRAUGR_CRED_CARRY=off, not carrying the sign-in"
+        dr_debug "DRAUGR_CRED_CARRY=off. Skipping the sign-in transfer."
     elif _cred_blob=$(dr_cred_carry_read); then
         dr_info "carrying the $DRAUGR_AGENT sign-in into the new mound"
     else
@@ -544,9 +534,8 @@ absent)
     dr_sbx "${create_args[@]}" || create_failed
     dr_ok "created $DRAUGR_SANDBOX"
 
-    # Put the sign-in back, if one was carried from the mound just
-    # removed. A failure here costs one sign-in and nothing else, so it
-    # warns and dr-up carries on.
+    # If the restore fails, warn the user and continue. The user can sign in
+    # again.
     if [ -n "$_cred_blob" ]; then
         if printf '%s' "$_cred_blob" | dr_cred_carry_write; then
             dr_ok "restored the $DRAUGR_AGENT sign-in"

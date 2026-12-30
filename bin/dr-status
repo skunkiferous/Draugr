@@ -227,10 +227,9 @@ elif [ "$state" != absent ] && _plug_was=$(dr_codex_recorded_library) && [ -n "$
     row plugins "${_DR_DIM}off for the next build. This mound keeps its library mount.${_DR_OFF}"
 fi
 
-# Show which mount blocks dr-up. One check covers every agent, because the
-# store holds the libraries of all of them.
+# Show the mount that blocks dr-up. All agents share the plugin store.
 if _plug_bad=$(dr_plugin_mount_conflict); then
-    row plugins "${_DR_RED}a configured mount would make the plugin store writable${_DR_OFF}: $_plug_bad"
+    row plugins "${_DR_RED}a configured mount can give the mound write access to the plugin store${_DR_OFF}: $_plug_bad"
 fi
 
 # Show the enabled plugins for the next session. Hermes copies them when the

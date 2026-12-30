@@ -14,7 +14,7 @@
 #   dr-plugin disable <plugin>@<mkt>     Disable a plugin at the next session.
 #   dr-plugin clean                     Delete older plugin versions.
 #   dr-plugin rollback                  Swap the current and previous library.
-#   dr-plugin sync                      Read the Claude library again (antigravity).
+#   dr-plugin sync                      Refresh Antigravity plugin versions.
 #
 # Give add a marketplace repository and any plugin names to install.
 # If you omit plugin names, add installs every plugin that the repository lists.
@@ -96,8 +96,8 @@ if [ "$DRAUGR_AGENT" = hermes-local ]; then
     exit $?
 fi
 
-# Antigravity keeps no packages. It installs the ones in the Claude
-# library, so these commands record choices rather than fetch anything.
+# Antigravity installs packages from the Claude library. These commands save
+# the plugin choices for Antigravity.
 if [ "$DRAUGR_AGENT" = antigravity ]; then
     # shellcheck source-path=SCRIPTDIR
     # shellcheck source=../lib/plugins/antigravity.sh

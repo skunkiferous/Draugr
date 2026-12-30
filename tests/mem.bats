@@ -586,8 +586,8 @@ seed_codex_sessions() {
     printf 'wal\n'        > "$CODEXDIR/thread_history_1.sqlite-wal"
 }
 
-# Codex ignored DRAUGR_MEM_TRANSCRIPTS entirely, so a mound exported its
-# whole session history to the host however the key was set.
+# Earlier versions exported every Codex session even with
+# DRAUGR_MEM_TRANSCRIPTS=off.
 @test "codex export: DRAUGR_MEM_TRANSCRIPTS=off leaves the sessions behind" {
     setup_codex || skip "no writable Windows drive path"
     seed_codex
@@ -597,8 +597,7 @@ seed_codex_sessions() {
     [ "$status" -eq 0 ]
     store=$(dr_mem_store_dir "$REPO")
 
-    # The memory still travels. Codex keeps it in its own directories and
-    # databases, so off has something to leave behind.
+    # With off, Codex still exports its memory directories and databases.
     [ -f "$store/memory/memories/MEMORY.md" ]
     [ -f "$store/memory/state_5.sqlite" ]
     [ -f "$store/memory/memories_1.sqlite" ]
@@ -612,9 +611,9 @@ seed_codex_sessions() {
     [ ! -e "$store/memory/thread_history_1.sqlite-wal" ]
 }
 
-@test "codex export: newest and all both carry every session" {
-    # The control for the test above. Both values have to export the
-    # sessions, or that test would pass for the wrong reason.
+@test "codex export: newest and all export every session" {
+    # Both values must export sessions. Otherwise a command that never
+    # exports sessions can pass the previous test.
     setup_codex || skip "no writable Windows drive path"
     seed_codex
     seed_codex_sessions
@@ -630,7 +629,7 @@ seed_codex_sessions() {
     done
 }
 
-@test "codex export: an unreadable transcript setting is refused" {
+@test "codex export: rejects an invalid transcript value" {
     setup_codex || skip "no writable Windows drive path"
     seed_codex
 
@@ -639,13 +638,12 @@ seed_codex_sessions() {
     [[ "$output" == *"DRAUGR_MEM_TRANSCRIPTS"* ]]
     [[ "$output" == *"off, newest, or all"* ]]
 
-    # Nothing may be staged when the setting cannot be read.
+    # Reject invalid values before staging files.
     store=$(dr_mem_store_dir "$REPO")
     [ ! -e "$store/memory/memories/MEMORY.md" ]
 }
 
-# A privacy setting must not make a mound full of sessions look empty, or
-# dr-rm would delete them without the warning it exists to give.
+# Keep the dr-rm warning for sessions even when exports exclude them.
 @test "codex: off still reports sessions as work to export" {
     setup_codex || skip "no writable Windows drive path"
     seed_codex_sessions
@@ -654,7 +652,7 @@ seed_codex_sessions() {
     [ "$status" -eq 0 ]
 }
 
-@test "codex import: an export made before off was set comes back whole" {
+@test "codex import: restores earlier exports in full even with off" {
     setup_codex || skip "no writable Windows drive path"
     seed_codex
     seed_codex_sessions
@@ -662,8 +660,8 @@ seed_codex_sessions() {
     rm -rf "$CODEXDIR/memories" "$CODEXDIR/sessions" "$CODEXDIR"/*.sqlite \
         "$CODEXDIR"/*.jsonl
 
-    # The key governs what leaves a mound. An import restores what the
-    # source holds, so setting off later must not strip the stored copy.
+    # Changing the export mode to off must not remove sessions from an
+    # earlier export during import.
     DRAUGR_MEM_TRANSCRIPTS=off run dr-mem import
     [ "$status" -eq 0 ]
     [ -f "$CODEXDIR/memories/MEMORY.md" ]
@@ -970,10 +968,9 @@ hold_transcript_open() {
     local uuid=$1 proj
     proj=$(dirname "$MEMDIR")
     rm -f "$DR_TMP/holding"
-    # Hold until released, not for a fixed time. The marker says the file is
-    # open and keeps it open: a hold that expires while dr-mem is waiting
-    # lets a correct export through and fails the caller's assertion. The
-    # count only stops a failed release leaking the process.
+    # Keep the file open until the test removes the marker. A fixed delay
+    # can expire while dr-mem waits and let the export proceed. Limit the
+    # loop in case cleanup fails.
     setsid sh -c "exec 9>>\"$proj/$uuid.jsonl\"; : > \"$DR_TMP/holding\"
         i=0
         while [ -f \"$DR_TMP/holding\" ] && [ \$i -lt 300 ]; do
@@ -1328,17 +1325,15 @@ _standin_why() {
         "$n"
 }
 
-# Place a copy of the shell at the agent's executable path. Recent Ubuntu
-# uses a shared uutils binary for /bin/sleep. It selects a command by argv[0]
-# and rejects a different name with this error:
+# Copy the shell to the agent path and make it executable. Recent Ubuntu
+# releases use a shared uutils binary for /bin/sleep. It selects the command
+# from argv[0] and rejects a different name with this error.
 #
-#   Security violation: Requested utility `9.9` does not match executable name
+# Security violation: Requested utility `9.9` does not match executable name
 #
-# That skipped the three tests in CI from 0.8.0 onward. They passed on a
-# host with classic coreutils. The shell can run under the copied name.
-# The final : keeps it alive because some shells replace themselves with
-# their only command, which would change the executable the probe reads.
-# Apply chmod so the copy can run.
+# This caused CI to skip three tests from 0.8.0 onward. Hosts with classic
+# coreutils passed. The shell runs under the new name. The final : prevents
+# the shell from replacing itself with the command that the test runs.
 run_fake_agent() {
     local dir=$DR_MOCK_MOUND/home/agent/.local/share/claude/versions
     mkdir -p "$dir"
@@ -1567,14 +1562,11 @@ stop_fakes() {
 
 # --- Antigravity conversations ---------------------------------------------
 #
-# Antigravity has no memory. Everything it keeps is conversation content, in
-# a store that also holds the sign-in and this mound's own settings. These
-# tests check that pack, unpack and list agree on which half is which.
-#
-# The transfer is based at ~/.gemini rather than at the store inside it,
-# because a conversation names a project and the record of that project is a
-# sibling of the store. Without it a resumed conversation reports itself
-# invalid, which is the bug these tests exist to keep out.
+# Antigravity keeps conversations, credentials and local configuration in
+# the same store. Only conversation data and project records belong in the
+# transfer. Pack, unpack and list must agree.
+# Start at ~/.gemini to include project records alongside the store. A
+# resumed conversation reports an invalid project without its record.
 
 setup_agy() {
     REPO=$(dr_make_win_repo) || return 1
@@ -1591,9 +1583,8 @@ setup_agy() {
     return 0
 }
 
-# Everything a real store held after an interactive session, including the
-# files that must stay behind. The list came from a live mound: print mode
-# alone never produced conversation_metadata.json or the Agent View set.
+# Reproduce the files from an interactive session, including files that must
+# stay in the mound.
 seed_agy() {
     mkdir -p "$AGYDIR/conversations" "$AGYDIR/cache" "$AGYDIR/media_cas/cas" \
              "$AGYDIR/implicit" "$AGYDIR/log" "$AGYDIR/presence" \
@@ -1622,7 +1613,7 @@ seed_agy() {
     printf 'state\n'  > "$AGYDIR/plugin_data/simple-english/state.json"
     printf 'tools\n'  > "$AGYDIR/mcp/mcp-gateway/mcp-find.json"
     : > "$AGYDIR/presence/bb204a0a.lock"
-    # The sibling half of the store.
+    # Project records and plugins sit alongside the store.
     printf '{"id":"default-cli-project","name":"CLI Project"}\n' \
                       > "$GEMDIR/config/projects/default-cli-project.json"
     printf '{"plugins":{"swarm":{"enabled":true}}}\n' > "$GEMDIR/config/config.json"
@@ -1633,7 +1624,7 @@ seed_agy() {
 @test "antigravity: the memory path is the conversations directory" {
     setup_agy || skip "no writable Windows drive path"
     run dr_agent_mem_dir "$REPO"
-    # No project key. The store is one directory for every project.
+    # All projects share one store. No project key is necessary.
     [ "$output" = "/home/agent/.gemini/antigravity-cli/conversations" ]
 }
 
@@ -1653,27 +1644,23 @@ seed_agy() {
     [ -f "$store/antigravity-cli/media_cas/cas/abc123" ]
 }
 
-@test "antigravity export: carries the project each conversation names" {
+@test "antigravity export: copies each project record" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
     run dr-mem export
     [ "$status" -eq 0 ]
 
-    # Measured: with this record missing, a resumed conversation prints
-    # "project ... is no longer valid" and agy does not recreate it. The
-    # record is a sibling of the store, which is why the transfer is based
-    # one level above it.
+    # Without this record, agy reports "project ... is no longer valid" when
+    # it resumes the conversation. It does not recreate the file.
     store=$(dr_mem_store_dir "$REPO")/memory
     [ -f "$store/config/projects/default-cli-project.json" ]
     grep -q default-cli-project "$store/config/projects/default-cli-project.json"
 }
 
-# The project records are selected through a glob, so their names come
-# from the file system rather than from this script. Before the selection
-# split on newlines alone, a space in one of them split that record into
-# two paths and the export failed.
-@test "antigravity export: a project record with a space in its name travels" {
+# The file system supplies the project names. Splitting on spaces once
+# turned a single record into two paths and stopped the export.
+@test "antigravity export: preserves spaces in project file names" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     printf '{"id":"two words"}\n' > "$GEMDIR/config/projects/two words.json"
@@ -1683,44 +1670,37 @@ seed_agy() {
 
     store=$(dr_mem_store_dir "$REPO")/memory
     [ -f "$store/config/projects/two words.json" ]
-    # The ordinary record must still be there. A selection that dropped
-    # everything would otherwise pass the line above by accident.
+    # Require the ordinary record too so an empty selection fails.
     [ -f "$store/config/projects/default-cli-project.json" ]
 }
 
-@test "antigravity export: a glob character in a record name is not expanded" {
+@test "antigravity export: treats pattern characters in file names literally" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
-    # A bracket pattern, not a star. Measured: with globbing on, the word
-    # config/projects/a*b.json expands to a list that still contains the
-    # file of that name, so a star proves nothing. a[xy]b.json cannot match
-    # its own name, so it is replaced by whatever the pattern does match.
-    # The decoy beside it is that match.
+    # Use a[xy]b.json because the pattern matches the decoy but cannot match
+    # its own literal name. A pattern like a*b.json can still match itself
+    # after a second expansion.
     printf '{"id":"bracket"}\n' > "$GEMDIR/config/projects/a[xy]b.json"
     printf '{"id":"decoy"}\n'   > "$GEMDIR/config/projects/axb.json"
 
     run dr-mem export
     [ "$status" -eq 0 ]
 
-    # The record reaches the store under its own name. Expanded a second
-    # time it would be gone and the decoy would stand in for it, which is
-    # the Invalid Project bug again: the project a conversation names is
-    # the one record that did not travel.
+    # Require the literal file name. A second expansion replaces it with the
+    # decoy.
     store=$(dr_mem_store_dir "$REPO")/memory
     [ -f "$store/config/projects/a[xy]b.json" ]
     grep -q bracket "$store/config/projects/a[xy]b.json"
 
-    # The decoy and the ordinary record travel too, so a selection that
-    # dropped everything cannot pass the lines above.
+    # Require the decoy and ordinary record too so an empty selection fails.
     [ -f "$store/config/projects/axb.json" ]
     [ -f "$store/config/projects/default-cli-project.json" ]
 }
 
-# The selection tested each entry for being a link but neither of the two
-# directories it is reached through. A link at either sends the copy out
-# of the tree.
-@test "antigravity export: a link on the way to the records is refused" {
+# Earlier tests for links covered the record itself but missed its parent
+# directories. A link in either directory can redirect the transfer.
+@test "antigravity export: rejects a link to the project directory" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     mkdir -p "$DR_TMP/elsewhere"
@@ -1735,7 +1715,7 @@ seed_agy() {
     [ ! -e "$store/config/projects/planted.json" ]
 }
 
-@test "antigravity export: a link in place of the config directory is refused" {
+@test "antigravity export: rejects a link at config" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     mkdir -p "$DR_TMP/elsewhere2/projects"
@@ -1747,9 +1727,8 @@ seed_agy() {
     [ "$status" -ne 0 ]
 }
 
-# The same test on the receiving side. Unpack writes into a tree the other
-# side controls, and mkdir -p and cp both follow a link already there.
-@test "antigravity import: a link in place of the destination config is refused" {
+# Test the destination too. mkdir -p and cp can follow existing links.
+@test "antigravity import: rejects a link at the destination config directory" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     dr-mem export >/dev/null 2>&1
@@ -1763,26 +1742,25 @@ seed_agy() {
     [ ! -e "$DR_TMP/outside/projects/default-cli-project.json" ]
 }
 
-# Antigravity keeps no memory apart from its conversations, so off would
-# transfer nothing while dr-mem check reported the mound as exported, and
-# dr-rm would then delete every conversation without its warning.
-@test "antigravity export: DRAUGR_MEM_TRANSCRIPTS=off is refused, not obeyed" {
+# An empty export can let dr-mem check report success and dr-rm delete
+# conversations without warning. Reject off for Antigravity.
+@test "antigravity export: rejects DRAUGR_MEM_TRANSCRIPTS=off" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
     DRAUGR_MEM_TRANSCRIPTS=off run dr-mem export
     [ "$status" -ne 0 ]
-    [[ "$output" == *"DRAUGR_MEM_TRANSCRIPTS=off cannot work for Antigravity"* ]]
-    # Name the key that does work, or the refusal leaves nowhere to go.
+    [[ "$output" == *"Antigravity does not support DRAUGR_MEM_TRANSCRIPTS=off"* ]]
+    # Tell the user how to stop automatic transfers.
     [[ "$output" == *"DRAUGR_MEM_SYNC=manual"* ]]
 
-    # Refusing has to mean nothing left the mound. Before this check the
-    # adapter exported every conversation whatever the key said.
+    # Make sure that no conversations left the mound. Earlier versions
+    # exported every conversation even with off.
     store=$(dr_mem_store_dir "$REPO")/memory
     [ ! -e "$store/antigravity-cli/conversations/bb204a0a.db" ]
 }
 
-@test "antigravity import: DRAUGR_MEM_TRANSCRIPTS=off is refused too" {
+@test "antigravity import: rejects DRAUGR_MEM_TRANSCRIPTS=off" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     dr-mem export >/dev/null 2>&1
@@ -1790,13 +1768,13 @@ seed_agy() {
 
     DRAUGR_MEM_TRANSCRIPTS=off run dr-mem import --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"cannot work for Antigravity"* ]]
+    [[ "$output" == *"Antigravity does not support DRAUGR_MEM_TRANSCRIPTS=off"* ]]
     [ ! -e "$AGYDIR/conversations/bb204a0a.db" ]
 }
 
 @test "antigravity export: newest and all are both accepted" {
-    # The control. The refusal has to reject off alone, and newest is the
-    # default, so rejecting it would turn every export off.
+    # Accept both supported values. Rejecting newest breaks the default
+    # configuration.
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     store=$(dr_mem_store_dir "$REPO")/memory
@@ -1810,7 +1788,7 @@ seed_agy() {
     done
 }
 
-@test "antigravity export: an unreadable transcript setting is refused" {
+@test "antigravity export: rejects an invalid transcript value" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
@@ -1819,10 +1797,9 @@ seed_agy() {
     [[ "$output" == *"use newest or all"* ]]
 }
 
-# The refusal must not reach the probe behind the unexported-work warning.
-# A mound whose setting is wrong still holds conversations, and dr-rm has
-# to say so before it deletes them.
-@test "antigravity: a refused setting still reports work to export" {
+# An invalid value must not suppress the dr-rm warning for unexported
+# conversations.
+@test "antigravity: invalid values preserve the warning about unexported work" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
@@ -1856,8 +1833,7 @@ seed_agy() {
     [ "$status" -eq 0 ]
 
     store=$(dr_mem_store_dir "$REPO")/memory
-    # The sign-in. It belongs to the account, not to the conversation, and
-    # dr-up carries it across a recreate on its own.
+    # dr-up transfers sign-in files separately during a rebuild.
     [ ! -e "$store/antigravity-cli/antigravity-oauth-token-unified" ]
     [ ! -e "$store/antigravity-cli/antigravity-oauth-token-unified-session" ]
     # This installation and its own choices.
@@ -1865,18 +1841,18 @@ seed_agy() {
     [ ! -e "$store/antigravity-cli/jetski_state.pbtxt" ]
     [ ! -e "$store/antigravity-cli/settings.json" ]
     [ ! -e "$store/antigravity-cli/cache/onboarding.json" ]
-    # Which project the mound opens by default is its own; each conversation
-    # carries its project id, and a live mound worked without this file.
+    # Each conversation stores its project ID. The default project belongs
+    # to the mound.
     [ ! -e "$store/antigravity-cli/cache/default_project_id.txt" ]
-    # One encrypted file per installation, named after nothing in the
-    # databases. A second conversation added none.
+    # The encrypted file belongs to this installation. A second conversation
+    # added no file.
     [ ! -e "$store/antigravity-cli/implicit/aa82ebce.pb" ]
     # Diagnostics, runtime state, and what the plugins and the gateway wrote.
     [ ! -e "$store/antigravity-cli/log/cli.log" ]
     [ ! -e "$store/antigravity-cli/presence/bb204a0a.lock" ]
     [ ! -e "$store/antigravity-cli/plugin_data/simple-english/state.json" ]
     [ ! -e "$store/antigravity-cli/mcp/mcp-gateway/mcp-find.json" ]
-    # SQLite builds -shm again. An old one is worse than none.
+    # SQLite rebuilds the -shm file. Do not copy a stale index.
     [ ! -e "$store/antigravity-cli/conversation_summaries.db-shm" ]
 }
 
@@ -1887,9 +1863,8 @@ seed_agy() {
     run dr-mem export
     [ "$status" -eq 0 ]
 
-    # config/ holds the project records AND the plugins. Only the projects
-    # travel: dr-plugin installs the plugins at attach, and an import that
-    # replaced them would undo what you enabled.
+    # Only project records travel from config/. An import must preserve the
+    # plugins that dr-plugin installs when you attach.
     store=$(dr_mem_store_dir "$REPO")/memory
     [ ! -e "$store/config/plugins/simple-english/SKILL.md" ]
     [ ! -e "$store/config/config.json" ]
@@ -1907,7 +1882,7 @@ seed_agy() {
     [[ "$output" == *"Nothing to export"* ]]
 }
 
-@test "antigravity import: everything lands back where agy reads it" {
+@test "antigravity import: restores files to the paths that agy reads" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     dr-mem export >/dev/null 2>&1
@@ -1922,19 +1897,17 @@ seed_agy() {
     [ -f "$AGYDIR/conversation_summaries.db" ]
     [ -f "$AGYDIR/media_cas/cas/abc123" ]
     grep -q b7554acc "$AGYDIR/cache/last_conversations.json"
-    # The regression this adapter was fixed for.
+    # A resumed conversation needs the project record.
     [ -f "$GEMDIR/config/projects/default-cli-project.json" ]
 }
 
-@test "antigravity import: a project the mound made that the export lacks survives" {
+@test "antigravity import: preserves a project created after the export" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     dr-mem export >/dev/null 2>&1
 
-    # /fork makes a new project in the mound. The export predates it, so an
-    # import must not take it away. This is why the project records are
-    # selected one file at a time rather than as a directory: unpack removes
-    # what it replaces, and naming the directory would delete this.
+    # Preserve a project that /fork created after the export. Replacing the
+    # whole directory can delete it.
     printf '{"id":"forked","name":"Forked"}\n' \
         > "$GEMDIR/config/projects/forked.json"
 
@@ -1958,14 +1931,13 @@ seed_agy() {
     grep -q swarm "$GEMDIR/config/config.json"
 }
 
-@test "antigravity import: a stale write-ahead log does not survive" {
+@test "antigravity import: removes the old write-ahead log" {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
     dr-mem export >/dev/null 2>&1
 
-    # The store holds an index with its log. Put a log in the mound that the
-    # store does not have, so the import must delete it rather than leave it
-    # beside the older index it no longer belongs to.
+    # Add an old log to the mound that the export lacks. An import must
+    # remove it before SQLite opens the restored index.
     store=$(dr_mem_store_dir "$REPO")/memory
     rm -f "$store/antigravity-cli/conversation_summaries.db-wal"
     printf 'stale\n' > "$AGYDIR/conversation_summaries.db-wal"
@@ -1977,11 +1949,11 @@ seed_agy() {
     [ ! -e "$AGYDIR/conversation_summaries.db-shm" ]
 }
 
-@test "antigravity import: a whole store is refused before transfer" {
+@test "antigravity import: rejects a complete store before transfer" {
     setup_agy || skip "no writable Windows drive path"
     printf '{}\n' > "$AGYDIR/settings.json"
 
-    # --source points at somebody's whole Antigravity store, sign-in and all.
+    # Point --source at a complete store that includes credentials.
     src="$DR_TMP/someone-elses-agy"
     mkdir -p "$src/conversations"
     printf 'theirs\n' > "$src/conversations/cc99.db"
@@ -1989,23 +1961,20 @@ seed_agy() {
 
     run dr-mem import --yes --source "$src"
     [ "$status" -ne 0 ]
-    # Assert the message, not just the exit code. A raw store has no
-    # antigravity-cli/ prefix, so the selection finds nothing in it and the
-    # import would fail with "nothing to import" even with the guard gone.
-    # Only the message proves the guard is what refused it. A mutation that
-    # removed this check passed a status-only assertion.
+    # Require the specific error. A raw store lacks the antigravity-cli/
+    # prefix. Without the guard, the import still fails with "nothing to
+    # import", so the exit code alone proves too little.
     [[ "$output" == *"cannot import an entire Antigravity store"* ]]
     [ ! -e "$AGYDIR/conversations/cc99.db" ]
     # Make sure the import stopped before the upload.
     ! grep -q '^cp ' "$DR_MOCK_LOG" || return 1
 }
 
-@test "antigravity import: a packed export with a sign-in in it is refused too" {
+@test "antigravity import: rejects an export that includes credentials" {
     setup_agy || skip "no writable Windows drive path"
 
-    # The same mistake one level down. An export is based at .gemini, so a
-    # store copied into that shape puts the sign-in under antigravity-cli/,
-    # where the top-level check would not see it.
+    # Test the export layout too. In a copy of .gemini, credentials sit one
+    # level down in antigravity-cli/.
     src="$DR_TMP/packed-with-signin"
     mkdir -p "$src/antigravity-cli/conversations"
     printf 'theirs\n' > "$src/antigravity-cli/conversations/cc99.db"
@@ -2035,10 +2004,8 @@ seed_agy() {
     dr-mem export >/dev/null 2>&1
     store=$(dr_mem_store_dir "$REPO")/memory
 
-    # Nothing Antigravity keeps under its store is a memory, so every
-    # exported file there has to sit under a path the transcript list names.
-    # dr-mem uses that list to say what the export put on the host, and how
-    # to delete it again.
+    # Every exported file under antigravity-cli contains conversation data.
+    # Make sure that the transcript patterns cover all of them.
     local file path covered
     while IFS= read -r file; do
         case "$file" in config/*) continue ;; esac
@@ -2057,9 +2024,8 @@ seed_agy() {
     setup_agy || skip "no writable Windows drive path"
     seed_agy
 
-    # status counts the mound's files and names a directory beside the
-    # count. Naming the store would be wrong, because the count includes
-    # the project record, which sits outside it.
+    # The count includes project records outside the store. Report the
+    # directory that contains both.
     run dr-mem status
     [ "$status" -eq 0 ]
     [[ "$output" == *"/home/agent/.gemini"* ]]
@@ -2074,9 +2040,8 @@ seed_agy() {
 
 @test "antigravity: a project record is not called a transcript" {
     setup_agy || skip "no writable Windows drive path"
-    # A project record is a name and an id. Calling it a transcript would
-    # make dr-mem offer to delete it as conversation content, and the
-    # conversations would report themselves invalid afterwards.
+    # A project record holds a name and ID. Treating it as a transcript can
+    # prompt users to delete it and invalidate their conversations.
     run dr_agent_mem_transcript_paths
     [ "$status" -eq 0 ]
     [[ "$output" != *config/projects* ]]

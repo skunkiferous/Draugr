@@ -404,23 +404,21 @@ the receipt and packages in `DRAUGR_PLUGIN_STORE/codex`.
 - `lib/agents/default.sh` defines the interface and the fallback behavior
   for agents without a module. For example, it reports that memory
   transfers are unavailable.
-- Define only what differs from the default. `dr_agent_load` sources
-  `default.sh` first, every time, so a module that leaves a function out
-  gets the default and never the module loaded before it.
-- Do not repeat a default. A copied body freezes that answer, so a later
-  change to `default.sh` reaches every agent except the one that copied
-  it. `tests/agents.bats` compares the bodies and fails on a repeat.
-  Record the reason the default is right as a comment instead.
+- Define only the functions that differ from the defaults.
+  `dr_agent_load` loads `default.sh` before each module. This prevents
+  one agent from using functions from the previous agent.
+- Do not copy default functions. Copies miss later fixes to `default.sh`.
+  `tests/agents.bats` fails if it finds a duplicate function body.
+  Use a comment to explain why the default fits the agent.
 - `lib/common.sh` loads the default functions on source.
   `dr_load_config` loads the active module after reading configuration.
 - Pass paths to module functions as arguments. Use `dr_mound_sh` with
   single-quoted scripts to make the mound expand variables such as `$HOME`.
 
-To add an agent, start from an empty module and add one function for each
-measured difference. Read `default.sh` for the interface, but do not copy
-it: every function you leave out already has a tested answer. Add a case
-to `tests/agents.bats`. `dr_agent_known` reads the directory to find the
-supported modules.
+To add an agent, start with an empty module. Read the interface in
+`default.sh`. Add one function for each difference you find in tests.
+Add a case to `tests/agents.bats`. `dr_agent_known` finds supported
+modules in the directory.
 
 ---
 

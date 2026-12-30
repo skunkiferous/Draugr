@@ -140,9 +140,8 @@ if dr_sandbox_exists "$DRAUGR_SANDBOX" && { [ "$action" != status ] || [ "$(dr_s
            mound_unanswered ;;
     esac
 fi
-# The directory that holds every transferred file. It is not always the
-# parent of the memory directory, so ask the adapter rather than deriving
-# it, and report it wherever a file count needs a place.
+# Ask the adapter for the directory that contains all transferred files. Use
+# this path beside the file count.
 mem_root=$(dr_agent_mem_root "$DR_REPO")
 dr_mem_store_migrate "$DR_REPO"
 store_dir=$(dr_mem_store_dir "$DR_REPO")
@@ -488,9 +487,8 @@ import)
         || dr_die "could not install the imported memory in $DRAUGR_SANDBOX"
     mound_sh 'rm -rf "$1"' "$DR_MOUND_STAGE" || :
 
-    # Report the root, not the memory directory. An adapter can place files
-    # beside it, such as the Claude Code conversation, or the record of the
-    # project an Antigravity conversation names.
+    # The transfer can include files outside the memory directory, such as a
+    # Claude Code conversation or an Antigravity project record.
     dr_ok "imported $n file(s) into $mem_root"
     ;;
 

@@ -15,8 +15,9 @@
 # antigravity | claude | codex | copilot | cursor | devin | docker-agent |
 # droid | hermes-local | kiro | opencode | shell
 #
-# Draugr supports memory transfer for Claude Code and Codex. See lib/agents/.
-# dr-mem reports an error for other agents.
+# dr-mem transfers memory for Claude Code, Codex and Hermes. For
+# Antigravity, it transfers conversations and their project records.
+# Other agents do not support transfers. See docs/AGENT-SUPPORT.md.
 #DRAUGR_AGENT=claude
 
 # hermes-local runs Hermes Agent with a local model. It needs no cloud key
@@ -36,28 +37,27 @@
 # Run dr-init --model-hook once to start the proxy on dr-up. See
 # docs/AGENT-SUPPORT.md.
 
-# antigravity runs Google's agy agent. It signs in INSIDE the mound: run
-# dr-go and follow the sign-in it prints. sbx cannot hold a Google account
-# session, so a dr-up --recreate needs a new sign-in.
+# Antigravity runs Google's agy agent. Run dr-go and follow the sign-in
+# instructions in the mound. sbx cannot store a Google account session.
+# By default, dr-up --recreate copies the sign-in to the new mound.
 #
 #   DRAUGR_AGENT=antigravity
 #   DRAUGR_MODEL="gemini-helium-high"
 #
-# DRAUGR_MODEL is optional and names a model slug. The slug ends in a
-# thinking level: low, medium, high or xhigh. Run "agy models" in the mound
-# for the list your plan allows, because plans differ: Helium is on every
-# plan, while Neon and Carbon need a paid one. A key allows a different
-# list again. An unknown slug makes agy exit with an error.
+# DRAUGR_MODEL is optional. Run "agy models" in the mound to list the
+# names that your plan allows. Helium works on every plan. Neon and
+# Carbon require a paid plan. A name can end in a thinking level of
+# low, medium, high or xhigh. An unknown name makes agy exit with an error.
 #
-# To use a Gemini API key instead of the account, bind it once with
-# "sbx secret set -g google". The key bills a Gemini API account rather
-# than the Antigravity plan. See share/antigravity-kit/README.md.
+# To use a Gemini API key, run "sbx secret set -g google" on the host.
+# The list of models can differ. Google bills your Gemini API account.
+# See share/antigravity-kit/README.md.
 
 # dr-go splits this value on spaces and passes the arguments to the agent.
 # Leave it empty to start the agent without extra arguments. Use the syntax
 # of the selected agent. For example, to resume:
 #
-#   DRAUGR_AGENT_ARGS="--continue"        # Claude Code
+#   DRAUGR_AGENT_ARGS="--continue"        # Claude Code, Hermes or Antigravity
 #   DRAUGR_AGENT_ARGS="resume --last"     # Codex
 #
 # If Codex uses a ChatGPT account, you may need to select a model. sbx sets
@@ -74,7 +74,7 @@
 #DRAUGR_AGENT_ARGS=
 
 # Set true to resume the last session. Leave it empty to disable it.
-# Draugr uses --continue for Claude Code and resume --last for Codex.
+# Claude Code, Hermes and Antigravity use --continue. Codex uses resume --last.
 # For another agent, put its resume flag in DRAUGR_AGENT_ARGS_<AGENT>.
 # dr-doctor reports when Draugr cannot choose a resume command.
 #
@@ -288,12 +288,10 @@
 # A measured idle mound held about 1.4 GB and restarted in four seconds.
 #DRAUGR_STOP_ON_EXIT=false
 
-# Carry the agent's sign-in across dr-up --recreate. This matters for an
-# agent that signs in inside the mound, such as antigravity, because sbx
-# cannot hold that session and a recreate would ask for it again. Set this
-# to off if you recreate a mound in order to drop a session.
-# on and off are the only values Draugr takes. Anything else stops dr-up,
-# so a misspelled opt-out cannot read as a refusal and carry the sign-in.
+# By default, dr-up --recreate copies the agent's sign-in to the new mound.
+# To start without the old session, set this key to off before you rebuild.
+# This does not revoke the session. Use only on or off. If you enter
+# another value, dr-up stops before it replaces the mound.
 #DRAUGR_CRED_CARRY=on
 
 # Choose what happens in a directory that has no Git repository.
@@ -312,14 +310,12 @@
 # auto | manual | off
 #DRAUGR_MEM_SYNC=auto
 
-# Choose which transcripts to copy with memory: off, newest, or all.
-# --continue reads the newest transcript. Transcripts can be large,
-# and WSL may not release the disk space after you remove them.
-# Each agent reads this differently, because each stores its sessions
-# differently. Codex, Hermes and Antigravity keep them all together, so
-# newest does what all does. Antigravity refuses off: it has no memory
-# apart from its conversations, so use DRAUGR_MEM_SYNC there instead.
-# See docs/CONFIG.md for the table.
+# Choose which transcripts to export with memory (off, newest or all).
+# Claude Code uses the newest transcript for --continue. Transcripts can
+# be large. WSL does not always free the disk space after you remove them.
+# For Codex, Hermes and Antigravity, newest exports every conversation.
+# Antigravity rejects off because it has no separate memory. To stop
+# automatic transfers, set DRAUGR_MEM_SYNC=manual. See docs/CONFIG.md.
 #DRAUGR_MEM_TRANSCRIPTS=newest
 
 # Draugr stores each agent's memory in <project key>/<agent>/ here.
@@ -337,6 +333,11 @@
 # and generates a kit to install enabled plugins. The Claude variables
 # below do not apply to Codex. To skip automatic installation on the next
 # build, set DRAUGR_PLUGIN_AUTO to false.
+#
+# Antigravity uses the Claude Code packages in seed. Run dr-plugin enable
+# to choose plugins. Draugr saves your choices in antigravity/library.json.
+# With DRAUGR_PLUGIN_AUTO=false, Draugr skips the automatic mount and
+# installation. Use :ro for any mount that overlaps the plugin store.
 #DRAUGR_PLUGIN_AUTO=true
 
 # Run dr-plugin with no arguments to get the machine-wide settings that
