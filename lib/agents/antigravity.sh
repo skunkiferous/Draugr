@@ -30,6 +30,11 @@ dr_agent_workload_ref() { printf '%s' "$DR_ANTIGRAVITY_WORKLOAD"; }
 # Draugr calls the agent antigravity. The program in the mound is agy.
 dr_agent_command() { printf 'agy'; }
 
+# Antigravity installs the Claude packages, so it inherits their JavaScript
+# hooks. docs/AGENT-SUPPORT.md records superpowers and superlite each
+# installing one.
+dr_agent_needs_node() { return 0; }
+
 # DR_ANTIGRAVITY_KIT selects a different path for the mixin.
 # DR_ANTIGRAVITY_WORKLOAD selects the workload. lib/common.sh sets
 # DRAUGR_SHARE from the installation root on every run, so exporting it has

@@ -340,6 +340,15 @@
 # installation. Use :ro for any mount that overlaps the plugin store.
 #DRAUGR_PLUGIN_AUTO=true
 
+# A plugin hook written in JavaScript needs node, and no agent image has it.
+# Draugr adds share/node-kit by itself for Claude, Antigravity and Codex, so
+# those hooks run. You do not list it in DRAUGR_KIT. Hermes does not get it:
+# it builds plugins from its own catalog.
+#
+# Set false to skip the kit. That saves one apt-get while the mound is
+# created, and JavaScript hooks stop working again, silently under Codex.
+#DRAUGR_NODE_AUTO=true
+
 # Run dr-plugin with no arguments to get the machine-wide settings that
 # let Claude Code use the library in its mounds.
 #

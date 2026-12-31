@@ -116,6 +116,100 @@ make_kit_v3() {
     [ "$status" -ne 0 ]
 }
 
+# --- the Node kit, and why it comes first ------------------------------------
+#
+# No agent image carries node, so a plugin hook written in JavaScript fails.
+# Draugr adds share/node-kit by itself for the agents that run such hooks.
+#
+# Every test here sets DRAUGR_NODE_AUTO. _dr_defaults runs inside
+# dr_load_config, and these tests call the functions directly, so the
+# built-in default never reaches them. tests/config.bats covers the default
+# itself. Without this the "off" cases would pass for the wrong reason.
+
+@test "dr_node_kit_ref: the agents that run JavaScript hooks get the kit" {
+    local a
+    export DRAUGR_NODE_AUTO=true
+    for a in claude codex antigravity; do
+        DRAUGR_AGENT=$a dr_agent_load
+        run dr_node_kit_ref
+        [ "$status" -eq 0 ] || { echo "$a got no node kit" >&2; return 1; }
+        [ -f "$output/spec.yaml" ]
+    done
+}
+
+@test "dr_node_kit_ref: the other agents get nothing" {
+    # The control. A function that returned the path for everything would
+    # pass the test above.
+    local a
+    export DRAUGR_NODE_AUTO=true
+    for a in hermes-local shell devin; do
+        DRAUGR_AGENT=$a dr_agent_load
+        run dr_node_kit_ref
+        [ "$status" -ne 0 ] || { echo "$a got a node kit" >&2; return 1; }
+        [ -z "$output" ]
+    done
+}
+
+@test "dr_node_kit_ref: DRAUGR_NODE_AUTO=false turns it off" {
+    DRAUGR_AGENT=claude dr_agent_load
+    # Prove the agent would otherwise get it, so that "off" means something.
+    DRAUGR_NODE_AUTO=true run dr_node_kit_ref
+    [ "$status" -eq 0 ]
+
+    DRAUGR_NODE_AUTO=false run dr_node_kit_ref
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_node_kit_ref: DR_NODE_KIT moves the kit, and a missing one is no kit" {
+    # sbx.exe needs a path it can read. The agent kits take the same kind of
+    # override for a checkout outside /mnt/<drive>.
+    DRAUGR_AGENT=claude dr_agent_load
+    export DRAUGR_NODE_AUTO=true
+    local alt="$DR_TMP/alt-node-kit"
+    mkdir -p "$alt"
+    DR_NODE_KIT="$alt" run dr_node_kit_ref
+    [ "$output" = "$alt" ]
+
+    DR_NODE_KIT="$DR_TMP/not-there" run dr_node_kit_ref
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_kit_refs: the Node kit comes before the project kits" {
+    # Not cosmetic. dr-kit apply requires the kits a mound was built with to
+    # stay at the START of the list and can only append. With the Node kit
+    # last, adding a project kit would insert before it, and dr-kit apply
+    # would refuse and demand dr-up --recreate instead.
+    DRAUGR_AGENT=claude dr_agent_load
+    export DRAUGR_NODE_AUTO=true
+    make_kit "$REPO/.draugr/kit"
+    make_kit "$DRAUGR_KIT_STORE/lua"
+    DRAUGR_KIT=".draugr/kit lua" run dr_kit_refs
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$DRAUGR_SHARE/node-kit" ]
+    [ "${lines[1]}" = "$REPO/.draugr/kit" ]
+    [ "${lines[2]}" = "$DRAUGR_KIT_STORE/lua" ]
+}
+
+@test "dr-kit apply: a project kit still appends with the Node kit present" {
+    # The behaviour the order above exists to protect. This is the test that
+    # would have caught putting the kit last.
+    export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
+    make_kit "$REPO/.draugr/kit"
+    make_kit "$DRAUGR_KIT_STORE/lua"
+    export DRAUGR_KIT=".draugr/kit"
+    build_mound
+    # The mound must really have been built with it, or this proves nothing.
+    grep -qF "$DRAUGR_SHARE/node-kit" "$REPO/.draugr/kit.applied"
+    : > "$DR_MOCK_LOG"
+    export DRAUGR_KIT=".draugr/kit lua"
+    run dr-kit apply --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"no longer starts with the kits of"* ]]
+    [[ "$(calls kit)" == *lua* ]]
+}
+
 @test "dr_kit_missing: reports each missing entry as written" {
     # Report the original name because Draugr looked in two locations.
     make_kit "$REPO/.draugr/kit"
@@ -483,9 +577,10 @@ build_mound() {
     make_kit "$DRAUGR_KIT_STORE/vim"
     export DRAUGR_KIT=".draugr/kit"
     build_mound
-    # Make sure that the saved record has an empty name field.
-    [ -n "$(grep -c "$(printf '\t\t')" "$REPO/.draugr/kit.applied")" ]
-    [ "$(grep -c "$(printf '\t\t')" "$REPO/.draugr/kit.applied")" -eq 1 ]
+    # Make sure that the saved record has an empty name field. Match this
+    # kit's own record rather than counting every empty name: Draugr also
+    # supplies the Node kit, whose spec declares no name either.
+    grep -qF "$(printf '%s\t\t' "$REPO/.draugr/kit")" "$REPO/.draugr/kit.applied"
     : > "$DR_MOCK_LOG"
     export DRAUGR_KIT=".draugr/kit vim"
     run dr-kit apply --yes
@@ -556,7 +651,11 @@ build_mound() {
     make_kit "$DRAUGR_KIT_STORE/lua"
     DRAUGR_KIT=".draugr/kit lua" run dr-kit validate
     [ "$status" -eq 0 ]
-    [ "$(calls kit | grep -c "kit validate")" -eq 2 ]
+    # Three, not two: the default agent is claude, so dr_kit_refs also
+    # supplies the Node kit, and validate must check what Draugr ships as
+    # well as what the project configures.
+    [ "$(calls kit | grep -c "kit validate")" -eq 3 ]
+    [[ "$(calls kit)" == *node-kit* ]]
 }
 
 # --- dr-setup creates the library ---------------------------------------------
@@ -1313,6 +1412,13 @@ apply_fixture() {
     make_kit "$REPO/.draugr/kit"
     export DRAUGR_KIT=".draugr/kit"
     export DR_MOCK_STATE=running
+    # These tests are about the library mount, not about the Node kit. The
+    # stamp is written here, where _dr_defaults has not run, while dr-kit
+    # apply loads the configuration and would see the kit. The two lists
+    # would then disagree on their first entry and apply would stop for
+    # that reason instead of the one under test. The Node kit has its own
+    # tests above, including one for appending to a mound that has it.
+    export DRAUGR_NODE_AUTO=false
     codex_lib
     dr_codex_kit_sync
     mkdir -p "$REPO/.draugr"
@@ -1369,6 +1475,10 @@ apply_fixture() {
     make_kit "$REPO/.draugr/kit"
     make_kit "$DRAUGR_KIT_STORE/extra"
     export DR_MOCK_STATE=running
+    # The stamp is written here, where _dr_defaults has not run, while
+    # dr-kit apply loads the configuration. Keep the Node kit out of both
+    # so the two lists agree and this test fails only for its own reason.
+    export DRAUGR_NODE_AUTO=false
     mkdir -p "$REPO/.draugr"
     DRAUGR_KIT=".draugr/kit" dr_kit_stamp_write
     DRAUGR_KIT=".draugr/kit extra" run dr-kit apply --yes
@@ -1465,10 +1575,22 @@ apply_fixture() {
 }
 
 @test "dr-up: skips optional kits when DRAUGR_KIT is empty" {
-    DRAUGR_AGENT=claude DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
+    # Claude needs the Node kit, so turn that off to leave a list that is
+    # genuinely empty. The test below covers the default.
+    DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=false DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     # The control. Removing the condition must not invent a kit argument.
     [[ "$(calls create)" != *"--kit"* ]]
+}
+
+@test "dr-up: a Claude mound is created with the Node kit and nothing else" {
+    # End to end: the kit has to reach the sbx command line, not merely
+    # appear in dr_kit_refs. DRAUGR_KIT is empty, so it is the only one.
+    DRAUGR_AGENT=claude DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$(calls create)" == *"--kit"* ]]
+    [[ "$(calls create)" == *node-kit* ]]
+    [ "$(calls create | grep -o -- '--kit' | wc -l)" -eq 1 ]
 }
 
 @test "dr-up: the command line and the build record name the same kits" {

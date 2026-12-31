@@ -32,6 +32,11 @@ dr_mem_mound_dir() {
 
 # --- the module interface ---------------------------------------------------
 
+# Claude plugins register hooks, and many of them are written in JavaScript.
+# The image has no node, so those hooks fail. simple-english fails on every
+# SessionStart, the compaction one included.
+dr_agent_needs_node() { return 0; }
+
 dr_agent_mem_supported() { return 0; }
 dr_agent_mem_label()     { printf 'Claude Code'; }
 

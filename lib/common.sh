@@ -742,7 +742,7 @@ DR_KEYS=(
     DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_ON_MISSING_REPO
     DRAUGR_STOP_ON_EXIT DRAUGR_CRED_CARRY
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
-    DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO
+    DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO DRAUGR_NODE_AUTO
     DRAUGR_INCOMING_MAX_FILES DRAUGR_INCOMING_MAX_SIZE
     DRAUGR_ARCHIVE_MAX
     DRAUGR_REQUIRES DRAUGR_EXCLUSIVE DRAUGR_LINGER
@@ -833,6 +833,8 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
     DRAUGR_AGENT                         # which agent and library to use
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
+    DRAUGR_NODE_AUTO                     # whether a kit with install-phase
+                                         # network access is applied
     DRAUGR_CRED_CARRY                    # copy sign-in files during dr-up --recreate
 )
 
@@ -994,6 +996,11 @@ _dr_defaults() {
     # By default, mount the Codex library and install enabled plugins in new
     # Codex mounds. Claude Code reads its library at session start.
     DRAUGR_PLUGIN_AUTO=true
+
+    # By default, add the Node kit for the agents that run plugin hooks
+    # written in JavaScript. No agent image carries node, so those hooks
+    # fail without it. Set false to skip the install during mound creation.
+    DRAUGR_NODE_AUTO=true
 
     # List repositories whose mounds must run before this one.
     # Empty means no dependencies or claims. See docs/DEPENDENCIES.md.
@@ -3406,11 +3413,47 @@ dr_kit_name_conflicts() {
     return 0
 }
 
+# dr_node_kit_ref: print the Node kit when this agent needs it, else return 1.
+#
+# No agent image carries node, and a plugin hook written in JavaScript fails
+# without it. In a Claude mound the failure is printed; in a Codex mound the
+# hook is written to swallow its own error, so it fails silently. Every agent
+# image does carry python3, so hooks in Python have always worked.
+#
+# The agent decides, through dr_agent_needs_node, rather than a list kept
+# here. A new agent that converts Claude plugin packages then says so in its
+# own module, beside the rest of what it declares.
+#
+# DRAUGR_NODE_AUTO=false turns it off for a project or for the machine. The
+# only thing it saves is one apt-get during mound creation.
+dr_node_kit_ref() {
+    local dir
+    dr_is_true "${DRAUGR_NODE_AUTO:-}" || return 1
+    dr_agent_needs_node || return 1
+    dir=${DR_NODE_KIT:-$DRAUGR_SHARE/node-kit}
+    [ -d "$dir" ] || return 1
+    printf '%s' "$dir"
+}
+
 # dr_kit_refs: print each resolved DRAUGR_KIT item in configuration order.
 # sbx applies later items over earlier ones. Return 1 when no item resolves.
 dr_kit_refs() {
     local entry resolved auto rc=1
     local -a entries=()
+
+    # The Node kit comes FIRST, before the project's own kits.
+    #
+    # Two reasons. sbx applies later items over earlier ones, and this kit
+    # only installs a runtime, so a project kit should be able to override
+    # anything in it. More importantly, dr-kit apply requires the kits a
+    # mound was built with to stay at the START of the list, and can only
+    # append. A kit at the end would therefore make every later
+    # "dr-kit apply" fail: adding a project kit would insert it BEFORE this
+    # one, and the only remedy offered is dr-up --recreate.
+    if auto=$(dr_node_kit_ref); then
+        printf '%s\n' "$auto"
+        rc=0
+    fi
 
     if [ -n "${DRAUGR_KIT:-}" ]; then
         # Split without expanding any wildcard characters.

@@ -1212,6 +1212,36 @@ plugins, `dr-doctor` warns you. For manual installation, run `dr-plugin kit`,
 mount the library read-only and add the kits you need to `DRAUGR_KIT`.
 See [Codex plugin setup](AGENT-SUPPORT.md#codex-plugins).
 
+### `DRAUGR_NODE_AUTO`
+
+The default is `true`. With `true`, `dr-up` adds the Node kit in
+`share/node-kit` when it creates a mound for Claude, Antigravity or Codex.
+You do not list it in `DRAUGR_KIT`.
+
+No agent image carries `node`. A plugin hook written in JavaScript therefore
+fails without this kit. Under Claude the failure is printed:
+
+```text
+SessionStart:compact hook failed
+/bin/sh: 1: node: not found
+```
+
+Under Codex the same hook is written to swallow its own error, so it fails
+silently and simply never runs. Hooks written in Python have always worked,
+because every agent image carries `python3`.
+
+Hermes does not get the kit. It builds plugins from its own in-image catalog
+and never converts a Claude package.
+
+The kit allows `deb.debian.org` and `dhi.io` for the **install phase only**,
+so the agent gains no network access at runtime. Never deny `**.debian.org`
+in another kit: a deny closes the install phase too, and then nothing
+installs.
+
+With `false`, the next build skips the kit. The only thing this saves is one
+`apt-get` while the mound is created. An existing mound keeps whatever it
+already has; change the value and run `dr-up --recreate` to apply it.
+
 ---
 
 ## What arrives from a mound

@@ -606,6 +606,13 @@ does not restrict what a plugin does once it is inside one. Judge a
 plugin by what it could do to that mound and to the files you mount into
 it, not by the fact that it carries a hook.
 
+A hook written in JavaScript needs `node`, which no agent image carries.
+Draugr adds the Node kit by itself for Claude, Antigravity and Codex, so
+these hooks run. Hooks written in Python have always worked. Hermes does
+not get the kit, so a catalog plugin whose hook calls `node` would fail
+there.
+[The Node kit](CONFIG.md#draugr_node_auto)
+
 Use `dr-plugin list` to see available packages. Only Hermes supports
 `dr-plugin search`. Use the Claude adapter for `add`, `update` and `remove`.
 For example, to add a package, run

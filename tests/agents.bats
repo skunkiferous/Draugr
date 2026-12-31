@@ -345,6 +345,66 @@ modules() {
     printf '%s\n' "${DR_AGENTS[@]}" | grep -qx hermes-local
 }
 
+# --- which agents need a Node runtime ----------------------------------------
+#
+# No agent image carries node, so a plugin hook written in JavaScript fails.
+# Each agent declares for itself whether it runs such hooks, rather than
+# lib/common.sh keeping a list of names.
+
+@test "node kit: every agent that converts Claude plugin packages asks for node" {
+    local a
+    for a in claude codex antigravity; do
+        DRAUGR_AGENT=$a dr_agent_load
+        run dr_agent_needs_node
+        [ "$status" -eq 0 ] || { echo "$a does not ask for node" >&2; return 1; }
+    done
+}
+
+@test "node kit: an agent that does not convert them gets no node" {
+    # The control. A function that returned 0 for everything would pass the
+    # test above. hermes-local builds from its own in-image catalog, and
+    # shell and devin have no plugin system here at all.
+    local a
+    for a in hermes-local shell devin; do
+        DRAUGR_AGENT=$a dr_agent_load
+        run dr_agent_needs_node
+        [ "$status" -eq 1 ] || { echo "$a asks for node" >&2; return 1; }
+    done
+}
+
+@test "node kit: declares each capability type once, as sbx requires" {
+    # sbx refuses a kit that declares a capability type twice. Ignore
+    # comments, which name these types while explaining them.
+    local spec="$DR_ROOT/share/node-kit/spec.yaml" body
+    [ -f "$spec" ]
+    body=$(grep -v '^[[:space:]]*#' "$spec")
+    [ "$(grep -c 'network-policy@1' <<< "$body")" = 1 ]
+    [ "$(grep -c 'lifecycle@1' <<< "$body")" = 1 ]
+}
+
+@test "node kit: allows the archive for installation only, and denies nothing" {
+    # A runtime allow would give the agent new network access, which this
+    # kit has no reason to do. A deny of the Debian archive would close the
+    # install phase too, and then the kit installs nothing at all.
+    local spec="$DR_ROOT/share/node-kit/spec.yaml" body
+    body=$(grep -v '^[[:space:]]*#' "$spec")
+    grep -q 'install:' <<< "$body"
+    grep -q 'deb.debian.org' <<< "$body"
+    grep -q 'dhi.io' <<< "$body"
+
+    run grep -nE '^[[:space:]]*runtime:' <<< "$body"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit gives the agent network access at runtime:\n%s\n' "$output" >&2
+        return 1
+    }
+
+    run grep -nE '^[[:space:]]*deny:' <<< "$body"
+    [ "$status" -ne 0 ] || {
+        printf 'the kit denies a host, which closes the install phase too:\n%s\n' "$output" >&2
+        return 1
+    }
+}
+
 # --- the agent's own kit -----------------------------------------------------
 
 @test "agent kit: lists a kit only for agents that require one" {

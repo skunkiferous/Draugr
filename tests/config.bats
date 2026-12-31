@@ -14,6 +14,15 @@ teardown() { dr_test_teardown; }
     [ "${DR_ORIGIN[DRAUGR_AGENT]}" = "built-in default" ]
 }
 
+@test "the Node kit is on by default" {
+    # tests/kits.bats sets DRAUGR_NODE_AUTO for each of its own tests,
+    # because _dr_defaults runs here and not when common.sh is sourced.
+    # This is the one place the built-in value itself is checked.
+    dr_load_config
+    [ "$DRAUGR_NODE_AUTO" = true ]
+    [ "${DR_ORIGIN[DRAUGR_NODE_AUTO]}" = "built-in default" ]
+}
+
 @test "user configuration replaces defaults" {
     printf 'DRAUGR_AGENT=codex\n' > "$DRAUGR_CONFIG_HOME/config"
     dr_load_config

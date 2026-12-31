@@ -67,8 +67,17 @@ in place. `dr-plugin` replaces the library directory when the new copy is ready.
 
 A skill supplies instructions. A plugin can run code. Hooks can run when a
 session starts or a tool finishes. MCP servers run as separate processes.
-The Bash tool adds `bin/` to `PATH`. If a plugin has a `package.json`,
-installation runs `npm ci --ignore-scripts`.
+The Bash tool adds `bin/` to `PATH`.
+
+A plugin with a `package.json` gets no dependency installation in a Draugr
+mound. An earlier version of this page said installation runs
+`npm ci --ignore-scripts`; that step has never run here. No agent image
+carries `npm`, and `dr-plugin` builds in a mound made from the same image
+with no kits applied. Draugr's Node kit installs `nodejs` so that hooks
+written in JavaScript can run, and Debian packages `npm` separately, so the
+kit does not supply it either. A plugin that needs its dependencies must
+bring them with it.
+[The Node kit](CONFIG.md#draugr_node_auto)
 
 Run installation in a mound. Keep any host copy as files for the mound to
 read. The next sections describe how to keep plugins after `dr-rm` without

@@ -24,10 +24,30 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   "Don't Show Again" button cannot work. Draugr does not write the registry:
   the check names the command and says nothing once the value is set. See
   [Troubleshooting](docs/TROUBLESHOOTING.md).
+- A Node runtime in mounds for Claude, Antigravity and Codex, so that plugin
+  hooks written in JavaScript run. No agent image carries `node`, so such a
+  hook failed on every session start. Under Claude it printed
+  `/bin/sh: 1: node: not found`; under Codex the hook swallowed its own error
+  and reported nothing at all. Draugr applies `share/node-kit` by itself, so
+  you do not list it in `DRAUGR_KIT`. Hermes does not get it: it builds
+  plugins from its own in-image catalog.
+- `DRAUGR_NODE_AUTO`, default `true`, turns that kit off. The only thing it
+  saves is one `apt-get` while a mound is created.
+  [Configuration](docs/CONFIG.md#draugr_node_auto)
 
 ### Removed
 
 ### Changed
+
+- Mounds for Claude, Antigravity and Codex now list one more kit, so an
+  existing mound of those agents reports kit drift once and `dr-up` suggests
+  `dr-up --recreate`. The mound keeps working until you rebuild it; only the
+  JavaScript hooks stay broken until then. Set `DRAUGR_NODE_AUTO=false` to
+  keep the old list.
+- The Node kit is placed before the project's own kits. `dr-kit apply` can
+  only append, and requires the kits a mound was built with to stay at the
+  start of the list, so a kit added at the end would make every later
+  `dr-kit apply` fail and demand a recreate instead.
 
 ### Fixed
 
@@ -39,6 +59,11 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   start order that works as one line. It used to check the mound first and
   send you round a circle: it asked for `dr-up`, the next run asked for
   `dr-forge up`, and by then the mound was down again.
+- `docs/CLAUDE_PLUGINS.md` said that a plugin with a `package.json` gets
+  `npm ci --ignore-scripts` at installation. That step has never run: no agent
+  image carries `npm`, and `dr-plugin` builds in a mound made from the same
+  image with no kits applied. The page now says so. The Node kit does not
+  change it either, because Debian packages `npm` separately.
 
 ### Security
 

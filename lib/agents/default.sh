@@ -95,6 +95,9 @@
 #   dr_agent_kit_ref              Print the required agent kit or return 1.
 #                                 dr_kit_refs uses it for creation, the build
 #                                 record and the drift report.
+#   dr_agent_needs_node           Return 0 when the agent runs plugin hooks
+#                                 that call node. dr_kit_refs then adds the
+#                                 Node kit. The default is to return 1.
 #   dr_agent_model_setup          Print commands to set the current model URL
 #                                 before the agent starts. The WSL address
 #                                 can change after a restart.
@@ -252,6 +255,11 @@ dr_agent_skills_attach() { return 0; }
 # Return 1 when the agent needs no extra kit. An empty line adds a blank
 # entry to dr_kit_refs.
 dr_agent_kit_ref() { return 1; }
+
+# Return 1 when the agent runs no plugin hook that needs Node. The default is
+# "no", so an agent gains the kit only by saying it needs one. See
+# dr_node_kit_ref in lib/common.sh.
+dr_agent_needs_node() { return 1; }
 
 # By default the agent needs no setup commands in the startup file.
 dr_agent_model_setup() { return 0; }
