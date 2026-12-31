@@ -283,6 +283,13 @@
 # the host.
 #DRAUGR_AUTO_SYNC=true
 
+# Make a plain dr-send behave as dr-send --merge, so the agent's branch
+# moves to the commits you sent and not only host/<branch>. The merge is
+# --ff-only: it refuses rather than forces, and never writes a merge
+# commit. Use dr-send --no-merge for a plain send while the agent is
+# mid-task. With this on, a send whose merge is refused exits 1.
+#DRAUGR_SEND_MERGE=false
+
 # Stop the mound after you leave the agent and the sync completes.
 # This also stops services that use published ports or startup commands.
 # A measured idle mound held about 1.4 GB and restarted in four seconds.

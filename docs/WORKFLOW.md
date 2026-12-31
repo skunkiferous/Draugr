@@ -104,6 +104,12 @@ Its current branch stays in place. The host's tracking branch
 The agent can run `git merge host/main` in the mound. From the host,
 use `dr-send --merge` to fast-forward a clean clone on the branch you sent.
 
+To get that fast-forward on every send, set `DRAUGR_SEND_MERGE=true`. A
+plain `dr-send` then behaves as `dr-send --merge`, and `dr-send --no-merge`
+gives you the plain send back for one run, which is what you want while the
+agent is in the middle of a task.
+[Configuration](CONFIG.md#draugr_send_merge)
+
 ### When the fast-forward cannot happen
 
 The mound's branch has commits yours does not. Two different things look the

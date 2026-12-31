@@ -48,6 +48,17 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   that the commits remain in the mound as objects and in its reflog, so a
   reset does not finish a history rewrite; only `dr-up --recreate` does.
 - `dr-send -y`, `--yes`, answers the `--reset` confirmation in advance.
+- `DRAUGR_SEND_MERGE`, default `false`. Set it to `true` and a plain
+  `dr-send` behaves as `dr-send --merge`, so the agent's branch moves to the
+  commits you sent instead of only `host/<branch>`. The merge is `--ff-only`
+  and refuses rather than forces, so it can neither conflict nor write a
+  merge commit. One thing to plan for in a script: with the key on, a send
+  whose merge is refused exits 1 where the same send exits 0 with the key
+  off. [Configuration](docs/CONFIG.md#draugr_send_merge)
+- `dr-send --no-merge` gives a plain send back for one run on a project with
+  `DRAUGR_SEND_MERGE=true`. That is what you want while the agent is in the
+  middle of a task. It does not conflict with `--reset`: both say not to
+  fast-forward, so the pair is one request and not two.
 
 ### Removed
 

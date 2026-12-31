@@ -13,6 +13,8 @@
 #   dr-send --reset    discard mound commits that your history dropped
 #   dr-send --no-sync  send without fetching afterwards
 #
+#   --no-merge         plain send, even where DRAUGR_SEND_MERGE is true
+#
 #   -y, --yes          answer the --reset confirmation in advance
 set -euo pipefail
 
@@ -24,18 +26,25 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 . "$_dr_bin/../lib/common.sh"
 
 # Let the agent keep editing without a merge unless the user asks for one.
+#
+# The flags record a choice in merge_flag rather than settle merge here,
+# because the key that supplies the default is DRAUGR_SEND_MERGE and no
+# key is readable until dr_context has loaded the configuration. merge is
+# settled just after that call.
 merge=
+merge_flag=
 reset=
 no_sync=
 while [ $# -gt 0 ]; do
     case "$1" in
-        --merge)   merge=1 ;;
-        --reset)   reset=1 ;;
-        --no-sync) no_sync=1 ;;
+        --merge)    merge_flag=on ;;
+        --no-merge) merge_flag=off ;;
+        --reset)    reset=1 ;;
+        --no-sync)  no_sync=1 ;;
         # Only --reset asks anything, so this is the answer to that one
         # question. dr_confirm reads it and refuses without a terminal.
-        -y|--yes)  DR_ASSUME_YES=1 ;;
-        -h|--help) dr_help "$0"; exit 0 ;;
+        -y|--yes)   DR_ASSUME_YES=1 ;;
+        -h|--help)  dr_help "$0"; exit 0 ;;
         *) dr_die "Unknown option $1." "Run dr-send --help" ;;
     esac
     shift
@@ -43,7 +52,7 @@ done
 
 # --reset replaces the merge rather than adding to it, so asking for both is
 # an ambiguous request and not a combination of two.
-if [ -n "$merge" ] && [ -n "$reset" ]; then
+if [ "$merge_flag" = on ] && [ -n "$reset" ]; then
     dr_die "Use either --merge or --reset, not both." \
         "--merge fast-forwards the mound to the commits you sent." \
         "--reset discards mound commits that your own history dropped."
@@ -193,6 +202,19 @@ dr_send_reset() {
 }
 
 dr_context
+
+# Settle the merge now that the configuration is loaded. A flag answers for
+# this run; otherwise the key does.
+#
+# --reset needs no exception here. It replaces the merge rather than adding
+# to it, and it does so further down, where it selects the check mode and
+# takes the branch after the status line. A merge seeded from the key
+# alongside it is read by nothing.
+case "$merge_flag" in
+    on)  merge=1 ;;
+    off) merge= ;;
+    *)   dr_is_true "$DRAUGR_SEND_MERGE" && merge=1 ;;
+esac
 
 dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
     "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."

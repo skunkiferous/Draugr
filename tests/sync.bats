@@ -717,6 +717,83 @@ fake_mound_source() {
       = "$(git -C "$MOUND_CLONE" rev-parse refs/remotes/host/main)" ]
 }
 
+# --- DRAUGR_SEND_MERGE -------------------------------------------------------
+#
+# The key makes a plain dr-send behave as dr-send --merge. Each test below
+# asserts the EFFECT in the mound, not the message, because the message is
+# the same for a merge the flag asked for and a merge the key asked for.
+
+@test "dr-send: does not merge by default" {
+    # The default has to be pinned on its own. Every other test here would
+    # still pass if the key defaulted to true, because they all ask for a
+    # merge anyway.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse HEAD)
+    run dr-send
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" = "$before" ]
+}
+
+@test "dr-send: DRAUGR_SEND_MERGE=true merges without the flag" {
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    DRAUGR_SEND_MERGE=true run dr-send
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" \
+      = "$(git -C "$MOUND_CLONE" rev-parse refs/remotes/host/main)" ]
+}
+
+@test "dr-send --no-merge: the flag beats the key for one run" {
+    # Without this there is no way to send plainly on a project configured
+    # for merges, which is what you want while the agent is mid-task.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse HEAD)
+    DRAUGR_SEND_MERGE=true run dr-send --no-merge
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" = "$before" ]
+}
+
+@test "dr-send --no-merge: is listed in the help" {
+    # dr_help prints the header block verbatim, so a flag the parser
+    # accepts and the header omits is a flag nobody can find.
+    run dr-send --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--no-merge"* ]]
+}
+
+@test "dr-send --no-merge --reset: is one request, not two" {
+    # The --merge/--reset conflict is about what you typed. --no-merge and
+    # --reset both say "do not fast-forward", so refusing the pair would
+    # reject a request that is not ambiguous at all.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    run dr-send --no-merge --reset --yes
+    [[ "$output" != *"Use either --merge or --reset"* ]]
+}
+
+@test "dr-send --reset: the key does not switch on a merge underneath it" {
+    # --reset replaces the merge rather than adding to it. With the key on
+    # and nothing to reset, a merge seeded from the key would move the
+    # agent's branch while the command reported it changed nothing.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse HEAD)
+    DRAUGR_SEND_MERGE=true run dr-send --reset --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nothing to reset"* ]]
+    [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" = "$before" ]
+}
+
 @test "dr-send --merge: asks the mound twice, the fetch and one merge step" {
     # The whole point of the collapse. Five round trips at about 750 ms
     # each became two: the fetch, then one script for the clean-tree test,

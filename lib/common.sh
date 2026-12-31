@@ -739,7 +739,8 @@ DR_KEYS=(
     DRAUGR_ENV
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_PULL DRAUGR_DATA_DELETE DRAUGR_DATA_CHMOD
     DRAUGR_DATA_DIFF_MAX
-    DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_ON_MISSING_REPO
+    DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_SEND_MERGE
+    DRAUGR_ON_MISSING_REPO
     DRAUGR_STOP_ON_EXIT DRAUGR_CRED_CARRY
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO DRAUGR_NODE_AUTO
@@ -953,6 +954,13 @@ _dr_defaults() {
     DRAUGR_REMOTE=draugr
     DRAUGR_REQUIRE_CLEAN=true
     DRAUGR_AUTO_SYNC=true
+
+    # Make a plain dr-send behave as dr-send --merge, so the agent's
+    # branch moves to the commits you sent instead of only host/<branch>.
+    # The merge is --ff-only and refuses rather than forces, so it can
+    # neither conflict nor write a merge commit. --no-merge turns it off
+    # for one run, which is what you want while the agent is mid-task.
+    DRAUGR_SEND_MERGE=false
 
     # Leave this off to keep mound services running when the session
     # ends. In a test, a running mound used about 1.4 GB. A cold start

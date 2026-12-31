@@ -983,6 +983,27 @@ an existing tracking branch, `dr-merge` stops so you can review the changes.
 Use `dr-merge --no-sync` or `dr-send --no-sync` to skip automatic fetches
 for one run. To turn them off for all commands, set `DRAUGR_AUTO_SYNC=false`.
 
+### `DRAUGR_SEND_MERGE`
+The default is `false`. Set it to `true` to make a plain `dr-send` behave as
+`dr-send --merge`: after your commits reach the mound as `host/<branch>`,
+Draugr fast-forwards the agent's branch to them, so the agent sees your work
+without being asked to merge it.
+
+The merge is `--ff-only`, so it can never conflict and never writes a merge
+commit. It refuses, rather than forces, in every case where it could disturb
+the agent: an unclean tree in the mound, a different branch checked out, a
+fast-forward that is not possible, and a mound that cannot be reached at all.
+Each refusal says what to do instead, and your commits are on `host/<branch>`
+either way.
+
+Use `dr-send --no-merge` for a plain send on a project configured this way.
+That is what you want while the agent is in the middle of a task.
+
+One consequence to plan for in a script: with this key on, a `dr-send` whose
+merge is refused exits 1, where the same send exits 0 with the key off. That
+is correct, because you asked for a merge and did not get one, but it is a
+change in exit code for an otherwise unchanged command.
+
 ### `DRAUGR_ON_MISSING_REPO`
 Default `fail`. This key tells Draugr what to do if the current directory
 has no Git repository.
