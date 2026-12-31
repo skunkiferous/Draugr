@@ -11,11 +11,34 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `dr-doctor` reports a missing global sbx network policy. After `sbx reset`
+  there is none, and then every `sbx create` fails with the same line, so no
+  mound starts for any project. The fix line is `sbx policy init balanced`.
+  A query that fails for another reason is reported separately, because sbx
+  returns the same status for both and the two need different answers.
+- `dr-doctor` reports a missing known-hosts directory, with the `mkdir` that
+  fixes it. It reads the path out of the `*.sbx` block rather than deriving
+  it a second time.
+- `dr-doctor` reports the WSL "Performance Tip" toast, which asks you to move
+  your project off the Windows drive that Draugr requires, and whose own
+  "Don't Show Again" button cannot work. Draugr does not write the registry:
+  the check names the command and says nothing once the value is set. See
+  [Troubleshooting](docs/TROUBLESHOOTING.md).
+
 ### Removed
 
 ### Changed
 
 ### Fixed
+
+- `dr-setup` creates the directory that holds the sbx known-hosts file.
+  Without it, every `dr-sync` and `dr-mem` printed `Failed to add the host to
+  the list of known hosts`. The transfer always worked, so the line was noise,
+  but nothing removed it. `dr-setup --print` still writes nothing.
+- `dr-forge key add` checks both prerequisites before it stops, and names the
+  start order that works as one line. It used to check the mound first and
+  send you round a circle: it asked for `dr-up`, the next run asked for
+  `dr-forge up`, and by then the mound was down again.
 
 ### Security
 

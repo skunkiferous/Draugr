@@ -61,6 +61,61 @@ Move the repository under a Windows drive such as `/mnt/c/`. sbx needs
 a Windows path for the workspace. A `subst` drive for a WSL path failed when sbx tried to start the container in clone mode.
 [Test details](DESIGN.md#repos-on-ext4-via-a-subst-drive)
 
+### WSL offers to move your project off the Windows drive
+
+WSL shows a "Performance Tip" toast when an I/O-heavy program such as `git`
+runs against a Windows drive, and offers to move your project to the Linux
+file system. Do not follow it. Draugr requires the opposite, for the reason
+in the previous entry, and `dr-doctor` fails a project that is not under
+`/mnt/<drive>/`. Draugr also causes the toast: `dr-sync`, `dr-merge`,
+`dr-send` and `dr-status` all run Git on the host repository.
+
+The toast's own "Don't Show Again" button cannot work. It runs `wslhost.exe`,
+which writes the setting with `RegSetKeyValueW`. That function opens a
+registry subkey and never creates one, so on a machine where the
+`Notifications` key does not exist the write fails. `wslhost.exe` is
+headless, so the click looks like it worked and the toast comes back.
+
+`reg.exe add` does create the missing key. Run this from WSL:
+
+```bash
+reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\Notifications' /v DrvFsPerfDisabled /t REG_DWORD /d 1 /f
+wsl.exe --shutdown
+```
+
+The single quotes keep the backslashes intact. `HKCU` needs no elevation.
+The shutdown is needed because WSL reads the setting once, when a session's
+telemetry worker starts.
+
+Draugr never writes this value for you. `dr-doctor` reports it and names the
+command, and says nothing once any non-zero value is set.
+
+### `Failed to add the host to the list of known hosts`
+
+```text
+Failed to add the host to the list of known hosts (<sbx home>/sandboxes/config/ssh/known_hosts)
+```
+
+ssh writes that file and does not create the directory above it. The
+connection still works and `dr-sync` still reports correctly, so this is
+noise rather than a failure, but it appears on every transfer.
+
+`dr-setup` now creates the directory. On a machine configured by an older
+version, run it again, or make the directory yourself using the path in the
+message. `dr-doctor` reports a missing one and prints the `mkdir` command.
+
+### `global network policy has not been initialized`
+
+Every `sbx create` fails with this line, so no mound starts, for any
+project. `sbx reset` leaves a machine in this state.
+
+```powershell
+sbx policy init balanced
+```
+
+That writes default-deny plus the default allow rules. `dr-doctor` reports
+the missing policy and names this command.
+
 ### `jq: command not found`
 
 ```bash

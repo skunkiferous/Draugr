@@ -144,6 +144,25 @@ chmod 700 "$HOME/.ssh"
 touch "$config"
 chmod 600 "$config"
 
+# ssh writes the known-hosts file itself, and it does not create the directory
+# that holds it. sbx makes that directory only when its own 'sbx setup ssh'
+# runs, so a machine configured by dr-setup alone does not have it, and then
+# every dr-sync and dr-mem prints "Failed to add the host to the list of known
+# hosts". The connection still works, so the line reads as noise rather than as
+# a fault, and nothing fixes it.
+#
+# This belongs below the --print exit: a preview must write nothing. It uses
+# the same path the snippet carries, after the LOCALAPPDATA fallback settled
+# which sbx home applies.
+#
+# A failure is not fatal, because the warning it prevents is not fatal either.
+# Report it and carry on.
+_kh_dir=$(dirname "$known_hosts")
+if ! mkdir -p "$_kh_dir" 2>/dev/null; then
+    dr_warn "could not create $_kh_dir"
+    dr_warn "ssh will warn that it cannot record a mound's host key. Commits still work."
+fi
+
 # Use a separate key for WSL so that you can revoke it independently.
 # SSH can reject private keys on a Windows drive because the file
 # permissions look too broad.

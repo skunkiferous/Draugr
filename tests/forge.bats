@@ -377,7 +377,10 @@ forge_key_mound() {
     forge_key_mound
     run env DR_MOCK_STATE=stopped dr-forge key add
     [ "$status" -ne 0 ]
-    [[ "$output" == *'Run dr-up in this project first'* ]]
+    [[ "$output" == *'dr-up'* ]]
+    # The VM is up in this case, so the message must say so rather than leave
+    # the reader to guess whether a second step is coming.
+    [[ "$output" == *'is up, so this is the only step left'* ]]
 
     probe_with vm_running=no
     run dr-forge key add
@@ -390,6 +393,37 @@ forge_key_mound() {
     [[ "$output" == *"18022 serves 'other-vm'"* ]]
     ! grep -F -- '-Mode key-add' "$DR_MOCK_LOG" || return 1
     [ ! -e "$HOME/.ssh/draugr_forge" ]
+}
+
+# The circle this command used to send people round: it checked the mound
+# first, said "run dr-up", and on the next run said "run dr-forge up", by
+# which time the mound was down again. Both prerequisites are now reported
+# together, with a start order that works as one line.
+@test "dr-forge key add: with neither end running, one message names both and the order" {
+    forge_key_mound
+    probe_with vm_running=no
+    run env DR_MOCK_STATE=stopped dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'dr-forge up && dr-up'* ]]
+    # Both ends named, so the reader knows nothing else is waiting.
+    [[ "$output" == *'mock-vm'* ]]
+    [[ "$output" == *'neither runs'* ]]
+    # The single-step advice is what made it a circle. It must not appear
+    # when one step cannot be enough.
+    [[ "$output" != *'is up, so this is the only step left'* ]]
+    [ ! -e "$HOME/.ssh/draugr_forge" ]
+}
+
+# A tunnel fault has nothing to do with the mound, so when the mound is up
+# the helper's own reason must survive rather than be replaced by the
+# combined line. This is the case that capturing its output could have eaten.
+@test "dr-forge key add: a running mound keeps the tunnel's own reason" {
+    forge_key_mound
+    probe_with fwd_vm=other-vm
+    run dr-forge key add
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"18022 serves 'other-vm'"* ]]
+    [[ "$output" != *'dr-forge up && dr-up'* ]]
 }
 
 @test "dr-forge doctor: points a running project mound without a key to key add" {

@@ -16,12 +16,24 @@ dr_test_setup() {
     # in tests/mem.bats do exactly that comparison.
     DR_TMP=$(cd "$(mktemp -d)" && pwd -P)
     export DR_TMP
-    export DRAUGR_SBX="$DR_ROOT/tests/mocks/sbx"
     export DRAUGR_CONFIG_HOME="$DR_TMP/config"
     export DR_MOCK_LOG="$DR_TMP/sbx.log"
     export HOME="$DR_TMP/home"
     mkdir -p "$HOME" "$DRAUGR_CONFIG_HOME"
     : > "$DR_MOCK_LOG"
+
+    # Point sbx at a throwaway root, for every suite and not only the ones
+    # that ask. Draugr derives the sbx state directory from the location of
+    # sbx.exe, so a mock inside the checkout makes that directory the checkout
+    # itself, and a command that creates something under it then writes into
+    # the working tree. dr-setup now creates the ssh config directory, which
+    # is exactly such a command. Worse, when the derived directory holds no
+    # 'sandboxes', dr-setup falls back to the real LOCALAPPDATA, so a test
+    # would write into the sbx installation of whoever runs it.
+    #
+    # Suites that call dr_fake_sbx_root themselves still work: it is
+    # idempotent, and it reports the same paths.
+    dr_fake_sbx_root
     # A custom fixture root can be inside a checkout. Plain-directory tests
     # must never discover or write the enclosing real repository.
     local fixture_root

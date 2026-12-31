@@ -17,6 +17,8 @@
 #   DR_MOCK_SECRETS     Space-separated service names that `secret ls` reports.
 #   DR_MOCK_FAIL_AFTER  With DR_MOCK_FAIL_AT, let the first N matching calls
 #                       succeed and fail the rest.
+#   DR_MOCK_POLICY_UNINIT  Answer 'policy ls' as a machine with no global
+#                       network policy, the state left by 'sbx reset'.
 set -euo pipefail
 
 # Keep logging independent of the result. Under set -e, a failed append once
@@ -266,6 +268,15 @@ policy)
         exit 0
         ;;
     ls)
+        # After 'sbx reset' there is no global network policy, and then this
+        # query and every 'sbx create' answer with the same line. Draugr
+        # matches that message, because sbx uses one non-zero status for a
+        # missing policy and for a query that failed for its own reasons.
+        # Use DR_MOCK_FAIL_AT="policy ls" for the second of those.
+        if [ -n "${DR_MOCK_POLICY_UNINIT:-}" ]; then
+            printf 'global network policy has not been initialized\n' >&2
+            exit 1
+        fi
         case " $* " in *" --json "*) ;; *) printf 'mock sbx: %s
 ' "$*"; exit 0 ;; esac
         printf 'mock sbx: %s

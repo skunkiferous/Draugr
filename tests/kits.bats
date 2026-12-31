@@ -608,6 +608,34 @@ build_mound() {
     grep -q 'Host \*\.sbx' "$HOME/.ssh/config"
 }
 
+# ssh writes the known-hosts file and not the directory that holds it. While
+# that directory is missing, every dr-sync and dr-mem prints "Failed to add
+# the host to the list of known hosts". The connection still works, so the
+# line reads as noise and nothing ever fixed it.
+#
+# The path is written out here rather than derived from the code under test.
+# A path that only agrees with itself is untested, which is why the helper
+# spells out its layout too.
+@test "dr-setup: creates the directory that holds the known-hosts file" {
+    local sshdir="$DR_TMP/sbxroot/sandboxes/config/ssh"
+    [ ! -d "$sshdir" ]
+    run dr-setup
+    [ "$status" -eq 0 ]
+    [ -d "$sshdir" ]
+    # The directory it made must be the one the block tells ssh to use.
+    grep -q "UserKnownHostsFile \"$sshdir/known_hosts\"" "$HOME/.ssh/config"
+}
+
+@test "dr-setup --print: makes no known-hosts directory" {
+    # A preview shows the configuration and writes nothing, so the check
+    # above must not pass by having run at all.
+    local sshdir="$DR_TMP/sbxroot/sandboxes/config/ssh"
+    run dr-setup --print
+    [ "$status" -eq 0 ]
+    [ ! -d "$sshdir" ]
+    [[ "$output" == *"$sshdir/known_hosts"* ]]
+}
+
 # --- the kit name sbx will accept ---------------------------------------------
 #
 # sbx requires "lowercase alphanumeric with hyphens, 1-64 chars".

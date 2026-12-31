@@ -74,13 +74,61 @@ printf '\n%sHost%s\n' "$_DR_BOLD" "$_DR_OFF"
 
 # Two independent signs. Some shells do not set WSL_DISTRO_NAME (cron, some IDE
 # terminals), but /proc/version always names the kernel.
+_is_wsl=0
 if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+    _is_wsl=1
     ok "WSL" "${WSL_DISTRO_NAME:-detected}"
 else
     soft "WSL" "not detected" \
         "Draugr is for WSL2 on Windows. It runs sbx.exe, translates /mnt/c" \
         "paths, and connects to the mound through the *.sbx ssh transport." \
         "Draugr does not support other platforms yet."
+fi
+
+# WSL offers advice that Draugr forbids. It shows a "Performance Tip" toast
+# asking you to move an I/O-heavy project onto the Linux file system, while
+# dr-doctor fails a project that is not under /mnt/<drive>/, because sbx mounts
+# Windows paths. Draugr also causes the toast: dr-sync, dr-merge, dr-send and
+# dr-status all run git on a repository it insists lives on a Windows drive.
+#
+# The toast's own "Don't Show Again" button cannot work. wslhost.exe writes the
+# value with RegSetKeyValueW, which opens a subkey and never creates one, so on
+# a machine without the Notifications key the write fails. wslhost.exe is
+# headless, so the click looks like it worked and the toast returns forever.
+# 'reg.exe add' does create the missing level, which is the whole remedy.
+#
+# A note, not a warning: nothing here is broken, and a warning on every machine
+# that has not silenced a cosmetic toast would make the verdict worse for
+# nothing. Say nothing at all once it is silenced, rather than print a tick for
+# something that is not Draugr's to own.
+#
+# Guards: not WSL (which is also the CI runner), and WSL interop turned off in
+# wsl.conf, which leaves no reg.exe. Neither may fail the script under set -e.
+#
+# No test fails when the _is_wsl guard is removed, and that is recorded here
+# rather than covered. A test cannot change /proc/version, so it could only
+# skip on a WSL host, and a new skip reason fails the workflow's skip guard.
+# The guard still earns its place: it states the intent, and it is the only
+# one left on a machine that is not WSL but does carry a reg.exe. The
+# command -v guard below is what actually keeps the line away on the runner.
+if [ "$_is_wsl" = 1 ] && command -v reg.exe >/dev/null 2>&1; then
+    # The service reads the value and treats 0 as "notifications on", so compare
+    # the value and do not merely test that it exists. reg.exe emits CRLF.
+    # An absent value and an absent key print the same line, and both mean the
+    # toast is active, so they need no telling apart.
+    _toast=$(reg.exe query \
+        'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\Notifications' \
+        /v DrvFsPerfDisabled 2>/dev/null | tr -d '\r' \
+        | awk '$1 == "DrvFsPerfDisabled" { print $3 }') || _toast=
+    case "$_toast" in
+        ""|0x0)
+            note "WSL performance toast" "active, and its advice contradicts Draugr" \
+                "WSL offers to move your project off the Windows drive that Draugr" \
+                "requires. Its 'Don't Show Again' button writes to a registry key" \
+                "Windows never created, so the click fails and the toast returns." \
+                "Silence it:  reg.exe add 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Notifications' /v DrvFsPerfDisabled /t REG_DWORD /d 1 /f" \
+                "Then:        wsl.exe --shutdown" ;;
+    esac
 fi
 
 if version_ge "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}" 4.2; then
@@ -241,6 +289,40 @@ if sbx_path=$(dr_find_sbx 2>/dev/null); then
             # Not a tick: nothing was measured, and a 2 must never read as a 0.
             note "sbx state alias" "the sbx log does not name a state junction" ;;
     esac
+
+    # The global network policy. After 'sbx reset' there is none, and then every
+    # 'sbx create' fails with the same line that 'sbx policy ls' prints, so no
+    # mound starts for any project. Draugr never runs 'sbx policy init' and
+    # never looked for it, and a dr-doctor run against that state reported two
+    # unrelated problems and not this one.
+    #
+    # Ask only when the daemon answers. A stopped daemon can report no policy,
+    # and the daemon line above already covers that case.
+    if [ "$_daemon" = running ]; then
+        # Match the message, not the exit status. sbx returns the same non-zero
+        # status for a missing policy and for a query that failed for its own
+        # reasons, so the status cannot tell them apart. A query that failed for
+        # another reason must not read as "the policy is fine" OR as "there is
+        # no policy", so it gets its own result.
+        _pol_rc=0
+        _pol=$("$sbx_path" policy ls 2>&1) || _pol_rc=$?
+        case "$_pol" in
+            *"not been initialized"*)
+                bad "global network policy" "not initialized" \
+                    "While there is none, every 'sbx create' fails with that same" \
+                    "line, so no mound starts, for any project on this machine." \
+                    "Fix:  sbx policy init balanced" \
+                    "That writes default-deny plus the default allow rules." ;;
+            *)
+                if [ "$_pol_rc" -eq 0 ]; then
+                    ok "global network policy" "initialized"
+                else
+                    soft "global network policy" "could not be read" \
+                        "'sbx policy ls' failed and did not report a missing policy." \
+                        "Read it yourself:  sbx policy ls"
+                fi ;;
+        esac
+    fi
 else
     bad "sbx.exe" "not found" \
         "sbx is a Windows binary. By default, it is not on the PATH of WSL." \
@@ -314,6 +396,45 @@ if [ -f "$ssh_config" ] && grep -qE '^[[:space:]]*Host[[:space:]]+\*\.sbx' "$ssh
     else
         bad "*.sbx block" "the block has no sbx ProxyCommand" \
             "Rewrite it with:  dr-setup --force"
+    fi
+
+    # ssh writes the known-hosts file, and it does not create the directory that
+    # holds it. When that directory is missing, every dr-sync and dr-mem prints
+    # "Failed to add the host to the list of known hosts". The connection still
+    # works, so the line reads as noise rather than as a fault, and nothing
+    # fixes it. dr-setup now creates the directory; this check is for the
+    # machines it already configured.
+    #
+    # Read the path out of the block instead of deriving it a second time.
+    # dr-setup settled which sbx home applies, including its LOCALAPPDATA
+    # fallback, and a second derivation here could name a file that ssh does
+    # not read. Scope the search to the *.sbx block: an ssh configuration may
+    # set UserKnownHostsFile for other hosts as well.
+    # Take everything after the keyword, and not field 2. A Windows user name
+    # with a space in it puts a space in this path, and field 2 would stop at
+    # it. The value is quoted in the block Draugr writes, so strip the quotes
+    # after, not before.
+    _kh=$(awk '
+        /^[[:space:]]*Host[[:space:]]+\*\.sbx/ { inblock = 1; next }
+        inblock && /^[[:space:]]*Host[[:space:]]/ { inblock = 0 }
+        inblock && tolower($1) == "userknownhostsfile" {
+            sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "")
+            sub(/[[:space:]]+$/, "")
+            print
+            exit
+        }
+    ' "$ssh_config" | tr -d '"')
+    if [ -n "$_kh" ]; then
+        _khdir=$(dirname "$_kh")
+        if [ -d "$_khdir" ]; then
+            ok "known_hosts directory" "present"
+        else
+            soft "known_hosts directory" "$_khdir is missing" \
+                "ssh cannot record the host key of a mound there, so dr-sync and" \
+                "dr-mem print 'Failed to add the host to the list of known hosts'." \
+                "Commits still move: the warning is noise, not a failure." \
+                "Fix:  mkdir -p $(printf '%q' "$_khdir")"
+        fi
     fi
 else
     bad "*.sbx block" "missing from ~/.ssh/config in WSL" \

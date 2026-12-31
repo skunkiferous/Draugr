@@ -165,6 +165,11 @@ the same translation.
 A drive letter mapped to WSL with `subst` still fails. See the project test for the sequence
 and results. [Design notes](DESIGN.md#repos-on-ext4-via-a-subst-drive)
 
+WSL itself gives the opposite advice. It shows a "Performance Tip" toast asking you to move
+an I/O-heavy project to the Linux file system, and its "Don't Show Again" button does not
+work. `dr-doctor` reports this and names the command that silences it.
+[How to silence it](TROUBLESHOOTING.md#wsl-offers-to-move-your-project-off-the-windows-drive)
+
 ---
 
 ## Editing in the mound
