@@ -5726,6 +5726,147 @@ dr_send_state() {
     fi
 }
 
+# dr_send_reflog_missing <branch>: true when the host branch has no reflog.
+#
+# git reflog show exits 0 and prints nothing when the reflog file is gone, so
+# the exit status cannot be used. It exits 128 for a branch that does not
+# exist, which also prints nothing and needs the same answer here. Test the
+# output, never the status.
+dr_send_reflog_missing() {
+    [ -z "$(git -C "$DR_REPO" reflog show --format='%H' "$1" 2>/dev/null)" ]
+}
+
+# dr_send_classify <branch> <clone>: say where the mound's extra commits
+# came from.
+#
+# A fast-forward fails when the mound's branch holds commits the host's
+# branch does not. There are two very different reasons for that, and the
+# right advice is the opposite in each case.
+#
+# Print one line per extra commit:
+#     <sha> <class> <subject>
+#
+#   dropped  the host's branch pointed at this commit and later moved off it.
+#            A rebase, an amend or a reset on the host does that.
+#   new      the host has never held this object, so it is the agent's own
+#            work. A reset in the mound would destroy the only copy.
+#   unknown  the host holds the object, but the branch's reflog never shows
+#            the branch pointing at it. dr-sync brings the agent's objects to
+#            the host without moving the branch, so unmerged agent work looks
+#            like this once a sync has run.
+#
+# The object test has to come first. Without it, agent work the host has
+# never seen would fall through to the reflog test, find nothing, and be
+# reported as something Draugr cannot classify.
+#
+# The mound is asked once. An sbx exec round trip costs about 750 ms, so the
+# whole list arrives in one call and every test after it is a local Git call
+# on the host.
+#
+# Return 1 and print nothing if the mound cannot be asked.
+dr_send_classify() {
+    local branch=$1 clone=$2
+    local ahead reflog sha subject class
+
+    ahead=$(dr_sbx exec "$DRAUGR_SANDBOX" \
+                git -C "$clone" log --format='%H %s' "host/$branch..$branch" 2>/dev/null) \
+        || return 1
+
+    reflog=$(git -C "$DR_REPO" reflog show --format='%H' "$branch" 2>/dev/null) || reflog=
+
+    # sbx can end each line with a carriage return. %H comes first, so the
+    # sha is never the field that carries it and the reflog match is safe.
+    # The subject is the field that carries it, and the subject goes into
+    # the message the user reads. Strip it here, once.
+    printf '%s\n' "$ahead" | tr -d '\r' | while IFS=' ' read -r sha subject; do
+        [ -n "$sha" ] || continue
+        if ! git -C "$DR_REPO" cat-file -e "$sha^{commit}" 2>/dev/null; then
+            class=new
+        elif printf '%s\n' "$reflog" | grep -qxF "$sha"; then
+            class=dropped
+        else
+            class=unknown
+        fi
+        printf '%s %s %s\n' "$sha" "$class" "$subject"
+    done
+}
+
+# dr_send_class_list <class> <lines>: format the commits of one class as an
+# indented short sha and subject, one per line.
+dr_send_class_list() {
+    printf '%s\n' "$2" | awk -v want="$1" '
+        $2 == want {
+            sha = substr($1, 1, 9)
+            $1 = ""
+            $2 = ""
+            sub(/^[[:space:]]+/, "")
+            printf "    %s  %s\n", sha, $0
+        }'
+}
+
+# dr_send_class_count <class> <lines>: how many commits are of one class.
+dr_send_class_count() {
+    printf '%s\n' "$2" | awk -v want="$1" '$2 == want { n++ } END { print n + 0 }'
+}
+
+# dr_send_merge_step <clone> <branch> <mode>: the mound's half of a merge,
+# in ONE call.
+#
+# dr-send used to pay five sbx exec round trips for a --merge: the fetch, a
+# clean-tree test, the checked-out branch, the merge itself, and a rev-parse
+# of the result. One round trip from WSL costs about 750 ms, so the four
+# after the fetch cost about 3 s of waiting on a mound that is already warm.
+# They are one script, and this is it.
+#
+# Print one status line, which is all the caller parses:
+#
+#   dirty            the clone has uncommitted changes
+#   other <branch>   a different branch is checked out
+#   checked          mode was not merge, and both tests passed
+#   noff             the fast-forward was refused
+#   ok <sha>         merged, and HEAD is now <sha>
+#
+# When the merge is refused, what Git said follows on later lines. The
+# caller may show it; nothing reads it.
+#
+# mode is "merge" to merge, or anything else to stop after the two tests,
+# which is what --reset needs before it classifies the commits itself.
+#
+# An empty result means the mound could not be asked. That is not the same
+# as any answer above, and the caller must not read it as one: treating a
+# failed call as "dirty" is how this used to report uncommitted changes in
+# a mound it had never reached.
+dr_send_merge_step() {
+    local clone=$1 branch=$2 mode=$3
+    # shellcheck disable=SC2016  # the mound shell expands $1, $2 and $3
+    dr_mound_sh '
+        : dr_send_merge_step
+        clone=$1
+        branch=$2
+        mode=$3
+        if ! git -C "$clone" diff --quiet HEAD 2>/dev/null; then
+            echo dirty
+            exit 0
+        fi
+        head=$(git -C "$clone" symbolic-ref --short HEAD 2>/dev/null) || head=
+        if [ -n "$head" ] && [ "$head" != "$branch" ]; then
+            echo "other $head"
+            exit 0
+        fi
+        if [ "$mode" != merge ]; then
+            echo checked
+            exit 0
+        fi
+        if ! out=$(git -C "$clone" merge --ff-only "host/$branch" 2>&1); then
+            echo noff
+            printf "%s\n" "$out"
+            exit 0
+        fi
+        merged=$(git -C "$clone" rev-parse HEAD 2>/dev/null) || merged=
+        echo "ok $merged"
+    ' "$clone" "$branch" "$mode"
+}
+
 # dr_tracking_ref: print <remote>/<branch> for comparison with the local branch.
 dr_tracking_ref() {
     printf '%s/%s' "$DRAUGR_REMOTE" "$DRAUGR_BRANCH"

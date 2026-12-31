@@ -104,6 +104,32 @@ Its current branch stays in place. The host's tracking branch
 The agent can run `git merge host/main` in the mound. From the host,
 use `dr-send --merge` to fast-forward a clean clone on the branch you sent.
 
+### When the fast-forward cannot happen
+
+The mound's branch has commits yours does not. Two different things look the
+same here, and `dr-send` tells them apart before it advises you.
+
+It asks the mound once for the commits it has that `host/<branch>` does not,
+then checks each one against your repository. A commit whose object the host
+has never held is the agent's own work. A commit whose sha appears in your
+branch's reflog is one your branch pointed at and left, which a rebase, an
+amend or a reset does.
+
+For the agent's own work, run `dr-sync` and merge or rebase on the host.
+
+For commits your history dropped, **do not merge `host/<branch>` in the
+mound**. That puts them back, along with any file the rewrite removed. Run
+`dr-send --reset` instead. It classifies the commits again, refuses unless
+every one of them is a commit your branch dropped, and asks before it moves
+anything. Add `--yes` to answer that question in advance.
+
+A reset does not finish a history rewrite. The commits stay in the mound as
+objects and in its reflog, and only `dr-up --recreate` removes them.
+
+When the two kinds are mixed, or your branch has no reflog, `dr-send` lists
+what it found and offers no reset, because a reset would destroy whatever is
+not a dropped commit.
+
 To copy an uncommitted file, such as a log or scratch output, use `dr-cp`.
 
 ```bash

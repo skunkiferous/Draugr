@@ -19,6 +19,11 @@
 #                       succeed and fail the rest.
 #   DR_MOCK_POLICY_UNINIT  Answer 'policy ls' as a machine with no global
 #                       network policy, the state left by 'sbx reset'.
+#   DR_MOCK_STEP_OUT    Answer dr_send_merge_step with this exact text
+#                       instead of running its script. The step does the
+#                       clean-tree test, the branch test, the merge and the
+#                       rev-parse in ONE call, so DR_MOCK_FAIL_AT can no
+#                       longer fail just one of them.
 set -euo pipefail
 
 # Keep logging independent of the result. Under set -e, a failed append once
@@ -152,6 +157,16 @@ EOF
 # Run the command against the fixture when DR_MOCK_MOUND is set. Map
 # absolute mound paths into that directory. Leave scripts and flags as written.
 exec)
+    # Stand in for the whole merge step, which is one script and therefore
+    # one call. A test cannot fail a single git command inside it.
+    if [ -n "${DR_MOCK_STEP_OUT:-}" ]; then
+        case "$*" in
+            *dr_send_merge_step*)
+                printf '%s\n' "$DR_MOCK_STEP_OUT"
+                exit 0
+                ;;
+        esac
+    fi
     if [ -z "${DR_MOCK_MOUND:-}" ]; then
         printf 'mock sbx: %s\n' "$*"
         # By default the mound already has rsync. Set DR_MOCK_NO_RSYNC=1 to

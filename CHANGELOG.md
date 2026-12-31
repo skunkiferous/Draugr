@@ -34,6 +34,20 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 - `DRAUGR_NODE_AUTO`, default `true`, turns that kit off. The only thing it
   saves is one `apt-get` while a mound is created.
   [Configuration](docs/CONFIG.md#draugr_node_auto)
+- `dr-send --merge` says why a fast-forward could not happen. It asks the
+  mound once for the commits it has that `host/<branch>` does not, then
+  checks each against your repository: an object the host has never held is
+  the agent's own work, and a sha in your branch's reflog is a commit your
+  branch pointed at and left. The advice differs for each, and for a mixed
+  set, or a branch with no reflog, it lists what it found and advises
+  nothing. [Workflow](docs/WORKFLOW.md)
+- `dr-send --reset` discards mound commits that your own history dropped. It
+  classifies the commits again rather than trust the message you read,
+  refuses unless every commit ahead is one your branch dropped, needs a
+  clean tree in the mound, and asks before it moves anything. It then says
+  that the commits remain in the mound as objects and in its reflog, so a
+  reset does not finish a history rewrite; only `dr-up --recreate` does.
+- `dr-send -y`, `--yes`, answers the `--reset` confirmation in advance.
 
 ### Removed
 
@@ -56,9 +70,20 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   you list in `DRAUGR_KIT` still does, because that one you chose. `dr-up`
   says so when it creates the mound, and the mound then runs without a Node
   runtime, so plugin hooks written in JavaScript do not run in it.
+- `dr-send --merge` asks the mound twice instead of five times. The
+  clean-tree test, the checked-out branch, the merge and the reading back of
+  the result are one script now, so only the fetch is a separate call. Each
+  call costs about three quarters of a second, so the command returns about
+  three seconds sooner.
 
 ### Fixed
 
+- `dr-send --merge` reported "The agent has uncommitted changes" for a mound
+  it had never reached. It asked whether the clone was clean and read a
+  failed call as a dirty tree, so an unreachable mound and a mound in the
+  middle of an edit gave the same message and only one of them was true. The
+  mound now answers with a status word, and no answer at all is its own
+  case: Draugr says it could not run the merge and points at `dr-status`.
 - `dr-kit validate` reported success for a project whose own kit is missing.
   It answered "did any kit resolve" by counting them, which was the same
   question only while every kit came from `DRAUGR_KIT`. Now that Draugr adds
