@@ -48,8 +48,23 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   only append, and requires the kits a mound was built with to stay at the
   start of the list, so a kit added at the end would make every later
   `dr-kit apply` fail and demand a recreate instead.
+- When `sbx.exe` cannot be given the path of the Node kit, Draugr leaves the
+  kit out instead of failing. That happens for an installation outside
+  `/mnt/<drive>` on a machine with no `$WSL_DISTRO_NAME`, and it used to stop
+  `dr-up`, `dr-kit validate`, `dr-kit drift` and `dr-kit adopt`. Draugr adds
+  this kit by itself, so it must not stop a command you did ask for; a kit
+  you list in `DRAUGR_KIT` still does, because that one you chose. `dr-up`
+  says so when it creates the mound, and the mound then runs without a Node
+  runtime, so plugin hooks written in JavaScript do not run in it.
 
 ### Fixed
+
+- `dr-kit validate` reported success for a project whose own kit is missing.
+  It answered "did any kit resolve" by counting them, which was the same
+  question only while every kit came from `DRAUGR_KIT`. Now that Draugr adds
+  a kit by itself there is always one, so the count said yes while nothing
+  you named had been found. It compares the entries you listed against the
+  ones it could not find, which is what its message always said it tested.
 
 - `dr-setup` creates the directory that holds the sbx known-hosts file.
   Without it, every `dr-sync` and `dr-mem` printed `Failed to add the host to

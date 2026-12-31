@@ -176,6 +176,80 @@ make_kit_v3() {
     [ -z "$output" ]
 }
 
+@test "dr_kit_refs: leaves out the Node kit when sbx.exe cannot read its path" {
+    # The CI runner's checkout is outside /mnt/<drive> and sets no
+    # WSL_DISTRO_NAME, so dr_path_win_kit cannot write the kit path for
+    # sbx.exe. The kit is then unusable to every command, so it leaves the
+    # list here rather than at each caller. The suite's setup exports
+    # WSL_DISTRO_NAME, so unset it for this test.
+    unset WSL_DISTRO_NAME
+    DRAUGR_AGENT=claude dr_agent_load
+    export DRAUGR_NODE_AUTO=true DRAUGR_KIT=
+    local alt="$DR_TMP/outside-node-kit"
+    mkdir -p "$alt"
+
+    DR_NODE_KIT="$alt" run dr_node_kit_ref
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+
+    # With a readable path it is still in the list, or the test above would
+    # pass for any reason at all.
+    DR_NODE_KIT="$alt" WSL_DISTRO_NAME=Test run dr_node_kit_ref
+    [ "$status" -eq 0 ]
+    [ "$output" = "$alt" ]
+}
+
+@test "dr-up: builds the mound without the Node kit and says what it lacks" {
+    unset WSL_DISTRO_NAME
+    export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true DRAUGR_KIT=
+    local alt="$DR_TMP/outside-node-kit"
+    mkdir -p "$alt"
+    DR_NODE_KIT="$alt" DR_MOCK_STATE=absent run dr-up
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Node kit is not being applied"* ]]
+    [[ "$output" == *"JavaScript will not run"* ]]
+    # The mound is still created, and without that kit on the command line.
+    [[ "$(calls create)" == *"--name"* ]]
+    [[ "$(calls create)" != *"$alt"* ]]
+}
+
+@test "dr-kit: still works when sbx.exe cannot read the Node kit path" {
+    # dr-kit converts the kit paths in a loop of its own. While the kit
+    # stayed in the list, every dr-kit action died on it: validate, drift
+    # and adopt, nineteen tests in the CI fixture.
+    unset WSL_DISTRO_NAME
+    export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
+    local alt="$DR_TMP/outside-node-kit"
+    mkdir -p "$alt"
+    make_kit "$REPO/.draugr/kit"
+    DR_NODE_KIT="$alt" DRAUGR_KIT=".draugr/kit" run dr-kit validate
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"cannot write"* ]]
+}
+
+@test "dr-up: still refuses a kit the project asked for that sbx.exe cannot read" {
+    # The control for the test above. A DRAUGR_KIT entry is the user's own
+    # choice, so skipping it quietly would hide what they asked for.
+    unset WSL_DISTRO_NAME
+    export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=false
+    local alt="$DR_TMP/outside-project-kit"
+    make_kit "$alt"
+    DRAUGR_KIT="$alt" DR_MOCK_STATE=absent run dr-up
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot convert $alt"* ]]
+}
+
+@test "dr-kit validate: the Node kit does not hide a missing project kit" {
+    # dr-kit used to decide this by counting the resolved kits, which worked
+    # only while every kit came from DRAUGR_KIT. With the Node kit applied
+    # there is always one, so a project naming a kit it does not have was
+    # told its kits were valid.
+    export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
+    DRAUGR_KIT=".draugr/kit" run dr-kit validate
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no entry of DRAUGR_KIT resolves to a kit"* ]]
+}
+
 @test "dr_kit_refs: the Node kit comes before the project kits" {
     # Not cosmetic. dr-kit apply requires the kits a mound was built with to
     # stay at the START of the list and can only append. With the Node kit

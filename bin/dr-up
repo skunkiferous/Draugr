@@ -527,6 +527,17 @@ stopped)
 
 # Create the mound before writing the build records and running post-create.
 absent)
+    # Draugr adds the Node kit by itself, and leaves it out when sbx.exe
+    # cannot be given its path, rather than refusing to build the mound.
+    # Report that here: creating the mound is the moment the loss takes
+    # effect, and a mound already built is past being helped.
+    if dr_node_kit_unreadable; then
+        dr_warn "the Node kit is not being applied: sbx.exe cannot read $(dr_node_kit_dir)"
+        printf '  %sPlugin hooks written in JavaScript will not run in this mound.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %sPut the Draugr install on a Windows drive, or set DRAUGR_NODE_AUTO=false.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    fi
     dr_info "creating $DRAUGR_SANDBOX for $DR_REPO_WIN"
     dr_debug "sbx $(printf '%q ' "${create_args[@]}")"
     # Mark the log so we can report only entries from this create attempt.

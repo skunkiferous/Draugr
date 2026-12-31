@@ -382,7 +382,11 @@ stale_tracking_ref() {
     printf 'stale=1\n' > "$REPO/.draugr/create.applied"
     git -C "$REPO" add -f .draugr/create.applied
     git -C "$REPO" commit -qm "a stamp in git, on purpose"
-    DR_MOCK_STATE=absent run dr-up
+    # Turn the Node kit off so create.applied is the only stamp. With a kit
+    # applied, dr-up also writes .draugr/kit.applied, which this fixture has
+    # no ignore rule for, and the warning would then be correct and about a
+    # different file. dr-init adds the rule for a real project.
+    DRAUGR_NODE_AUTO=false DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$output" != *"local stamps as untracked"* ]]
 }

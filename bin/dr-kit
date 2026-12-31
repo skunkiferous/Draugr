@@ -159,11 +159,31 @@ for m in "${missing[@]+"${missing[@]}"}"; do
         "$_DR_DIM" "$DR_REPO" "$store" "$_DR_OFF" >&2
 done
 
-[ ${#refs[@]} -gt 0 ] || dr_die \
-    "no entry of DRAUGR_KIT resolves to a kit" \
-    "DRAUGR_KIT is '$DRAUGR_KIT', from ${DR_ORIGIN[DRAUGR_KIT]}." \
-    "Make a starter kit with:  dr-init" \
-    "The kits in your library:  dr-kit list"
+# Count the entries the project actually asked for.
+#
+# The number of resolved refs used to answer this on its own, because every
+# ref came from DRAUGR_KIT. Draugr now adds kits of its own: with the Node
+# kit applied, a project whose own kit is missing still has one ref, and the
+# check below passed while nothing the user named had been found. Compare
+# the entries against the missing ones instead, which is what the message
+# has always claimed to test.
+_asked=0
+if [ -n "$DRAUGR_KIT" ]; then
+    read -ra _entries <<< "$DRAUGR_KIT"
+    _asked=${#_entries[@]}
+fi
+
+# Stop when the project named kits and none of them was found, and also when
+# nothing at all resolved. The second case covers an empty DRAUGR_KIT with no
+# kit from Draugr either.
+if { [ "$_asked" -gt 0 ] && [ "$_asked" -eq ${#missing[@]} ]; } \
+   || [ ${#refs[@]} -eq 0 ]; then
+    dr_die \
+        "no entry of DRAUGR_KIT resolves to a kit" \
+        "DRAUGR_KIT is '$DRAUGR_KIT', from ${DR_ORIGIN[DRAUGR_KIT]}." \
+        "Make a starter kit with:  dr-init" \
+        "The kits in your library:  dr-kit list"
+fi
 
 hash_file=$(dr_kit_stamp)
 

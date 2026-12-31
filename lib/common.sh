@@ -3428,11 +3428,47 @@ dr_kit_name_conflicts() {
 # only thing it saves is one apt-get during mound creation.
 dr_node_kit_ref() {
     local dir
+    dr_node_kit_wanted || return 1
+    dir=$(dr_node_kit_dir)
+    # sbx.exe reads a kit on the host. A path that cannot be written for it
+    # makes the kit unusable to every command, not to one of them, so leave
+    # it out of the list instead of letting each command fail on it.
+    #
+    # Draugr adds this kit by itself. The user did not ask for it, so it
+    # must not stop a command they did ask for. An entry they put in
+    # DRAUGR_KIT still stops the command, because that one they chose.
+    #
+    # Deciding here is what keeps the consumers consistent: dr-up's command
+    # line, the build record it writes, the drift report and dr-kit apply
+    # all read this same list. dr-kit apply in particular slices its kit
+    # arguments and its refs with one index, so a kit dropped from only one
+    # of the two would misalign them.
+    dr_path_win_kit "$dir" >/dev/null 2>&1 || return 1
+    printf '%s' "$dir"
+}
+
+# dr_node_kit_dir: print where the Node kit lives, whether it applies or not.
+# One definition, so the readers below cannot drift apart from each other.
+dr_node_kit_dir() {
+    printf '%s' "${DR_NODE_KIT:-$DRAUGR_SHARE/node-kit}"
+}
+
+# dr_node_kit_wanted: true when this agent should get the Node kit and the
+# kit is on disk. It says nothing about whether sbx.exe can read the path.
+dr_node_kit_wanted() {
     dr_is_true "${DRAUGR_NODE_AUTO:-}" || return 1
     dr_agent_needs_node || return 1
-    dir=${DR_NODE_KIT:-$DRAUGR_SHARE/node-kit}
-    [ -d "$dir" ] || return 1
-    printf '%s' "$dir"
+    [ -d "$(dr_node_kit_dir)" ]
+}
+
+# dr_node_kit_unreadable: true when the Node kit applies to this agent but
+# sbx.exe cannot be given its path, so dr_node_kit_ref leaves it out.
+#
+# dr-up reports this when it creates a mound, which is the one moment the
+# loss takes effect. Nothing else needs to ask.
+dr_node_kit_unreadable() {
+    dr_node_kit_wanted || return 1
+    ! dr_path_win_kit "$(dr_node_kit_dir)" >/dev/null 2>&1
 }
 
 # dr_kit_refs: print each resolved DRAUGR_KIT item in configuration order.
