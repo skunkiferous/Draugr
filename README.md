@@ -378,6 +378,8 @@ DRAUGR_REMOTE=draugr                 # name of the git remote pointing at the sa
 DRAUGR_REQUIRE_CLEAN=true            # refuse dr-go with a dirty tree — the clone only sees commits
 DRAUGR_AUTO_SYNC=true                # fetch on detach, before and after dr-merge, and after dr-send
 DRAUGR_SEND_MERGE=false              # true makes a plain dr-send fast-forward the agent's branch too
+DRAUGR_AUTO_SEND=false               # true sends your commits into the mound when dr-go starts
+DRAUGR_AUTO_MERGE=off                # off, ff-only or on: merge the agent's commits when you detach
 ```
 
 The mound clones committed history. The clean-tree check catches

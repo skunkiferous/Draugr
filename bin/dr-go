@@ -109,6 +109,12 @@ elif dr_is_true "$DRAUGR_AGENT_CONTINUE" && [ -z "$args_given" ]; then
     dr_debug "DRAUGR_AGENT_CONTINUE is on. Draugr cannot resume sessions for $DRAUGR_AGENT."
 fi
 
+# Settle DRAUGR_AUTO_MERGE now, though nothing merges until you leave the
+# agent. An unknown value is refused with dr_die, and this is the moment for
+# that: at detach it would replace the agent's own exit code, and it would
+# tell you an hour after you could have fixed it.
+dr_auto_merge_mode
+
 # --- the two reasons to refuse ----------------------------------------------
 #
 # A sandbox in clone mode comes from the committed history, so uncommitted work
@@ -384,6 +390,44 @@ fi
 # the terminal check.
 dr_require_tty dr-go
 
+# Send the host's commits into the mound before the agent starts, so the
+# session begins from what you have now rather than from whatever the mound
+# saw the last time you ran dr-send. Off unless DRAUGR_AUTO_SEND says so.
+#
+# This runs here, and not earlier, for three reasons. dr-up above has made
+# the mound exist and run. The model and session checks above can still
+# refuse the session, and there is no point sending into a mound you are
+# about to walk away from. And it is before pre-attach, so a hook sees the
+# sent state.
+if dr_is_true "$DRAUGR_AUTO_SEND" && [ -x "$_dr_bin/dr-send" ]; then
+    # Send only to a clone. With a read-write mount of the working tree
+    # there is no second repository to fetch into, so the send means
+    # nothing, and an unreadable mount state is not something to guess at.
+    #
+    # $tree holds this already, from the check above. It came from
+    # sandboxd and not from DRAUGR_CLONE, because that key configures the
+    # NEXT creation and can disagree with the mound in front of you. Only
+    # where no mound existed yet does it stand in for one, which is right:
+    # dr-up has just built the mound from that very key.
+    case "$tree" in
+        clone)
+            # A failed send is not a reason to refuse the session: the
+            # agent can work, it just cannot see the newest host commits.
+            # Warn and attach.
+            send_rc=0
+            "$_dr_bin/dr-send" --quiet || send_rc=$?
+            case "$send_rc" in
+                0) ;;
+                # 3 says the commits reached host/<branch> and only the
+                # fast-forward was refused. dr-send has already printed
+                # which of the four reasons it was, so name the state, not
+                # the cause.
+                3) dr_warn "Your commits are in the mound, but the agent's branch was not moved." ;;
+                *) dr_warn "Automatic send failed. The agent starts from the commits it already had." ;;
+            esac ;;
+    esac
+fi
+
 dr_hook pre-attach "$DR_REPO"
 
 
@@ -440,8 +484,21 @@ dr_info "left $DRAUGR_SANDBOX"
 dr_hook post-attach "$DR_REPO"
 
 # Fetch the agent's commits into remote-tracking refs. The host branch stays
-# at its current commit until the operator merges.
+# at its current commit until the operator merges, or until
+# DRAUGR_AUTO_MERGE says to merge for them.
 dr_auto_sync
+
+# Merge what that fetch brought, if the key asks for it. Off by default.
+#
+# After dr_auto_sync and not before: dr-merge stops when its own fetch moves
+# the tracking ref, and on an ordinary detach the agent has just committed,
+# so that guard would fire every single time. The fetch has happened by
+# here, and the helper passes --no-sync so no second one runs.
+#
+# Before the memory export below, which can take a while on a large
+# transcript. The merge is the part the user is waiting for, and it does
+# not need the mound.
+dr_auto_merge
 
 # Memory out, while the mound is surely still alive. This is the important half
 # of DRAUGR_MEM_SYNC. You can always do the import again. But what the agent

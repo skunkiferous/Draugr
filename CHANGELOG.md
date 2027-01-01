@@ -59,6 +59,36 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   `DRAUGR_SEND_MERGE=true`. That is what you want while the agent is in the
   middle of a task. It does not conflict with `--reset`: both say not to
   fast-forward, so the pair is one request and not two.
+- `DRAUGR_AUTO_SEND`, default `false`. Set it to `true` and `dr-go` sends
+  your host commits into the mound before the agent starts, so each session
+  begins from what you have now. It needs no second key for the merge half:
+  `dr-go` runs a plain `dr-send`, so `DRAUGR_SEND_MERGE` decides whether the
+  agent's branch moves too. Draugr sends only to a clone, and asks sandboxd
+  what the mound has rather than reading `DRAUGR_CLONE`, which configures
+  the next creation and can disagree with the mound in front of you. A
+  failed send warns and attaches rather than refusing the session.
+  [Configuration](docs/CONFIG.md#draugr_auto_send)
+- `dr-send -q`, `--quiet`, says nothing unless something moved. It compares
+  the two records it keeps on the host, so deciding costs no extra round
+  trip to the mound. `dr-go` uses it for the automatic send.
+- `DRAUGR_AUTO_MERGE`, default `off`, merges the agent's commits into your
+  branch when you leave the agent. `DRAUGR_AUTO_SYNC` fetches them; this
+  merges what it fetched. Three values rather than a boolean: `off`,
+  `ff-only`, which moves your branch only where Git needs no merge commit
+  and so can never conflict, and `on`, a full merge. `true` reads as `on`
+  and `false` as `off`; any other value is refused rather than read as
+  `off`, so a typo cannot silently turn it off. Start with `ff-only`.
+  [Configuration](docs/CONFIG.md#draugr_auto_merge)
+- The automatic merge skips quietly rather than failing on the states that
+  are ordinary at detach time: a dirty working tree, nothing fetched yet,
+  and nothing to merge. It never changes `dr-go`'s exit code, which stays
+  the agent's own. It passes `--no-sync`, so it does not run `dr-merge`'s
+  review step, which would otherwise stop every session because the agent
+  has just committed. In `on` mode a conflict is undone with
+  `git merge --abort` and reported as a warning: you would otherwise return
+  to a repository mid-merge without having asked for one, and the commits
+  are in `draugr/<branch>` either way. A merge that worked prints the commit
+  to reset to, because `git merge --abort` cannot undo one of those.
 
 ### Removed
 
@@ -86,6 +116,13 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   the result are one script now, so only the fetch is a separate call. Each
   call costs about three quarters of a second, so the command returns about
   three seconds sooner.
+- `dr-send` exits **3**, not 1, when the commits reached `host/<branch>` but
+  the merge or reset did not happen. The two were one code before, and they
+  need different answers: at 3 your work is in the mound and the agent can
+  merge it, at 1 nothing arrived. `dr-go` reads the 3 and says which it was.
+  Exit codes are covered by semantic versioning, so a script that treats any
+  non-zero `dr-send --merge` as a failed send still works, while one that
+  checks for 1 exactly needs updating.
 
 ### Fixed
 

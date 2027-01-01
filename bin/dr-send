@@ -16,6 +16,10 @@
 #   --no-merge         plain send, even where DRAUGR_SEND_MERGE is true
 #
 #   -y, --yes          answer the --reset confirmation in advance
+#   -q, --quiet        say nothing unless something moved
+#
+# Exit codes: 0 sent, 3 sent but the merge or reset did not happen,
+# 1 the send itself failed.
 set -euo pipefail
 
 DR_PROG=dr-send
@@ -35,6 +39,7 @@ merge=
 merge_flag=
 reset=
 no_sync=
+quiet=
 while [ $# -gt 0 ]; do
     case "$1" in
         --merge)    merge_flag=on ;;
@@ -44,6 +49,7 @@ while [ $# -gt 0 ]; do
         # Only --reset asks anything, so this is the answer to that one
         # question. dr_confirm reads it and refuses without a terminal.
         -y|--yes)   DR_ASSUME_YES=1 ;;
+        -q|--quiet) quiet=1 ;;
         -h|--help)  dr_help "$0"; exit 0 ;;
         *) dr_die "Unknown option $1." "Run dr-send --help" ;;
     esac
@@ -57,6 +63,23 @@ if [ "$merge_flag" = on ] && [ -n "$reset" ]; then
         "--merge fast-forwards the mound to the commits you sent." \
         "--reset discards mound commits that your own history dropped."
 fi
+
+# Once the fetch has succeeded, a failure of the second half is a different
+# thing from a failure of the send. Your commits ARE on host/<branch>, and
+# the agent can merge them itself, so dr-go reports that rather than calling
+# the whole send failed. Before the fetch there is nothing on host/<branch>
+# and a failure is a plain 1.
+#
+# One definition, because the two functions below and the case arms further
+# down all end the command the same way and must agree on the code.
+sent=
+send_die() {
+    if [ -n "$sent" ]; then
+        dr_die_code 3 "$@"
+    else
+        dr_die "$@"
+    fi
+}
 
 # Append the commits of one class to the message, under a heading. Appends
 # nothing at all when that class is empty.
@@ -85,7 +108,7 @@ dr_send_explain() {
     local lines n_dropped n_new n_unknown
     local -a _msg=()
 
-    lines=$(dr_send_classify "$branch" "$clone") || dr_die \
+    lines=$(dr_send_classify "$branch" "$clone") || send_die \
         "Could not fast-forward the mound to host/$branch." \
         "Draugr could not list the mound's extra commits, so it cannot say why." \
         "Run dr-sync to fetch the agent's work, then compare the two branches."
@@ -109,7 +132,7 @@ dr_send_explain() {
             "To discard them in the mound and match the host, run"
             "  dr-send --reset"
         )
-        dr_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
+        send_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
     fi
 
     # The host has never held any of them, so nothing here is a rewrite.
@@ -121,7 +144,7 @@ dr_send_explain() {
             "Fetch them first, then merge or rebase on the host:"
             "  dr-sync"
         )
-        dr_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
+        send_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
     fi
 
     # With no reflog, nothing can tell the agent's work from a dropped
@@ -137,7 +160,7 @@ dr_send_explain() {
             "To keep them, fetch and review on the host:  dr-sync"
             "To discard them, review the list above, then reset inside the mound."
         )
-        dr_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
+        send_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
     fi
 
     # Mixed, or commits the reflog simply does not name. Every set is shown
@@ -150,7 +173,7 @@ dr_send_explain() {
     _msg_add "The agent's own work, which the host has never held ($n_new):" new "$lines"
     _msg_add "Cannot tell ($n_unknown):" unknown "$lines"
     _msg+=("Fetch the agent's work before you decide:  dr-sync")
-    dr_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
+    send_die "Could not fast-forward the mound to host/$branch." "${_msg[@]}"
 }
 
 # dr_send_reset <branch> <clone>: discard mound commits your history dropped.
@@ -163,7 +186,7 @@ dr_send_reset() {
     local lines n_dropped n_other
     local -a _msg=()
 
-    lines=$(dr_send_classify "$branch" "$clone") || dr_die \
+    lines=$(dr_send_classify "$branch" "$clone") || send_die \
         "Draugr could not list the mound's extra commits, so it will not reset." \
         "Run dr-status to check the mound."
 
@@ -186,7 +209,7 @@ dr_send_reset() {
             "A reset would destroy them, and the host has no copy."
             "Fetch them first:  dr-sync"
         )
-        dr_die "Draugr will not reset $branch in the mound." "${_msg[@]}"
+        send_die "Draugr will not reset $branch in the mound." "${_msg[@]}"
     fi
 
     printf '  %sThis discards %s commit(s) in the mound:%s\n' \
@@ -194,11 +217,11 @@ dr_send_reset() {
     dr_send_class_list dropped "$lines" >&2
 
     dr_confirm "Reset the mound's $branch to host/$branch?" \
-        || dr_die "Draugr made no change."
+        || send_die "Draugr made no change."
 
     dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" reset --hard "host/$branch" >/dev/null \
-        || dr_die "The reset failed inside the mound." \
-                  "Run dr-status to check the mound."
+        || send_die "The reset failed inside the mound." \
+                     "Run dr-status to check the mound."
 }
 
 dr_context
@@ -239,12 +262,35 @@ fi
 branch=$DRAUGR_BRANCH
 clone=$(dr_path_mound "$DR_REPO")
 
+# What the two records held before this run. --quiet compares against them
+# to decide whether anything moved, and says nothing when nothing did.
+# Both reads are local, so neither costs a round trip to the mound.
+_was_sent=$(git -C "$DR_REPO" rev-parse --verify --quiet "$(dr_sent_ref)" 2>/dev/null) \
+    || _was_sent=
+_was_merged=$(git -C "$DR_REPO" rev-parse --verify --quiet "$(dr_merged_ref)" 2>/dev/null) \
+    || _was_merged=
+_tip=$(git -C "$DR_REPO" rev-parse "$branch")
+
 # Fetch into a remote-tracking ref so the clone's current branch stays put.
-dr_info "Sending $branch to $DRAUGR_SANDBOX."
+[ -n "$quiet" ] || dr_info "Sending $branch to $DRAUGR_SANDBOX."
+
+# One definition of the fetch, so --quiet can drop Git's progress without
+# the command being written out twice.
+#
+# Git reports the branch it created on stderr, two lines of it, and those
+# are noise for a send nobody typed. A subshell body keeps the redirection
+# from outliving the call, which a plain `exec 2>/dev/null` in a function
+# would not. The failure path below does not read this stream: it asks the
+# mound for its broken refs separately.
+send_fetch() (
+    [ -z "$quiet" ] || exec 2>/dev/null
+    dr_sbx exec "$DRAUGR_SANDBOX" \
+        git -C "$clone" fetch /run/sandbox/source "$branch:refs/remotes/host/$branch"
+)
+
 # A broken ref in the clone can stop any fetch. If Git fails,
 # look for refs it reported as unreadable.
-if ! dr_sbx exec "$DRAUGR_SANDBOX" \
-        git -C "$clone" fetch /run/sandbox/source "$branch:refs/remotes/host/$branch"
+if ! send_fetch
 then
     # Send stderr to the pipe before discarding stdout so the pipe
     # receives only warnings.
@@ -276,19 +322,32 @@ then
         "Run dr-status to check the mound and make sure the clone is at $clone."
 fi
 
+# The commits are in the mound now. Everything after this point can still
+# fail, but it fails with your work already on host/<branch>, so send_die
+# ends the command with 3 instead of 1 from here on.
+sent=1
+
 # Record the delivered branch for dr-status once the fetch succeeds.
 # dr-sync can correct this mark if the clone's host ref is older,
 # for example after dr-up --recreate.
-git -C "$DR_REPO" update-ref "$(dr_sent_ref)" "$(git -C "$DR_REPO" rev-parse "$branch")" \
+git -C "$DR_REPO" update-ref "$(dr_sent_ref)" "$_tip" \
     || dr_warn "Could not record the send for $branch. dr-status may ask you to send it again."
 
-dr_ok "Your commits are on host/$branch inside the mound."
+# With --quiet, say this only when the send moved the record. A dr-go that
+# sends on every session would otherwise repeat it for work the mound has
+# had since the last one.
+if [ -z "$quiet" ] || [ "$_tip" != "$_was_sent" ]; then
+    dr_ok "Your commits are on host/$branch inside the mound."
+fi
 
 # The default transfer is complete. Show how to merge later.
 if [ -z "$merge" ] && [ -z "$reset" ]; then
-    printf '  %sThe agent can run git merge host/%s%s\n' \
-        "$_DR_DIM" "$branch" "$_DR_OFF" >&2
-    printf '  %sUse dr-send --merge to merge from the host.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    if [ -z "$quiet" ]; then
+        printf '  %sThe agent can run git merge host/%s%s\n' \
+            "$_DR_DIM" "$branch" "$_DR_OFF" >&2
+        printf '  %sUse dr-send --merge to merge from the host.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    fi
     # Report only new commits from the agent. The send already reported what
     # reached the mound.
     [ -n "$no_sync" ] || dr_auto_sync_quiet
@@ -318,19 +377,19 @@ case "$_word" in
         # A reset needs one even more: it would discard the edit, and the
         # host has no copy of it.
         if [ -n "$reset" ]; then
-            dr_die \
+            send_die \
                 "The agent has uncommitted changes. Draugr will not reset." \
                 "A reset discards them, and the host has no copy of them." \
                 "Ask the agent to commit or stash, then run dr-send --reset again."
         fi
-        dr_die \
+        send_die \
             "The agent has uncommitted changes. Draugr skipped the merge." \
             "Ask the agent to commit, then run dr-send --merge again." \
             "The commits are available as host/$branch." ;;
     other)
         # The host can have sent main while the agent works elsewhere. A
         # detached HEAD reports nothing and leaves the decision to Git.
-        dr_die \
+        send_die \
             "The mound has $_arg checked out. Draugr skipped the fast-forward of $branch." \
             "host/$branch is in the mound. To merge it into the current branch, run" \
             "  git merge host/$branch            # merge into $_arg" \
@@ -341,7 +400,7 @@ case "$_word" in
         # No recognised answer means the mound was never reached. Reading
         # that as any of the cases above would report something untrue
         # about a clone Draugr has not seen.
-        dr_die \
+        send_die \
             "Could not run the merge in $DRAUGR_SANDBOX." \
             "The commits are available as host/$branch." \
             "Run dr-status to check the mound." ;;
@@ -387,14 +446,14 @@ if [ -n "$reset" ]; then
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sOnly dr-up --recreate removes them. A reset does not finish a history rewrite.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-else
+elif [ -z "$quiet" ] || [ "$_merged" != "$_was_merged" ]; then
     dr_ok "The mound fast-forwarded $branch to the sent commit."
 fi
 
 # Update the host's tracking branch after the merge in the mound. Skip the
 # duplicate report.
 if [ -n "$no_sync" ] || ! dr_auto_sync_enabled; then
-    printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
+    [ -n "$quiet" ] || printf '  %sRun dr-sync to refresh the host view of the mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
 else
     dr_auto_sync_quiet

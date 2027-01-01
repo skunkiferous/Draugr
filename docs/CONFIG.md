@@ -1004,6 +1004,84 @@ merge is refused exits 1, where the same send exits 0 with the key off. That
 is correct, because you asked for a merge and did not get one, but it is a
 change in exit code for an otherwise unchanged command.
 
+### `DRAUGR_AUTO_MERGE`
+The default is `off`. `DRAUGR_AUTO_SYNC` fetches the agent's commits when
+you leave the agent; this merges what it fetched into your branch.
+
+| Value | What happens when you leave the agent |
+|---|---|
+| `off` | Nothing. Your branch stays where it is until you run `dr-merge`. |
+| `ff-only` | Fast-forward your branch to `draugr/<branch>` where Git can. Never writes a merge commit, so it can never conflict. |
+| `on` | A full `git merge`. Writes a merge commit when your branch has moved too, and undoes itself on a conflict. |
+
+`true` is read as `on` and `false` as `off`, because those are the words you
+would type next to `DRAUGR_AUTO_SYNC=true`. Any other value is refused
+rather than read as `off`, so a typo cannot silently turn this off.
+
+**Start with `ff-only`.** It is the value that cannot surprise you: either
+your branch moves to exactly what the agent committed, or nothing happens
+and Draugr says so.
+
+The two keys are separate because a fetch and a merge are not the same
+risk. A fetch writes only remote-tracking refs, so it can neither conflict
+nor lose work, which is why `DRAUGR_AUTO_SYNC` can default to `true`. A
+merge moves your branch.
+
+**What it skips.** The automatic merge passes `--no-sync`, so it does not
+run `dr-merge`'s review step. `dr-merge` normally stops when its own fetch
+moves the tracking ref, so you can read the new commits before merging
+them; at detach the agent has just committed, so that would stop every
+session. Turning this key on is you saying you do not want that review.
+
+**What it will not do.** It skips quietly, rather than failing, when your
+working tree has uncommitted changes, when nothing has been fetched yet,
+and when there is nothing to merge. It never changes `dr-go`'s exit code,
+which stays the agent's own. In `on` mode a conflict is undone with
+`git merge --abort` and reported as a warning: you would otherwise return
+to a repository mid-merge without having asked for one, and the commits are
+in `draugr/<branch>` either way.
+
+A successful merge prints the commit to go back to, because
+`git merge --abort` cannot undo a merge that worked:
+
+```
+  To undo the merge: git reset --hard 1a2b3c4
+```
+
+### `DRAUGR_AUTO_SEND`
+The default is `false`. Set it to `true` and `dr-go` sends your host commits
+into the mound before the agent starts, so the session begins from what you
+have now rather than from whatever the mound saw the last time you ran
+`dr-send`.
+
+It needs no second key for the merge half. `dr-go` runs a plain `dr-send`,
+so `DRAUGR_SEND_MERGE` decides whether the agent's branch is moved as well.
+One key, one meaning, in the manual path and the automatic one.
+
+| `DRAUGR_AUTO_SEND` | `DRAUGR_SEND_MERGE` | what `dr-go` does first |
+|---|---|---|
+| `false` | either | nothing |
+| `true` | `false` | fetches your commits to `host/<branch>` |
+| `true` | `true` | that, and fast-forwards the agent's branch |
+
+This is the safest moment for a fast-forward. During a session it races a
+working agent; at `dr-go` time the agent is not running at all.
+
+**What it costs.** One round trip to the mound, measured at about 0.75 s,
+and a second one if the merge happens too. For scale, starting a mound that
+is already running takes about 0.36 s and a cold start about 4.2 s. The
+default is `false` because that cost lands on every `dr-go`, not because the
+send is risky.
+
+Draugr sends only to a clone. With `DRAUGR_CLONE=false` the agent edits your
+working tree through a read-write mount and there is no second repository to
+fetch into, so the send is skipped. Draugr asks sandboxd what the mound
+actually has rather than reading `DRAUGR_CLONE`, because that key configures
+the next creation and can disagree with the mound in front of you.
+
+A failed send never refuses the session. `dr-go` warns and attaches: the
+agent can work, it just cannot see your newest commits.
+
 ### `DRAUGR_ON_MISSING_REPO`
 Default `fail`. This key tells Draugr what to do if the current directory
 has no Git repository.

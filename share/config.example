@@ -290,6 +290,20 @@
 # mid-task. With this on, a send whose merge is refused exits 1.
 #DRAUGR_SEND_MERGE=false
 
+# Send your host commits into the mound when dr-go starts a session, so
+# the agent begins from what you have now. Costs one round trip to the
+# mound, about 0.75 seconds, on every dr-go. With DRAUGR_SEND_MERGE=true
+# the automatic send moves the agent's branch as well. Skipped when the
+# mound has your working tree mounted read-write instead of a clone.
+#DRAUGR_AUTO_SEND=false
+
+# Merge the agent's commits into your branch when you leave the agent.
+# off, ff-only or on. DRAUGR_AUTO_SYNC fetches them; this merges what it
+# fetched. Start with ff-only: it moves your branch only where Git needs
+# no merge commit, so it cannot conflict. It skips quietly on a dirty
+# tree and never changes the exit code of dr-go.
+#DRAUGR_AUTO_MERGE=off
+
 # Stop the mound after you leave the agent and the sync completes.
 # This also stops services that use published ports or startup commands.
 # A measured idle mound held about 1.4 GB and restarted in four seconds.

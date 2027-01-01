@@ -110,6 +110,19 @@ gives you the plain send back for one run, which is what you want while the
 agent is in the middle of a task.
 [Configuration](CONFIG.md#draugr_send_merge)
 
+To stop running `dr-send` by hand at all, set `DRAUGR_AUTO_SEND=true`.
+`dr-go` then sends before the agent starts, so each session begins from the
+commits you have now. With both keys on, the loop closes in both directions
+without you typing anything.
+
+| moment | direction | key |
+|---|---|---|
+| `dr-go`, before the agent starts | host to mound | `DRAUGR_AUTO_SEND` |
+| `dr-go`, when you leave the agent | mound to host | `DRAUGR_AUTO_SYNC` |
+| `dr-go`, after that fetch | mound to host, into your branch | `DRAUGR_AUTO_MERGE` |
+
+[Configuration](CONFIG.md#draugr_auto_send)
+
 ### When the fast-forward cannot happen
 
 The mound's branch has commits yours does not. Two different things look the
@@ -635,6 +648,13 @@ Fetched commits stay in the host repository when you remove the
 mound. By default, `DRAUGR_AUTO_SYNC=true` runs `dr-sync` when you leave
 the agent, before and after `dr-merge`, and after `dr-send`. The refspec
 `+refs/heads/*` fetches all branches.
+
+A fetch does not move your branch. It writes remote-tracking refs only, so
+it can neither conflict nor lose work, which is why it is on by default.
+Your branch stays where it is until you run `dr-merge`, or until
+[`DRAUGR_AUTO_MERGE`](CONFIG.md#draugr_auto_merge) merges for you when you
+leave the agent. That key is `off` by default, and `ff-only` is the value
+to start with.
 
 The time between a new agent commit and your next sync matters. A
 host reboot once left empty objects in a running mound's repository.

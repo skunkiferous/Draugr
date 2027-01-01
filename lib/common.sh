@@ -75,7 +75,15 @@ dr_debug() {
 # dr_die <message> [remedy...]
 # State what failed first. If you know how to fix it, include the command
 # or next step.
-dr_die() {
+# dr_die_code <code> <message> [step...]: dr_die with a chosen exit code.
+#
+# Exit codes are part of what Draugr promises, so a command that has to
+# tell two kinds of failure apart says which code it means here, rather
+# than printing the message itself and calling exit with its own formatting.
+# dr_die is this with code 1.
+dr_die_code() {
+    local _code=$1
+    shift
     dr_error "$1"
     shift
     # Print the remaining arguments below the error as steps to fix it.
@@ -83,8 +91,10 @@ dr_die() {
     for line in "$@"; do
         printf '  %s%s%s\n' "$_DR_DIM" "$line" "$_DR_OFF" >&2
     done
-    exit 1
+    exit "$_code"
 }
+
+dr_die() { dr_die_code 1 "$@"; }
 
 dr_heading() { printf '\n%s%s%s\n' "$_DR_BOLD" "$*" "$_DR_OFF" >&2; }
 
@@ -740,7 +750,7 @@ DR_KEYS=(
     DRAUGR_DATA DRAUGR_DATA_PUSH DRAUGR_DATA_PULL DRAUGR_DATA_DELETE DRAUGR_DATA_CHMOD
     DRAUGR_DATA_DIFF_MAX
     DRAUGR_BRANCH DRAUGR_REMOTE DRAUGR_REQUIRE_CLEAN DRAUGR_AUTO_SYNC DRAUGR_SEND_MERGE
-    DRAUGR_ON_MISSING_REPO
+    DRAUGR_AUTO_SEND DRAUGR_AUTO_MERGE DRAUGR_ON_MISSING_REPO
     DRAUGR_STOP_ON_EXIT DRAUGR_CRED_CARRY
     DRAUGR_MEM_SYNC DRAUGR_MEM_STORE DRAUGR_MEM_TRANSCRIPTS
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO DRAUGR_NODE_AUTO
@@ -961,6 +971,24 @@ _dr_defaults() {
     # neither conflict nor write a merge commit. --no-merge turns it off
     # for one run, which is what you want while the agent is mid-task.
     DRAUGR_SEND_MERGE=false
+
+    # Send your host commits into the mound when dr-go starts a session,
+    # so the agent begins from what you have now and not from whatever it
+    # saw the last time you ran dr-send. Off by default: it adds a round
+    # trip to every dr-go, and it would change behaviour for every
+    # existing project at once. With DRAUGR_SEND_MERGE=true the automatic
+    # send fast-forwards the agent's branch as well, because that is what
+    # that key already means.
+    DRAUGR_AUTO_SEND=false
+
+    # Merge the agent's commits into your branch when you leave the agent.
+    # off, ff-only or on. Three values rather than a boolean, because the
+    # safe middle is the one most people want: ff-only moves your branch
+    # only where Git can do it without a merge commit, so it can never
+    # conflict. DRAUGR_AUTO_SYNC fetches; this merges what it fetched.
+    # They are separate keys because a fetch writes only remote-tracking
+    # refs and cannot lose work, while a merge moves your branch.
+    DRAUGR_AUTO_MERGE=off
 
     # Leave this off to keep mound services running when the session
     # ends. In a test, a running mound used about 1.4 GB. A cold start
@@ -5988,6 +6016,120 @@ _dr_auto_sync() {
 dr_auto_sync() { _dr_auto_sync; }
 
 dr_auto_sync_quiet() { _dr_auto_sync --quiet; }
+
+# dr_auto_merge_mode: set DR_AUTO_MERGE_MODE to off, ff-only or on.
+#
+# true and false are accepted because those are the words a user types next
+# to DRAUGR_AUTO_SYNC=true. Anything else is refused rather than read as
+# off, so a typo cannot quietly turn the feature off.
+#
+# It assigns to a variable instead of printing its answer, and that is
+# load-bearing. A caller writing mode=$(dr_auto_merge_mode) would run this
+# in the subshell a command substitution creates, where dr_die's exit ends
+# only that subshell. The refusal below would print its message, the caller
+# would carry on with an empty mode, and the typo would take effect anyway.
+#
+# Do not read this key with dr_is_true. That function already accepts "on",
+# so it would call ff-only false and on true. That happens to behave
+# correctly, which is what makes it dangerous: the mistake would stay
+# hidden until somebody wrote "yes".
+dr_auto_merge_mode() {
+    case "${DRAUGR_AUTO_MERGE:-off}" in
+        off|false) DR_AUTO_MERGE_MODE=off ;;
+        ff-only)   DR_AUTO_MERGE_MODE=ff-only ;;
+        on|true)   DR_AUTO_MERGE_MODE=on ;;
+        *) dr_die "DRAUGR_AUTO_MERGE is '$DRAUGR_AUTO_MERGE'" \
+                  "Use off, ff-only or on." \
+                  "It came from ${DR_ORIGIN[DRAUGR_AUTO_MERGE]:-the environment}." ;;
+    esac
+}
+
+# dr_auto_merge: merge the fetched commits into your branch at detach.
+#
+# Always returns 0. bin/dr-go ends with exit "$rc", the agent's own exit
+# code, and an automatic merge must never change it, not even on a
+# conflict.
+#
+# There is one merge implementation and this is not it: the work goes to
+# bin/dr-merge, which is the command the user would have typed.
+dr_auto_merge() {
+    local mode tracking before
+    local -a args
+
+    dr_auto_merge_mode
+    mode=$DR_AUTO_MERGE_MODE
+    if [ "$mode" = off ]; then return 0; fi
+    if [ ! -x "${_dr_bin:-}/dr-merge" ]; then return 0; fi
+
+    # Each guard below is a state that is ordinary at detach time and that
+    # dr-merge, written for somebody who typed it and is watching, reports
+    # as an error. Test them here so a normal detach prints no error block.
+
+    # A dirty tree is the one worth a line. The merge the user asked for
+    # did not happen, and only they can clear the way for it.
+    if ! dr_repo_is_clean "$DR_REPO"; then
+        dr_info "not merging: your working tree has uncommitted changes"
+        printf '  %sRun dr-merge once it is clean.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        return 0
+    fi
+
+    tracking=$(dr_tracking_ref)
+
+    # Nothing to merge, which covers two states at once: the ref holds no
+    # commit your branch lacks, and the ref does not exist at all because
+    # nothing has ever been fetched here. git rev-list fails for the second
+    # and the count reads 0, which is the same answer and the same silence.
+    # dr_auto_sync has already reported that it fetched nothing, so a line
+    # here would only repeat it.
+    if [ "$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking" 2>/dev/null \
+            || printf 0)" -eq 0 ]; then
+        return 0
+    fi
+
+    # Where to go back to. git merge --abort cannot undo a merge that
+    # succeeded, and this one moves your branch while you are reading
+    # something else.
+    before=$(git -C "$DR_REPO" rev-parse HEAD 2>/dev/null) || before=
+
+    # --no-sync, deliberately. dr-merge stops when its own fetch moves the
+    # tracking ref, so that you can review the new commits first.
+    # dr_auto_sync has just fetched, so that guard would fire on every
+    # single detach. Turning this key on is the user saying they do not
+    # want to review before merging.
+    args=(--no-sync)
+    if [ "$mode" = ff-only ]; then args+=(--ff-only); fi
+
+    if "$_dr_bin/dr-merge" "${args[@]}"; then
+        if [ -n "$before" ]; then
+            printf '  %sTo undo the merge: git reset --hard %s%s\n' \
+                "$_DR_DIM" "$before" "$_DR_OFF" >&2
+        fi
+        return 0
+    fi
+
+    # A conflict leaves the working tree mid-merge with markers in the
+    # files. That is right for somebody who is watching. It is wrong for a
+    # detach, where the user may have walked away and would come back to a
+    # repository in a state they did not ask for and cannot explain. The
+    # agent's commits are in the tracking ref either way, so undo the
+    # merge and let them run dr-merge with the full output in front of
+    # them.
+    #
+    # Test MERGE_HEAD first. In ff-only mode Git refuses without starting
+    # a merge, so there is nothing to abort and a bare merge --abort would
+    # print an error of its own.
+    if git -C "$DR_REPO" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        git -C "$DR_REPO" merge --abort 2>/dev/null || true
+        dr_warn "the automatic merge conflicted, and Draugr undid it"
+        printf '  %sYour commits are still in %s. Run dr-merge to resolve it.%s\n' \
+            "$_DR_DIM" "$tracking" "$_DR_OFF" >&2
+    else
+        dr_warn "the automatic merge did not happen"
+        printf '  %sThe lines above say why. Run dr-merge to see it again.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    fi
+    return 0
+}
 
 # ---------------------------------------------------------------------------
 # Run-state dependencies: claims, and what makes a claim valid

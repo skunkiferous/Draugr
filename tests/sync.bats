@@ -18,6 +18,206 @@ setup() {
 
 teardown() { dr_test_teardown; }
 
+# --- DRAUGR_AUTO_MERGE -------------------------------------------------------
+#
+# dr_auto_sync fetches the agent's commits when you leave the agent;
+# dr_auto_merge merges what it fetched. These call the helper directly
+# rather than through dr-go, which needs a pseudo-terminal to reach it.
+
+# Fetch the agent's commits, then call the helper the way dr-go does.
+#
+# dr_load_common leaves DRAUGR_BRANCH empty, because it is dr_context that
+# fills that in from the checked-out branch. Without it dr_tracking_ref
+# reads "draugr/", which resolves to nothing, and the helper returns at its
+# no-tracking-ref guard rather than merging anything.
+auto_merge_ready() {
+    dr_load_common
+    # Sourcing the library DEFINES the defaults; it does not apply them.
+    # dr_context is what applies them, and it wants a mound. Apply them
+    # here, so DRAUGR_REMOTE and the rest hold what a real command sees.
+    _dr_defaults
+    _dr_bin="$DR_ROOT/bin"
+    DRAUGR_BRANCH=$(git -C "$REPO" rev-parse --abbrev-ref HEAD)
+}
+
+# auto_merge [mode]: fetch, then run the helper as dr-go does.
+#
+# The mode is set AFTER dr_load_common, never exported before it. Sourcing
+# lib/common.sh applies the defaults with a plain assignment, so a value
+# exported first is overwritten and every test reads "off". With no
+# argument the library's own default runs, which is what pins it.
+auto_merge() {
+    dr-sync >/dev/null 2>&1
+    auto_merge_ready
+    if [ $# -gt 0 ]; then DRAUGR_AUTO_MERGE=$1; fi
+    DR_REPO=$REPO dr_auto_merge
+}
+
+@test "dr_auto_merge: merges nothing by default" {
+    # Pinned on its own. Every other test here sets the key, so all of them
+    # would still pass if the default were on.
+    dr_mound_commit "$MOUND"
+    local before
+    before=$(git -C "$REPO" rev-parse HEAD)
+    run auto_merge
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]
+}
+
+@test "dr_auto_merge: ff-only moves the host branch to the agent's commit" {
+    dr_mound_commit "$MOUND"
+    run auto_merge ff-only
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse HEAD)" \
+      = "$(git -C "$REPO" rev-parse refs/remotes/draugr/main)" ]
+}
+
+@test "dr_auto_merge: ff-only is not read as false" {
+    # dr_is_true accepts "on" already, so reading this key with it would
+    # call ff-only false and on true. That behaves correctly by accident,
+    # which is what would keep the mistake hidden.
+    dr_mound_commit "$MOUND"
+    local before
+    before=$(git -C "$REPO" rev-parse HEAD)
+    run auto_merge ff-only
+    [ "$(git -C "$REPO" rev-parse HEAD)" != "$before" ]
+}
+
+@test "dr_auto_merge: ff-only merges nothing once the host branch has moved too" {
+    dr_mound_commit "$MOUND"
+    host_commit
+    local before
+    before=$(git -C "$REPO" rev-parse HEAD)
+    run auto_merge ff-only
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]
+}
+
+@test "dr_auto_merge: on writes a merge commit once the host branch has moved too" {
+    dr_mound_commit "$MOUND"
+    host_commit
+    run auto_merge on
+    [ "$status" -eq 0 ]
+    # Two parents is what makes it a merge commit.
+    [ "$(git -C "$REPO" rev-list --parents -1 HEAD | wc -w)" -eq 3 ]
+}
+
+@test "dr_auto_merge: refuses a value it does not know" {
+    # Read as off, a typo would turn the feature off and say nothing.
+    dr_mound_commit "$MOUND"
+    run auto_merge yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_AUTO_MERGE is 'yes'"* ]]
+    [[ "$output" == *"off, ff-only or on"* ]]
+}
+
+@test "dr_auto_merge: reads true as on and false as off" {
+    # These are the words someone types next to DRAUGR_AUTO_SYNC=true.
+    dr_mound_commit "$MOUND"
+    run auto_merge true
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$REPO" rev-parse HEAD)" \
+      = "$(git -C "$REPO" rev-parse refs/remotes/draugr/main)" ]
+}
+
+@test "dr_auto_merge: says one line and merges nothing on a dirty tree" {
+    # dr-merge prints an error block here, which is right for someone who
+    # typed it and wrong for a detach.
+    dr_mound_commit "$MOUND"
+    printf 'uncommitted\n' >> "$REPO/README.md"
+    local before
+    before=$(git -C "$REPO" rev-parse HEAD)
+    run auto_merge ff-only
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"uncommitted changes"* ]]
+    [[ "$output" == *"dr-merge"* ]]
+    [[ "$output" != *"merge stopped"* ]]
+    [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]
+}
+
+@test "dr_auto_merge: is silent when nothing has been fetched" {
+    # A first session, before any dr-sync. dr-merge would die here, through
+    # dr_require_tracking_ref. No dr-sync in this one, deliberately.
+    auto_merge_ready
+    DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_auto_merge: is silent when there is nothing to merge" {
+    # dr_auto_sync has already said it fetched nothing. A line here would
+    # only repeat it.
+    run auto_merge ff-only
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr_auto_merge: prints the commit to reset to" {
+    # git merge --abort cannot undo a merge that worked, and this one moves
+    # the branch while the user is reading something else.
+    dr_mound_commit "$MOUND"
+    local before
+    before=$(git -C "$REPO" rev-parse HEAD)
+    run auto_merge ff-only
+    [[ "$output" == *"To undo the merge: git reset --hard $before"* ]]
+}
+
+@test "dr_auto_merge: undoes a merge that conflicted" {
+    # Coming back to a repository mid-merge, with markers in the files and
+    # no memory of asking for one, is worse than not merging.
+    printf 'host line\n' > "$REPO/clash.txt"
+    git -C "$REPO" add clash.txt
+    git -C "$REPO" commit -qm "host adds clash.txt"
+    git -C "$MOUND" fetch -q origin main
+    git -C "$MOUND" reset -q --hard FETCH_HEAD
+    printf 'agent line\n' > "$MOUND/clash.txt"
+    git -C "$MOUND" commit -aqm "agent changes clash.txt"
+    printf 'other host line\n' > "$REPO/clash.txt"
+    git -C "$REPO" commit -aqm "host changes clash.txt"
+
+    run auto_merge on
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"conflicted"* ]]
+    # No merge left in progress, and no conflict markers on disk.
+    run git -C "$REPO" rev-parse -q --verify MERGE_HEAD
+    [ "$status" -ne 0 ]
+    run grep -c '<<<<<<<' "$REPO/clash.txt"
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_auto_merge: a failed merge still returns 0" {
+    # dr-go ends with exit "$rc", the agent's own code. An automatic merge
+    # must never change it, not even on a conflict.
+    dr_mound_commit "$MOUND"
+    dr-sync >/dev/null 2>&1
+    auto_merge_ready
+    # A dr-merge that always fails, standing in for a conflict.
+    mkdir -p "$BATS_TEST_TMPDIR/failbin"
+    printf '#!/bin/sh\nexit 1\n' > "$BATS_TEST_TMPDIR/failbin/dr-merge"
+    chmod +x "$BATS_TEST_TMPDIR/failbin/dr-merge"
+    _dr_bin="$BATS_TEST_TMPDIR/failbin"
+    DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"did not happen"* ]]
+}
+
+@test "dr_auto_merge: does not let dr-merge's review guard fire" {
+    # dr-merge stops when its OWN fetch moves the tracking ref, so you can
+    # read the new commits first. At detach the agent has just committed,
+    # so that guard would stop every session. The helper passes --no-sync.
+    dr_mound_commit "$MOUND" "first"
+    dr-sync >/dev/null 2>&1
+    # A second commit the host has not fetched: a fetch here WOULD move the
+    # ref, which is exactly what the guard refuses to merge through.
+    dr_mound_commit "$MOUND" "second, unfetched"
+    auto_merge_ready
+    DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"the fetch changed"* ]]
+    [ "$(git -C "$REPO" rev-parse HEAD)" \
+      = "$(git -C "$REPO" rev-parse refs/remotes/draugr/main)" ]
+}
+
 # --- dr-sync -----------------------------------------------------------------
 
 @test "dr-sync: creates the draugr remote pointing at ssh://" {
@@ -794,6 +994,76 @@ fake_mound_source() {
     [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" = "$before" ]
 }
 
+# --- --quiet, and what the exit code means -----------------------------------
+
+@test "dr-send --quiet: says nothing when nothing moved" {
+    # dr-go runs this on every session. A send that delivers work the mound
+    # already has must produce no output at all, or the key is unusable.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    dr-send --no-sync >/dev/null 2>&1
+    run dr-send --quiet --no-sync
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "dr-send --quiet: says one line when the send moved the record" {
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    run dr-send --quiet --no-sync
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Your commits are on host/main"* ]]
+    # One line, not three: Git's own fetch progress is noise here too.
+    [ "$(printf '%s\n' "$output" | wc -l)" -eq 1 ]
+}
+
+@test "dr-send --quiet: still reports a merge that moved the branch" {
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    run dr-send --merge --quiet --no-sync
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"fast-forwarded main"* ]]
+}
+
+@test "dr-send: exits 3 when the commits arrive but the merge is refused" {
+    # 3 and 1 are different answers. At 3 your work IS on host/<branch> and
+    # the agent can merge it; at 1 nothing arrived. dr-go says which.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    DR_MOCK_STEP_OUT=dirty run dr-send --merge --no-sync
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"uncommitted changes"* ]]
+}
+
+@test "dr-send: exits 3 when the mound cannot be asked to merge" {
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    DR_MOCK_STEP_OUT=" " run dr-send --merge --no-sync
+    [ "$status" -eq 3 ]
+}
+
+@test "dr-send: exits 3 when a rewrite makes the fast-forward impossible" {
+    dropped_case
+    run dr-send --merge --no-sync
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"Could not fast-forward"* ]]
+}
+
+@test "dr-send: exits 1 when the send itself fails" {
+    # Nothing reached host/<branch> here, so this is not the same failure
+    # and must not share the code.
+    start_mound_clone main
+    host_commit
+    fake_mound_source
+    DR_MOCK_FAIL_AT="fetch /run/sandbox/source" run dr-send --merge --no-sync
+    [ "$status" -eq 1 ]
+}
+
 @test "dr-send --merge: asks the mound twice, the fetch and one merge step" {
     # The whole point of the collapse. Five round trips at about 750 ms
     # each became two: the fetch, then one script for the clean-tree test,
@@ -1485,3 +1755,5 @@ HOOK
     run git log --oneline -1
     [[ "$output" == *"reviewed work"* ]]
 }
+
+
