@@ -382,6 +382,28 @@ if _skills_dir=$(dr_skills_dir 2>/dev/null); then
     fi
 fi
 
+# Free space on the drive sbx keeps its state on, and a pointer at the command
+# that breaks the usage down.
+#
+# One df call, which costs about a fiftieth of a second. Deliberately NOT a
+# walk of the tree: that is tens of gigabytes reached through a slow
+# filesystem, and dr-doctor runs often enough that it must stay quick.
+#
+# A note, not a warning. Draugr has no business deciding how much free space
+# is enough on someone else's machine, and a threshold picked here would fire
+# on a machine that is fine and stay quiet on one that is not. The number and
+# where to look are what is useful.
+if _disk_home=$(dr_sbx_home 2>/dev/null) && [ -d "$_disk_home" ]; then
+    _disk_free=$(df -P -B1 "$_disk_home" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    if [ -n "$_disk_free" ]; then
+        note "disk" "$(dr_size_human "$_disk_free") free where sbx keeps its state" \
+            "sbx stores a mound's disk, its image layers and their blobs there," \
+            "and that is almost always larger than everything Draugr writes." \
+            "What it holds, and what deleting each part costs:  dr-space" \
+            "What is left behind by a deleted project:  dr-space --orphans"
+    fi
+fi
+
 # --- the WSL ssh bridge ----------------------------------------------------
 printf '\n%sssh bridge (WSL)%s\n' "$_DR_BOLD" "$_DR_OFF"
 

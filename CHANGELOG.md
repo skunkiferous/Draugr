@@ -28,6 +28,36 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   mound the two are indistinguishable and `dr-policy --check` is what tells
   them apart. [Workflow](docs/WORKFLOW.md)
 
+- `dr-space`, an inventory of every place data ends up because Draugr is
+  installed: the stores Draugr writes, and the sbx tree it does not. The sbx
+  tree is the reason the command exists. On this project's own machine it
+  held 26 GB while everything Draugr itself wrote came to under a gigabyte,
+  and until now nothing said so. Each location carries one of three safety
+  words, `safe`, `review` or `keep`, and `--detail <id>` says what deleting
+  it would cost; `--json` gives the same report to a script, `--repo` narrows
+  it to the current project. Sizes count the blocks a path actually
+  occupies. A mound disk is a sparse image declared at 10 GiB whatever it
+  holds, so apparent size overstated this machine's tree as 489 GB against a
+  real 26 GB, and a figure seventeen times too large is worse than none. A
+  walk that cannot finish within its budget reports the gap instead of a
+  number. The command reads: it never deletes, moves or creates anything and
+  offers no flag that would, and where a location can be removed it prints
+  the command and leaves the typing to you. [README](README.md)
+- `dr-space --orphans`, for data whose owner is gone: memory and
+  conversations for a project that was deleted, and a mound whose project
+  directory has moved or gone. Nothing else reported either, and both
+  outlive the thing they were made for. It exits 1 when it finds something,
+  so a periodic check can act on it. Where it cannot tell who owns a store
+  it says so rather than guessing, because a memory store holds whole
+  conversations and is the only copy: a project key is an encoded Windows
+  path, the encoding is not reversible, and Draugr resolves it by putting
+  candidates back through the same encoder instead of inverting it.
+- `dr-doctor` reports the free space on the drive sbx keeps its state on,
+  and names `dr-space` for the breakdown. One `df` call, about a fiftieth of
+  a second, deliberately not a walk of the tree. It is a note rather than a
+  warning: Draugr has no business deciding how much free space is enough on
+  someone else's machine, and a threshold picked here would fire on a machine
+  that is fine and stay quiet on one that is not.
 - `dr-doctor` reports a missing global sbx network policy. After `sbx reset`
   there is none, and then every `sbx create` fails with the same line, so no
   mound starts for any project. The fix line is `sbx policy init balanced`.

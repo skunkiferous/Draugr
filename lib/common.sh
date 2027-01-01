@@ -6147,6 +6147,76 @@ dr_auto_merge() {
 # separate directory.
 DR_RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run"
 
+# dr_size_human <bytes>: print a size a person can read.
+#
+# Powers of 1024, one decimal above a kilobyte, because that is what du,
+# df and sbx df all report in. An empty or non-numeric input prints a dash,
+# so a size that could not be measured reads as absent rather than as zero.
+dr_size_human() {
+    case "${1:-}" in
+        ''|*[!0-9]*) printf -- '-'; return 0 ;;
+    esac
+    awk -v b="$1" '
+        BEGIN {
+            split("B KB MB GB TB PB", u, " ")
+            i = 1
+            while (b >= 1024 && i < 6) { b /= 1024; i++ }
+            if (i == 1) printf "%d %s", b, u[i]
+            else        printf "%.1f %s", b, u[i]
+        }'
+}
+
+# dr_disk_bytes <path> [seconds]: print the bytes a path occupies on disk,
+# within a time budget. Print nothing when the path is absent or the budget
+# runs out.
+#
+# Use --block-size=1, which counts the blocks actually allocated. Do NOT use
+# du -b: that reports apparent size, and a sparse file's apparent size is its
+# full declared length whatever it holds. Measured on this project's own sbx
+# tree: -b said 489 GB where the allocated figure was 26 GB, because the mound
+# disks are sparse images declared at 10 GiB apiece. The wrong flag overstates
+# the answer by seventeen times, which is worse than no answer.
+#
+# The sbx tree is tens of gigabytes and lives on a Windows drive, which WSL
+# reaches through a slow filesystem. A walk without a limit hangs, so the
+# caller reports the gap instead. An honest gap beats a number that is wrong
+# or a command that never returns.
+dr_disk_bytes() {
+    local path=$1 budget=${2:-8} out
+    # GNU timeout reads 0 as "no limit", not as "expire immediately", so a
+    # caller passing 0 would silently turn the guard off and hang on the sbx
+    # tree. Clamp it. A fraction below 1 is left alone: that is a deliberate
+    # very short budget, and timeout accepts it.
+    case "$budget" in
+        0|0s|'') budget=1 ;;
+    esac
+    [ -e "$path" ] || return 0
+    out=$(timeout "$budget" du -s --block-size=1 "$path" 2>/dev/null) || return 0
+    printf '%s' "${out%%[[:space:]]*}"
+}
+
+# dr_sbx_home: print the directory sbx keeps its state in, or fail.
+#
+# Derived from where sbx.exe is, never written down. The real path holds
+# the user's Windows account name, and this repository is public.
+#
+# WinGet can install a shim in Links/ rather than the program itself. Then
+# the directory two levels up holds no sandboxes/, and LOCALAPPDATA is
+# where to look instead. cmd.exe can answer nothing at all when the current
+# directory is in WSL, so an empty reply must not end the caller.
+dr_sbx_home() {
+    local exe home lad
+    exe=$(dr_find_sbx) || return 1
+    home=$(dirname "$(dirname "$exe")")
+    if [ ! -d "$home/sandboxes" ] && command -v cmd.exe >/dev/null 2>&1; then
+        lad=$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r\n') || lad=
+        if [ -n "$lad" ]; then
+            home="$(dr_path_from_win "$lad")/DockerSandboxes"
+        fi
+    fi
+    printf '%s' "$home"
+}
+
 # Allow time to build the consumer after starting its
 # dependency. A cold create can take about a minute. Tests
 # can set a shorter grace period.

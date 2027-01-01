@@ -604,6 +604,45 @@ Review edits to them with the rest of the agent's work.
 > | Sandbox | `/c/src/myproject` | `-c-src-myproject` |
 
 
+### Where the disk goes
+
+Draugr writes little. sbx writes a great deal on Draugr's behalf: a mound's
+disk, the image layers under it, and the blobs those came from. On this
+project's own machine that tree reached 26 GB while everything Draugr itself
+wrote came to under a gigabyte.
+
+`dr-space` lists every location, largest first, with a safety word:
+
+| Word | Meaning |
+|---|---|
+| `safe` | delete it; Draugr builds it again |
+| `review` | it can go, but read what you lose first |
+| `keep` | deleting it loses something no command can recreate |
+
+`dr-space --detail <id>` says what one location holds and what deleting it
+costs. `dr-space --json` gives the same report to a script.
+
+The command reads. It never deletes anything and has no flag that would.
+Where a location can be removed it prints the command and leaves the typing
+to you.
+
+**Never run `sbx prune`.** It deletes stopped sandboxes, and nearly every
+mound is stopped. To remove one mound and its storage together, run `dr-rm`
+in that project.
+
+#### What gets left behind
+
+A memory store outlives the project it came from, and a mound outlives the
+directory it was built for. Nothing else reports either, so:
+
+```
+dr-space --orphans
+```
+
+It exits 1 when it finds something, so a periodic check can use it. Where it
+cannot tell who owns a store it says so rather than guessing: a memory store
+holds whole conversations, and it is the only copy.
+
 ### Operations
 
 | Command | |
@@ -611,6 +650,8 @@ Review edits to them with the rest of the agent's work.
 | `dr-doctor` | Test each condition, and say exactly what to fix |
 | `dr-config` | The merged configuration, with the origin of each value |
 | `dr-scan` | Find files that look like credentials, which the agent can read |
+| `dr-space` | Every place data ends up because Draugr is installed, its size, and what deleting it costs |
+| `dr-space --orphans` | Data whose owner is gone: memory for a deleted project, a mound whose project moved |
 | `dr-kit` | `validate` and `show` the kits of this project, warn about drift, and `apply` kits added to the end of the list |
 | `dr-kit save`/`list` | keep a library of named kits, shared between repositories |
 | `dr-policy` | Show the current network rules. Use `--allow <host>` to allow all ports on that host for this mound. |

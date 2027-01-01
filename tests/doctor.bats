@@ -1108,6 +1108,30 @@ fake_reg() {
     export WSL_DISTRO_NAME=Test
 }
 
+@test "dr-doctor: reports free space where sbx keeps its state" {
+    run dr-doctor
+    [[ "$output" == *"free where sbx keeps its state"* ]]
+}
+
+@test "dr-doctor: points at dr-space rather than breaking the usage down itself" {
+    # A walk of the sbx tree is tens of gigabytes through a slow filesystem,
+    # and dr-doctor runs often enough that it must stay quick. One df call,
+    # then the name of the command that does the rest.
+    run dr-doctor
+    [[ "$output" == *"dr-space"* ]]
+    [[ "$output" == *"dr-space --orphans"* ]]
+}
+
+@test "dr-doctor: the disk line is a note and not a warning" {
+    # Draugr has no business deciding how much free space is enough on
+    # someone else's machine. A threshold picked here would fire on a machine
+    # that is fine and stay quiet on one that is not.
+    run dr-doctor
+    [[ "$output" == *"· disk"* ]]
+    [[ "$output" != *"! disk"* ]]
+    [[ "$output" != *"✗ disk"* ]]
+}
+
 @test "dr-doctor: an unsilenced performance toast is reported with the remedy" {
     fake_reg ""
     run dr-doctor

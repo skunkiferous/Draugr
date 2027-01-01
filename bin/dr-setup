@@ -78,21 +78,11 @@ sbx_exe=$(dr_find_sbx) || dr_die \
     "Run winget install Docker.sbx to install it." \
     "If sbx is already installed, set DRAUGR_SBX to its path. For example, export DRAUGR_SBX=/mnt/c/path/to/sbx.exe"
 
-# Find the sbx state directory from its executable path.
-sbx_home=$(dirname "$(dirname "$sbx_exe")")
+# Find the sbx state directory from its executable path. dr_sbx_home holds
+# that derivation, including the LOCALAPPDATA fallback for a WinGet shim,
+# so dr-space and this command cannot disagree about where sbx keeps state.
+sbx_home=$(dr_sbx_home) || dr_die "cannot find sbx.exe"
 known_hosts="$sbx_home/sandboxes/config/ssh/known_hosts"
-if [ ! -d "$sbx_home/sandboxes" ]; then
-    # If WinGet gave us a shim in Links/, try LOCALAPPDATA instead.
-    # cmd.exe can report no path when the current directory is in WSL.
-    # Use if so that an empty reply does not end this command under set -e.
-    if command -v cmd.exe >/dev/null 2>&1; then
-        lad=$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r\n') || lad=
-        if [ -n "$lad" ]; then
-            sbx_home="$(dr_path_from_win "$lad")/DockerSandboxes"
-        fi
-        known_hosts="$sbx_home/sandboxes/config/ssh/known_hosts"
-    fi
-fi
 
 # WSL uses the Windows executable for ProxyCommand. Keep the
 # known-hosts path in the form that WSL SSH reads.
