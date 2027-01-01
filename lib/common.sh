@@ -3721,24 +3721,39 @@ dr_policy_denied() {
               | .host | sub(":[0-9]+$"; "")' 2>/dev/null         | sort -u
 }
 
-# dr_policy_adhoc: print the hosts opened by editable rules for this mound.
+# dr_policy_rules <allow|deny>: print the hosts this mound's editable rules
+# name, for one decision.
 #
-# A rule from a kit has editable=false. dr-policy --allow
-# writes an editable rule. Return 2 if the query fails.
-# Collect the result before sorting because sort accepts empty
-# input. dr-rm and dr-up --recreate need to distinguish a
-# failed query from an empty list before they remove a mound.
-dr_policy_adhoc() {
-    local _json _hosts
+# A rule from a kit has editable=false. dr-policy --allow and
+# dr-policy --deny each write an editable rule. Return 2 if the
+# query fails. Collect the result before sorting because sort
+# accepts empty input. dr-rm and dr-up --recreate need to
+# distinguish a failed query from an empty list before they
+# remove a mound.
+#
+# One function for both decisions. The query differs by a single word, and a
+# second copy would be a second thing to remember when the shape changes.
+dr_policy_rules() {
+    local _want=$1 _json _hosts
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
-    _hosts=$(printf '%s\n' "$_json" | jq -r --arg s "sandbox:$DRAUGR_SANDBOX" '
+    _hosts=$(printf '%s\n' "$_json" | jq -r \
+            --arg s "sandbox:$DRAUGR_SANDBOX" --arg d "$_want" '
               .. | objects
-              | select(.applies_to? == $s and .decision? == "allow")
+              | select(.applies_to? == $s and .decision? == $d)
               | select(.resource_type? == "network" and .editable? == true)
               | .resources[]?' 2>/dev/null) || return 2
     [ -n "$_hosts" ] || return 0
     printf '%s\n' "$_hosts" | sort -u
 }
+
+# dr_policy_adhoc: the hosts this mound allows through an editable rule.
+dr_policy_adhoc() { dr_policy_rules allow; }
+
+# dr_policy_adhoc_deny: the hosts this mound denies through an editable rule.
+#
+# Not the same thing as dr_policy_denied, which reads the proxy log and says
+# what was blocked. This says what the rules state.
+dr_policy_adhoc_deny() { dr_policy_rules deny; }
 
 # ---------------------------------------------------------------------------
 # Host ports: from a mound, connect to a service that runs on THIS machine
@@ -4100,16 +4115,23 @@ dr_reach_open() {
     printf '%s\n' "$_res" | sort -u
 }
 
-# dr_kit_allow_list <kit-dir>: read the hosts allowed by the kit.
+# dr_kit_rule_list <kit-dir> <allow|deny>: read the hosts one of the kit's
+# network lists names.
 #
-# Read the indented allow: list under network:. Stop at the
-# first line outside the list so rules in other blocks, such
-# as deny: or publishedPorts:, stay out of the result.
-dr_kit_allow_list() {
+# Read the indented allow: or deny: list under network:. Stop at the first
+# line outside the list, so the other list and rules in other blocks, such as
+# publishedPorts:, stay out of the result. A sibling key sits at the same
+# indent as the one asked for, so the indent test ends the block at it.
+#
+# One parser for both keys. The two lists have identical shape, and the
+# earlier version hardcoded allow:, which is why a deny rule could be written
+# by dr-policy and then never saved by dr-kit adopt.
+dr_kit_rule_list() {
     [ -f "$1/spec.yaml" ] || return 0
-    awk '
-        # Record the indent of the allow: key, to find where its block ends.
-        /^[[:space:]]*allow:[[:space:]]*(\[\])?[[:space:]]*$/ && innet {
+    awk -v key="${2:-allow}" '
+        # Record the indent of the key, to find where its block ends. Built
+        # from a variable, so it cannot be written as a /regex/ literal.
+        $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") && innet {
             match($0, /^[[:space:]]*/); allow_indent = RLENGTH; inallow = 1; next
         }
         # v3 keeps phase rules in a capability. Count runtime rules as
@@ -4147,6 +4169,12 @@ dr_kit_allow_list() {
     ' "$1/spec.yaml" 2>/dev/null | sort -u
 }
 
+# dr_kit_allow_list <kit-dir>: the hosts the kit allows.
+dr_kit_allow_list() { dr_kit_rule_list "$1" allow; }
+
+# dr_kit_deny_list <kit-dir>: the hosts the kit denies.
+dr_kit_deny_list() { dr_kit_rule_list "$1" deny; }
+
 # dr_reach_managed <resource>: test whether a reach setting owns the rule.
 #
 # Match an IPv4 address on a port from DRAUGR_WSL_REACH or
@@ -4180,8 +4208,17 @@ dr_reach_managed() {
 # the list to warn the user. If the project has no kit, every
 # editable host rule can be unadopted. Return 2 if the policy
 # query cannot give an answer.
-dr_policy_unadopted() {
-    local kit have host adhoc
+dr_policy_unadopted() { dr_policy_unadopted_for allow; }
+
+# dr_policy_unadopted_deny: the same, for rules that close a host.
+#
+# Losing a deny is not the mirror of losing an allow: it reopens a host the
+# operator decided never to reach, and nothing else in Draugr would say so.
+dr_policy_unadopted_deny() { dr_policy_unadopted_for deny; }
+
+# dr_policy_unadopted_for <allow|deny>: the shared body of the two above.
+dr_policy_unadopted_for() {
+    local want=$1 kit have host adhoc
     # Check every kit. A host in any kit survives recreation.
     # Keep the loop working when no kit resolves. Under set -e,
     # an unchecked assignment could stop before listing any hosts.
@@ -4189,17 +4226,19 @@ dr_policy_unadopted() {
     while IFS= read -r kit; do
         [ -d "$kit" ] || continue
         have="$have
-$(dr_kit_allow_list "$kit")"
+$(dr_kit_rule_list "$kit" "$want")"
     done < <(dr_kit_refs)
-    # Capture dr_policy_adhoc before the loop so a failure remains
+    # Capture the rule list before the loop so a failure remains
     # visible. A process substitution would present a failed query
     # as a list with no hosts. If kit lookup fails, still report
     # the editable host rules.
-    adhoc=$(dr_policy_adhoc) || return 2
+    adhoc=$(dr_policy_rules "$want") || return 2
     while IFS= read -r host; do
         [ -n "$host" ] || continue
-        # Skip dr-reach rules because Draugr restores them from configuration.
-        if dr_reach_managed "$host"; then continue; fi
+        # Skip dr-reach rules because Draugr restores them from
+        # configuration. Every reach rule is an allow, so this never applies
+        # to a deny, and running it there would be a test that cannot fire.
+        if [ "$want" = allow ] && dr_reach_managed "$host"; then continue; fi
         printf '%s
 ' "$have" | grep -qxF "$host" || printf '%s
 ' "$host"

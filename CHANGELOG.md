@@ -11,6 +11,19 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `dr-kit adopt` saves a deny rule, not only an allow. A rule written by
+  `dr-policy --deny` used to die with the mound: adopt read allow rules
+  only, so it reported nothing to adopt and the rule was gone after the next
+  recreate. Losing a deny is not the mirror of losing an allow, because it
+  reopens a host that was deliberately closed and nothing said so. `dr-up
+  --recreate` and `dr-rm` now refuse while a deny is missing from the kit,
+  as they already did for an allow, and `--force` still overrides. One run
+  of `adopt` writes both lists and asks once. It warns before writing a
+  deny that a kit's deny closes the install phase as well as the runtime
+  one, so denying a package host stops the kit building and the build
+  failure does not name the cause. One parser reads both the `allow:` and
+  `deny:` lists and one query reads both decisions, so the next change to
+  either shape cannot leave one half behind. [Workflow](docs/WORKFLOW.md)
 - `dr-policy --deny <host>[,<host>...]` refuses a host for good. `--allow`
   and `--approve` say yes; this says no from now on, which is the answer to
   a host that keeps asking and that the project will never need. It writes
@@ -22,8 +35,7 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   while the same scope already allows the host: `dr-policy` reports that
   state and names the commands that find and remove the rule. Two things
   the report says plainly, because neither is guessable. `dr-kit adopt`
-  does not save a deny, since it reads allow rules only; a kit holds one
-  under its `deny:` list, written by hand. And a denied host answers HTTP
+  saves a deny, so the rule outlives the mound. And a denied host answers HTTP
   403 through the proxy exactly as a waiting one does, so from inside the
   mound the two are indistinguishable and `dr-policy --check` is what tells
   them apart. [Workflow](docs/WORKFLOW.md)

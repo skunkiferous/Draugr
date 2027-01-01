@@ -576,10 +576,16 @@ reports that state and names the commands that find and remove the rule.
 
 Two things to know about it.
 
-`dr-kit adopt` does not save a deny. It reads allow rules only, so it would
-report nothing to adopt. A kit can hold a deny, under the `deny:` list in
-its `spec.yaml`, but you write that by hand. Until you do, the rule lasts
-only as long as the mound.
+The rule dies with the mound, so `dr-kit adopt` is what keeps it. Adopt
+writes both lists: a host you opened goes under `allow:`, a host you closed
+under `deny:`. `dr-up --recreate` and `dr-rm` refuse while a rule of either
+kind is missing from the kit, because losing a deny reopens a host you
+decided never to reach.
+
+One thing to weigh before adopting a deny: a kit's deny applies to the
+INSTALL phase as well as the runtime one. Denying a package host, a Debian
+mirror for instance, stops the kit building, and the build failure does not
+name the deny as the cause.
 
 Through the proxy a denied host answers HTTP 403, which is exactly what a
 host with a request still waiting answers. From inside the mound the two

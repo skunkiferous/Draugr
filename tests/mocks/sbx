@@ -306,6 +306,19 @@ policy)
             sep=,
             n=$((n + 1))
         done
+        # Editable DENY rules, the mirror of DR_MOCK_ADHOC. dr-kit adopt and
+        # the recreate guards read these, and without them every deny test
+        # would pass against an empty list.
+        for h in ${DR_MOCK_ADHOC_DENY:-}; do
+            printf '%s{"id":"deny-%s","applies_to":"sandbox:%s","decision":"deny","resource_type":"network","editable":true,"resources":["%s"]}' "$sep" "$n" "${DR_MOCK_NAME:-mock}" "$h"
+            sep=,
+            n=$((n + 1))
+        done
+        # A deny that came from a kit is not editable, so nothing adopts it.
+        if [ -n "${DR_MOCK_KITDENY:-}" ]; then
+            printf '%s{"id":"kit-deny","applies_to":"sandbox:%s","decision":"deny","resource_type":"network","editable":false,"resources":["%s"]}' "$sep" "${DR_MOCK_NAME:-mock}" "$DR_MOCK_KITDENY"
+            sep=,
+        fi
         if [ -n "${DR_MOCK_KITHOST:-}" ]; then
             printf '%s{"id":"kit-rule","applies_to":"sandbox:%s","decision":"allow","resource_type":"network","editable":false,"resources":["%s"]}' "$sep" "${DR_MOCK_NAME:-mock}" "$DR_MOCK_KITHOST"
             sep=,

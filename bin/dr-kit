@@ -19,7 +19,7 @@
 #   dr-kit apply       add new kits or explain why you need to recreate the mound
 #   dr-kit list        list the named kits in your library
 #   dr-kit save NAME   copy the project kit to the library as NAME
-#   dr-kit adopt       write hosts opened with dr-policy --allow into the kit
+#   dr-kit adopt       write the rules dr-policy wrote, allow and deny, into the kit
 set -euo pipefail
 
 DR_PROG=dr-kit
@@ -453,24 +453,42 @@ adopt)
         "$DRAUGR_SANDBOX does not exist" \
         "The rules are part of the mound, so there is nothing to adopt."
 
-    # Capture the query status before reading its lines. mapfile would report
+    # Both decisions, because both die with the mound. A lost allow closes a
+    # host the operator opened; a lost deny REOPENS one they closed, and
+    # nothing else in Draugr would say so.
+    #
+    # Capture each query status before reading its lines. mapfile would report
     # its own status, so a failed query could look like an empty list.
     _unadopted=$(dr_policy_unadopted) || dr_die \
         "cannot tell which hosts are open for $DRAUGR_SANDBOX" \
         "sbx did not answer, and an empty list here would be a guess." \
         "Look at the mound first:  dr-policy"
+    _unadopted_deny=$(dr_policy_unadopted_deny) || dr_die \
+        "cannot tell which hosts are closed for $DRAUGR_SANDBOX" \
+        "sbx did not answer, and an empty list here would be a guess." \
+        "Look at the mound first:  dr-policy"
+
+    # Split each answer into an array. A here-string of an empty variable
+    # still yields one empty line, so skip the blanks rather than counting
+    # them as a rule.
     hosts=()
     while IFS= read -r _h; do
         [ -n "$_h" ] || continue
         hosts+=("$_h")
     done <<< "$_unadopted"
-    if [ ${#hosts[@]} -eq 0 ]; then
-        dr_ok "nothing to adopt. The kit already declares all hosts that you opened."
+    denies=()
+    while IFS= read -r _h; do
+        [ -n "$_h" ] || continue
+        denies+=("$_h")
+    done <<< "$_unadopted_deny"
+
+    if [ ${#hosts[@]} -eq 0 ] && [ ${#denies[@]} -eq 0 ]; then
+        dr_ok "nothing to adopt. The kit already declares every rule that you wrote."
         exit 0
     fi
 
     # Reject quotes and backslashes before writing a value into YAML.
-    for _h in "${hosts[@]}"; do
+    for _h in ${hosts[@]+"${hosts[@]}"} ${denies[@]+"${denies[@]}"}; do
         case $_h in
             *'"'*|*\\*) dr_die "the kit cannot use this host name: $_h" \
                                "A host name has no quote and no backslash." \
@@ -478,25 +496,45 @@ adopt)
         esac
     done
 
-    # Show the hosts before asking the user to add them to the shared kit.
-    dr_warn "${#hosts[@]} host(s) go into $kit/spec.yaml"
-    printf '  %s\n' "${hosts[@]}" >&2
+    # Show both lists before asking, because they go into a file other people
+    # read, and because the two have different consequences.
+    _total=$(( ${#hosts[@]} + ${#denies[@]} ))
+    dr_warn "$_total rule(s) go into $kit/spec.yaml"
+    if [ ${#hosts[@]} -gt 0 ]; then
+        printf '  %sallow%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        printf '    %s\n' "${hosts[@]}" >&2
+    fi
+    if [ ${#denies[@]} -gt 0 ]; then
+        printf '  %sdeny%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        printf '    %s\n' "${denies[@]}" >&2
+    fi
     printf '  %sThey are in force for this mound now. A recreate removes them.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sIf you commit these rules, everyone who uses the kit gets them. Read them first.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    dr_confirm "Write ${#hosts[@]} host(s) into the kit?" || dr_die "cancelled"
+    if [ ${#denies[@]} -gt 0 ]; then
+        # A kit deny closes the INSTALL phase as well as the runtime one, so a
+        # deny that looks harmless can stop the kit building. Denying a
+        # package host is the way this goes wrong: apt then fails during
+        # install, and the failure does not name the deny.
+        printf '  %sA kit deny closes the install phase too. Denying a package host,%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+        printf '  %ssuch as a Debian mirror, stops the kit building.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    fi
+    dr_confirm "Write $_total rule(s) into the kit?" || dr_die "cancelled"
 
-    # Write the temporary file beside spec.yaml. Rename it only when the edit
-    # is complete so that an interrupted run leaves the kit readable.
-    out="$kit/.spec.yaml.$$"
-
-    # Under network:, append entries to allow:. If allow: is absent, create it.
-    # Replace allow: [] with a block list. A deny-only kit uses the create pass.
-    # Keep the order from dr_policy_unadopted so that identical edits give
-    # identical diffs. If neither pass recognizes the layout, keep the file.
+    # Under network:, append entries to the named list. If the key is absent,
+    # create it. Replace "allow: []" with a block list. A kit with neither key
+    # uses the create pass. Keep the order from dr_policy_unadopted* so that
+    # identical edits give identical diffs. If neither pass recognizes the
+    # layout, keep the file.
+    #
+    # One function for allow and deny. The two lists have identical shape in
+    # both schema versions.
     _dr_adopt_into() {
-        awk -v add="$(printf '%s\n' "${hosts[@]}")" -v mode="$1" '
+        local mode=$1 key=$2 add=$3
+        awk -v add="$add" -v mode="$mode" -v key="$key" '
             BEGIN { n = split(add, want, "\n") }
 
             # Quote wildcard hosts because YAML reads an unquoted * as an alias.
@@ -515,15 +553,17 @@ adopt)
                 innet = 1
                 if (mode == "create") {
                     print
-                    print netind "  allow:"
+                    print netind "  " key ":"
                     for (i = 1; i <= n; i++) if (want[i] != "") print netind "    - " yq(want[i])
                     done = 1
                     next
                 }
             }
-            !done && mode == "append" && innet && /^[[:space:]]*allow:[[:space:]]*(\[\])?[[:space:]]*$/ {
+            # Built from a variable, so it cannot be a /regex/ literal.
+            !done && mode == "append" && innet \
+            && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") {
                 match($0, /^[[:space:]]*/); ind = substr($0, 1, RLENGTH)
-                sub(/allow:.*/, "allow:")
+                sub(key ":.*", key ":")
                 print
                 for (i = 1; i <= n; i++) if (want[i] != "") print ind "  - " yq(want[i])
                 done = 1
@@ -534,13 +574,32 @@ adopt)
         ' "$kit/spec.yaml"
     }
 
-    # Try the append pass, then try the create pass. Each writes the entire
-    # file to the same temporary path. A layout error leaves spec.yaml alone.
-    created=
-    if ! _dr_adopt_into append > "$out"; then
-        created=1
-        if ! _dr_adopt_into create > "$out"; then
-            rm -f "$out"
+    # Apply one list: the append pass, then the create pass. Each writes the
+    # whole file to a temporary path beside spec.yaml, renamed only when the
+    # edit is complete, so an interrupted run leaves the kit readable.
+    #
+    # Sets _dr_adopt_created to 1 when the key had to be created, so the
+    # caller can tell the reader to review a new list.
+    _dr_adopt_apply() {
+        local key=$1 add=$2 out
+        out="$kit/.spec.yaml.$$"
+        _dr_adopt_created=
+        if ! _dr_adopt_into append "$key" "$add" > "$out"; then
+            _dr_adopt_created=1
+            if ! _dr_adopt_into create "$key" "$add" > "$out"; then
+                rm -f "$out"
+                return 3
+            fi
+        fi
+        mv "$out" "$kit/spec.yaml"
+    }
+
+    # The allow list first, so a kit that gains both keys gets them in the
+    # order a reader expects.
+    _made_allow=
+    _made_deny=
+    if [ ${#hosts[@]} -gt 0 ]; then
+        if ! _dr_adopt_apply allow "$(printf '%s\n' "${hosts[@]}")"; then
             dr_warn "could not find caps.network in $kit/spec.yaml"
             printf '  %sNothing changed. Add this block yourself:%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
@@ -548,16 +607,35 @@ adopt)
             printf '        - %s\n' "${hosts[@]}" >&2
             exit 1
         fi
+        _made_allow=$_dr_adopt_created
+    fi
+    if [ ${#denies[@]} -gt 0 ]; then
+        if ! _dr_adopt_apply deny "$(printf '%s\n' "${denies[@]}")"; then
+            dr_warn "could not find caps.network in $kit/spec.yaml"
+            printf '  %sNothing changed for the deny list. Add this block yourself:%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            printf '\n  caps:\n    network:\n      deny:\n' >&2
+            printf '        - %s\n' "${denies[@]}" >&2
+            exit 1
+        fi
+        _made_deny=$_dr_adopt_created
     fi
 
-    # Rename the complete file into place.
-    mv "$out" "$kit/spec.yaml"
-    # Report when the edit creates the key so that the reader can review the
-    # new list and any existing comments about network access.
-    if [ -n "$created" ]; then
-        dr_ok "created caps.network.allow in $kit/spec.yaml with ${#hosts[@]} host(s)"
-    else
-        dr_ok "wrote ${#hosts[@]} host(s) into $kit/spec.yaml"
+    # Report each list separately, and say when the edit created the key, so
+    # the reader knows to review a new list and any comments beside it.
+    if [ ${#hosts[@]} -gt 0 ]; then
+        if [ -n "$_made_allow" ]; then
+            dr_ok "created caps.network.allow in $kit/spec.yaml with ${#hosts[@]} host(s)"
+        else
+            dr_ok "wrote ${#hosts[@]} host(s) into caps.network.allow in $kit/spec.yaml"
+        fi
+    fi
+    if [ ${#denies[@]} -gt 0 ]; then
+        if [ -n "$_made_deny" ]; then
+            dr_ok "created caps.network.deny in $kit/spec.yaml with ${#denies[@]} host(s)"
+        else
+            dr_ok "wrote ${#denies[@]} host(s) into caps.network.deny in $kit/spec.yaml"
+        fi
     fi
     printf '  %sRead it, then commit it. Each teammate gets this record:%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2

@@ -611,9 +611,11 @@ Use `--allow` for a temporary rule. If the project needs the host again,
 add the rule to its kit.
 
 A deny takes priority over every allow, including the defaults and the
-rules a kit declares. It is scoped to the running mound, and `dr-kit adopt`
-does not save it: a kit holds a deny under its `deny:` list, written by
-hand. A denied host and a host with a request still waiting both answer
+rules a kit declares. It is scoped to the running mound, so it dies with
+that mound; `dr-kit adopt` writes it into the kit's `deny:` list to keep
+it, and `dr-up --recreate` and `dr-rm` refuse while one is unsaved. A kit's
+deny also closes the install phase, so denying a package host stops the kit
+building. A denied host and a host with a request still waiting both answer
 HTTP 403 through the proxy, so the mound cannot tell them apart.
 
 ---

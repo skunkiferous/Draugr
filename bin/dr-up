@@ -334,6 +334,24 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
                "Recreating the mound removes these rules. To save them, run dr-kit adopt first." \
                "To discard the rules, run dr-up --recreate --force."
     fi
+
+    # The same for a rule that CLOSES a host. A recreate drops it, and the new
+    # mound then reaches a host the operator decided never to reach.
+    _closed_list=$(dr_policy_unadopted_deny) || dr_die \
+        "cannot tell which hosts are closed for $DRAUGR_SANDBOX" \
+        "Recreating the mound removes any temporary network rules." \
+        "If sbx answers again, retry. To rebuild without the check, run dr-up --recreate --force."
+    _closed=()
+    while IFS= read -r _host; do
+        [ -n "$_host" ] || continue
+        _closed+=("$_host")
+    done <<< "$_closed_list"
+    if [ ${#_closed[@]} -gt 0 ]; then
+        dr_die "${#_closed[@]} host(s) are denied for $DRAUGR_SANDBOX, and not in the kit" \
+               "$(printf '%s ' "${_closed[@]}")" \
+               "Recreating the mound reopens them. To keep them, run dr-kit adopt first." \
+               "To discard the rules, run dr-up --recreate --force."
+    fi
 fi
 
 

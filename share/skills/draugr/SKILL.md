@@ -224,8 +224,9 @@ Give the operator the Draugr commands for the request.
 
 `--allow <host>` opens every port on the host. `--approve <host>` answers
 pending requests for that host and opens only the ports they requested.
-Both rules last until the operator removes the mound. The operator can
-save either rule in the kit with `dr-kit adopt`.
+`--deny <host>` closes a host for good. All three rules last until the
+operator removes the mound, and `dr-kit adopt` saves any of them in the
+kit: an opened host under `allow:`, a closed one under `deny:`.
 
 A rule does not retry the request that failed. After the operator adds
 a rule, run the failed command again.

@@ -128,6 +128,25 @@ if [ -z "$force" ] && [ -n "$repo" ]; then
                "Run dr-kit adopt to save them before removing the mound." \
                "Use dr-rm --force if you want to delete them."
     fi
+
+    # The same for a rule that CLOSES a host. Losing one is not the mirror of
+    # losing an allow: it reopens a host that was deliberately closed, and the
+    # next mound reaches it with nothing said.
+    _closed_list=$(dr_policy_unadopted_deny) || dr_die \
+        "Could not check which hosts are closed for $name. No mound was removed." \
+        "Removing the mound also deletes its temporary network rules." \
+        "Retry when sbx responds, or run dr-rm --force to remove the mound and rules."
+    _closed=()
+    while IFS= read -r _host; do
+        [ -n "$_host" ] || continue
+        _closed+=("$_host")
+    done <<< "$_closed_list"
+    if [ ${#_closed[@]} -gt 0 ]; then
+        dr_die "$name denies ${#_closed[@]} host(s) that the kit does not list." \
+               "$(printf '%s ' "${_closed[@]}")" \
+               "Removing the mound reopens them. Run dr-kit adopt to keep them." \
+               "Use dr-rm --force if you want to delete them."
+    fi
 fi
 
 dr_confirm "Remove $name and its clone? This deletes any work you have not saved to the host." \

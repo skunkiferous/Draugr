@@ -386,10 +386,11 @@ deny)
         "$_DR_DIM" "$_DR_OFF" >&2
     printf '  %sThe rule applies only to this mound. Removing the mound removes the rule.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    # Do not point at dr-kit adopt here. It reads allow rules only, so it
-    # would report nothing to adopt and the operator would believe the deny
-    # was saved. The kit can hold one; it has to be written by hand.
-    printf '  %sdr-kit adopt saves allow rules only. A kit deny: list is the durable home.%s\n' \
+    # dr-kit adopt saves a deny as well as an allow, so it is the right thing
+    # to name. It used to read allow rules only, and pointing at it then would
+    # have reported nothing to adopt and left the operator believing the deny
+    # was saved.
+    printf '  %sTo keep it past a recreate:  dr-kit adopt%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     dr_confirm "Deny $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"
 
