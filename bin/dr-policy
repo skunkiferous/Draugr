@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dr-policy: show the network rules for a mound and allow a host.
+# dr-policy: show the network rules for a mound, and allow or deny a host.
 #
 # sbx ships about 190 machine-wide allow rules. They cover package
 # managers, OS packages, code hosts, and AI services. A kit adds its
@@ -10,6 +10,7 @@
 #   dr-policy --pending         list requests waiting for your answer
 #   dr-policy --check <host>    check whether a host is allowed and see the rule
 #   dr-policy --allow <host>    add a rule for the running mound
+#   dr-policy --deny <host>[,<host>...]     refuse a host for good
 #   dr-policy --approve <host>[,<host>...]  answer the waiting requests
 #   dr-policy --defaults        list the machine-wide default rules
 #
@@ -19,6 +20,10 @@
 #
 # --denied reads blocked requests from the proxy log. --pending reads the
 # approval queue. Requests in the queue never appear in the log.
+#
+# --deny is for a host you never want. It stops the request reaching the
+# queue at all, so the host no longer returns in --pending. A deny beats
+# every allow, including the ones in a kit and sbx's own defaults.
 set -euo pipefail
 
 DR_PROG=dr-policy
@@ -35,6 +40,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --check) action=check; shift; host=${1:-}; [ -n "$host" ] || dr_die "--check needs a host" ;;
         --allow) action=allow; shift; host=${1:-}; [ -n "$host" ] || dr_die "--allow needs a host" ;;
+        --deny) action=deny; shift; host=${1:-}; [ -n "$host" ] || dr_die "--deny needs a host" ;;
         --approve) action=approve; shift; host=${1:-}; [ -n "$host" ] || dr_die "--approve needs a host" ;;
         --denied) action=denied ;;
         --pending) action=pending ;;
@@ -47,9 +53,9 @@ while [ $# -gt 0 ]; do
 done
 
 # Let reporting commands show rules even with untrusted project settings.
-# allow and approve both write a rule, so neither is report-only.
+# allow, deny and approve all write a rule, so none of them is report-only.
 case "$action" in
-    allow|approve) ;;
+    allow|deny|approve) ;;
     *) DR_CONFIG_REPORT_ONLY=1 ;;
 esac
 dr_context
@@ -360,6 +366,89 @@ allow)
             "$_DR_DIM" "$_DR_OFF" >&2
     else
         printf '  %sRun dr-init to create a kit where you can save the rule.%s\n' \
+            "$_DR_DIM" "$_DR_OFF" >&2
+    fi
+    ;;
+
+# Refuse a host for good, and take its waiting requests out of the queue.
+#
+# This is the answer to a host that keeps asking and that the project will
+# never need. --allow says yes once; this says no from now on.
+deny)
+    dr_sandbox_exists "$DRAUGR_SANDBOX" || dr_die \
+        "$DRAUGR_SANDBOX does not exist" "Run dr-up to create it."
+
+    # Say what a deny is before asking, because it is the stronger verb. In
+    # schema v3 a deny beats every allow: the kit's, another kit's, and the
+    # machine-wide defaults that sbx ships.
+    dr_warn "This denies $host for the running mound $DRAUGR_SANDBOX."
+    printf '  %sA deny overrides every allow, including the kit and the sbx defaults.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sThe rule applies only to this mound. Removing the mound removes the rule.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    # Do not point at dr-kit adopt here. It reads allow rules only, so it
+    # would report nothing to adopt and the operator would believe the deny
+    # was saved. The kit can hold one; it has to be written by hand.
+    printf '  %sdr-kit adopt saves allow rules only. A kit deny: list is the durable home.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    dr_confirm "Deny $host for $DRAUGR_SANDBOX?" || dr_die "cancelled"
+
+    # sbx refuses a deny, and writes nothing at all, while the same scope
+    # already holds an allow for the host. Say which state that is and how
+    # to find the rule, rather than leaving a bare failure: sbx prints the
+    # exact removal command from policy inspect.
+    if ! _out=$(dr_sbx policy deny network "$host" --sandbox "$DRAUGR_SANDBOX" 2>&1); then
+        [ -z "$_out" ] || printf '%s\n' "$_out" >&2
+        dr_die \
+            "Could not deny $host for $DRAUGR_SANDBOX." \
+            "sbx refuses a deny while the same scope allows the host, and writes nothing." \
+            "Find the rule, then the command that removes it:" \
+            "  dr-policy --check $host" \
+            "  sbx policy ls" \
+            "  sbx policy inspect <policy-id>"
+    fi
+    dr_ok "Denied $host for $DRAUGR_SANDBOX."
+
+    # A deny stops the NEXT request. It does not retract one already in the
+    # queue. Without this, --pending would go on naming a host that can
+    # never be granted, which is the report saying there is something to do
+    # when there is not.
+    if _lines=$(dr_policy_pending); then
+        mapfile -t _ids < <(printf '%s\n' "$_lines" |
+            awk -F'\t' -v s="$DRAUGR_SANDBOX" -v h="$host" '
+                BEGIN { n = split(h, a, ","); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+                $1 == s && ($2 in want) { print $4 "\t" $3 "\t" $2 }')
+        _gone=0
+        while IFS=$'\t' read -r _id _port _rhost; do
+            [ -n "$_id" ] || continue
+            # --option is a flag. Passed as a positional, sbx reports that
+            # it needs one argument and still exits 0, so the request would
+            # stay in the queue while this looked like it had worked.
+            if dr_sbx policy approval respond "$_id" --option dismiss >/dev/null 2>&1; then
+                _gone=$(( _gone + 1 ))
+            else
+                dr_warn "could not clear the waiting request for $_rhost${_port:+:$_port}."
+            fi
+        done < <(printf '%s\n' ${_ids[0]+"${_ids[@]}"})
+        [ "$_gone" -eq 0 ] || dr_ok "Cleared $_gone waiting request(s) for $host."
+    else
+        dr_warn "could not read the approval queue, so any waiting request is still there."
+        printf '  %sSee what is left:  dr-policy --pending%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+    fi
+
+    # The mound cannot tell the two states apart, so the operator has to.
+    printf '  %sThrough the proxy a denied host answers HTTP 403, which is what a%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %swaiting one answers too. Use dr-policy --check to tell them apart.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+
+    # Name the file to edit, because nothing writes this one for them. The
+    # kit is the only home a deny survives a recreate in.
+    if _kit=$(dr_kit_repo_dir); then
+        printf '  %sTo keep the deny, add %s under deny: in %s/spec.yaml%s\n' \
+            "$_DR_DIM" "$host" "$_kit" "$_DR_OFF" >&2
+    else
+        printf '  %sRun dr-init to create a kit where you can keep the deny.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     ;;

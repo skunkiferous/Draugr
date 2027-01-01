@@ -800,6 +800,19 @@ SPEC
     [[ "$output" != *"Approved a.example.com"* ]]
 }
 
+@test "dr-policy --deny: refuses while a project file is untrusted" {
+    # --deny writes a rule, and which mound it writes to comes from the
+    # project configuration. Reading that from a file Draugr could not
+    # verify would let an untrusted file choose the target.
+    printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing to act on a configuration Draugr could not read"* ]]
+    [[ "$output" != *"Denied ads.example.com"* ]]
+    [ ! -s "$DR_MOCK_LOG" ] || ! grep -qF 'policy deny' "$DR_MOCK_LOG"
+}
+
 @test "dr-policy --pending: reports while a project file is untrusted" {
     printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"
     export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443"
@@ -849,4 +862,119 @@ SPEC
     run dr-policy --approve a.example.com,b.example.com -y
     [[ "$output" == *"waiting request(s) for b.example.com in"* ]]
     [[ "$output" != *"request(s) for a.example.com,b.example.com"* ]]
+}
+
+# --- dr-policy --deny --------------------------------------------------------
+#
+# --allow says yes once. --deny says no from now on, which is the answer to a
+# host that keeps asking and that the project will never need.
+
+@test "dr-policy --deny: writes a rule scoped to this mound" {
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -eq 0 ]
+    grep -qF "policy deny network ads.example.com --sandbox $DR_MOCK_NAME" "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --deny: clears the requests already waiting for that host" {
+    # A deny stops the NEXT request. It does not retract one already in the
+    # queue, so --pending would go on naming a host that can never be
+    # granted.
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -eq 0 ]
+    grep -qF 'approval respond network:mock0 --option dismiss' "$DR_MOCK_LOG"
+    [[ "$output" == *"Cleared 1 waiting request"* ]]
+}
+
+@test "dr-policy --deny: passes the option as a flag, not a positional" {
+    # sbx reports that --option needs an argument and still exits 0 when it
+    # is passed positionally, so the request would stay in the queue while
+    # this looked like it had worked.
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    grep -qF -- '--option dismiss' "$DR_MOCK_LOG"
+    ! grep -qE 'approval respond [^ ]+ dismiss' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --deny: says sbx wrote nothing when the same scope allows the host" {
+    export DR_MOCK_DENY_FAIL=1
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"writes nothing"* ]]
+    [[ "$output" == *"sbx policy inspect"* ]]
+    # Not reported as done.
+    [[ "$output" != *"Denied ads.example.com"* ]]
+}
+
+@test "dr-policy --deny: does not clear the queue when the rule was refused" {
+    # Dismissing the request after a refused deny would take the host off
+    # the report while nothing denies it.
+    export DR_MOCK_DENY_FAIL=1
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -ne 0 ]
+    ! grep -qF 'approval respond' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --deny: does not send the operator to dr-kit adopt" {
+    # adopt reads allow rules only. Naming it would report nothing to
+    # adopt, and the operator would believe the deny had been saved.
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"run dr-kit adopt to save"* ]]
+    [[ "$output" == *"deny:"* ]]
+}
+
+@test "dr-policy --deny: warns that a denied host looks like a waiting one" {
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"403"* ]]
+    [[ "$output" == *"dr-policy --check"* ]]
+}
+
+@test "dr-policy --deny: says a deny beats every allow" {
+    run dr-policy --deny ads.example.com -y
+    [[ "$output" == *"overrides every allow"* ]]
+}
+
+@test "dr-policy --deny: accepts a comma-separated list" {
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/a.example.com:443 $DR_MOCK_NAME/b.example.com:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny a.example.com,b.example.com -y
+    [ "$status" -eq 0 ]
+    grep -qF 'approval respond network:mock0 --option dismiss' "$DR_MOCK_LOG"
+    grep -qF 'approval respond network:mock1 --option dismiss' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --deny: matches only complete host names" {
+    # A shared prefix must not take another host's request off the queue.
+    export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com.evil.test:443"
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -eq 0 ]
+    ! grep -qF 'approval respond' "$DR_MOCK_LOG"
+}
+
+@test "dr-policy --deny: needs a host" {
+    run dr-policy --deny
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--deny needs a host"* ]]
+}
+
+@test "dr-policy --deny: stops when the mound does not exist" {
+    export DR_MOCK_STATE=absent
+    run dr-policy --deny ads.example.com -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"does not exist"* ]]
+}
+
+@test "dr-policy --deny: asks before it writes anything" {
+    export DR_MOCK_LOG="$DR_TMP/sbxcalls"
+    run dr-policy --deny ads.example.com
+    [ "$status" -ne 0 ]
+    [ ! -s "$DR_MOCK_LOG" ] || ! grep -qF 'policy deny' "$DR_MOCK_LOG"
 }

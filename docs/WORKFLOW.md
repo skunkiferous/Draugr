@@ -552,6 +552,7 @@ hosts. Now `--denied` also tells you when requests need approval.
 dr-policy --pending          # List requests and mark hosts that the policy already allows.
 dr-policy --allow <host>     # Allow all ports on this host.
 dr-policy --approve <host>   # Allow only the ports in pending requests for this host.
+dr-policy --deny <host>      # Refuse this host, and clear what it has waiting.
 ```
 
 Both commands that grant access add an editable rule for this mound.
@@ -560,6 +561,29 @@ For example, `--allow google.example` opens every port on that host.
 the ports they requested. Use `dr-policy` for approvals even if sbx
 suggests `sbx policy approval`. The `draugr` skill gives agents the same
 instruction.
+
+### A host you never want
+
+`--allow` and `--approve` both say yes. `--deny` says no from now on, which
+is the answer to a host that keeps asking and that the project will never
+need. It writes a deny rule for the mound and dismisses the requests that
+host already has waiting, so it stops appearing in `--pending`.
+
+A deny beats every allow: the project kit's, another kit's, and the
+machine-wide defaults that sbx ships. sbx refuses a deny, and writes
+nothing at all, while the same scope already allows the host; `dr-policy`
+reports that state and names the commands that find and remove the rule.
+
+Two things to know about it.
+
+`dr-kit adopt` does not save a deny. It reads allow rules only, so it would
+report nothing to adopt. A kit can hold a deny, under the `deny:` list in
+its `spec.yaml`, but you write that by hand. Until you do, the rule lasts
+only as long as the mound.
+
+Through the proxy a denied host answers HTTP 403, which is exactly what a
+host with a request still waiting answers. From inside the mound the two
+look the same. Use `dr-policy --check <host>` to tell them apart.
 
 After you add a rule, retry the failed operation. A rule does not retry
 it for you. After `--allow`, a pending request stays in the queue until

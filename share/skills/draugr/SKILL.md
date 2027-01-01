@@ -39,6 +39,7 @@ mode, your working tree is the host tree. Your edits appear there immediately.
 | Identify and allow a blocked host | The operator runs `dr-policy --denied`, then `dr-policy --allow <host>` if they approve. |
 | A request is waiting for the operator's answer | The operator runs `dr-policy --pending`, then `dr-policy --allow <host>` or `dr-policy --approve <host>`. Never tell them to run `sbx policy approval`. |
 | Keep a host for future sessions | You update the kit's setup commands. The operator keeps the host with `dr-kit adopt`. |
+| A host keeps asking and is not wanted | The operator runs `dr-policy --deny <host>`. That also clears what it has waiting. |
 | Receive your commits | The operator runs `dr-sync`, then `dr-diff` and `dr-merge`. |
 | Send you commits | The operator runs `dr-send`. They arrive as `host/<branch>`. |
 | Copy an uncommitted file out | The operator runs `dr-cp <path> .`. |

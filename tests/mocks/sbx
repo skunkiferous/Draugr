@@ -17,6 +17,8 @@
 #   DR_MOCK_SECRETS     Space-separated service names that `secret ls` reports.
 #   DR_MOCK_FAIL_AFTER  With DR_MOCK_FAIL_AT, let the first N matching calls
 #                       succeed and fail the rest.
+#   DR_MOCK_DENY_FAIL   Refuse 'policy deny', as sbx does while a rule in
+#                       the same scope allows the host. Writes nothing.
 #   DR_MOCK_POLICY_UNINIT  Answer 'policy ls' as a machine with no global
 #                       network policy, the state left by 'sbx reset'.
 #   DR_MOCK_STEP_OUT    Answer dr_send_merge_step with this exact text
@@ -317,6 +319,18 @@ policy)
         fi
         printf ']}
 '
+        exit 0
+        ;;
+    allow|deny)
+        printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}" || :
+        # sbx refuses a deny, and writes nothing at all, while the same
+        # scope already holds an allow for the host. Set DR_MOCK_DENY_FAIL
+        # to stand in for that state.
+        if [ "${2:-}" = deny ] && [ -n "${DR_MOCK_DENY_FAIL:-}" ]; then
+            printf 'mock sbx: a rule in this scope already allows the host\n' >&2
+            exit 1
+        fi
+        printf 'mock sbx: %s\n' "$*"
         exit 0
         ;;
     approval)

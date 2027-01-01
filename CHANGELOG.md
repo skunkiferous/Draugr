@@ -11,6 +11,23 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Added
 
+- `dr-policy --deny <host>[,<host>...]` refuses a host for good. `--allow`
+  and `--approve` say yes; this says no from now on, which is the answer to
+  a host that keeps asking and that the project will never need. It writes
+  a deny rule for the running mound and dismisses the requests that host
+  already has waiting, because a deny stops the next request but does not
+  retract a queued one, and `--pending` would otherwise go on naming a host
+  that can never be granted. A deny beats every allow, including a kit's
+  and the machine-wide defaults. sbx refuses a deny, and writes nothing,
+  while the same scope already allows the host: `dr-policy` reports that
+  state and names the commands that find and remove the rule. Two things
+  the report says plainly, because neither is guessable. `dr-kit adopt`
+  does not save a deny, since it reads allow rules only; a kit holds one
+  under its `deny:` list, written by hand. And a denied host answers HTTP
+  403 through the proxy exactly as a waiting one does, so from inside the
+  mound the two are indistinguishable and `dr-policy --check` is what tells
+  them apart. [Workflow](docs/WORKFLOW.md)
+
 - `dr-doctor` reports a missing global sbx network policy. After `sbx reset`
   there is none, and then every `sbx create` fails with the same line, so no
   mound starts for any project. The fix line is `sbx policy init balanced`.

@@ -605,9 +605,16 @@ A deny rule takes priority over an allow rule.
 | `dr-policy --defaults` | Lists the default rules. |
 | `dr-policy --check <host>` | Reports whether the policy allows a host. |
 | `dr-policy --allow <host>` | Allows a host in a running sandbox. |
+| `dr-policy --deny <host>` | Refuses a host in a running sandbox, and clears its waiting requests. |
 
 Use `--allow` for a temporary rule. If the project needs the host again,
 add the rule to its kit.
+
+A deny takes priority over every allow, including the defaults and the
+rules a kit declares. It is scoped to the running mound, and `dr-kit adopt`
+does not save it: a kit holds a deny under its `deny:` list, written by
+hand. A denied host and a host with a request still waiting both answer
+HTTP 403 through the proxy, so the mound cannot tell them apart.
 
 ---
 
