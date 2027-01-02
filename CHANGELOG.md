@@ -7,6 +7,18 @@ All notable changes to Draugr are recorded here. The format follows
 Semantic versioning applies to the `dr-*` commands, their exit codes,
 `DRAUGR_*` configuration keys, and hook names. `lib/common.sh` is internal.
 
+## [0.21.0] — 2027-01-02
+
+### Added
+
+### Removed
+
+### Changed
+
+### Fixed
+
+### Security
+
 ## [Unreleased]
 
 ### Added
@@ -156,8 +168,6 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   to a repository mid-merge without having asked for one, and the commits
   are in `draugr/<branch>` either way. A merge that worked prints the commit
   to reset to, because `git merge --abort` cannot undo one of those.
-
-### Removed
 
 ### Changed
 
@@ -3653,7 +3663,8 @@ CI ran 390 tests.
   files whose names suggest executable code.
 - Use one repository per mound.
 
-[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/skunkiferous/draugr/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.21.0
 [0.20.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.20.0
 [0.19.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.19.0
 [0.18.0]: https://github.com/skunkiferous/draugr/releases/tag/v0.18.0
