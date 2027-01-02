@@ -108,8 +108,8 @@ space_detail() {
             "each repository and agent. After removal or a rebuild, this can be" \
             "the only copy. dr-up uses it to restore memory in a new mound." \
             "If you delete an export, dr-rm and dr-up --recreate can stop until" \
-            "you export again. DRAUGR_MEM_SYNC=off also disables the warning" \
-            "about unexported work." \
+            "you export again. DRAUGR_MEM_SYNC=off turns off that warning and" \
+            "the automatic exports that write these files." \
             "Run dr-mem list to see exports by project and agent."
         ;;
     plugin-store)

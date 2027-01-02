@@ -3701,8 +3701,12 @@ dr_policy_denied() {
 # dr_policy_rules <allow|deny> lists hosts from editable rules for one
 # decision. dr-policy creates editable rules. Kits supply fixed rules.
 #
-# Return 2 if the query fails. Capture the result before sorting because
-# sort accepts empty input. Both decisions use the same response format.
+# Return 2 if the query fails. dr-rm and dr-up --recreate must tell a failed
+# query from an empty list before they remove a mound. A caller that reads an
+# empty answer as "no rules" reads a failed query as permission to go ahead.
+#
+# Capture the result before sorting because sort accepts empty input. Both
+# decisions use the same response format.
 dr_policy_rules() {
     local _want=$1 _json _hosts
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2

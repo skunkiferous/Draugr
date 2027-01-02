@@ -18,7 +18,8 @@ In Codex, the same hook uses `[ ... ] && node ... || true`.
 This hides the error, so the hook fails without a message.
 
 Hermes uses the plugin catalog in its own image. It does not convert
-Claude packages. Tests found no need for Node in Hermes.
+Claude packages. Nobody has measured whether a catalog plugin needs Node.
+A plugin whose hook calls `node` fails in a Hermes mound.
 
 ## How to skip the kit
 
