@@ -335,12 +335,8 @@ SPEC
     ! grep -qF '"opened.example.com"' "$REPO/.draugr/kit/spec.yaml"
 }
 
-# --- dr-kit adopt: the deny half ---------------------------------------------
-#
-# A deny written by dr-policy --deny used to die with the mound, because adopt
-# read allow rules only. Losing one is not the mirror of losing an allow: it
-# REOPENS a host the operator decided never to reach, and nothing else in
-# Draugr said so.
+# Temporary deny rules disappear when the mound is removed. Save them in the
+# kit so a rebuild cannot restore access to a blocked host.
 
 @test "dr_policy_adhoc_deny: lists an editable deny rule" {
     export DR_MOCK_ADHOC_DENY="ads.example.com"
@@ -348,7 +344,7 @@ SPEC
     [ "$output" = "ads.example.com" ]
 }
 
-@test "dr_policy_adhoc_deny: a kit's deny is not editable, so nothing adopts it" {
+@test "dr_policy_adhoc_deny: skips fixed deny rules from a kit" {
     export DR_MOCK_ADHOC_DENY="ads.example.com" DR_MOCK_KITDENY="fromkit.example.com"
     run dr_policy_adhoc_deny
     [[ "$output" == *"ads.example.com"* ]]
@@ -356,9 +352,8 @@ SPEC
 }
 
 @test "dr_policy_adhoc_deny: does not return the allow rules" {
-    # The two queries differ by one word. Reading the wrong decision would
-    # make adopt write every allowed host into the deny list, which closes
-    # exactly the hosts the operator opened.
+    # The queries differ only by the decision. Mixing them up can turn an
+    # allow rule into a deny rule.
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr_policy_adhoc_deny
     [[ "$output" == *"ads.example.com"* ]]
@@ -372,14 +367,14 @@ SPEC
     [[ "$output" != *"ads.example.com"* ]]
 }
 
-@test "dr_kit_deny_list: reads the kit's deny list, not its allow list" {
+@test "dr_kit_deny_list: reads only the deny list" {
     make_kit_with allowed.example.com
     run dr_kit_deny_list "$REPO/.draugr/kit"
     [[ "$output" == *"telemetry.bad.example"* ]]
     [[ "$output" != *"allowed.example.com"* ]]
 }
 
-@test "dr_policy_unadopted_deny: skips a deny the kit already lists" {
+@test "dr_policy_unadopted_deny: skips deny rules already in the kit" {
     # make_kit_with always writes deny: telemetry.bad.example.
     make_kit_with
     export DR_MOCK_ADHOC_DENY="telemetry.bad.example"
@@ -387,7 +382,7 @@ SPEC
     [ -z "$output" ]
 }
 
-@test "dr_policy_unadopted_deny: lists a deny missing from the kit" {
+@test "dr_policy_unadopted_deny: lists deny rules missing from the kit" {
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr_policy_unadopted_deny
@@ -403,9 +398,8 @@ SPEC
     [[ "$output" == *"ads.example.com"* ]]
 }
 
-@test "dr-kit adopt: a denied host does not land in the allow list" {
-    # The failure that would matter: a deny written into allow: opens the
-    # host the operator just closed.
+@test "dr-kit adopt: keeps blocked hosts out of the allow list" {
+    # Putting a blocked host in the allow list can restore access to it.
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     dr-kit adopt -y >/dev/null 2>&1
@@ -424,11 +418,9 @@ SPEC
     [[ "$output" == *"ads.example.com"* ]]
 }
 
-@test "dr-kit adopt: asks once for both lists, naming the total" {
-    # Read the QUESTION, not the summary line above it. Both carried the
-    # count, so an assertion on the count alone matched the summary and said
-    # nothing about the question. With no terminal and no --yes, dr_confirm
-    # stops and prints the question, which is how a test reads it.
+@test "dr-kit adopt: shows the total in one prompt for both lists" {
+    # Match the full question because the summary also shows the count.
+    # Without a terminal or --yes, dr_confirm prints the question and stops.
     make_kit_with
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-kit adopt
@@ -436,20 +428,20 @@ SPEC
     [[ "$output" == *"Write 2 rule(s) into the kit?"* ]]
 }
 
-@test "dr-kit adopt: one refusal writes neither list" {
-    # The point of a single question: answering it once decides both lists.
+@test "dr-kit adopt: leaves both lists unchanged if the user declines" {
+    # One confirmation covers both lists.
     make_kit_with
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-kit adopt
     [ "$status" -ne 0 ]
-    # Bats continues after a bare ! that fails, so only the last one decides
-    # the test. Without the || return 1 the allow half was never checked.
+    # Bats continues after a failed negated command. Return 1 explicitly if
+    # the first match succeeds.
     ! grep -q "opened.example.com" "$REPO/.draugr/kit/spec.yaml" || return 1
     ! grep -q "ads.example.com" "$REPO/.draugr/kit/spec.yaml"
 }
 
 @test "dr-kit adopt: creates deny: when the kit has none" {
-    # The fixture has no deny: at all, so the create pass has to run.
+    # The fixture lacks a deny key, so adoption must create one.
     mkdir -p "$REPO/.draugr/kit"
     printf 'schemaVersion: "2"\nkind: mixin\nname: k\ncaps:\n  network:\n    allow:\n      - a.example\n' \
         > "$REPO/.draugr/kit/spec.yaml"
@@ -471,7 +463,7 @@ SPEC
     [[ "$output" == *"a.example"* ]]
 }
 
-@test "dr-kit adopt: says nothing to adopt when both lists are already saved" {
+@test "dr-kit adopt: reports that both lists are up to date" {
     make_kit_with opened.example.com
     export DR_MOCK_ADHOC="opened.example.com" DR_MOCK_ADHOC_DENY="telemetry.bad.example"
     run dr-kit adopt -y
@@ -479,7 +471,7 @@ SPEC
     [[ "$output" == *"nothing to adopt"* ]]
 }
 
-@test "dr-kit adopt: running it twice adds no deny the second time" {
+@test "dr-kit adopt: avoids duplicate deny rules on the second run" {
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     dr-kit adopt -y >/dev/null 2>&1
@@ -489,48 +481,41 @@ SPEC
     [ "$(grep -c 'ads.example.com' "$REPO/.draugr/kit/spec.yaml")" -eq 1 ]
 }
 
-@test "dr-kit adopt: warns that a kit deny closes the install phase" {
-    # A kit deny applies to the INSTALL phase as well as the runtime one, so
-    # denying a package host stops the kit building, and the build failure
-    # does not name the deny. The operator has to be told before writing it.
+@test "dr-kit adopt: warns that deny rules also apply during installation" {
+    # A deny rule in a kit applies during installation too. Blocking a
+    # package source can stop the build.
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-kit adopt -y
     [[ "$output" == *"install phase"* ]]
 }
 
-@test "dr-kit adopt: no install-phase warning when there is no deny to write" {
-    # Otherwise the warning appears on every adopt and stops being read.
+@test "dr-kit adopt: skips the installation warning for allow rules alone" {
+    # Omit the warning for changes to the allow list alone.
     make_kit_with
     export DR_MOCK_ADHOC="opened.example.com"
     run dr-kit adopt -y
     [[ "$output" != *"install phase"* ]]
 }
 
-@test "dr-kit adopt: a failed deny query stops it, rather than writing nothing" {
-    # An empty list here would be a guess, and the operator would believe
-    # there was no deny to save.
-    #
-    # Let the FIRST policy ls succeed and fail the second, so the allow query
-    # answers and only the deny query fails. Failing both would stop the
-    # command at the allow guard, and the test would say nothing about the
-    # deny one.
+@test "dr-kit adopt: stops before editing the kit if the deny query fails" {
+    # Let the first policy query succeed so the test reaches the deny query.
+    # A failed deny query must stop the edit before Draugr saves either
+    # list.
     make_kit_with
     export DR_MOCK_ADHOC="opened.example.com"
     export DR_MOCK_FAIL_AT="policy ls" DR_MOCK_FAIL_AFTER=1
     run dr-kit adopt -y
     [ "$status" -ne 0 ]
-    [[ "$output" == *"closed for"* ]]
-    # And it wrote nothing, because it stopped before the edit.
+    [[ "$output" == *"Draugr cannot list the hosts that $DR_MOCK_NAME blocks."* ]]
+    # The allow list must also stay unchanged.
     ! grep -q "opened.example.com" "$REPO/.draugr/kit/spec.yaml"
 }
 
 @test "dr-kit adopt: rejects a backslash in a denied host name" {
-    # A quote cannot be tested through the mock: an unescaped one makes the
-    # JSON invalid, so the query fails before the validation is reached. A
-    # backslash can, because "bad\\.example" is valid JSON for one
-    # backslash. Either character would corrupt the YAML the kit is written
-    # in, and the same loop checks both lists.
+    # An unescaped quote breaks the mock JSON before the host name test
+    # runs. Use bad\\.example to supply one backslash through JSON. The YAML
+    # writer must reject both characters.
     make_kit_with
     export DR_MOCK_ADHOC_DENY='bad\\.example'
     run dr-kit adopt -y
@@ -540,46 +525,44 @@ SPEC
 
 # --- the recreate guards read the deny list too --------------------------------
 
-@test "dr-up --recreate: refuses while a deny would be lost" {
-    # The mound has to answer, or dr-up stops at the unfetched-commits check
-    # and never reaches the policy guard this test is about.
+@test "dr-up --recreate: stops before discarding an unsaved deny rule" {
+    # Let the mound answer the Git query so dr-up reaches the policy test.
     dr_mound_answers
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-up --recreate
     [ "$status" -ne 0 ]
     [[ "$output" == *"ads.example.com"* ]]
-    [[ "$output" == *"reopens them"* ]]
+    [[ "$output" == *"can restore access to these hosts"* ]]
 }
 
-@test "dr-up --recreate --force: goes ahead and loses the deny" {
+@test "dr-up --recreate --force: discards an unsaved deny rule" {
     dr_mound_answers
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-up --recreate --force
-    [[ "$output" != *"reopens them"* ]]
+    [[ "$output" != *"can restore access to these hosts"* ]]
 }
 
-@test "dr-rm: refuses while a deny would be lost" {
+@test "dr-rm: stops before discarding an unsaved deny rule" {
     dr_mound_answers
     make_kit_with
     export DR_MOCK_ADHOC_DENY="ads.example.com"
     run dr-rm -y
     [ "$status" -ne 0 ]
     [[ "$output" == *"ads.example.com"* ]]
-    [[ "$output" == *"reopens them"* ]]
+    [[ "$output" == *"can restore access to these hosts"* ]]
 }
 
-@test "dr-rm: a deny the kit lists does not block removal" {
-    # Without dr_mound_answers this passed for the wrong reason: dr-rm died
-    # at the unfetched-commits check, so the absent string said nothing about
-    # the policy guard. An assertion that cannot fail is not an assertion.
+@test "dr-rm: allows removal after the kit saves the deny rule" {
+    # Let dr-rm finish the test for unfetched commits before testing the
+    # saved rule.
     dr_mound_answers
     make_kit_with
     export DR_MOCK_ADHOC_DENY="telemetry.bad.example"
     run dr-rm -y
     [ "$status" -eq 0 ]
-    [[ "$output" != *"reopens them"* ]]
+    [[ "$output" != *"can restore access to these hosts"* ]]
 }
 
 @test "dr-kit adopt: running it twice adds nothing the second time" {
@@ -716,7 +699,7 @@ SPEC
     # A failed query used to report that the kit covered all rules. This
     # could lead to a rebuild that lost the rules.
     [[ "$output" != *"nothing to adopt"* ]]
-    [[ "$output" == *"cannot tell which hosts"* ]]
+    [[ "$output" == *"Draugr cannot list the hosts"* ]]
 }
 
 @test "dr-up can start a mound without the removal check" {
@@ -1047,10 +1030,9 @@ SPEC
     [[ "$output" != *"Approved a.example.com"* ]]
 }
 
-@test "dr-policy --deny: refuses while a project file is untrusted" {
-    # --deny writes a rule, and which mound it writes to comes from the
-    # project configuration. Reading that from a file Draugr could not
-    # verify would let an untrusted file choose the target.
+@test "dr-policy --deny: rejects a rule change with an untrusted project file" {
+    # The project configuration selects the mound. Refuse a policy change if
+    # Draugr cannot determine which configuration applies.
     printf 'DRAUGR_MOUNTS="/mnt/c/secret:ro"\n' > "$REPO/.draugr.conf"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --deny ads.example.com -y
@@ -1111,12 +1093,10 @@ SPEC
     [[ "$output" != *"request(s) for a.example.com,b.example.com"* ]]
 }
 
-# --- dr-policy --deny --------------------------------------------------------
-#
-# --allow says yes once. --deny says no from now on, which is the answer to a
-# host that keeps asking and that the project will never need.
+# A deny rule blocks new requests. Draugr must also dismiss matching
+# requests already in the queue.
 
-@test "dr-policy --deny: writes a rule scoped to this mound" {
+@test "dr-policy --deny: blocks the host only for this mound" {
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --deny ads.example.com -y
     [ "$status" -eq 0 ]
@@ -1124,9 +1104,8 @@ SPEC
 }
 
 @test "dr-policy --deny: clears the requests already waiting for that host" {
-    # A deny stops the NEXT request. It does not retract one already in the
-    # queue, so --pending would go on naming a host that can never be
-    # granted.
+    # The rule affects only future requests. Dismiss existing requests
+    # separately.
     export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --deny ads.example.com -y
@@ -1135,10 +1114,9 @@ SPEC
     [[ "$output" == *"Cleared 1 waiting request"* ]]
 }
 
-@test "dr-policy --deny: passes the option as a flag, not a positional" {
-    # sbx reports that --option needs an argument and still exits 0 when it
-    # is passed positionally, so the request would stay in the queue while
-    # this looked like it had worked.
+@test "dr-policy --deny: uses the --option flag to dismiss a request" {
+    # With a positional argument, sbx can print a usage error and still exit
+    # with code 0. Require the --option flag.
     export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --deny ads.example.com -y
@@ -1146,19 +1124,18 @@ SPEC
     ! grep -qE 'approval respond [^ ]+ dismiss' "$DR_MOCK_LOG"
 }
 
-@test "dr-policy --deny: says sbx wrote nothing when the same scope allows the host" {
+@test "dr-policy --deny: explains why an existing allow rule can prevent a deny rule" {
     export DR_MOCK_DENY_FAIL=1
     run dr-policy --deny ads.example.com -y
     [ "$status" -ne 0 ]
-    [[ "$output" == *"writes nothing"* ]]
+    [[ "$output" == *"If the same scope already allows this host, sbx writes nothing."* ]]
     [[ "$output" == *"sbx policy inspect"* ]]
-    # Not reported as done.
+    # Do not report success after a refusal.
     [[ "$output" != *"Denied ads.example.com"* ]]
 }
 
-@test "dr-policy --deny: does not clear the queue when the rule was refused" {
-    # Dismissing the request after a refused deny would take the host off
-    # the report while nothing denies it.
+@test "dr-policy --deny: keeps pending requests if sbx rejects the rule" {
+    # A failed rule change must leave pending requests visible.
     export DR_MOCK_DENY_FAIL=1
     export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
@@ -1167,25 +1144,22 @@ SPEC
     ! grep -qF 'approval respond' "$DR_MOCK_LOG"
 }
 
-@test "dr-policy --deny: names dr-kit adopt, which now saves a deny" {
-    # This test used to assert the OPPOSITE, and was right to: adopt read
-    # allow rules only, so naming it would have reported nothing to adopt and
-    # left the operator believing the deny was saved. Now that adopt writes a
-    # deny: list, the command that keeps the rule past a recreate is the one
-    # worth naming, and the pointer must be there.
+@test "dr-policy --deny: recommends dr-kit adopt to save the rule" {
+    # Earlier versions saved only allow rules. Now that dr-kit adopt also
+    # saves deny rules, recommend it before a rebuild.
     run dr-policy --deny ads.example.com -y
     [ "$status" -eq 0 ]
     [[ "$output" == *"dr-kit adopt"* ]]
 }
 
-@test "dr-policy --deny: warns that a denied host looks like a waiting one" {
+@test "dr-policy --deny: explains why HTTP 403 can also mean pending approval" {
     run dr-policy --deny ads.example.com -y
     [ "$status" -eq 0 ]
     [[ "$output" == *"403"* ]]
     [[ "$output" == *"dr-policy --check"* ]]
 }
 
-@test "dr-policy --deny: says a deny beats every allow" {
+@test "dr-policy --deny: explains that deny rules override allow rules" {
     run dr-policy --deny ads.example.com -y
     [[ "$output" == *"overrides every allow"* ]]
 }
@@ -1200,7 +1174,7 @@ SPEC
 }
 
 @test "dr-policy --deny: matches only complete host names" {
-    # A shared prefix must not take another host's request off the queue.
+    # A matching prefix alone must leave the other request in the queue.
     export DR_MOCK_PENDING="$DR_MOCK_NAME/ads.example.com.evil.test:443"
     export DR_MOCK_LOG="$DR_TMP/sbxcalls"
     run dr-policy --deny ads.example.com -y
@@ -1228,17 +1202,13 @@ SPEC
     [ ! -s "$DR_MOCK_LOG" ] || ! grep -qF 'policy deny' "$DR_MOCK_LOG"
 }
 
-# --- the inline list, from the security review through 502285e ----------------
-#
-# YAML writes a list two ways. This reader knew one of them, so a kit whose
-# allow: or deny: was written inline read as empty. Every rule in it was
-# reported unsaved, and adopt then wrote a SECOND key of the same name, after
-# which a reader sees one of the two lists and which one depends on the
-# reader. dr-up --recreate and dr-rm read the same check to decide whether a
-# deny is safe to lose, so the rule could read as saved and be gone.
+# The security review through 502285e found that the parser ignored inline
+# lists. Adoption then wrote duplicate keys and a YAML reader lost one list.
+# Test both the parser and the saved kit.
 
 make_kit_inline() {
-    # $1 is the allow list, $2 the deny list, each already in [...] form.
+    # Pass the allow list as $1 and the deny list as $2. Both use inline
+    # YAML syntax.
     mkdir -p "$REPO/.draugr/kit"
     printf 'schemaVersion: "2"\nkind: mixin\nname: k\ncaps:\n  network:\n' \
         > "$REPO/.draugr/kit/spec.yaml"
@@ -1262,22 +1232,21 @@ make_kit_inline() {
     [[ "$output" == *"worse.example"* ]]
 }
 
-@test "dr_kit_rule_list: an empty inline list reads as empty, not as a host" {
+@test "dr_kit_rule_list: returns no hosts for an empty inline list" {
     make_kit_inline '[]' '[]'
     run dr_kit_deny_list "$REPO/.draugr/kit"
     [ -z "$output" ]
 }
 
-@test "dr_policy_unadopted_deny: skips a deny the kit lists inline" {
-    # The consequence where it mattered: the guard that decides whether a
-    # recreate would lose the rule.
+@test "dr_policy_unadopted_deny: recognizes a deny rule in an inline list" {
+    # The rebuild must recognize a deny rule that the kit lists inline.
     make_kit_inline '[]' '[telemetry.bad.example]'
     export DR_MOCK_ADHOC_DENY="telemetry.bad.example"
     run dr_policy_unadopted_deny
     [ -z "$output" ]
 }
 
-@test "dr-kit adopt: an inline list becomes one block list, not a second key" {
+@test "dr-kit adopt: converts an inline list to a single block list" {
     make_kit_inline '[]' '[old.example]'
     export DR_MOCK_ADHOC_DENY="new.example"
     run dr-kit adopt -y
@@ -1288,13 +1257,10 @@ make_kit_inline() {
     [[ "$output" == *"new.example"* ]]
 }
 
-@test "dr-kit adopt: still creates a runtime list when only install has one" {
-    # The guard against a second key must ask about the mapping it would
-    # write into, not about the whole file. This kit has a deny: under
-    # install: and none under runtime:, which is the shape that tells the
-    # two apart: a file-wide scan sees that key and refuses, where the right
-    # answer is to create the runtime list. share/cpp-kit.example carries
-    # install-phase rules like these.
+@test "dr-kit adopt: creates a runtime list even if an installation list exists" {
+    # Look for duplicates only in the target section. A deny rule under
+    # install must not prevent a new list under runtime. See
+    # share/cpp-kit.example for installation rules.
     mkdir -p "$REPO/.draugr/kit"
     cat > "$REPO/.draugr/kit/spec.yaml" <<'SPEC'
 schemaVersion: "3"
@@ -1319,9 +1285,9 @@ SPEC
     [[ "$output" == *"new.example"* ]]
 }
 
-@test "dr-kit adopt: refuses a layout it cannot edit, and changes nothing" {
-    # A trailing comment puts the list in a form neither pass reads. The
-    # wrong answer is a second deny: key; the right one is to say so.
+@test "dr-kit adopt: preserves the original file for an unsupported layout" {
+    # A trailing comment prevents this edit. Refuse the layout before adding
+    # a duplicate key.
     make_kit_inline '[]' '[old.example] # keep'
     cp "$REPO/.draugr/kit/spec.yaml" "$DR_TMP/spec.before"
     export DR_MOCK_ADHOC_DENY="new.example"
@@ -1331,11 +1297,9 @@ SPEC
     cmp -s "$DR_TMP/spec.before" "$REPO/.draugr/kit/spec.yaml"
 }
 
-@test "dr-kit adopt: replaces the kit only with an edit that reads back" {
-    # The invariant, whichever way it goes: if adopt says it saved the rule
-    # then the rule is readable in the kit, and if it could not then the kit
-    # is byte for byte what it was. There is no third outcome where the file
-    # changed and the rule is not there.
+@test "dr-kit adopt: replaces the kit only if the parser can read the saved rule" {
+    # After a successful edit, the parser must find the rule. If the edit
+    # fails, the file must match the original byte for byte.
     make_kit_with
     cp "$REPO/.draugr/kit/spec.yaml" "$DR_TMP/spec.before"
     export DR_MOCK_ADHOC_DENY="new.example"
@@ -1348,14 +1312,10 @@ SPEC
     fi
 }
 
-# --- a silent success is not an empty answer ---------------------------------
-#
-# sbx returns the same status for a query it ran and a query it could not
-# run. Reading "no output" as "no rules" turns a failed query into
-# permission to throw a mound away, and with it a deny rule that somebody
-# wrote on purpose. Found by the security review through 502285e.
+# A policy query can return success without a response. An empty response
+# cannot establish that the mound has no temporary rules.
 
-@test "dr_json_answered: an empty or unreadable answer is not an answer" {
+@test "dr_json_answered: rejects missing and unreadable responses" {
     run dr_json_answered '{"a":1}'
     [ "$status" -eq 0 ]
     run dr_json_answered ''
@@ -1366,29 +1326,28 @@ SPEC
     [ "$status" -ne 0 ]
 }
 
-@test "dr_policy_adhoc: a query that says nothing is not one that found nothing" {
+@test "dr_policy_adhoc: rejects a missing policy response" {
     export DR_MOCK_SILENT_AT="policy ls"
     run dr_policy_adhoc
     [ "$status" -eq 2 ]
 }
 
-@test "dr_policy_adhoc_deny: a query that says nothing reports that it cannot tell" {
+@test "dr_policy_adhoc_deny: rejects a missing policy response" {
     export DR_MOCK_SILENT_AT="policy ls"
     run dr_policy_adhoc_deny
     [ "$status" -eq 2 ]
 }
 
-@test "dr_policy_unadopted_deny: stops when the policy query says nothing" {
+@test "dr_policy_unadopted_deny: stops if the policy query returns no output" {
     make_kit_with
     export DR_MOCK_SILENT_AT="policy ls"
     run dr_policy_unadopted_deny
     [ "$status" -eq 2 ]
 }
 
-@test "dr-rm: refuses when the policy query answers nothing at all" {
-    # The guard exists to stop a mound going while a rule is only in it.
-    # A query that cannot be read must reach the same answer as a query
-    # that found a rule, not the same answer as one that found none.
+@test "dr-rm: stops if the policy query returns no output" {
+    # Keep the mound until Draugr can determine whether removal loses a
+    # temporary rule.
     make_kit_with
     dr_mound_answers
     export DR_MOCK_SILENT_AT="policy ls"
@@ -1396,7 +1355,7 @@ SPEC
     [ "$status" -ne 0 ]
 }
 
-@test "dr-up --recreate: refuses when the policy query answers nothing at all" {
+@test "dr-up --recreate: stops if the policy query returns no output" {
     make_kit_with
     dr_mound_answers
     export DR_MOCK_SILENT_AT="policy ls"
@@ -1404,18 +1363,17 @@ SPEC
     [ "$status" -ne 0 ]
 }
 
-@test "dr_policy_adhoc: an answer that is not JSON is not an empty rule list" {
-    # The other half of the same state. sbx can print a diagnostic and
-    # still exit 0, and jq reading it produces nothing at all.
+@test "dr_policy_adhoc: rejects a policy response that contains invalid JSON" {
+    # sbx can print a diagnostic and still exit with code 0. Reject the
+    # response if jq cannot read it.
     export DR_MOCK_NOISE_AT="policy ls"
     run dr_policy_adhoc
     [ "$status" -eq 2 ]
 }
 
-@test "dr_policy_pending: refuses an answer it cannot read" {
-    # The pending queue decides what dr-policy --deny dismisses. An
-    # unreadable answer reported as an empty queue would have it say it
-    # cleared requests it never saw.
+@test "dr_policy_pending: rejects an unreadable response" {
+    # dr-policy --deny uses the queue to select requests to dismiss. An
+    # unreadable reply must not count as an empty queue.
     export DR_MOCK_NOISE_AT="policy approval ls"
     run dr_policy_pending
     [ "$status" -eq 2 ]

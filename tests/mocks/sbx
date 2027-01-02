@@ -17,22 +17,17 @@
 #   DR_MOCK_SECRETS     Space-separated service names that `secret ls` reports.
 #   DR_MOCK_FAIL_AFTER  With DR_MOCK_FAIL_AT, let the first N matching calls
 #                       succeed and fail the rest.
-#   DR_MOCK_SILENT_AT   Exit 0 with no output at all if the argument list
-#                       contains the string. sbx answers this way for a
-#                       query it could not run, and the zero status makes it
-#                       look like a query that found nothing.
-#   DR_MOCK_NOISE_AT    Exit 0 with a line of plain text if the argument
-#                       list contains the string. The other half of the
-#                       same state: an answer that is there and is not JSON.
-#   DR_MOCK_DENY_FAIL   Refuse 'policy deny', as sbx does while a rule in
-#                       the same scope allows the host. Writes nothing.
-#   DR_MOCK_POLICY_UNINIT  Answer 'policy ls' as a machine with no global
-#                       network policy, the state left by 'sbx reset'.
-#   DR_MOCK_STEP_OUT    Answer dr_send_merge_step with this exact text
-#                       instead of running its script. The step does the
-#                       clean-tree test, the branch test, the merge and the
-#                       rev-parse in ONE call, so DR_MOCK_FAIL_AT can no
-#                       longer fail just one of them.
+#   DR_MOCK_SILENT_AT   If the arguments contain this string, exit with
+#                       code 0 without printing a result.
+#   DR_MOCK_NOISE_AT    On a match, print plain text and exit with code 0.
+#                       This simulates a command that fails to return JSON.
+#   DR_MOCK_DENY_FAIL   Reject a deny rule because the same scope already
+#                       allows the host. Leave the rules unchanged.
+#   DR_MOCK_POLICY_UNINIT  Simulate policy ls after sbx reset removes the
+#                       global network policy.
+#   DR_MOCK_STEP_OUT    Return this text for dr_send_merge_step. The
+#                       script runs all merge steps in one call, so
+#                       DR_MOCK_FAIL_AT cannot select a single step.
 set -euo pipefail
 
 # Keep logging independent of the result. Under set -e, a failed append once
@@ -93,16 +88,14 @@ case " ${DR_MOCK_FAIL:-} " in
     *" $sub "*) printf 'mock sbx: %s failed\n' "$sub" >&2; exit 1 ;;
 esac
 
-# Succeed while saying nothing. Separate from DR_MOCK_FAIL_AT because the
-# point is the zero exit status beside the empty output.
+# Simulate a missing response even though the command returns success.
 if [ -n "${DR_MOCK_SILENT_AT:-}" ]; then
     case "$*" in
         *"$DR_MOCK_SILENT_AT"*) exit 0 ;;
     esac
 fi
 
-# The other half: an answer that is there and is not JSON. sbx prints a
-# diagnostic like this and still exits 0 for some failures.
+# Simulate a successful command that prints a diagnostic instead of JSON.
 if [ -n "${DR_MOCK_NOISE_AT:-}" ]; then
     case "$*" in
         *"$DR_MOCK_NOISE_AT"*)
@@ -183,8 +176,7 @@ EOF
 # Run the command against the fixture when DR_MOCK_MOUND is set. Map
 # absolute mound paths into that directory. Leave scripts and flags as written.
 exec)
-    # Stand in for the whole merge step, which is one script and therefore
-    # one call. A test cannot fail a single git command inside it.
+    # Return a test result for the entire merge script in one call.
     if [ -n "${DR_MOCK_STEP_OUT:-}" ]; then
         case "$*" in
             *dr_send_merge_step*)
@@ -309,11 +301,9 @@ policy)
         exit 0
         ;;
     ls)
-        # After 'sbx reset' there is no global network policy, and then this
-        # query and every 'sbx create' answer with the same line. Draugr
-        # matches that message, because sbx uses one non-zero status for a
-        # missing policy and for a query that failed for its own reasons.
-        # Use DR_MOCK_FAIL_AT="policy ls" for the second of those.
+        # After sbx reset, policy ls and sbx create report the same missing
+        # global policy. Use DR_MOCK_FAIL_AT="policy ls" for other query
+        # errors.
         if [ -n "${DR_MOCK_POLICY_UNINIT:-}" ]; then
             printf 'global network policy has not been initialized\n' >&2
             exit 1
@@ -330,15 +320,14 @@ policy)
             sep=,
             n=$((n + 1))
         done
-        # Editable DENY rules, the mirror of DR_MOCK_ADHOC. dr-kit adopt and
-        # the recreate guards read these, and without them every deny test
-        # would pass against an empty list.
+        # Supply editable deny rules so adoption and rebuild tests can
+        # detect a missing rule.
         for h in ${DR_MOCK_ADHOC_DENY:-}; do
             printf '%s{"id":"deny-%s","applies_to":"sandbox:%s","decision":"deny","resource_type":"network","editable":true,"resources":["%s"]}' "$sep" "$n" "${DR_MOCK_NAME:-mock}" "$h"
             sep=,
             n=$((n + 1))
         done
-        # A deny that came from a kit is not editable, so nothing adopts it.
+        # Rules from a kit are fixed, so adoption skips them.
         if [ -n "${DR_MOCK_KITDENY:-}" ]; then
             printf '%s{"id":"kit-deny","applies_to":"sandbox:%s","decision":"deny","resource_type":"network","editable":false,"resources":["%s"]}' "$sep" "${DR_MOCK_NAME:-mock}" "$DR_MOCK_KITDENY"
             sep=,
@@ -360,9 +349,8 @@ policy)
         ;;
     allow|deny)
         printf 'mock sbx: %s\n' "$*" >> "${DR_MOCK_LOG:-/dev/null}" || :
-        # sbx refuses a deny, and writes nothing at all, while the same
-        # scope already holds an allow for the host. Set DR_MOCK_DENY_FAIL
-        # to stand in for that state.
+        # sbx rejects a deny rule if the same scope already allows the host.
+        # Leave the rules unchanged.
         if [ "${2:-}" = deny ] && [ -n "${DR_MOCK_DENY_FAIL:-}" ]; then
             printf 'mock sbx: a rule in this scope already allows the host\n' >&2
             exit 1

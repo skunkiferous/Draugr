@@ -93,61 +93,60 @@ dr-send
 ```
 
 The mound fetches through the read-only mount into `host/<branch>`.
-Its current branch stays in place. The host's tracking branch
+By default, the current branch stays in place. The host's tracking branch
 `draugr/<branch>` can still be behind after a successful send.
 
-| | |
+| Message | Meaning |
 |---|---|
-| `N commit(s) not in draugr/main. Use dr-send.` | the mound never saw them |
-| `N commit(s) delivered, not merged. Use dr-send --merge.` | they are in there, but nobody took them |
+| `N commit(s) not in draugr/main. Use dr-send.` | The mound lacks these commits. |
+| `N commit(s) delivered, not merged. Use dr-send --merge.` | The commits reached `host/main` in the mound. The agent has not merged them. |
 
 The agent can run `git merge host/main` in the mound. From the host,
 use `dr-send --merge` to fast-forward a clean clone on the branch you sent.
+A fast-forward moves the branch without creating a merge commit.
 
-To get that fast-forward on every send, set `DRAUGR_SEND_MERGE=true`. A
-plain `dr-send` then behaves as `dr-send --merge`, and `dr-send --no-merge`
-gives you the plain send back for one run, which is what you want while the
-agent is in the middle of a task.
-[Configuration](CONFIG.md#draugr_send_merge)
+To request a fast-forward on every send, set `DRAUGR_SEND_MERGE=true`.
+If the agent is editing files, use `dr-send --no-merge` to skip the
+merge for one send. [Send configuration](CONFIG.md#draugr_send_merge)
 
-To stop running `dr-send` by hand at all, set `DRAUGR_AUTO_SEND=true`.
-`dr-go` then sends before the agent starts, so each session begins from the
-commits you have now. With both keys on, the loop closes in both directions
-without you typing anything.
+To send your commits before the agent starts, set `DRAUGR_AUTO_SEND=true`.
+The send updates `host/<branch>` in the clone. To update the agent's
+branch too, set `DRAUGR_SEND_MERGE=true`.
 
-| moment | direction | key |
+| When `dr-go` acts | Action | Configuration |
 |---|---|---|
-| `dr-go`, before the agent starts | host to mound | `DRAUGR_AUTO_SEND` |
-| `dr-go`, when you leave the agent | mound to host | `DRAUGR_AUTO_SYNC` |
-| `dr-go`, after that fetch | mound to host, into your branch | `DRAUGR_AUTO_MERGE` |
+| Before the agent starts | Send host commits to the clone. | [`DRAUGR_AUTO_SEND`](CONFIG.md#draugr_auto_send) |
+| When you leave the agent | Fetch mound commits to the host. | [`DRAUGR_AUTO_SYNC`](CONFIG.md#draugr_auto_sync) |
+| After the fetch | Merge commits into your host branch. | [`DRAUGR_AUTO_MERGE`](CONFIG.md#draugr_auto_merge) |
 
-[Configuration](CONFIG.md#draugr_auto_send)
+### When Git cannot fast-forward the agent's branch
 
-### When the fast-forward cannot happen
+If the branches diverge, `dr-send --merge` lists commits on the mound branch
+that `host/<branch>` lacks. It compares each commit with the host
+repository and your branch's reflog. The reflog records the commits
+that the branch pointed to.
 
-The mound's branch has commits yours does not. Two different things look the
-same here, and `dr-send` tells them apart before it advises you.
+- If the host lacks a commit, Draugr treats it as new agent work.
+  Run `dr-sync`. Then merge or rebase on the host.
+- If the reflog lists the commit, your branch once pointed to it.
+  A rebase, an amended commit or a reset can remove it from your history.
+- If the host has the commit but the reflog does not list it,
+  Draugr cannot tell why it is missing from your branch.
 
-It asks the mound once for the commits it has that `host/<branch>` does not,
-then checks each one against your repository. A commit whose object the host
-has never held is the agent's own work. A commit whose sha appears in your
-branch's reflog is one your branch pointed at and left, which a rebase, an
-amend or a reset does.
+If you removed commits from your history, do not merge `host/<branch>`
+in the mound. A merge can keep those commits and restore files you
+removed. Draugr offers a reset only if the reflog accounts for every
+extra commit.
 
-For the agent's own work, run `dr-sync` and merge or rebase on the host.
+Save any work you need before you run `dr-send --reset` on the host.
+The command lists the commits it will discard and asks for confirmation.
+The `--yes` flag skips that prompt. Draugr refuses the reset if the
+branch or target changes, or if Git reports uncommitted or untracked files.
 
-For commits your history dropped, **do not merge `host/<branch>` in the
-mound**. That puts them back, along with any file the rewrite removed. Run
-`dr-send --reset` instead. It classifies the commits again, refuses unless
-every one of them is a commit your branch dropped, and asks before it moves
-anything. Add `--yes` to answer that question in advance.
+A reset leaves the old commits in the mound's Git database and reflog.
+To remove that copy of the history, save your work and run `dr-up --recreate`.
 
-A reset does not finish a history rewrite. The commits stay in the mound as
-objects and in its reflog, and only `dr-up --recreate` removes them.
-
-When the two kinds are mixed, or your branch has no reflog, `dr-send` lists
-what it found and offers no reset, because a reset would destroy whatever is
-not a dropped commit.
+### Copy files outside Git
 
 To copy an uncommitted file, such as a log or scratch output, use `dr-cp`.
 
@@ -552,7 +551,7 @@ hosts. Now `--denied` also tells you when requests need approval.
 dr-policy --pending          # List requests and mark hosts that the policy already allows.
 dr-policy --allow <host>     # Allow all ports on this host.
 dr-policy --approve <host>   # Allow only the ports in pending requests for this host.
-dr-policy --deny <host>      # Refuse this host, and clear what it has waiting.
+dr-policy --deny <host>      # Block the host and dismiss its pending requests.
 ```
 
 Both commands that grant access add an editable rule for this mound.
@@ -562,34 +561,31 @@ the ports they requested. Use `dr-policy` for approvals even if sbx
 suggests `sbx policy approval`. The `draugr` skill gives agents the same
 instruction.
 
-### A host you never want
+### Block a host
 
-`--allow` and `--approve` both say yes. `--deny` says no from now on, which
-is the answer to a host that keeps asking and that the project will never
-need. It writes a deny rule for the mound and dismisses the requests that
-host already has waiting, so it stops appearing in `--pending`.
+If the project needs no access to a host, run `dr-policy --deny <host>`.
+Draugr adds a deny rule for this mound and tries to dismiss pending
+requests for that host. Future requests no longer need an approval decision.
 
-A deny beats every allow: the project kit's, another kit's, and the
-machine-wide defaults that sbx ships. sbx refuses a deny, and writes
-nothing at all, while the same scope already allows the host; `dr-policy`
-reports that state and names the commands that find and remove the rule.
+A deny rule takes priority over allow rules in kits and machine defaults.
+If an allow rule already exists for the same host at the same scope,
+sbx refuses the new rule. Draugr shows how to find and remove the allow rule.
 
-Two things to know about it.
+Removing the mound also deletes its temporary rules. To keep them,
+run `dr-kit adopt`. It saves allowed hosts under `allow:` and blocked
+hosts under `deny:`. Review the changes before you commit the kit.
+By default, `dr-up --recreate` and `dr-rm` stop if the project kit
+lacks a temporary rule.
 
-The rule dies with the mound, so `dr-kit adopt` is what keeps it. Adopt
-writes both lists: a host you opened goes under `allow:`, a host you closed
-under `deny:`. `dr-up --recreate` and `dr-rm` refuse while a rule of either
-kind is missing from the kit, because losing a deny reopens a host you
-decided never to reach.
+Before you save a deny rule, make sure that the kit can still install
+its packages. A kit blocks the host during installation and at runtime.
+If you block a Debian mirror, the build can fail without naming the rule.
 
-One thing to weigh before adopting a deny: a kit's deny applies to the
-INSTALL phase as well as the runtime one. Denying a package host, a Debian
-mirror for instance, stops the kit building, and the build failure does not
-name the deny as the cause.
+The proxy returns HTTP 403 for both blocked requests and requests that
+need approval. On the host, run `dr-policy --check <host>` to see which
+rule applies.
 
-Through the proxy a denied host answers HTTP 403, which is exactly what a
-host with a request still waiting answers. From inside the mound the two
-look the same. Use `dr-policy --check <host>` to tell them apart.
+### Retry a request after you allow a host
 
 After you add a rule, retry the failed operation. A rule does not retry
 it for you. After `--allow`, a pending request stays in the queue until
@@ -679,12 +675,11 @@ mound. By default, `DRAUGR_AUTO_SYNC=true` runs `dr-sync` when you leave
 the agent, before and after `dr-merge`, and after `dr-send`. The refspec
 `+refs/heads/*` fetches all branches.
 
-A fetch does not move your branch. It writes remote-tracking refs only, so
-it can neither conflict nor lose work, which is why it is on by default.
-Your branch stays where it is until you run `dr-merge`, or until
-[`DRAUGR_AUTO_MERGE`](CONFIG.md#draugr_auto_merge) merges for you when you
-leave the agent. That key is `off` by default, and `ff-only` is the value
-to start with.
+A fetch updates the host's record of the mound branches. Your own branch
+stays in place until you run `dr-merge`. If you enable
+[`DRAUGR_AUTO_MERGE`](CONFIG.md#draugr_auto_merge), Draugr can also merge
+when you leave the agent. The default is `off`. Use `ff-only` to allow
+only fast-forwards.
 
 The time between a new agent commit and your next sync matters. A
 host reboot once left empty objects in a running mound's repository.

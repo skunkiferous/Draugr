@@ -322,7 +322,7 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
     _unadopted=$(dr_policy_unadopted) || dr_die \
         "cannot tell which hosts are open for $DRAUGR_SANDBOX" \
         "Recreating the mound removes any temporary network rules." \
-        "If sbx answers again, retry. To rebuild without the check, run dr-up --recreate --force."
+        "When sbx responds, try again. To skip the check, run dr-up --recreate --force."
     _opened=()
     while IFS= read -r _host; do
         [ -n "$_host" ] || continue
@@ -335,21 +335,21 @@ if [ -n "$recreate" ] && [ -z "$force" ] && [ "$state" != absent ]; then
                "To discard the rules, run dr-up --recreate --force."
     fi
 
-    # The same for a rule that CLOSES a host. A recreate drops it, and the new
-    # mound then reaches a host the operator decided never to reach.
+    # If a deny rule is missing from the kit, a rebuild can restore access
+    # to a host that the user blocked.
     _closed_list=$(dr_policy_unadopted_deny) || dr_die \
-        "cannot tell which hosts are closed for $DRAUGR_SANDBOX" \
+        "Draugr cannot list the hosts that $DRAUGR_SANDBOX blocks." \
         "Recreating the mound removes any temporary network rules." \
-        "If sbx answers again, retry. To rebuild without the check, run dr-up --recreate --force."
+        "When sbx responds, try again. To skip the check, run dr-up --recreate --force."
     _closed=()
     while IFS= read -r _host; do
         [ -n "$_host" ] || continue
         _closed+=("$_host")
     done <<< "$_closed_list"
     if [ ${#_closed[@]} -gt 0 ]; then
-        dr_die "${#_closed[@]} host(s) are denied for $DRAUGR_SANDBOX, and not in the kit" \
+        dr_die "The kit lacks deny rules for ${#_closed[@]} host(s) that $DRAUGR_SANDBOX blocks." \
                "$(printf '%s ' "${_closed[@]}")" \
-               "Recreating the mound reopens them. To keep them, run dr-kit adopt first." \
+               "A rebuild can restore access to these hosts. Run dr-kit adopt to save the deny rules." \
                "To discard the rules, run dr-up --recreate --force."
     fi
 fi
@@ -545,15 +545,13 @@ stopped)
 
 # Create the mound before writing the build records and running post-create.
 absent)
-    # Draugr adds the Node kit by itself, and leaves it out when sbx.exe
-    # cannot be given its path, rather than refusing to build the mound.
-    # Report that here: creating the mound is the moment the loss takes
-    # effect, and a mound already built is past being helped.
+    # If sbx.exe cannot read the automatic Node kit, create the mound
+    # without it. Warn at creation because existing mounds keep their kits.
     if dr_node_kit_unreadable; then
-        dr_warn "the Node kit is not being applied: sbx.exe cannot read $(dr_node_kit_dir)"
+        dr_warn "Draugr skipped the Node kit. sbx.exe cannot read $(dr_node_kit_dir)."
         printf '  %sPlugin hooks written in JavaScript will not run in this mound.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %sPut the Draugr install on a Windows drive, or set DRAUGR_NODE_AUTO=false.%s\n' \
+        printf '  %sInstall Draugr on a Windows drive. To skip Node, set DRAUGR_NODE_AUTO=false.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     dr_info "creating $DRAUGR_SANDBOX for $DR_REPO_WIN"

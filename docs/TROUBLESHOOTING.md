@@ -63,32 +63,34 @@ a Windows path for the workspace. A `subst` drive for a WSL path failed when sbx
 
 ### WSL offers to move your project off the Windows drive
 
-WSL shows a "Performance Tip" toast when an I/O-heavy program such as `git`
-runs against a Windows drive, and offers to move your project to the Linux
-file system. Do not follow it. Draugr requires the opposite, for the reason
-in the previous entry, and `dr-doctor` fails a project that is not under
-`/mnt/<drive>/`. Draugr also causes the toast: `dr-sync`, `dr-merge`,
-`dr-send` and `dr-status` all run Git on the host repository.
+Keep the project under `/mnt/<drive>/`. Draugr needs a Windows drive
+for the workspace. If you move the project to the Linux file system,
+`dr-doctor` reports an error.
 
-The toast's own "Don't Show Again" button cannot work. It runs `wslhost.exe`,
-which writes the setting with `RegSetKeyValueW`. That function opens a
-registry subkey and never creates one, so on a machine where the
-`Notifications` key does not exist the write fails. `wslhost.exe` is
-headless, so the click looks like it worked and the toast comes back.
+WSL can show a "Performance Tip" when a program reads or writes many
+files on a Windows drive. `dr-sync`, `dr-merge`, `dr-send` and `dr-status`
+can trigger this notification because they run Git on the host.
 
-`reg.exe add` does create the missing key. Run this from WSL:
+If the `Notifications` registry key is missing, "Don't Show Again" can
+fail without an error message. The button calls `wslhost.exe`, which
+uses `RegSetKeyValueW` to update an existing key. It does not create
+the missing key.
+
+To turn off the notification, run the commands below in WSL.
+Save your work first. The second command stops all WSL sessions.
 
 ```bash
 reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\Notifications' /v DrvFsPerfDisabled /t REG_DWORD /d 1 /f
 wsl.exe --shutdown
 ```
 
-The single quotes keep the backslashes intact. `HKCU` needs no elevation.
-The shutdown is needed because WSL reads the setting once, when a session's
-telemetry worker starts.
+`reg.exe add` creates the key if necessary. Keep the single quotes
+so that the shell preserves the backslashes. You need no administrator
+rights to change `HKCU`. WSL reads the value when its telemetry worker
+starts, so you must restart WSL for the change to take effect.
 
-Draugr never writes this value for you. `dr-doctor` reports it and names the
-command, and says nothing once any non-zero value is set.
+`dr-doctor` shows the command but never changes the registry.
+If the value is nonzero, `dr-doctor` skips the reminder.
 
 ### `Failed to add the host to the list of known hosts`
 
@@ -96,25 +98,26 @@ command, and says nothing once any non-zero value is set.
 Failed to add the host to the list of known hosts (<sbx home>/sandboxes/config/ssh/known_hosts)
 ```
 
-ssh writes that file and does not create the directory above it. The
-connection still works and `dr-sync` still reports correctly, so this is
-noise rather than a failure, but it appears on every transfer.
+SSH can create `known_hosts` only if its parent directory exists.
+Transfers can still succeed, but SSH cannot save the host key.
+The warning can appear on every transfer.
 
-`dr-setup` now creates the directory. On a machine configured by an older
-version, run it again, or make the directory yourself using the path in the
-message. `dr-doctor` reports a missing one and prints the `mkdir` command.
+If you used an older version of Draugr, run `dr-setup` again in WSL.
+It creates the missing directory. You can also run the `mkdir` command
+that `dr-doctor` prints.
 
 ### `global network policy has not been initialized`
 
-Every `sbx create` fails with this line, so no mound starts, for any
-project. `sbx reset` leaves a machine in this state.
+After `sbx reset`, the machine lacks a global network policy.
+Until you set one, `sbx create` fails for every project.
+To restore the default rules, run this command in PowerShell.
 
 ```powershell
 sbx policy init balanced
 ```
 
-That writes default-deny plus the default allow rules. `dr-doctor` reports
-the missing policy and names this command.
+This policy blocks requests by default and adds the standard allow rules.
+If the policy is missing, `dr-doctor` shows the command.
 
 ### `jq: command not found`
 

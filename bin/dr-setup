@@ -78,9 +78,8 @@ sbx_exe=$(dr_find_sbx) || dr_die \
     "Run winget install Docker.sbx to install it." \
     "If sbx is already installed, set DRAUGR_SBX to its path. For example, export DRAUGR_SBX=/mnt/c/path/to/sbx.exe"
 
-# Find the sbx state directory from its executable path. dr_sbx_home holds
-# that derivation, including the LOCALAPPDATA fallback for a WinGet shim,
-# so dr-space and this command cannot disagree about where sbx keeps state.
+# Use the same sbx directory as dr-space. For a WinGet shortcut, dr_sbx_home
+# also looks under LOCALAPPDATA.
 sbx_home=$(dr_sbx_home) || dr_die "cannot find sbx.exe"
 known_hosts="$sbx_home/sandboxes/config/ssh/known_hosts"
 
@@ -134,23 +133,18 @@ chmod 700 "$HOME/.ssh"
 touch "$config"
 chmod 600 "$config"
 
-# ssh writes the known-hosts file itself, and it does not create the directory
-# that holds it. sbx makes that directory only when its own 'sbx setup ssh'
-# runs, so a machine configured by dr-setup alone does not have it, and then
-# every dr-sync and dr-mem prints "Failed to add the host to the list of known
-# hosts". The connection still works, so the line reads as noise rather than as
-# a fault, and nothing fixes it.
+# SSH can create known_hosts only if the directory exists. A user who ran
+# only dr-setup can lack the directory that sbx setup ssh creates. Each
+# transfer can then report "Failed to add the host to the list of known
+# hosts".
 #
-# This belongs below the --print exit: a preview must write nothing. It uses
-# the same path the snippet carries, after the LOCALAPPDATA fallback settled
-# which sbx home applies.
-#
-# A failure is not fatal, because the warning it prevents is not fatal either.
-# Report it and carry on.
+# Use the path from the SSH configuration. Create the directory after the
+# --print exit so that a preview writes nothing. If creation fails, warn and
+# continue because transfers can still work.
 _kh_dir=$(dirname "$known_hosts")
 if ! mkdir -p "$_kh_dir" 2>/dev/null; then
-    dr_warn "could not create $_kh_dir"
-    dr_warn "ssh will warn that it cannot record a mound's host key. Commits still work."
+    dr_warn "Draugr cannot create $_kh_dir."
+    dr_warn "SSH cannot save the host key there. Git can still transfer commits."
 fi
 
 # Use a separate key for WSL so that you can revoke it independently.

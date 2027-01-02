@@ -378,9 +378,8 @@ forge_key_mound() {
     run env DR_MOCK_STATE=stopped dr-forge key add
     [ "$status" -ne 0 ]
     [[ "$output" == *'dr-up'* ]]
-    # The VM is up in this case, so the message must say so rather than leave
-    # the reader to guess whether a second step is coming.
-    [[ "$output" == *'is up, so this is the only step left'* ]]
+    # If the VM is running, only the mound needs to start.
+    [[ "$output" == *'is running. Start the mound.'* ]]
 
     probe_with vm_running=no
     run dr-forge key add
@@ -395,29 +394,24 @@ forge_key_mound() {
     [ ! -e "$HOME/.ssh/draugr_forge" ]
 }
 
-# The circle this command used to send people round: it checked the mound
-# first, said "run dr-up", and on the next run said "run dr-forge up", by
-# which time the mound was down again. Both prerequisites are now reported
-# together, with a start order that works as one line.
-@test "dr-forge key add: with neither end running, one message names both and the order" {
+# Separate messages once sent users back and forth between the two start
+# commands. Give both commands in the order that works.
+@test "dr-forge key add: shows the start order when both the VM and the mound are down" {
     forge_key_mound
     probe_with vm_running=no
     run env DR_MOCK_STATE=stopped dr-forge key add
     [ "$status" -ne 0 ]
     [[ "$output" == *'dr-forge up && dr-up'* ]]
-    # Both ends named, so the reader knows nothing else is waiting.
+    # Identify both the VM and the mound.
     [[ "$output" == *'mock-vm'* ]]
-    [[ "$output" == *'neither runs'* ]]
-    # The single-step advice is what made it a circle. It must not appear
-    # when one step cannot be enough.
-    [[ "$output" != *'is up, so this is the only step left'* ]]
+    [[ "$output" == *'Start Forge first, then start the mound'* ]]
+    # Do not suggest starting only the mound when both services are down.
+    [[ "$output" != *'is running. Start the mound.'* ]]
     [ ! -e "$HOME/.ssh/draugr_forge" ]
 }
 
-# A tunnel fault has nothing to do with the mound, so when the mound is up
-# the helper's own reason must survive rather than be replaced by the
-# combined line. This is the case that capturing its output could have eaten.
-@test "dr-forge key add: a running mound keeps the tunnel's own reason" {
+# If the mound runs but the tunnel fails, preserve the tunnel error.
+@test "dr-forge key add: reports the tunnel error when the mound runs" {
     forge_key_mound
     probe_with fwd_vm=other-vm
     run dr-forge key add

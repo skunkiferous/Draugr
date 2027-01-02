@@ -981,13 +981,8 @@ codex_lib() {
     [[ "$output" == *"does not reach the store"* ]]
 }
 
-# --- the directory that holds the known-hosts file -------------------------
-#
-# ssh writes the file and not the directory above it. When that directory is
-# missing, every dr-sync and dr-mem prints "Failed to add the host to the list
-# of known hosts" while still working, so it reads as noise and nothing fixes
-# it. The check reads the path out of the *.sbx block rather than deriving it
-# again, so the fixture must carry a real block.
+# SSH needs an existing directory to save host keys. Supply a real *.sbx
+# block so dr-doctor reads the configured path.
 sbx_ssh_block() {
     local kh=$1
     mkdir -p "$HOME/.ssh"
@@ -1001,19 +996,19 @@ Host *.sbx
 EOF
 }
 
-@test "dr-doctor: a missing known-hosts directory warns and gives the mkdir" {
+@test "dr-doctor: warns about a missing SSH directory and shows the mkdir command" {
     sbx_ssh_block "$DR_TMP/nowhere/ssh/known_hosts"
     run dr-doctor
     [[ "$output" == *"known_hosts directory"* ]]
     [[ "$output" == *"$DR_TMP/nowhere/ssh is missing"* ]]
     [[ "$output" == *"mkdir -p"* ]]
-    # A warning and not a problem: commits still move through the mound.
+    # Report a warning because Git can still transfer commits.
     [[ "$output" == *"! known_hosts directory"* ]]
-    [[ "$output" == *"noise, not a failure"* ]]
+    [[ "$output" == *"Transfers can still succeed, but SSH cannot remember the key"* ]]
 }
 
-@test "dr-doctor: an existing known-hosts directory reports success" {
-    # The control. A check that fired on any configured path would pass above.
+@test "dr-doctor: accepts an existing SSH directory" {
+    # An existing directory must pass the same test.
     mkdir -p "$DR_TMP/sshdir"
     sbx_ssh_block "$DR_TMP/sshdir/known_hosts"
     run dr-doctor
@@ -1021,18 +1016,16 @@ EOF
     [[ "$output" != *"is missing"* ]]
 }
 
-@test "dr-doctor: a known-hosts path with a space in it is read whole" {
-    # The real path holds the Windows user name, which often has a space.
-    # Reading field 2 of the line would stop at it and report a directory
-    # that is not the one ssh uses.
+@test "dr-doctor: preserves spaces in the known_hosts path" {
+    # A Windows user name can contain a space. Reading only the second field
+    # truncates the path.
     sbx_ssh_block "$DR_TMP/Some User/sandboxes/config/ssh/known_hosts"
     run dr-doctor
     [[ "$output" == *"$DR_TMP/Some User/sandboxes/config/ssh is missing"* ]]
 }
 
-@test "dr-doctor: the known-hosts path comes from the block, not from a second guess" {
-    # Two directories, one real. Deriving the path again instead of reading it
-    # could name the one that exists and report a false success.
+@test "dr-doctor: reads the known_hosts path from the SSH block" {
+    # Use two different paths so the test detects a second lookup.
     mkdir -p "$DR_TMP/decoy"
     sbx_ssh_block "$DR_TMP/absent/known_hosts"
     run dr-doctor
@@ -1040,35 +1033,29 @@ EOF
     [[ "$output" != *"decoy"* ]]
 }
 
-# --- the global network policy ---------------------------------------------
-#
-# After 'sbx reset' there is none, and then EVERY 'sbx create' fails with the
-# same line, so no mound starts for any project. dr-doctor reported two
-# unrelated problems against that state and never named this one.
+# After sbx reset, the global network policy is missing. Until the user
+# restores it, sbx cannot create mounds.
 
-@test "dr-doctor: no global network policy is a problem with the init command" {
+@test "dr-doctor: shows how to initialize a missing global network policy" {
     export DR_MOCK_POLICY_UNINIT=1
     run dr-doctor
     [[ "$output" == *"global network policy"* ]]
     [[ "$output" == *"not initialized"* ]]
     [[ "$output" == *"sbx policy init balanced"* ]]
-    # A problem, not a warning: nothing starts until it is fixed.
+    # A missing policy prevents mound creation and counts as an error.
     [[ "$output" == *"✗ global network policy"* ]]
     [ "$status" -ne 0 ]
 }
 
-@test "dr-doctor: a policy that answers reports success" {
+@test "dr-doctor: reports an initialized policy" {
     run dr-doctor
     [[ "$output" == *"✓ global network policy"* ]]
     [[ "$output" != *"not initialized"* ]]
 }
 
-@test "dr-doctor: a policy query that fails for another reason is told apart" {
-    # sbx returns the same non-zero status for a missing policy and for a
-    # query that failed on its own, so the status cannot tell them apart.
-    # A failure that does not carry the message must not read as "no policy",
-    # which would send the user to 'sbx policy init' against a policy that
-    # already exists.
+@test "dr-doctor: distinguishes a failed query from a missing policy" {
+    # sbx can return the same exit code for a missing policy and an
+    # unrelated query failure. Only the first needs initialization.
     export DR_MOCK_FAIL_AT="policy ls"
     run dr-doctor
     [[ "$output" == *"global network policy"* ]]
@@ -1077,21 +1064,14 @@ EOF
     [[ "$output" != *"sbx policy init"* ]]
 }
 
-# --- the WSL performance toast ---------------------------------------------
-#
-# WSL offers to move the project off the Windows drive that Draugr requires,
-# and the toast's own "Don't Show Again" button cannot work: wslhost.exe writes
-# with RegSetKeyValueW, which opens a subkey and never creates one, and it is
-# headless, so the failure is silent. Draugr reports it and never writes the
-# registry itself.
-#
-# Every one of these tests shims reg.exe. Without the shim they would read the
-# real registry of whoever runs them, and this machine has the value set.
+# WSL can suggest moving the project off the Windows drive. The notification
+# can return if the registry key is missing. Use a mock reg.exe so tests
+# never read the real registry.
 fake_reg() {
     local value=${1:-}
     mkdir -p "$DR_TMP/winbin"
-    # Emit CRLF, as reg.exe does. An absent value and an absent key print the
-    # same line and both exit 1, and both mean the toast is active.
+    # Match the CRLF line endings from reg.exe. A missing key and a missing
+    # value both give exit code 1 and leave notifications on.
     {
         printf '#!/usr/bin/env bash\n'
         printf 'if [ -z "%s" ]; then\n' "$value"
@@ -1113,76 +1093,68 @@ fake_reg() {
     [[ "$output" == *"free where sbx keeps its state"* ]]
 }
 
-@test "dr-doctor: points at dr-space rather than breaking the usage down itself" {
-    # A walk of the sbx tree is tens of gigabytes through a slow filesystem,
-    # and dr-doctor runs often enough that it must stay quick. One df call,
-    # then the name of the command that does the rest.
+@test "dr-doctor: recommends dr-space for details about disk usage" {
+    # Scanning the sbx directory from WSL can take time. dr-doctor reports
+    # free space and directs users to dr-space for details.
     run dr-doctor
     [[ "$output" == *"dr-space"* ]]
     [[ "$output" == *"dr-space --orphans"* ]]
 }
 
-@test "dr-doctor: the disk line is a note and not a warning" {
-    # Draugr has no business deciding how much free space is enough on
-    # someone else's machine. A threshold picked here would fire on a machine
-    # that is fine and stay quiet on one that is not.
+@test "dr-doctor: reports disk space as a note" {
+    # Free space requirements vary by project. Report the size without a
+    # warning threshold.
     run dr-doctor
     [[ "$output" == *"· disk"* ]]
     [[ "$output" != *"! disk"* ]]
     [[ "$output" != *"✗ disk"* ]]
 }
 
-@test "dr-doctor: an unsilenced performance toast is reported with the remedy" {
+@test "dr-doctor: shows how to disable the WSL performance notification" {
     fake_reg ""
     run dr-doctor
-    [[ "$output" == *"WSL performance toast"* ]]
-    [[ "$output" == *"contradicts Draugr"* ]]
+    [[ "$output" == *"WSL performance notification"* ]]
+    [[ "$output" == *"Keep the project on the Windows drive"* ]]
     [[ "$output" == *"DrvFsPerfDisabled"* ]]
     [[ "$output" == *"wsl.exe --shutdown"* ]]
     # The backslashes must survive into the command the user pastes.
     [[ "$output" == *'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\Notifications'* ]]
 }
 
-@test "dr-doctor: a silenced performance toast prints no line at all" {
-    # Not a success line either. This is not Draugr's setting to own, so a
-    # tick for it would appear on every run forever.
+@test "dr-doctor: omits the reminder when WSL notifications are off" {
+    # Omit the line entirely when the user turns off the notification.
     fake_reg 0x1
     run dr-doctor
-    [[ "$output" != *"WSL performance toast"* ]]
+    [[ "$output" != *"WSL performance notification"* ]]
 }
 
-@test "dr-doctor: an explicit zero still counts as active" {
-    # The WSL service reads the value and treats 0 as "notifications on". A
-    # check that tested only whether the value exists would call this silenced.
+@test "dr-doctor: reports the notification when the registry value is zero" {
+    # The WSL service treats zero as enabled. The value alone must determine
+    # the result.
     fake_reg 0x0
     run dr-doctor
-    [[ "$output" == *"WSL performance toast"* ]]
+    [[ "$output" == *"WSL performance notification"* ]]
 }
 
-@test "dr-doctor: the performance toast is a note and not a warning" {
-    # A warning here would make the verdict worse on every machine that has
-    # not silenced a cosmetic toast.
+@test "dr-doctor: reports the WSL notification as a note" {
+    # An active notification must not change the result of dr-doctor.
     fake_reg ""
     run dr-doctor
-    [[ "$output" == *"· WSL performance toast"* ]]
-    [[ "$output" != *"! WSL performance toast"* ]]
+    [[ "$output" == *"· WSL performance notification"* ]]
+    [[ "$output" != *"! WSL performance notification"* ]]
 }
 
-@test "dr-doctor: no reg.exe means no toast line, and dr-doctor still finishes" {
+@test "dr-doctor: finishes without the WSL reminder if reg.exe is missing" {
     # WSL interop can be turned off in wsl.conf, which leaves no reg.exe.
     export WSL_DISTRO_NAME=Test
     PATH="$DR_ROOT/tests/mocks:$DR_ROOT/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     export PATH
     run dr-doctor
-    [[ "$output" != *"WSL performance toast"* ]]
-    # It must reach a verdict rather than die under set -e.
+    [[ "$output" != *"WSL performance notification"* ]]
+    # The command must still finish under set -e.
     [[ "$output" == *"problem(s) to fix."* || "$output" == *"Ready, with"* \
        || "$output" == *"All tests passed."* ]]
 }
 
-# There is deliberately NO test that the not-WSL guard suppresses the line.
-# The guard reads /proc/version, which a test cannot change, so such a test
-# could only skip on this host, and a new skip reason fails the workflow's
-# skip guard. It would also prove little: on the one platform it is for, the
-# runner, reg.exe is absent, so the command -v guard already keeps the line
-# away. See the note beside the guard in bin/dr-doctor.
+# The tests cannot change /proc/version to simulate a host outside WSL. CI
+# covers the missing reg.exe case. See bin/dr-doctor for both conditions.

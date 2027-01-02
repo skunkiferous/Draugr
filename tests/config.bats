@@ -15,9 +15,8 @@ teardown() { dr_test_teardown; }
 }
 
 @test "the Node kit is on by default" {
-    # tests/kits.bats sets DRAUGR_NODE_AUTO for each of its own tests,
-    # because _dr_defaults runs here and not when common.sh is sourced.
-    # This is the one place the built-in value itself is checked.
+    # Only dr_load_config applies the default. The kit tests set
+    # DRAUGR_NODE_AUTO explicitly.
     dr_load_config
     [ "$DRAUGR_NODE_AUTO" = true ]
     [ "${DR_ORIGIN[DRAUGR_NODE_AUTO]}" = "built-in default" ]
@@ -360,13 +359,10 @@ h6_repo() {
     return 0
 }
 
-@test "untrusted config: the keys that move code and conversations are guarded" {
-    # DRAUGR_AUTO_MERGE and DRAUGR_AUTO_SEND can put an agent's commits in
-    # your tree, DRAUGR_SEND_MERGE can merge yours inside the mound, and the
-    # two memory keys decide whether whole conversations leave it. A project
-    # that turns any of them off must not be overruled by a file Draugr
-    # skipped: that is how a skipped file moves a host branch, or copies
-    # conversations the project had asked to keep in the mound.
+@test "untrusted config: stops automatic transfers when Draugr skips project limits" {
+    # If Draugr skips a project file, broader defaults can move a branch or
+    # copy private conversations to the host. Require an explicit decision
+    # before using those defaults.
     h6_repo 'DRAUGR_AUTO_MERGE=off
 DRAUGR_AUTO_SEND=false
 DRAUGR_SEND_MERGE=false

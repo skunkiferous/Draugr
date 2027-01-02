@@ -1,29 +1,23 @@
 #!/usr/bin/env bash
-# dr-space: show every place data ends up because Draugr is installed.
+# dr-space: show how much disk space Draugr, sbx and AppSandbox use.
 #
-# Draugr writes some of it. sbx and AppSandbox write the rest on Draugr's
-# behalf. Draugr is the only part that knows about all three, so it is the
-# one that can answer "what is taking the disk, and what may I delete".
+#   dr-space                  list locations by size, largest first
+#   dr-space --detail <id>    explain what a location holds
+#   dr-space --json           print the report as JSON for scripts
+#   dr-space --repo           show only this project's data
+#   dr-space --orphans        find data from missing projects
 #
-#   dr-space                  one line for each location
-#   dr-space --detail <id>    the whole entry for one location
-#   dr-space --json           the same report, for a script
-#   dr-space --repo           only what belongs to this project
-#   dr-space --orphans        only data whose owner is gone
+# Read the safety label before you delete files.
 #
-# Three safety words, and no more. A fourth would be a judgement this
-# command cannot make.
+#   safe     Draugr can create the files again.
+#   review   Read the details to see what you can lose.
+#   keep     Draugr cannot restore all the data.
 #
-#   safe     delete it. Draugr builds it again.
-#   review   it can go, but read what you lose first.
-#   keep     deleting it loses something no command can recreate.
+# dr-space never changes or deletes files. It can suggest commands.
+# Review each entry before you run a command.
 #
-# This command reads. It never deletes, moves or creates anything, and it
-# offers no flag that would. Where a location can be removed it prints the
-# command, so that the decision and the typing are both yours.
-#
-# --orphans exits 1 when it finds any, so a hook or a periodic check can
-# use it. Every other mode exits 0 whenever it could produce a report.
+# --orphans exits with code 1 if it finds an entry, even if the owner
+# is unknown. Other modes return 0 when they produce a report.
 set -euo pipefail
 
 DR_PROG=dr-space
@@ -33,15 +27,14 @@ _dr_bin=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$_dr_bin/../lib/common.sh"
 
-# One mode at a time: a later flag replaces an earlier one rather than
-# combining, because --repo --json would have to mean two things.
+# Use the last mode on the command line. Modes do not combine.
 mode=table
 want=
 while [ $# -gt 0 ]; do
     case "$1" in
         --detail)  mode=detail; shift; want=${1:-}
-                   [ -n "$want" ] || dr_die "--detail needs an id" \
-                       "Run dr-space to see the ids." ;;
+                   [ -n "$want" ] || dr_die "--detail needs a location ID." \
+                       "Run dr-space to list the location IDs." ;;
         --json)    mode=json ;;
         --repo)    mode=repo ;;
         --orphans) mode=orphans ;;
@@ -51,36 +44,26 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# Nothing here writes, so an unreadable project file must not stop the
-# report. The disk filling up is exactly when you cannot afford a command
-# that refuses to speak.
+# Show the report even if Draugr skips a project configuration file.
 DR_CONFIG_REPORT_ONLY=1
 dr_context
 
-# How long a single size walk may take. The sbx tree is tens of gigabytes
-# on a Windows drive, which WSL reaches slowly. --detail lifts the budget
-# for the one location it was asked about, because then the user has asked
-# for that number and can wait for it.
+# Limit each scan because WSL can take a long time to read the sbx directory
+# on Windows. Allow more time for a single --detail request.
 _budget=8
 [ "$mode" != detail ] || _budget=600
 
-# --- the locations ----------------------------------------------------------
+# Use the same tab-separated fields in all reports.
+# id <TAB> safety <TAB> side <TAB> path
 #
-# One definition, read by every mode below, so the table and --json cannot
-# describe different sets. Each row is:
-#
-#   id <TAB> safety <TAB> side <TAB> path
-#
-# side is wsl or win, and says which filesystem the path is on, because the
-# two need different commands to reach them.
-#
-# A location that does not exist is still a row. "not present" is
-# information; silence is not.
+# The side (wsl or win) identifies the file system. Include missing
+# locations so the report can distinguish an absent path from an unknown
+# size.
 space_rows() {
     local repo_only=${1:-}
 
-    # The machine-wide locations, skipped by --repo. A store that is not
-    # configured has no row, so plugin-store appears only where it is set.
+    # Skip machine-wide locations with --repo. Include optional stores only
+    # when the user configures them.
     if [ -z "$repo_only" ]; then
         printf 'config\tkeep\twsl\t%s\n' "$DR_CONFIG_USER"
         printf 'mem-store\tkeep\twsl\t%s\n' "${DRAUGR_MEM_STORE%/}"
@@ -90,21 +73,19 @@ space_rows() {
         printf 'run-state\tkeep\twsl\t%s\n' "$DR_RUN_DIR"
         printf 'cache\tsafe\twsl\t%s\n' "$HOME/.cache/draugr"
 
-        # sbx writes this because Draugr asked it to, so it belongs in the
-        # report even though Draugr never writes it itself. Derived, never
-        # written down: the real path holds the Windows account name.
+        # Include disks and images that sbx stores for Draugr. Derive the
+        # path because it contains the Windows account name.
         if _sbx=$(dr_sbx_home 2>/dev/null) && [ -n "$_sbx" ]; then
             printf 'sbx-home\treview\twin\t%s\n' "$_sbx"
         fi
 
-        # Niche features stay invisible to everyone else. A user with no
-        # forge sees no forge rows and pays for no walk of them.
+        # Skip the scan of Forge layers when the project does not use Forge.
         if [ -n "${DRAUGR_FORGE:-}" ] && [ -n "${DRAUGR_FORGE_LAYERS:-}" ]; then
             printf 'forge-layers\treview\twin\t%s\n' "${DRAUGR_FORGE_LAYERS%/}"
         fi
     fi
 
-    # The project's own, which --repo shows by itself.
+    # Show only these project entries for --repo.
     if [ -n "${DR_REPO:-}" ]; then
         printf 'repo-draugr\treview\twsl\t%s\n' "$DR_REPO/.draugr"
         printf 'repo-conf\tkeep\twsl\t%s\n' "$DR_REPO/.draugr.conf"
@@ -112,151 +93,122 @@ space_rows() {
     fi
 }
 
-# What each location holds, and what deleting it costs. A label alone is
-# not enough: "review" does not tell anyone what they would lose.
+# Explain what each location holds and what the user can lose.
 space_detail() {
     case "$1" in
     config)
         printf '%s\n' \
-            "Your configuration, the name bindings, and the kit store index." \
-            "The names file is the only record of which name points where, so" \
-            "losing it changes what @name resolves to on the next dr-up." \
-            "Nothing recreates this. Copy it before you touch it."
+            "Back up your configuration, name bindings and kit index before" \
+            "deleting any files. Draugr cannot recreate them. The names file is" \
+            "the only record of the paths that @name uses on the next dr-up."
         ;;
     mem-store)
         printf '%s\n' \
-            "Exported agent memory and WHOLE CONVERSATIONS, one directory per" \
-            "repository and agent. Not summaries: the transcripts themselves." \
-            "This is the only copy once a mound is recreated or removed, and" \
-            "dr-up restores a new mound from it. Deleting a repository's" \
-            "directory makes dr-rm and dr-up --recreate refuse until you" \
-            "export again or set DRAUGR_MEM_SYNC=off." \
-            "Per project and agent:  dr-mem list"
+            "This directory holds exported memory and complete conversations for" \
+            "each repository and agent. After removal or a rebuild, this can be" \
+            "the only copy. dr-up uses it to restore memory in a new mound." \
+            "If you delete an export, dr-rm and dr-up --recreate can stop until" \
+            "you export again. DRAUGR_MEM_SYNC=off also disables the warning" \
+            "about unexported work." \
+            "Run dr-mem list to see exports by project and agent."
         ;;
     plugin-store)
         printf '%s\n' \
-            "Plugin packages and the per-agent record of which are enabled." \
-            "A package here was fetched once and is not fetched again, so" \
-            "deleting it costs a download and the enabled list with it."
+            "This directory holds downloaded plugins and a list of enabled" \
+            "plugins for each agent. If you delete it, you lose those lists and" \
+            "must download the packages again."
         ;;
     kit-store)
         printf '%s\n' \
-            "Kits shared between projects, and the kits Draugr generates." \
-            "A generated kit is rebuilt on the next dr-up. One you wrote or" \
-            "imported is not, and a project that names it stops building."
+            "This directory holds shared and generated kits. The next dr-up" \
+            "rebuilds generated kits. Keep any kits you wrote or imported." \
+            "Projects that need a missing kit cannot build."
         ;;
     run-state)
         printf '%s\n' \
-            "Markers saying which project currently needs which resource," \
-            "and the record of which Windows and WSL ports Draugr opened." \
-            "The claims are written again as commands run. The port record" \
-            "is not: dr-up reads it to know which ports to close when your" \
-            "configured list shrinks, so deleting it leaves a port open with" \
-            "nothing left that says to close it. The rule outlives the note." \
-            "Close the ports first if you mean to clear this:  dr-ports"
+            "Keep these records. They show which projects need each resource and" \
+            "which Windows and WSL ports Draugr opened." \
+            "Draugr renews resource claims as commands run. It needs the port" \
+            "records to close ports you remove from the configuration. If you" \
+            "delete the records first, those ports can stay open." \
+            "Before you remove these records, use dr-reach to review and close" \
+            "access to host ports. Use dr-ports to list published mound ports."
         ;;
     cache)
         printf '%s\n' \
-            "Staging for memory transfers and the generated attach rc files." \
-            "Rebuilt whenever it is needed."
+            "Draugr creates temporary files for memory transfers and shell" \
+            "startup here. It creates them again when needed."
         ;;
     sbx-home)
         printf '%s\n' \
-            "Everything sbx keeps: mound disks, image layers, blobs and logs." \
-            "This is usually the largest thing on the list by a wide margin." \
-            "NEVER run sbx prune. It deletes stopped sandboxes, and nearly" \
-            "every mound is stopped. To remove one mound and its storage" \
-            "together, run dr-rm in that project." \
-            "Two numbers, because they measure different things:" \
-            "  on disk      what the tree holds, walked directly" \
-            "  sbx df       what sbx can attribute to a named sandbox" \
-            "They disagree by more than a factor of two, and the gap is not" \
-            "rounding: sbx df reports images as unknown and leaves out bind" \
-            "mounts, logs and other caches. Neither figure is the other." \
-            "Below is sbx's own accounting, exactly as sbx prints it."
+            "sbx stores mound disks, image layers, downloaded files and logs" \
+            "here. This directory usually takes the most space." \
+            "NEVER run sbx prune. It deletes stopped sandboxes. Most mounds spend" \
+            "their time stopped. To remove one mound and its storage, run dr-rm" \
+            "in that project." \
+            "The size above covers the whole directory. The sbx df" \
+            "report below shows what sbx can assign to each sandbox. It lists" \
+            "images as unknown and omits bind mounts, logs and other caches. In" \
+            "tests, one figure was more than twice the other."
         ;;
     forge-layers)
         printf '%s\n' \
-            "Forge VM layers, each a disk.vhdx and its layer.json. These are" \
-            "tens of gigabytes apiece. A layer another layer was built on" \
-            "cannot go without taking its children with it." \
-            "Draugr never starts AppSandbox.exe to ask about these. That" \
-            "needs admin, and elevation drops a redirected ProgramData." \
-            "Sizes here are read from the filesystem only." \
-            "The install ISO is not in this report and must not be deleted."
+            "Each Forge VM layer contains disk.vhdx and layer.json and can use" \
+            "tens of gigabytes. If you delete a layer, you also lose the layers" \
+            "that depend on it." \
+            "Draugr reads sizes from the file system." \
+            "It never starts AppSandbox.exe for this report. Starting it needs" \
+            "administrator rights and loses any redirection of ProgramData." \
+            "Keep the installation ISO. This report excludes that file."
         ;;
     repo-draugr)
         printf '%s\n' \
-            "This project's build record, its kit, imported kits and hooks." \
-            "The kit is the durable home for network rules, so it is worth" \
-            "committing rather than deleting. The build record is rewritten" \
-            "by the next dr-up."
+            "This directory holds the project kit, imported kits, hooks and the" \
+            "build record. Commit the project kit to keep its network rules. The" \
+            "next dr-up updates the build record."
         ;;
     repo-conf)
         printf '%s\n' \
-            "This project's configuration. Nothing recreates it, and a mound" \
-            "built without it gets Draugr's defaults instead of yours."
+            "Keep the project configuration. Draugr cannot recreate it. Without" \
+            "this file, new mounds use the remaining configuration and defaults."
         ;;
     repo-mem)
         printf '%s\n' \
-            "This project's slice of the memory store: the exported memory" \
-            "and conversations for the agent you have configured." \
-            "It sits INSIDE mem-store, so the two rows overlap and the column" \
-            "does not add up to a total. That is deliberate: the project's own" \
-            "share is the number you want when deciding about this project." \
-            "The same warning as mem-store applies, for this project alone."
+            "This directory holds exported memory and conversations for this" \
+            "project and agent. It can hold the only copy. The mem-store size" \
+            "already includes these files. Do not add the two sizes together." \
+            "Run dr-space --detail mem-store before you delete an export."
         ;;
     *)  return 1 ;;
     esac
 }
 
-# --- orphans -----------------------------------------------------------------
-#
-# The reason this command is worth having. Every store above is keyed by
-# something that can disappear without taking the data with it, and nothing
-# else ever reports what was left behind.
-#
-# Each line is:  kind <TAB> what <TAB> how to remove it
-#
-# A line is only printed where the owner is provably gone. Where Draugr
-# cannot tell, it says unknown instead, because calling a live project's
-# conversations an orphan is the one mistake here that costs something.
+# Report data that can remain after a project disappears. Each line gives
+# the type, description and suggested action, separated by tabs. If the
+# owner is unknown, avoid suggesting removal.
 
-# space_shq <string>: single-quote a string for display in a shell command.
-#
-# Every path here can hold a space, and a Windows path holds backslashes.
-# An unquoted one reads as several arguments when it is pasted, which is how
-# advice turns into a command that acts on the wrong thing.
+# space_shq quotes one argument for a displayed shell command. Preserve
+# spaces and backslashes so the shell uses the intended path.
 space_shq() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# space_key_repo <key>: print the Windows path a memory store key came from,
-# or nothing when the key names no directory that exists.
+# space_key_repo <key> prints a matching Windows directory. Return 0 without
+# output if no candidate exists. Return 1 if the search cannot decide.
 #
-# The key is a Windows path with every "/", "\" and ":" turned into "-", so
-# the encoding is not reversible: a hyphen in the key may have been a
-# separator or may have been a hyphen in the directory name. Do not try to
-# invert it. Build candidates and put each one back through the same encoder
-# instead, then keep the ones that exist on disk. The encoder is the only
-# thing that knows the encoding, so it is the only thing asked.
+# dr_mem_key replaces slashes, backslashes and colons with hyphens. A hyphen
+# can also belong to a directory name. Try both interpretations and compare
+# each candidate with the original key.
 #
-# An absolute Windows path always begins "X:\", and BOTH of those characters
-# encode to a hyphen, so every key begins "<letter>--" and the token between
-# the two hyphens is empty. Reading that empty token as a path component was
-# a real bug: it made this repository's own key, c--Code-draugr-Draugr, match
-# nothing, and the command then called a live project's conversations an
-# orphan. That is the one mistake here that costs something.
-#
-# Return 1, meaning "cannot tell", rather than guess past the candidate
-# limit. The caller reports unknown.
+# Handle the drive prefix separately. The colon and backslash in C:\ become
+# two hyphens. Treating the gap as a directory once made this project appear
+# missing for c--Code-draugr-Draugr.
 # shellcheck disable=SC1003  # '\' is one literal backslash, not an escape
 space_key_repo() {
     local key=$1 drive rest n i mask parts out seg p ok
     local bs='\'
 
-    # Require the <letter>-- prefix. Anything else was not written by
-    # dr_mem_key for an absolute path, so this function cannot read it.
+    # Require a drive letter followed by two hyphens.
     case "$key" in
         [A-Za-z]--?*) ;;
         *) return 1 ;;
@@ -264,25 +216,19 @@ space_key_repo() {
     drive=${key:0:1}
     rest=${key:3}
 
-    # A drive that is not mounted cannot answer whether anything on it
-    # exists. Every project on it would otherwise read as gone. Ask once:
-    # the drive is the same for every candidate.
+    # If the drive is unavailable, every project on it can appear missing.
     if ! p=$(dr_path_from_win "$drive:$bs" 2>/dev/null) || [ ! -d "$p" ]; then
         return 1
     fi
 
     IFS='-' read -ra parts <<< "$rest"
-    # read drops the empty field that follows a trailing delimiter, and only
-    # that one: a leading or interior empty field survives. A Windows
-    # directory name may end in a hyphen, so put the dropped field back.
-    # Without it no candidate can round-trip to such a key, the search ends
-    # empty, and a live project is reported as an orphan.
+    # Restore the last empty field that read drops after a trailing hyphen.
+    # The hyphen can belong to a live project directory.
     case "$rest" in *-) parts+=("") ;; esac
     n=${#parts[@]}
     [ "$n" -ge 1 ] || return 1
-    # Each hyphen doubles the candidates. Twelve tokens is 2048 of them, each
-    # one a stat on a Windows drive, which is about where the wait stops being
-    # worth the answer. A real project key has three to six.
+    # Each hyphen doubles the search. Limit the scan to 12 parts, or 2,048
+    # possible paths on a Windows drive.
     [ "$n" -le 12 ] || return 1
 
     for (( mask = 0; mask < (1 << (n - 1)); mask++ )); do
@@ -290,16 +236,14 @@ space_key_repo() {
         ok=1
         for (( i = 1; i < n; i++ )); do
             if (( (mask >> (i - 1)) & 1 )); then seg='-'; else seg=$bs; fi
-            # A real directory path has no empty component and does not end
-            # in a separator. Both C:\Code\x\ and C:\Code\x- encode to the
-            # same key, so without this the first would be reported for a
-            # project that is really the second.
+            # Reject empty path components. C:\Code\x\ and C:\Code\x-
+            # produce the same key. Keep the final hyphen as part of the
+            # name.
             if [ -z "${parts[$i]}" ] && [ "$seg" = "$bs" ]; then ok=; break; fi
             out="$out$seg${parts[$i]}"
         done
         [ -n "$ok" ] || continue
-        # Only a candidate the encoder maps back to this exact key, and that
-        # exists, is an answer.
+        # Require an existing directory that produces the original key.
         [ "$(dr_mem_key "$out")" = "$key" ] || continue
         p=$(dr_path_from_win "$out" 2>/dev/null) || continue
         [ -d "$p" ] || continue
@@ -309,17 +253,12 @@ space_key_repo() {
     return 0
 }
 
-# space_mound_orphan <name> <workspace...>: say whether a mound's project is
-# gone, printing "orphan" or nothing.
+# space_mound_orphan <name> <workspace...> considers all workspaces
+# together. One existing workspace is enough to keep the mound. Remove the
+# :ro or :rw suffix that sbx adds before testing a path.
 #
-# Judge the mound once, on all of its workspaces together. A mound usually has
-# several: the project, and read-only mounts of shared trees. Treating each
-# one as its own verdict printed the same mound four times and, worse, would
-# have told the user to remove a mound they use daily because one of its
-# read-only mounts had moved.
-#
-# sbx reports a workspace with its mount mode appended, as in
-# "C:\Code\shared:ro". Strip that, or every read-only mount looks missing.
+# Print orphan if every workspace is missing. Print unknown if a path or
+# drive is unavailable and no workspace exists on a drive we can read.
 space_mound_orphan() {
     local name=$1 ws p root any='' unsure=''
     shift
@@ -329,11 +268,8 @@ space_mound_orphan() {
             *:ro|*:rw) ws=${ws%:*} ;;
         esac
         any=1
-        # Ask the drive before asking the path. On a drive that is not
-        # mounted every path reads as missing, which would call a whole
-        # machine's worth of live mounds orphans. A missing directory on a
-        # drive that IS mounted is genuinely missing, including when its
-        # parents went with it.
+        # An unavailable drive or an unreadable path cannot establish that
+        # the workspace is gone.
         root=
         case "$ws" in
             [A-Za-z]:*) root=$(dr_path_from_win "${ws:0:1}:" 2>/dev/null) || root= ;;
@@ -343,12 +279,10 @@ space_mound_orphan() {
             unsure=1
             continue
         fi
-        # One workspace still on disk is enough: the mound has somewhere to
-        # belong, and dr-rm in that project is the way to remove it.
+        # Stop as soon as one workspace exists.
         [ ! -d "$p" ] || return 0
     done
-    # A mound with no workspace at all, such as sbx's own kit builder, is not
-    # Draugr's to judge.
+    # Ignore mounds without workspaces, such as the sbx kit builder.
     [ -n "$any" ] || return 0
     [ -z "$unsure" ] || { printf 'unknown'; return 0; }
     printf 'orphan'
@@ -357,8 +291,7 @@ space_mound_orphan() {
 space_orphans() {
     local d key repo json name _row
 
-    # Memory and conversations for a repository that is gone. This is the
-    # one that matters: it is the only copy, and it survives the project.
+    # A removed project can leave its only copy of conversations here.
     if [ -d "${DRAUGR_MEM_STORE%/}" ]; then
         for d in "${DRAUGR_MEM_STORE%/}"/*; do
             [ -d "$d" ] || continue
@@ -373,25 +306,22 @@ space_orphans() {
         done
     fi
 
-    # A mound whose project directory is gone. The mound still holds a
-    # disk, and dr-rm in the project is the usual way to remove it, which
-    # is no longer possible once the project is not there.
+    # A mound can still use disk space after its project directory
+    # disappears.
     if json=$(dr_sbx ls --json 2>/dev/null) && json=$(dr_sbx_json "$json" 2>/dev/null); then
-        # One line per mound, its workspaces tab-separated after the name, so
-        # the verdict is reached once for the whole mound.
+        # Group all workspace paths on one line per mound.
         while IFS=$'\t' read -r -a _row; do
             [ "${#_row[@]}" -gt 0 ] || continue
             name=${_row[0]}
             [ -n "$name" ] || continue
-            # dr-rm, not sbx rm: it goes through Draugr, so the checks it
-            # can still make are made. The ones that need the project
-            # directory cannot run, because that is what is missing.
+            # Recommend dr-rm so Draugr can warn about checks that need the
+            # missing project directory.
             case "$(space_mound_orphan "${_row[@]}")" in
                 orphan)
-                    printf 'mound\t%s, whose project directory is gone\tdr-rm %s\n' \
+                    printf 'mound\t%s with a missing project directory\tdr-rm %s\n' \
                         "$name" "$name" ;;
                 unknown)
-                    printf 'unknown\tmound %s, whose workspace Draugr could not read\t-\n' \
+                    printf 'unknown\tmound %s with an unreadable workspace\t-\n' \
                         "$name" ;;
                 *) continue ;;
             esac
@@ -400,20 +330,19 @@ space_orphans() {
             | [.name] + (.workspaces // []) | @tsv' 2>/dev/null)
     fi
 
-    # A path name binding whose directory is gone. @name then resolves to
-    # somewhere that is not there, and the failure appears at mount time.
+    # Report names that point to missing directories before a mount fails.
     dr_name_read
     for name in "${!DR_NAME_TYPE[@]}"; do
         [ "${DR_NAME_TYPE[$name]}" = path ] || continue
         [ -d "${DR_NAME_VALUE[$name]}" ] && continue
-        printf 'name\t@%s, bound to the missing %s\tedit %s\n' \
+        printf 'name\t@%s points to a missing path, %s\tedit %s\n' \
             "$name" "${DR_NAME_VALUE[$name]}" "$(space_shq "$DR_NAMES_FILE")"
     done
 }
 
 # --- output -------------------------------------------------------------------
 
-# One size lookup, so the table, --json and --detail agree.
+# Use the same size calculation for the table, --json and --detail.
 space_size() { dr_disk_bytes "$1" "$_budget"; }
 
 case "$mode" in
@@ -422,8 +351,7 @@ table|repo)
     _repo_only=
     [ "$mode" != repo ] || _repo_only=1
     printf '%-14s %11s  %-7s %-4s %s\n' ID SIZE SAFETY SIDE LOCATION
-    # Sort by size, largest first: that is the order someone reads this in
-    # when the disk is full. Sizes are gathered first so sort sees numbers.
+    # Collect sizes before sorting so the largest locations appear first.
     while IFS=$'\t' read -r _id _safety _side _path; do
         [ -n "$_id" ] || continue
         _bytes=$(space_size "$_path")
@@ -435,22 +363,21 @@ table|repo)
             _show="not present"
         else
             _show=$(dr_size_human "$_bytes")
-            # A zero here means the walk ran out of budget, not that the
-            # directory is empty: an absent path took the branch above.
+            # The sort uses zero as a placeholder when the scan returns no
+            # size.
             [ "$_bytes" != 0 ] || _show="over ${_budget}s"
         fi
         printf '%-14s %11s  %-7s %-4s %s\n' \
             "$_id" "$_show" "$_safety" "$_side" "$_path"
     done
-    printf '\n  %sWhat one row means:  dr-space --detail <id>%s\n' \
+    printf '\n  %sFor details about one location, run dr-space --detail <id>.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sWhat is left behind: dr-space --orphans%s\n' \
+    printf '  %sTo find data from missing projects, run dr-space --orphans.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     ;;
 
 detail)
-    # Walk the same rows the table does and stop at the one asked for, so an
-    # id that the table prints always has an entry here.
+    # Find the requested ID in the same list that supplies the table.
     _found=
     while IFS=$'\t' read -r _id _safety _side _path; do
         [ "$_id" = "$want" ] || continue
@@ -461,27 +388,25 @@ detail)
         printf '\n'
         space_detail "$_id" | sed 's/^/  /'
 
-        # sbx is the only thing that can attribute its own storage, so ask it
-        # rather than restate it. Print its output unchanged: summarising it
-        # here would be a second, drifting account of the same numbers.
+        # Show the original sbx report so users can compare its figures with
+        # the directory size.
         if [ "$_id" = sbx-home ]; then
             printf '\n'
             if _df=$(dr_sbx df 2>&1); then
                 printf '%s\n' "$_df" | sed 's/^/    /'
             else
-                printf '    %ssbx df did not answer. The figure above is the%s\n' \
+                printf '    %ssbx df failed. The size above comes only from%s\n' \
                     "$_DR_DIM" "$_DR_OFF"
-                printf '    %sfilesystem walk only.%s\n' "$_DR_DIM" "$_DR_OFF"
+                printf '    %sthe directory scan.%s\n' "$_DR_DIM" "$_DR_OFF"
             fi
         fi
     done < <(space_rows)
-    [ -n "$_found" ] || dr_die "no location has the id '$want'." \
-        "Run dr-space to see the ids."
+    [ -n "$_found" ] || dr_die "No location has the ID '$want'." \
+        "Run dr-space to list the location IDs."
     ;;
 
 json)
-    # Build it with jq so that a path holding a quote or a backslash, which
-    # every Windows path does, cannot produce broken JSON.
+    # Let jq escape quotes and backslashes in file paths.
     _items=$(while IFS=$'\t' read -r _id _safety _side _path; do
         [ -n "$_id" ] || continue
         _bytes=$(space_size "$_path")
@@ -498,16 +423,15 @@ json)
     ;;
 
 orphans)
-    # An "unknown" line is still a finding, so it counts towards the exit
-    # status: the user should look, even though Draugr will not name a
-    # command for it.
+    # An unknown owner also needs attention. Count that entry when setting
+    # the exit code.
     _any=
     while IFS=$'\t' read -r _kind _what _how; do
         [ -n "$_kind" ] || continue
         _any=1
         if [ "$_kind" = unknown ]; then
-            dr_warn "cannot tell who owns $_what"
-            printf '  %sDraugr will not call it an orphan on a guess.%s\n' \
+            dr_warn "Draugr cannot tell who owns $_what."
+            printf '  %sKeep the data until you identify the project.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
         else
             printf '  %-7s %s\n' "$_kind" "$_what"
@@ -516,14 +440,14 @@ orphans)
     done < <(space_orphans)
 
     if [ -z "$_any" ]; then
-        dr_ok "nothing is left behind."
+        dr_ok "Draugr found no data from missing projects."
         exit 0
     fi
-    printf '\n  %sdr-space deletes nothing. Read the entry before you run a%s\n' \
+    printf '\n  %sdr-space deletes nothing. Review each entry before removing it.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %scommand above:  dr-space --detail mem-store%s\n' \
+    printf '  %sFor saved conversations, run dr-space --detail mem-store.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    # Non-zero so a hook or a periodic check can act on it.
+    # Signal that a scheduled task or hook needs to report an entry.
     exit 1
     ;;
 esac

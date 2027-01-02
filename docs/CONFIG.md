@@ -984,103 +984,88 @@ Use `dr-merge --no-sync` or `dr-send --no-sync` to skip automatic fetches
 for one run. To turn them off for all commands, set `DRAUGR_AUTO_SYNC=false`.
 
 ### `DRAUGR_SEND_MERGE`
-The default is `false`. Set it to `true` to make a plain `dr-send` behave as
-`dr-send --merge`: after your commits reach the mound as `host/<branch>`,
-Draugr fast-forwards the agent's branch to them, so the agent sees your work
-without being asked to merge it.
 
-The merge is `--ff-only`, so it can never conflict and never writes a merge
-commit. It refuses, rather than forces, in every case where it could disturb
-the agent: an unclean tree in the mound, a different branch checked out, a
-fast-forward that is not possible, and a mound that cannot be reached at all.
-Each refusal says what to do instead, and your commits are on `host/<branch>`
-either way.
+By default (`false`), `dr-send` copies your commits to `host/<branch>`
+in the mound. The agent's branch stays in place.
 
-Use `dr-send --no-merge` for a plain send on a project configured this way.
-That is what you want while the agent is in the middle of a task.
+Set `DRAUGR_SEND_MERGE=true` to make `dr-send` run like `dr-send --merge`.
+After the transfer, Git tries to fast-forward the agent's branch.
+A fast-forward moves a branch without creating a merge commit.
+If the agent is editing files, use `dr-send --no-merge` to skip the
+merge for one send.
 
-One consequence to plan for in a script: with this key on, a `dr-send` whose
-merge is refused exits 1, where the same send exits 0 with the key off. That
-is correct, because you asked for a merge and did not get one, but it is a
-change in exit code for an otherwise unchanged command.
+Draugr skips the merge if the mound has uncommitted changes to tracked
+files or a different branch checked out. Git also refuses the merge if
+it cannot fast-forward the branch.
+
+If a script calls `dr-send`, use the exit code to decide what to do next.
+
+| Exit code | Result |
+|---|---|
+| `0` | The command succeeded. |
+| `1` | The send failed. |
+| `3` | The commits reached `host/<branch>`, but the requested merge or reset failed. |
 
 ### `DRAUGR_AUTO_MERGE`
-The default is `off`. `DRAUGR_AUTO_SYNC` fetches the agent's commits when
-you leave the agent; this merges what it fetched into your branch.
 
-| Value | What happens when you leave the agent |
+When you leave the agent, `DRAUGR_AUTO_SYNC` controls whether Draugr
+fetches the agent's commits. A fetch updates the host's record of the
+mound branch, usually `draugr/<branch>`. A merge can move your own branch.
+
+| Value | What Draugr does when you leave the agent |
 |---|---|
-| `off` | Nothing. Your branch stays where it is until you run `dr-merge`. |
-| `ff-only` | Fast-forward your branch to `draugr/<branch>` where Git can. Never writes a merge commit, so it can never conflict. |
-| `on` | A full `git merge`. Writes a merge commit when your branch has moved too, and undoes itself on a conflict. |
+| `off` (default) | Leaves your branch in place. Run `dr-merge` when you are ready. |
+| `ff-only` | Moves your branch only if Git can fast-forward it. |
+| `on` | Runs `git merge`. Git can create a merge commit if both branches changed. |
 
-`true` is read as `on` and `false` as `off`, because those are the words you
-would type next to `DRAUGR_AUTO_SYNC=true`. Any other value is refused
-rather than read as `off`, so a typo cannot silently turn this off.
+Draugr also accepts `true` for `on` and `false` for `off`.
+It rejects other values.
 
-**Start with `ff-only`.** It is the value that cannot surprise you: either
-your branch moves to exactly what the agent committed, or nothing happens
-and Draugr says so.
+If you want to review the changes first, leave automatic merge off.
+Both merge modes use `dr-merge --no-sync`. This skips the usual pause
+for review when a fetch changes `draugr/<branch>`. If the fetch fails
+or you disable it, Draugr can still merge a previously fetched commit.
 
-The two keys are separate because a fetch and a merge are not the same
-risk. A fetch writes only remote-tracking refs, so it can neither conflict
-nor lose work, which is why `DRAUGR_AUTO_SYNC` can default to `true`. A
-merge moves your branch.
+If you want automatic merges without merge commits, start with `ff-only`.
+Draugr skips the merge if your working tree has uncommitted changes,
+the tracking branch is missing or there are no new commits to merge.
+If a merge conflicts, Draugr tries `git merge --abort` and warns you.
+The agent's commits remain on the tracking branch. A merge failure
+does not change the exit code that `dr-go` returns for the agent.
 
-**What it skips.** The automatic merge passes `--no-sync`, so it does not
-run `dr-merge`'s review step. `dr-merge` normally stops when its own fetch
-moves the tracking ref, so you can read the new commits before merging
-them; at detach the agent has just committed, so that would stop every
-session. Turning this key on is you saying you do not want that review.
-
-**What it will not do.** It skips quietly, rather than failing, when your
-working tree has uncommitted changes, when nothing has been fetched yet,
-and when there is nothing to merge. It never changes `dr-go`'s exit code,
-which stays the agent's own. In `on` mode a conflict is undone with
-`git merge --abort` and reported as a warning: you would otherwise return
-to a repository mid-merge without having asked for one, and the commits are
-in `draugr/<branch>` either way.
-
-A successful merge prints the commit to go back to, because
-`git merge --abort` cannot undo a merge that worked:
+After a successful merge, Draugr prints the previous commit ID.
+Save any later work before you use the command in this message.
+A hard reset discards changes to tracked files and moves your branch
+back to that commit.
 
 ```
+  Save your work first. A hard reset can discard local changes.
   To undo the merge: git reset --hard 1a2b3c4
 ```
 
 ### `DRAUGR_AUTO_SEND`
-The default is `false`. Set it to `true` and `dr-go` sends your host commits
-into the mound before the agent starts, so the session begins from what you
-have now rather than from whatever the mound saw the last time you ran
-`dr-send`.
 
-It needs no second key for the merge half. `dr-go` runs a plain `dr-send`,
-so `DRAUGR_SEND_MERGE` decides whether the agent's branch is moved as well.
-One key, one meaning, in the manual path and the automatic one.
+By default (`false`), you run `dr-send` yourself. If you set
+`DRAUGR_AUTO_SEND=true`, `dr-go` runs `dr-send` before it starts the agent.
+Set `DRAUGR_SEND_MERGE=true` to update the agent's branch at the same time.
 
-| `DRAUGR_AUTO_SEND` | `DRAUGR_SEND_MERGE` | what `dr-go` does first |
+| `DRAUGR_AUTO_SEND` | `DRAUGR_SEND_MERGE` | What `dr-go` does before the session |
 |---|---|---|
-| `false` | either | nothing |
-| `true` | `false` | fetches your commits to `host/<branch>` |
-| `true` | `true` | that, and fast-forwards the agent's branch |
+| `false` | Either value | Skips the send. |
+| `true` | `false` | Copies your commits to `host/<branch>` in the mound. |
+| `true` | `true` | Copies the commits and tries to fast-forward the agent's branch. |
 
-This is the safest moment for a fast-forward. During a session it races a
-working agent; at `dr-go` time the agent is not running at all.
+Draugr sends commits only to a clone. If the mound mounts your working
+tree for writing, the agent already sees your files. Draugr asks
+sandboxd which workspace the mound uses. `DRAUGR_CLONE` applies to
+the next mound you create.
 
-**What it costs.** One round trip to the mound, measured at about 0.75 s,
-and a second one if the merge happens too. For scale, starting a mound that
-is already running takes about 0.36 s and a cold start about 4.2 s. The
-default is `false` because that cost lands on every `dr-go`, not because the
-send is risky.
+In tests, a send took about 0.75 seconds. A merge needed another request
+to the mound. For comparison, connecting to a running mound took about
+0.36 seconds. A cold start took about 4.2 seconds.
 
-Draugr sends only to a clone. With `DRAUGR_CLONE=false` the agent edits your
-working tree through a read-write mount and there is no second repository to
-fetch into, so the send is skipped. Draugr asks sandboxd what the mound
-actually has rather than reading `DRAUGR_CLONE`, because that key configures
-the next creation and can disagree with the mound in front of you.
-
-A failed send never refuses the session. `dr-go` warns and attaches: the
-agent can work, it just cannot see your newest commits.
+If the send or merge fails, `dr-go` warns you and starts the session.
+The agent's branch can still lack your latest commits.
 
 ### `DRAUGR_ON_MISSING_REPO`
 Default `fail`. This key tells Draugr what to do if the current directory
@@ -1313,33 +1298,29 @@ See [Codex plugin setup](AGENT-SUPPORT.md#codex-plugins).
 
 ### `DRAUGR_NODE_AUTO`
 
-The default is `true`. With `true`, `dr-up` adds the Node kit in
-`share/node-kit` when it creates a mound for Claude, Antigravity or Codex.
-You do not list it in `DRAUGR_KIT`.
+By default (`true`), `dr-up` adds `share/node-kit` when it creates a
+mound for Claude, Antigravity or Codex. Leave it out of `DRAUGR_KIT`.
+Hermes uses its own plugin catalog and does not get this kit.
 
-No agent image carries `node`. A plugin hook written in JavaScript therefore
-fails without this kit. Under Claude the failure is printed:
+JavaScript hooks need `node`. The agent images include `python3` but
+lack `node`. Without Node, Claude reports this error.
 
 ```text
 SessionStart:compact hook failed
 /bin/sh: 1: node: not found
 ```
 
-Under Codex the same hook is written to swallow its own error, so it fails
-silently and simply never runs. Hooks written in Python have always worked,
-because every agent image carries `python3`.
+In Codex, the same hook fails without a message. Python hooks work
+with or without the kit.
 
-Hermes does not get the kit. It builds plugins from its own in-image catalog
-and never converts a Claude package.
+The kit allows access to `deb.debian.org` and `dhi.io` only during
+installation. It adds no network access at runtime.
+Do not block `**.debian.org` in another kit. A deny rule also applies
+during installation and can prevent Debian from installing Node.
 
-The kit allows `deb.debian.org` and `dhi.io` for the **install phase only**,
-so the agent gains no network access at runtime. Never deny `**.debian.org`
-in another kit: a deny closes the install phase too, and then nothing
-installs.
-
-With `false`, the next build skips the kit. The only thing this saves is one
-`apt-get` while the mound is created. An existing mound keeps whatever it
-already has; change the value and run `dr-up --recreate` to apply it.
+To skip the `apt-get` step that installs Node, set `DRAUGR_NODE_AUTO=false`.
+The change applies to new mounds. To apply it to an existing mound,
+save your work and run `dr-up --recreate`.
 
 ---
 

@@ -219,19 +219,11 @@ go_pty() {
     [ -z "$(calls create)" ]
 }
 
-# --- Verify the installed agent -----------------------------------------------
-#
-# sbx installs the agent when it creates a mound. A change to
-# DRAUGR_AGENT does not add that agent to an existing mound.
-# An older attach could end with `bash: codex: command not found`.
-# Read the installed agent from sbx before attempting to attach.
-
 # --- DRAUGR_AUTO_MERGE -------------------------------------------------------
 
-@test "dr-go: refuses an unknown DRAUGR_AUTO_MERGE before the session, not after" {
-    # Telling you at detach would be an hour late, and dr_die there would
-    # replace the agent's own exit code. No pseudo-terminal here: this must
-    # stop before dr-go reaches the attach at all.
+@test "dr-go: rejects an invalid DRAUGR_AUTO_MERGE before the session" {
+    # Reject invalid values before the session starts. A later error can
+    # replace the exit code from the agent.
     export DRAUGR_AUTO_MERGE=yes
     DR_MOCK_STATE=running run dr-go
     [ "$status" -ne 0 ]
@@ -240,16 +232,15 @@ go_pty() {
 }
 
 @test "dr-go: merges the agent's commits when you leave the agent" {
-    # The only check that dr-go calls the helper at all. The rest of
-    # DRAUGR_AUTO_MERGE is covered against the helper directly, in
-    # tests/sync.bats, which has the mound fixture this needs.
+    # Exercise the call from dr-go. tests/sync.bats tests the helper
+    # separately.
     local mound
     mound=$(dr_fake_mound "$REPO" "$SANDBOX")
     dr_mound_commit "$mound"
     local before
     before=$(git -C "$REPO" rev-parse HEAD)
-    # The setup above turns auto-sync off to keep the ssh log clean. The
-    # merge has nothing to merge without the fetch that brings it.
+    # The fixture disables automatic sync to keep the SSH log clear.
+    # Enable it here so dr-go fetches the tracking branch before merging.
     export DRAUGR_AUTO_SYNC=true DRAUGR_AUTO_MERGE=ff-only
     go_pty
     [ "$(git -C "$REPO" rev-parse HEAD)" != "$before" ]
@@ -262,15 +253,14 @@ go_pty() {
 # dr-go sends the host's commits into the mound before the agent starts.
 # The send runs after dr_require_tty, so these need a pseudo-terminal.
 
-# Capture what dr-go printed, rather than discarding it as go_pty does.
+# Keep the dr-go output that go_pty normally discards.
 go_out() { DR_MOCK_STATE=running dr_pty "dr-go $*" 2>&1 || true; }
 
-# The fetch dr-send runs inside the mound, as the mock recorded it.
+# Count the fetches that dr-send runs in the mound.
 sends() { grep -c 'fetch /run/sandbox/source' "$DR_MOCK_LOG" || true; }
 
 @test "dr-go: sends nothing by default" {
-    # Pinned on its own. Every other test here turns the key on, so all of
-    # them would still pass if the default were true.
+    # Test the default separately. The other cases enable automatic sends.
     go_pty
     [ "$(sends)" -eq 0 ]
 }
@@ -279,63 +269,65 @@ sends() { grep -c 'fetch /run/sandbox/source' "$DR_MOCK_LOG" || true; }
     export DRAUGR_AUTO_SEND=true
     go_pty
     [ "$(sends)" -ge 1 ]
-    # Before, not after: the agent must see the commits in its first look.
+    # The agent needs the commits before it starts.
     [ "$(grep -n 'fetch /run/sandbox/source' "$DR_MOCK_LOG" | head -1 | cut -d: -f1)" \
       -lt "$(grep -n '^ssh ' "$DR_MOCK_LOG" | head -1 | cut -d: -f1)" ]
 }
 
-@test "dr-go: the automatic send says nothing of its own" {
-    # Four lines on every session is too much for something the user turned
-    # on and now expects. --quiet is what keeps it quiet, so drop that and
-    # this fails: the two lines below are the ones it suppresses.
+@test "dr-go: omits manual merge instructions during an automatic send" {
+    # Automatic sends must suppress routine instructions on every session.
     export DRAUGR_AUTO_SEND=true
     run go_out
     [[ "$output" != *"Sending main to"* ]]
     [[ "$output" != *"Use dr-send --merge to merge from the host"* ]]
 }
 
-@test "dr-go: does not send to a mound that has the tree mounted read-write" {
-    # DRAUGR_CLONE=false leaves no second repository to fetch into.
-    # A read-write mount makes dr-go ask whether to continue, long before
-    # the send. Answer it: this test is about the guard, not the question.
+@test "dr-go: skips the send for a writable host workspace" {
+    # A writable mount exposes the host tree directly. There is no clone to
+    # update.
     export DRAUGR_AUTO_SEND=true DR_MOCK_TREE=writable DR_ASSUME_YES=1
     go_pty
     [ "$(sends)" -eq 0 ]
 }
 
 @test "dr-go: does not send when the mount state cannot be read" {
-    # Draugr sends nothing on a guess.
+    # Skip the send if the mount type is unknown.
     export DRAUGR_AUTO_SEND=true DR_MOCK_TREE=fail DR_ASSUME_YES=1
     go_pty
     [ "$(sends)" -eq 0 ]
 }
 
-@test "dr-go: reads the mound, not DRAUGR_CLONE, to decide" {
-    # The key configures the NEXT creation and can disagree with the mound
-    # in front of you, so it must not be what the guard tests.
+@test "dr-go: uses the current mount type even if DRAUGR_CLONE differs" {
+    # DRAUGR_CLONE applies to the next build. Use the actual mount type for
+    # an existing mound.
     export DRAUGR_AUTO_SEND=true DRAUGR_CLONE=false DR_MOCK_TREE=clone
     go_pty
     [ "$(sends)" -ge 1 ]
 }
 
-@test "dr-go: attaches anyway when the send fails" {
-    # A failed send is not a reason to refuse the session. The agent can
-    # work, it just cannot see the newest host commits.
+@test "dr-go: starts the session after a failed send" {
+    # The agent can still work with the commits in the clone.
     export DRAUGR_AUTO_SEND=true DR_MOCK_FAIL_AT="fetch /run/sandbox/source"
     run go_out
     [[ "$output" == *"Automatic send failed"* ]]
     [ -n "$(calls ssh)" ]
 }
 
-@test "dr-go: names the branch that did not move when only the merge failed" {
-    # Exit 3 from dr-send. The commits ARE in the mound, so saying the send
-    # failed would be wrong.
+@test "dr-go: reports an unchanged agent branch when the send succeeds but the merge fails" {
+    # Exit code 3 means the commits arrived but the merge failed.
     export DRAUGR_AUTO_SEND=true DRAUGR_SEND_MERGE=true DR_MOCK_STEP_OUT=dirty
     run go_out
-    [[ "$output" == *"agent's branch was not moved"* ]]
+    [[ "$output" == *"agent's branch did not move"* ]]
     [[ "$output" != *"Automatic send failed"* ]]
     [ -n "$(calls ssh)" ]
 }
+
+# --- Verify the installed agent -----------------------------------------------
+#
+# sbx installs the agent when it creates a mound. A change to
+# DRAUGR_AGENT does not add that agent to an existing mound.
+# Earlier versions sometimes stopped with `bash: codex: command not found`.
+# Read the installed agent from sbx before attempting to attach.
 
 @test "dr-go: suggests recreating a mound built for another agent" {
     export DRAUGR_AGENT=codex DR_MOCK_AGENT=claude

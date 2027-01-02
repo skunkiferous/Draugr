@@ -118,13 +118,9 @@ make_kit_v3() {
 
 # --- the Node kit, and why it comes first ------------------------------------
 #
-# No agent image carries node, so a plugin hook written in JavaScript fails.
-# Draugr adds share/node-kit by itself for the agents that run such hooks.
-#
-# Every test here sets DRAUGR_NODE_AUTO. _dr_defaults runs inside
-# dr_load_config, and these tests call the functions directly, so the
-# built-in default never reaches them. tests/config.bats covers the default
-# itself. Without this the "off" cases would pass for the wrong reason.
+# The helpers run without dr_load_config, so set DRAUGR_NODE_AUTO in each
+# test. tests/config.bats covers the default. Otherwise the tests that
+# disable Node can pass even if the option has no effect.
 
 @test "dr_node_kit_ref: the agents that run JavaScript hooks get the kit" {
     local a
@@ -132,27 +128,26 @@ make_kit_v3() {
     for a in claude codex antigravity; do
         DRAUGR_AGENT=$a dr_agent_load
         run dr_node_kit_ref
-        [ "$status" -eq 0 ] || { echo "$a got no node kit" >&2; return 1; }
+        [ "$status" -eq 0 ] || { echo "Draugr skipped the Node kit for $a." >&2; return 1; }
         [ -f "$output/spec.yaml" ]
     done
 }
 
-@test "dr_node_kit_ref: the other agents get nothing" {
-    # The control. A function that returned the path for everything would
-    # pass the test above.
+@test "dr_node_kit_ref: skips agents that do not need Node" {
+    # An agent that needs no JavaScript hooks must skip the kit.
     local a
     export DRAUGR_NODE_AUTO=true
     for a in hermes-local shell devin; do
         DRAUGR_AGENT=$a dr_agent_load
         run dr_node_kit_ref
-        [ "$status" -ne 0 ] || { echo "$a got a node kit" >&2; return 1; }
+        [ "$status" -ne 0 ] || { echo "Draugr added the Node kit for $a unexpectedly." >&2; return 1; }
         [ -z "$output" ]
     done
 }
 
 @test "dr_node_kit_ref: DRAUGR_NODE_AUTO=false turns it off" {
     DRAUGR_AGENT=claude dr_agent_load
-    # Prove the agent would otherwise get it, so that "off" means something.
+    # First make sure that Claude gets the kit when enabled.
     DRAUGR_NODE_AUTO=true run dr_node_kit_ref
     [ "$status" -eq 0 ]
 
@@ -161,9 +156,8 @@ make_kit_v3() {
     [ -z "$output" ]
 }
 
-@test "dr_node_kit_ref: DR_NODE_KIT moves the kit, and a missing one is no kit" {
-    # sbx.exe needs a path it can read. The agent kits take the same kind of
-    # override for a checkout outside /mnt/<drive>.
+@test "dr_node_kit_ref: uses DR_NODE_KIT only if the directory exists" {
+    # Use a path that sbx.exe can read, as in the agent kit tests.
     DRAUGR_AGENT=claude dr_agent_load
     export DRAUGR_NODE_AUTO=true
     local alt="$DR_TMP/alt-node-kit"
@@ -177,11 +171,8 @@ make_kit_v3() {
 }
 
 @test "dr_kit_refs: leaves out the Node kit when sbx.exe cannot read its path" {
-    # The CI runner's checkout is outside /mnt/<drive> and sets no
-    # WSL_DISTRO_NAME, so dr_path_win_kit cannot write the kit path for
-    # sbx.exe. The kit is then unusable to every command, so it leaves the
-    # list here rather than at each caller. The suite's setup exports
-    # WSL_DISTRO_NAME, so unset it for this test.
+    # CI runs outside /mnt/<drive> and can lack WSL_DISTRO_NAME. Simulate
+    # that case so sbx.exe cannot use the path.
     unset WSL_DISTRO_NAME
     DRAUGR_AGENT=claude dr_agent_load
     export DRAUGR_NODE_AUTO=true DRAUGR_KIT=
@@ -192,31 +183,29 @@ make_kit_v3() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 
-    # With a readable path it is still in the list, or the test above would
-    # pass for any reason at all.
+    # A readable path must still appear in the list.
     DR_NODE_KIT="$alt" WSL_DISTRO_NAME=Test run dr_node_kit_ref
     [ "$status" -eq 0 ]
     [ "$output" = "$alt" ]
 }
 
-@test "dr-up: builds the mound without the Node kit and says what it lacks" {
+@test "dr-up: warns when it builds a mound without the Node kit" {
     unset WSL_DISTRO_NAME
     export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true DRAUGR_KIT=
     local alt="$DR_TMP/outside-node-kit"
     mkdir -p "$alt"
     DR_NODE_KIT="$alt" DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Node kit is not being applied"* ]]
+    [[ "$output" == *"skipped the Node kit"* ]]
     [[ "$output" == *"JavaScript will not run"* ]]
-    # The mound is still created, and without that kit on the command line.
+    # Make sure that sbx creates the mound without the Node kit.
     [[ "$(calls create)" == *"--name"* ]]
     [[ "$(calls create)" != *"$alt"* ]]
 }
 
 @test "dr-kit: still works when sbx.exe cannot read the Node kit path" {
-    # dr-kit converts the kit paths in a loop of its own. While the kit
-    # stayed in the list, every dr-kit action died on it: validate, drift
-    # and adopt, nineteen tests in the CI fixture.
+    # dr-kit converts kit paths separately. An unreadable automatic kit must
+    # stay out of that list too.
     unset WSL_DISTRO_NAME
     export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
     local alt="$DR_TMP/outside-node-kit"
@@ -227,9 +216,9 @@ make_kit_v3() {
     [[ "$output" != *"cannot write"* ]]
 }
 
-@test "dr-up: still refuses a kit the project asked for that sbx.exe cannot read" {
-    # The control for the test above. A DRAUGR_KIT entry is the user's own
-    # choice, so skipping it quietly would hide what they asked for.
+@test "dr-up: rejects an unreadable project kit" {
+    # An unreadable kit that the user explicitly requested must stop
+    # creation.
     unset WSL_DISTRO_NAME
     export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=false
     local alt="$DR_TMP/outside-project-kit"
@@ -240,21 +229,17 @@ make_kit_v3() {
 }
 
 @test "dr-kit validate: the Node kit does not hide a missing project kit" {
-    # dr-kit used to decide this by counting the resolved kits, which worked
-    # only while every kit came from DRAUGR_KIT. With the Node kit applied
-    # there is always one, so a project naming a kit it does not have was
-    # told its kits were valid.
+    # An automatic kit can leave one valid path even if every requested
+    # project kit is missing.
     export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
     DRAUGR_KIT=".draugr/kit" run dr-kit validate
     [ "$status" -ne 0 ]
-    [[ "$output" == *"no entry of DRAUGR_KIT resolves to a kit"* ]]
+    [[ "$output" == *"Draugr found no kit in DRAUGR_KIT"* ]]
 }
 
 @test "dr_kit_refs: the Node kit comes before the project kits" {
-    # Not cosmetic. dr-kit apply requires the kits a mound was built with to
-    # stay at the START of the list and can only append. With the Node kit
-    # last, adding a project kit would insert before it, and dr-kit apply
-    # would refuse and demand dr-up --recreate instead.
+    # dr-kit apply can only append kits to the original list. Put Node first
+    # so that later additions keep the original order.
     DRAUGR_AGENT=claude dr_agent_load
     export DRAUGR_NODE_AUTO=true
     make_kit "$REPO/.draugr/kit"
@@ -266,15 +251,15 @@ make_kit_v3() {
     [ "${lines[2]}" = "$DRAUGR_KIT_STORE/lua" ]
 }
 
-@test "dr-kit apply: a project kit still appends with the Node kit present" {
-    # The behaviour the order above exists to protect. This is the test that
-    # would have caught putting the kit last.
+@test "dr-kit apply: appends a project kit after the Node kit" {
+    # Start with a mound that already uses the Node kit. Then append a
+    # project kit.
     export DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=true
     make_kit "$REPO/.draugr/kit"
     make_kit "$DRAUGR_KIT_STORE/lua"
     export DRAUGR_KIT=".draugr/kit"
     build_mound
-    # The mound must really have been built with it, or this proves nothing.
+    # Verify that the original build included Node.
     grep -qF "$DRAUGR_SHARE/node-kit" "$REPO/.draugr/kit.applied"
     : > "$DR_MOCK_LOG"
     export DRAUGR_KIT=".draugr/kit lua"
@@ -651,9 +636,8 @@ build_mound() {
     make_kit "$DRAUGR_KIT_STORE/vim"
     export DRAUGR_KIT=".draugr/kit"
     build_mound
-    # Make sure that the saved record has an empty name field. Match this
-    # kit's own record rather than counting every empty name: Draugr also
-    # supplies the Node kit, whose spec declares no name either.
+    # Match the record for this kit to test the empty name field. The
+    # automatic Node kit can also have an empty name.
     grep -qF "$(printf '%s\t\t' "$REPO/.draugr/kit")" "$REPO/.draugr/kit.applied"
     : > "$DR_MOCK_LOG"
     export DRAUGR_KIT=".draugr/kit vim"
@@ -725,9 +709,7 @@ build_mound() {
     make_kit "$DRAUGR_KIT_STORE/lua"
     DRAUGR_KIT=".draugr/kit lua" run dr-kit validate
     [ "$status" -eq 0 ]
-    # Three, not two: the default agent is claude, so dr_kit_refs also
-    # supplies the Node kit, and validate must check what Draugr ships as
-    # well as what the project configures.
+    # Expect three entries because Claude also gets the Node kit.
     [ "$(calls kit | grep -c "kit validate")" -eq 3 ]
     [[ "$(calls kit)" == *node-kit* ]]
 }
@@ -781,27 +763,20 @@ build_mound() {
     grep -q 'Host \*\.sbx' "$HOME/.ssh/config"
 }
 
-# ssh writes the known-hosts file and not the directory that holds it. While
-# that directory is missing, every dr-sync and dr-mem prints "Failed to add
-# the host to the list of known hosts". The connection still works, so the
-# line reads as noise and nothing ever fixed it.
-#
-# The path is written out here rather than derived from the code under test.
-# A path that only agrees with itself is untested, which is why the helper
-# spells out its layout too.
+# SSH creates known_hosts only if the parent directory exists. A missing
+# directory causes repeated warnings even when transfers succeed.
 @test "dr-setup: creates the directory that holds the known-hosts file" {
     local sshdir="$DR_TMP/sbxroot/sandboxes/config/ssh"
     [ ! -d "$sshdir" ]
     run dr-setup
     [ "$status" -eq 0 ]
     [ -d "$sshdir" ]
-    # The directory it made must be the one the block tells ssh to use.
+    # Use the path from the SSH block.
     grep -q "UserKnownHostsFile \"$sshdir/known_hosts\"" "$HOME/.ssh/config"
 }
 
-@test "dr-setup --print: makes no known-hosts directory" {
-    # A preview shows the configuration and writes nothing, so the check
-    # above must not pass by having run at all.
+@test "dr-setup --print: leaves the SSH directory unchanged" {
+    # A preview must leave the file system unchanged.
     local sshdir="$DR_TMP/sbxroot/sandboxes/config/ssh"
     run dr-setup --print
     [ "$status" -eq 0 ]
@@ -1486,12 +1461,8 @@ apply_fixture() {
     make_kit "$REPO/.draugr/kit"
     export DRAUGR_KIT=".draugr/kit"
     export DR_MOCK_STATE=running
-    # These tests are about the library mount, not about the Node kit. The
-    # stamp is written here, where _dr_defaults has not run, while dr-kit
-    # apply loads the configuration and would see the kit. The two lists
-    # would then disagree on their first entry and apply would stop for
-    # that reason instead of the one under test. The Node kit has its own
-    # tests above, including one for appending to a mound that has it.
+    # Disable Node in both the fixture and dr-kit apply. Otherwise the build
+    # record and current list differ before the library mount test runs.
     export DRAUGR_NODE_AUTO=false
     codex_lib
     dr_codex_kit_sync
@@ -1549,9 +1520,8 @@ apply_fixture() {
     make_kit "$REPO/.draugr/kit"
     make_kit "$DRAUGR_KIT_STORE/extra"
     export DR_MOCK_STATE=running
-    # The stamp is written here, where _dr_defaults has not run, while
-    # dr-kit apply loads the configuration. Keep the Node kit out of both
-    # so the two lists agree and this test fails only for its own reason.
+    # Keep the fixture and dr-kit apply consistent. Only dr-kit apply loads
+    # the default Node configuration.
     export DRAUGR_NODE_AUTO=false
     mkdir -p "$REPO/.draugr"
     DRAUGR_KIT=".draugr/kit" dr_kit_stamp_write
@@ -1649,17 +1619,15 @@ apply_fixture() {
 }
 
 @test "dr-up: skips optional kits when DRAUGR_KIT is empty" {
-    # Claude needs the Node kit, so turn that off to leave a list that is
-    # genuinely empty. The test below covers the default.
+    # Disable the automatic Node kit so the Claude kit list is empty.
     DRAUGR_AGENT=claude DRAUGR_NODE_AUTO=false DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     # The control. Removing the condition must not invent a kit argument.
     [[ "$(calls create)" != *"--kit"* ]]
 }
 
-@test "dr-up: a Claude mound is created with the Node kit and nothing else" {
-    # End to end: the kit has to reach the sbx command line, not merely
-    # appear in dr_kit_refs. DRAUGR_KIT is empty, so it is the only one.
+@test "dr-up: creates a Claude mound with only the Node kit" {
+    # Make sure that sbx receives the kit on the command line.
     DRAUGR_AGENT=claude DRAUGR_KIT= DR_MOCK_STATE=absent run dr-up
     [ "$status" -eq 0 ]
     [[ "$(calls create)" == *"--kit"* ]]

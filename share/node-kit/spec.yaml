@@ -4,21 +4,19 @@ kind: mixin
 displayName: Node runtime
 description: Install Node so plugin hooks written in JavaScript can run.
 capabilities:
-  # The install phase needs the Debian archive and the image's own source.
-  # An install-phase allow reaches only the install phase, which is what this
-  # kit wants: the agent gets no new network access at runtime.
+  # Allow access to the Debian archive and the image source only during
+  # installation. The agent gains no network access at runtime.
   #
-  # Never deny **.debian.org anywhere. A deny closes the install phase as well
-  # as the runtime one, and then this kit cannot install anything.
+  # Never block **.debian.org in another kit. A deny rule also applies
+  # during installation and can prevent the kit from installing Node.
   - type: com.docker.sandbox/network-policy@1
     config:
       install:
         allow:
           - deb.debian.org
           - dhi.io
-  # Debian 13 ships Node 20. Nothing here pins the version: the hooks that
-  # need it call plain `node`, and a plugin that needs a particular release
-  # brings its own.
+  # Debian 13 supplies Node 20. The kit accepts the distribution's version.
+  # A plugin that needs a specific version supplies its own.
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:

@@ -19,7 +19,7 @@
 #   dr-kit apply       add new kits or explain why you need to recreate the mound
 #   dr-kit list        list the named kits in your library
 #   dr-kit save NAME   copy the project kit to the library as NAME
-#   dr-kit adopt       write the rules dr-policy wrote, allow and deny, into the kit
+#   dr-kit adopt       save temporary allow and deny rules in the kit
 set -euo pipefail
 
 DR_PROG=dr-kit
@@ -106,7 +106,7 @@ save)
     src=$(dr_kit_repo_dir) || dr_die \
         "this project has no local kit to save" \
         "DRAUGR_KIT is '$DRAUGR_KIT', and no entry resolves inside $DR_REPO." \
-        "Make a starter kit with:  dr-init"
+        "To create a starter kit, run dr-init."
 
     # Warn before replacing a kit that other projects use.
     dest="$store/$save_name"
@@ -146,7 +146,7 @@ dr_codex_kit_sync || dr_die \
 dr_kit_refs >/dev/null || dr_die \
     "no kit applies to this project" \
     "DRAUGR_KIT is '$DRAUGR_KIT', from ${DR_ORIGIN[DRAUGR_KIT]}. The agent adds no other kit." \
-    "Make a starter kit with:  dr-init"
+    "To create a starter kit, run dr-init."
 
 # Use the same kit resolution as dr-up.
 mapfile -t refs < <(dr_kit_refs)
@@ -159,30 +159,22 @@ for m in "${missing[@]+"${missing[@]}"}"; do
         "$_DR_DIM" "$DR_REPO" "$store" "$_DR_OFF" >&2
 done
 
-# Count the entries the project actually asked for.
-#
-# The number of resolved refs used to answer this on its own, because every
-# ref came from DRAUGR_KIT. Draugr now adds kits of its own: with the Node
-# kit applied, a project whose own kit is missing still has one ref, and the
-# check below passed while nothing the user named had been found. Compare
-# the entries against the missing ones instead, which is what the message
-# has always claimed to test.
+# Count the entries in DRAUGR_KIT separately. Automatic kits such as Node
+# can leave a nonempty list even when every project kit is missing.
 _asked=0
 if [ -n "$DRAUGR_KIT" ]; then
     read -ra _entries <<< "$DRAUGR_KIT"
     _asked=${#_entries[@]}
 fi
 
-# Stop when the project named kits and none of them was found, and also when
-# nothing at all resolved. The second case covers an empty DRAUGR_KIT with no
-# kit from Draugr either.
+# Stop if all requested kits are missing or if there are no kits at all.
 if { [ "$_asked" -gt 0 ] && [ "$_asked" -eq ${#missing[@]} ]; } \
    || [ ${#refs[@]} -eq 0 ]; then
     dr_die \
-        "no entry of DRAUGR_KIT resolves to a kit" \
+        "Draugr found no kit in DRAUGR_KIT." \
         "DRAUGR_KIT is '$DRAUGR_KIT', from ${DR_ORIGIN[DRAUGR_KIT]}." \
-        "Make a starter kit with:  dr-init" \
-        "The kits in your library:  dr-kit list"
+        "To create a starter kit, run dr-init." \
+        "To list the kits in your library, run dr-kit list."
 fi
 
 hash_file=$(dr_kit_stamp)
@@ -453,24 +445,19 @@ adopt)
         "$DRAUGR_SANDBOX does not exist" \
         "The rules are part of the mound, so there is nothing to adopt."
 
-    # Both decisions, because both die with the mound. A lost allow closes a
-    # host the operator opened; a lost deny REOPENS one they closed, and
-    # nothing else in Draugr would say so.
-    #
-    # Capture each query status before reading its lines. mapfile would report
-    # its own status, so a failed query could look like an empty list.
+    # Removing the mound deletes temporary allow and deny rules. Losing a
+    # deny rule can restore access to a blocked host. Save each query status
+    # before reading its lines because mapfile can hide a failure.
     _unadopted=$(dr_policy_unadopted) || dr_die \
-        "cannot tell which hosts are open for $DRAUGR_SANDBOX" \
-        "sbx did not answer, and an empty list here would be a guess." \
-        "Look at the mound first:  dr-policy"
+        "Draugr cannot list the hosts that $DRAUGR_SANDBOX allows." \
+        "Draugr received no usable list from sbx." \
+        "Run dr-policy to see the current rules."
     _unadopted_deny=$(dr_policy_unadopted_deny) || dr_die \
-        "cannot tell which hosts are closed for $DRAUGR_SANDBOX" \
-        "sbx did not answer, and an empty list here would be a guess." \
-        "Look at the mound first:  dr-policy"
+        "Draugr cannot list the hosts that $DRAUGR_SANDBOX blocks." \
+        "Draugr received no usable list from sbx." \
+        "Run dr-policy to see the current rules."
 
-    # Split each answer into an array. A here-string of an empty variable
-    # still yields one empty line, so skip the blanks rather than counting
-    # them as a rule.
+    # Skip the blank line that a here-string produces for an empty value.
     hosts=()
     while IFS= read -r _h; do
         [ -n "$_h" ] || continue
@@ -483,7 +470,7 @@ adopt)
     done <<< "$_unadopted_deny"
 
     if [ ${#hosts[@]} -eq 0 ] && [ ${#denies[@]} -eq 0 ]; then
-        dr_ok "nothing to adopt. The kit already declares every rule that you wrote."
+        dr_ok "There is nothing to adopt. The kits already list all your rules."
         exit 0
     fi
 
@@ -496,10 +483,9 @@ adopt)
         esac
     done
 
-    # Show both lists before asking, because they go into a file other people
-    # read, and because the two have different consequences.
+    # Show both lists before asking to change the shared kit.
     _total=$(( ${#hosts[@]} + ${#denies[@]} ))
-    dr_warn "$_total rule(s) go into $kit/spec.yaml"
+    dr_warn "Draugr will add $_total rule(s) to $kit/spec.yaml."
     if [ ${#hosts[@]} -gt 0 ]; then
         printf '  %sallow%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         printf '    %s\n' "${hosts[@]}" >&2
@@ -508,40 +494,32 @@ adopt)
         printf '  %sdeny%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         printf '    %s\n' "${denies[@]}" >&2
     fi
-    printf '  %sThey are in force for this mound now. A recreate removes them.%s\n' \
+    printf '  %sThese rules apply to this mound. A rebuild removes temporary rules.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sIf you commit these rules, everyone who uses the kit gets them. Read them first.%s\n' \
+    printf '  %sReview the rules before you commit them. They affect everyone who uses the kit.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
     if [ ${#denies[@]} -gt 0 ]; then
-        # A kit deny closes the INSTALL phase as well as the runtime one, so a
-        # deny that looks harmless can stop the kit building. Denying a
-        # package host is the way this goes wrong: apt then fails during
-        # install, and the failure does not name the deny.
-        printf '  %sA kit deny closes the install phase too. Denying a package host,%s\n' \
+        # Warn before saving a deny rule. A blocked package mirror can break
+        # installation without an error that identifies the rule.
+        printf '  %sDeny rules also apply during the install phase. If you block a%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
-        printf '  %ssuch as a Debian mirror, stops the kit building.%s\n' \
+        printf '  %spackage source such as a Debian mirror, the build can fail.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     dr_confirm "Write $_total rule(s) into the kit?" || dr_die "cancelled"
 
-    # Under network:, append entries to the named list. If the key is absent,
-    # create it. Replace "allow: []" with a block list. A kit with neither key
-    # uses the create pass. Keep the order from dr_policy_unadopted* so that
-    # identical edits give identical diffs. If neither pass recognizes the
-    # layout, keep the file.
-    #
-    # One function for allow and deny. The two lists have identical shape in
-    # both schema versions.
+    # Add hosts to the selected network list in the order that
+    # dr_policy_unadopted_for returns them. Convert inline lists to block
+    # lists. Create a key only if the network section lacks it. Both kit
+    # schemas use the same list format.
     _dr_adopt_into() {
         local mode=$1 key=$2 add=$3
-        # The file is given twice. The create pass uses the first read to
-        # look for the key; the append pass ignores it.
+        # Read the file twice. Only create mode needs the first pass.
         awk -v add="$add" -v mode="$mode" -v key="$key" '
             BEGIN { n = split(add, want, "\n") }
 
-            # First pass, create mode only: does the mapping this edit would
-            # write into already hold the key? Creating a second one of the
-            # same name leaves a reader seeing one list and not the other.
+            # Before creating a list, look for an existing key in the same
+            # section. Duplicate keys can hide rules.
             NR == FNR && mode != "create" { next }
             NR == FNR {
                 if ($0 ~ /^[[:space:]]*-[[:space:]]*type:([[:space:]]|$)/) {
@@ -553,7 +531,7 @@ adopt)
                 if (scannet && $0 ~ ("^[[:space:]]*" key ":")) seen = 1
                 next
             }
-            # Nothing has been printed yet, so the file is left alone.
+            # Stop before writing any output.
             mode == "create" && seen { bail = 4; exit 4 }
 
             # Quote wildcard hosts because YAML reads an unquoted * as an alias.
@@ -578,10 +556,8 @@ adopt)
                     next
                 }
             }
-            # An inline list, which YAML allows for the same list. Rewrite
-            # it as a block list holding what it had and what is being added,
-            # so there is one key and one list. Entries are copied across as
-            # written, keeping whatever quoting they came with.
+            # Convert an inline list to a block list. Keep the existing
+            # entries and add the requested hosts under the same key.
             !done && mode == "append" && innet \
             && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*\\[.*.\\][[:space:]]*$") {
                 match($0, /^[[:space:]]*/); ind = substr($0, 1, RLENGTH)
@@ -599,7 +575,7 @@ adopt)
                 done = 1
                 next
             }
-            # Built from a variable, so it cannot be a /regex/ literal.
+            # Build the pattern from the requested key.
             !done && mode == "append" && innet \
             && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") {
                 match($0, /^[[:space:]]*/); ind = substr($0, 1, RLENGTH)
@@ -610,23 +586,17 @@ adopt)
                 next
             }
             { print }
-            # exit above jumps here, and an exit in END replaces the
-            # status, so carry the reason rather than let 3 overwrite it.
+            # An earlier exit still runs END. Preserve its error code.
             END { if (bail) exit bail; if (!done) exit 3 }
         ' "$kit/spec.yaml" "$kit/spec.yaml"
     }
 
-    # Apply one list: the append pass, then the create pass. Each writes the
-    # whole file to a temporary path beside spec.yaml, renamed only when the
-    # edit is complete, so an interrupted run leaves the kit readable.
+    # Try to append entries before creating a list. Write each edit to a
+    # temporary file next to spec.yaml. Replace the original only after
+    # reading back the edit. Set _dr_adopt_created to 1 for a new key.
     #
-    # Sets _dr_adopt_created to 1 when the key had to be created, so the
-    # caller can tell the reader to review a new list.
-    #
-    # Three ways to fail, and the caller says something different for each:
-    #   3  no caps.network to write into
-    #   4  the key is there in a layout this editor does not understand
-    #   5  the edit was written and reads back as something else
+    # Return 3 for a missing network section, 4 for an unsupported layout
+    # and 5 if the edited file fails validation.
     _dr_adopt_apply() {
         local key=$1 add=$2 out other before_t before_o after_t after_o d _w _rc
         out="$kit/.spec.yaml.$$"
@@ -636,10 +606,8 @@ adopt)
         before_o=$(dr_kit_rule_list "$kit" "$other")
 
         if ! _dr_adopt_into append "$key" "$add" > "$out"; then
-            # The create pass refuses with 4 when the mapping already holds
-            # the key in a layout the append pass could not take. A second
-            # key of the same name would leave one of the two lists
-            # invisible, and which one depends on the reader.
+            # Return 4 if the key exists in an unsupported layout. Adding a
+            # duplicate can hide one of the lists.
             _dr_adopt_created=1
             _dr_adopt_into create "$key" "$add" > "$out"
             _rc=$?
@@ -647,17 +615,16 @@ adopt)
             if [ "$_rc" -ne 0 ]; then rm -f "$out"; return 3; fi
         fi
 
-        # Read the edit back before it replaces the kit. This is a text edit
-        # on a YAML file, and the failure worth catching is the one where the
-        # text looks right and the parsed result is not.
+        # Read the temporary file with the same parser that checks for
+        # unsaved rules.
         d=$(mktemp -d) || { rm -f "$out"; return 5; }
         cp "$out" "$d/spec.yaml" 2>/dev/null || { rm -rf "$d"; rm -f "$out"; return 5; }
         after_t=$(dr_kit_rule_list "$d" "$key")
         after_o=$(dr_kit_rule_list "$d" "$other")
         rm -rf "$d"
 
-        # The other list must come through untouched, and this one must hold
-        # everything it held before plus everything being added.
+        # Keep the other list unchanged. Require all previous and new hosts
+        # in the edited list.
         [ "$after_o" = "$before_o" ] || { rm -f "$out"; return 5; }
         while IFS= read -r _w; do
             [ -n "$_w" ] || continue
@@ -668,31 +635,30 @@ adopt)
         mv "$out" "$kit/spec.yaml"
     }
 
-    # One report for the three ways an edit can fail. Each says what state
-    # the kit is in, which is "unchanged" in every case, and what to do.
+    # Explain which edit failed and show the rules to add by hand.
     _dr_adopt_failed() {
         local rc=$1 key=$2
         shift 2
         case "$rc" in
         4)
-            dr_warn "the $key list in $kit/spec.yaml is in a layout Draugr will not edit"
-            printf '  %sDraugr edits a block list and an empty inline list. It will not%s\n' \
+            dr_warn "Draugr cannot edit the layout of the $key list in $kit/spec.yaml."
+            printf '  %sDraugr supports block lists and simple inline lists.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %sadd a second %s: key, because a reader would then see one list%s\n' \
+            printf '  %sA second %s: key can hide existing rules.%s\n' \
                 "$_DR_DIM" "$key" "$_DR_OFF" >&2
-            printf '  %sand not the other. Nothing changed. Add these yourself:%s\n' \
+            printf '  %sDraugr left this list unchanged. Add these hosts by hand.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             ;;
         5)
-            dr_warn "Draugr read its own edit to $kit/spec.yaml back and it was wrong"
-            printf '  %sThe kit is unchanged. This is a bug in dr-kit: please report it%s\n' \
+            dr_warn "Draugr cannot confirm the changes to $kit/spec.yaml."
+            printf '  %sDraugr left this list unchanged. Report the problem with a copy%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
-            printf '  %swith the spec.yaml. Meanwhile, add these yourself:%s\n' \
+            printf '  %sof spec.yaml. For now, add these hosts by hand.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             ;;
         *)
             dr_warn "could not find caps.network in $kit/spec.yaml"
-            printf '  %sNothing changed. Add this block yourself:%s\n' \
+            printf '  %sDraugr left this list unchanged. Add this block by hand.%s\n' \
                 "$_DR_DIM" "$_DR_OFF" >&2
             ;;
         esac
@@ -701,8 +667,7 @@ adopt)
         exit 1
     }
 
-    # The allow list first, so a kit that gains both keys gets them in the
-    # order a reader expects.
+    # Update the allow list first. Each successful edit replaces the file.
     _made_allow=
     _made_deny=
     if [ ${#hosts[@]} -gt 0 ]; then
@@ -716,8 +681,7 @@ adopt)
         _made_deny=$_dr_adopt_created
     fi
 
-    # Report each list separately, and say when the edit created the key, so
-    # the reader knows to review a new list and any comments beside it.
+    # Report each list separately so the user can review new keys.
     if [ ${#hosts[@]} -gt 0 ]; then
         if [ -n "$_made_allow" ]; then
             dr_ok "created caps.network.allow in $kit/spec.yaml with ${#hosts[@]} host(s)"

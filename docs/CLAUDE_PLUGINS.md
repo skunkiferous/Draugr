@@ -69,14 +69,13 @@ A skill supplies instructions. A plugin can run code. Hooks can run when a
 session starts or a tool finishes. MCP servers run as separate processes.
 The Bash tool adds `bin/` to `PATH`.
 
-A plugin with a `package.json` gets no dependency installation in a Draugr
-mound. An earlier version of this page said installation runs
-`npm ci --ignore-scripts`; that step has never run here. No agent image
-carries `npm`, and `dr-plugin` builds in a mound made from the same image
-with no kits applied. Draugr's Node kit installs `nodejs` so that hooks
-written in JavaScript can run, and Debian packages `npm` separately, so the
-kit does not supply it either. A plugin that needs its dependencies must
-bring them with it.
+If a plugin needs other packages, it must include them. Draugr does
+not install the dependencies in `package.json`. An earlier guide listed
+`npm ci --ignore-scripts`, but Draugr never ran that command.
+
+`dr-plugin` builds plugins in a mound that uses the agent image without
+kits. The image lacks `npm`. The Node kit installs `nodejs` for JavaScript
+hooks. Debian supplies `npm` separately, so the kit also lacks `npm`.
 [The Node kit](CONFIG.md#draugr_node_auto)
 
 Run installation in a mound. Keep any host copy as files for the mound to

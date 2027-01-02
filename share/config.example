@@ -283,25 +283,23 @@
 # the host.
 #DRAUGR_AUTO_SYNC=true
 
-# Make a plain dr-send behave as dr-send --merge, so the agent's branch
-# moves to the commits you sent and not only host/<branch>. The merge is
-# --ff-only: it refuses rather than forces, and never writes a merge
-# commit. Use dr-send --no-merge for a plain send while the agent is
-# mid-task. With this on, a send whose merge is refused exits 1.
+# Set true to make dr-send run like dr-send --merge. Git tries to
+# fast-forward the agent's branch without a merge commit. If the agent is
+# editing files, use dr-send --no-merge for one send. Exit code 3 means the
+# send succeeded but the merge or reset failed.
 #DRAUGR_SEND_MERGE=false
 
-# Send your host commits into the mound when dr-go starts a session, so
-# the agent begins from what you have now. Costs one round trip to the
-# mound, about 0.75 seconds, on every dr-go. With DRAUGR_SEND_MERGE=true
-# the automatic send moves the agent's branch as well. Skipped when the
-# mound has your working tree mounted read-write instead of a clone.
+# Set true to send host commits to the clone before dr-go starts the agent.
+# A send takes about 0.75 seconds. With DRAUGR_SEND_MERGE=true, Git also
+# tries to fast-forward the agent's branch. Draugr skips the send if the
+# mound mounts your working tree for writing.
 #DRAUGR_AUTO_SEND=false
 
-# Merge the agent's commits into your branch when you leave the agent.
-# off, ff-only or on. DRAUGR_AUTO_SYNC fetches them; this merges what it
-# fetched. Start with ff-only: it moves your branch only where Git needs
-# no merge commit, so it cannot conflict. It skips quietly on a dirty
-# tree and never changes the exit code of dr-go.
+# Choose off, ff-only or on. DRAUGR_AUTO_SYNC fetches the agent's commits.
+# This option merges them into your branch when you leave the agent. Both
+# merge modes skip review. Use ff-only to allow only fast-forwards. Draugr
+# skips the merge if you have uncommitted changes. A merge failure leaves
+# the agent's exit code unchanged.
 #DRAUGR_AUTO_MERGE=off
 
 # Stop the mound after you leave the agent and the sync completes.
@@ -361,13 +359,12 @@
 # installation. Use :ro for any mount that overlaps the plugin store.
 #DRAUGR_PLUGIN_AUTO=true
 
-# A plugin hook written in JavaScript needs node, and no agent image has it.
-# Draugr adds share/node-kit by itself for Claude, Antigravity and Codex, so
-# those hooks run. You do not list it in DRAUGR_KIT. Hermes does not get it:
-# it builds plugins from its own catalog.
+# JavaScript hooks need node. Draugr adds share/node-kit automatically for
+# Claude, Antigravity and Codex. Leave the kit out of DRAUGR_KIT. Hermes
+# uses its own plugin catalog and skips this kit.
 #
-# Set false to skip the kit. That saves one apt-get while the mound is
-# created, and JavaScript hooks stop working again, silently under Codex.
+# Set false to skip the apt-get step that installs Node in new mounds.
+# Without Node, JavaScript hooks fail. Codex can hide the error.
 #DRAUGR_NODE_AUTO=true
 
 # Run dr-plugin with no arguments to get the machine-wide settings that

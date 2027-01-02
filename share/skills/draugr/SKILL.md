@@ -39,8 +39,8 @@ mode, your working tree is the host tree. Your edits appear there immediately.
 | Identify and allow a blocked host | The operator runs `dr-policy --denied`, then `dr-policy --allow <host>` if they approve. |
 | A request is waiting for the operator's answer | The operator runs `dr-policy --pending`, then `dr-policy --allow <host>` or `dr-policy --approve <host>`. Never tell them to run `sbx policy approval`. |
 | Keep a host for future sessions | You update the kit's setup commands. The operator keeps the host with `dr-kit adopt`. |
-| A host keeps asking and is not wanted | The operator runs `dr-policy --deny <host>`. That also clears what it has waiting. |
-| The disk is filling up | The operator runs `dr-space`, and `dr-space --orphans` for what is left behind. Never tell them to run `sbx prune`: it deletes stopped sandboxes, and nearly every mound is stopped. |
+| A host keeps requesting access that the project does not need | The operator runs `dr-policy --deny <host>`. This also tries to dismiss pending requests for that host. |
+| Disk space is low | The operator runs `dr-space` to see disk usage and `dr-space --orphans` to find data from missing projects. Never recommend `sbx prune`. It deletes stopped sandboxes. Most mounds spend their time stopped. |
 | Receive your commits | The operator runs `dr-sync`, then `dr-diff` and `dr-merge`. |
 | Send you commits | The operator runs `dr-send`. They arrive as `host/<branch>`. |
 | Copy an uncommitted file out | The operator runs `dr-cp <path> .`. |
@@ -224,9 +224,10 @@ Give the operator the Draugr commands for the request.
 
 `--allow <host>` opens every port on the host. `--approve <host>` answers
 pending requests for that host and opens only the ports they requested.
-`--deny <host>` closes a host for good. All three rules last until the
-operator removes the mound, and `dr-kit adopt` saves any of them in the
-kit: an opened host under `allow:`, a closed one under `deny:`.
+`--deny <host>` blocks access to the host. All three rules last until
+the operator removes the mound. To keep the rules, the operator runs
+`dr-kit adopt`. It saves allowed hosts under `allow:` and blocked hosts
+under `deny:` in the kit.
 
 A rule does not retry the request that failed. After the operator adds
 a rule, run the failed command again.

@@ -16,10 +16,9 @@
 
 # --- the module interface ---------------------------------------------------
 
-# Codex converts the same Claude plugin packages, so it inherits their
-# JavaScript hooks. Its hooks.json writes the call as
-# [ -n "${PLUGIN_ROOT}" ] && node ... || true, so without node the hook fails
-# and reports nothing at all. The kit is what makes it work again.
+# Codex converts Claude packages and keeps their JavaScript hooks. Without
+# Node, [ -n "${PLUGIN_ROOT}" ] && node ... || true in hooks.json hides the
+# failure.
 dr_agent_needs_node() { return 0; }
 
 dr_agent_mem_supported() { return 0; }

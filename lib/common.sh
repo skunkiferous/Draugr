@@ -75,12 +75,9 @@ dr_debug() {
 # dr_die <message> [remedy...]
 # State what failed first. If you know how to fix it, include the command
 # or next step.
-# dr_die_code <code> <message> [step...]: dr_die with a chosen exit code.
-#
-# Exit codes are part of what Draugr promises, so a command that has to
-# tell two kinds of failure apart says which code it means here, rather
-# than printing the message itself and calling exit with its own formatting.
-# dr_die is this with code 1.
+# dr_die_code <code> <message> [step...] prints the same error format as
+# dr_die. Use it when callers need to distinguish failures by exit code.
+# dr_die uses code 1.
 dr_die_code() {
     local _code=$1
     shift
@@ -844,13 +841,12 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_FORGE_NOSCAN                  # a declaration about guest protection
     DRAUGR_AGENT                         # which agent and library to use
     DRAUGR_PLUGIN_STORE DRAUGR_PLUGIN_AUTO   # whether a host library is mounted
-    DRAUGR_NODE_AUTO                     # whether a kit with install-phase
-                                         # network access is applied
+    DRAUGR_NODE_AUTO                     # allow network access to install Node
     DRAUGR_CRED_CARRY                    # copy sign-in files during dr-up --recreate
-    DRAUGR_AUTO_MERGE DRAUGR_AUTO_SEND   # whether agent commits reach your tree
-    DRAUGR_SEND_MERGE                    # whether your commits merge in the mound
-    DRAUGR_MEM_SYNC                      # whether conversations leave the mound
-    DRAUGR_MEM_TRANSCRIPTS               # and which of them leave
+    DRAUGR_AUTO_MERGE DRAUGR_AUTO_SEND   # transfer commits automatically
+    DRAUGR_SEND_MERGE                    # update the agent's branch after a send
+    DRAUGR_MEM_SYNC                      # transfer conversations between systems
+    DRAUGR_MEM_TRANSCRIPTS               # select transcripts for transfer
 )
 
 # Allow commands that report the configuration or remove a mound.
@@ -969,29 +965,20 @@ _dr_defaults() {
     DRAUGR_REQUIRE_CLEAN=true
     DRAUGR_AUTO_SYNC=true
 
-    # Make a plain dr-send behave as dr-send --merge, so the agent's
-    # branch moves to the commits you sent instead of only host/<branch>.
-    # The merge is --ff-only and refuses rather than forces, so it can
-    # neither conflict nor write a merge commit. --no-merge turns it off
-    # for one run, which is what you want while the agent is mid-task.
+    # If true, dr-send also tries to fast-forward the branch in the mound.
+    # Git uses --ff-only and creates no merge commit. Use --no-merge to skip
+    # the merge while the agent edits files.
     DRAUGR_SEND_MERGE=false
 
-    # Send your host commits into the mound when dr-go starts a session,
-    # so the agent begins from what you have now and not from whatever it
-    # saw the last time you ran dr-send. Off by default: it adds a round
-    # trip to every dr-go, and it would change behaviour for every
-    # existing project at once. With DRAUGR_SEND_MERGE=true the automatic
-    # send fast-forwards the agent's branch as well, because that is what
-    # that key already means.
+    # Send host commits before dr-go starts the agent. This adds a request
+    # to each session. If DRAUGR_SEND_MERGE is true, dr-send also tries to
+    # fast-forward the branch in the mound.
     DRAUGR_AUTO_SEND=false
 
-    # Merge the agent's commits into your branch when you leave the agent.
-    # off, ff-only or on. Three values rather than a boolean, because the
-    # safe middle is the one most people want: ff-only moves your branch
-    # only where Git can do it without a merge commit, so it can never
-    # conflict. DRAUGR_AUTO_SYNC fetches; this merges what it fetched.
-    # They are separate keys because a fetch writes only remote-tracking
-    # refs and cannot lose work, while a merge moves your branch.
+    # DRAUGR_AUTO_SYNC updates the tracking branch. DRAUGR_AUTO_MERGE
+    # controls whether the host branch moves when the session ends. Use off
+    # to keep the review step, ff-only for fast-forwards or on to allow
+    # merge commits.
     DRAUGR_AUTO_MERGE=off
 
     # Leave this off to keep mound services running when the session
@@ -1037,9 +1024,8 @@ _dr_defaults() {
     # Codex mounds. Claude Code reads its library at session start.
     DRAUGR_PLUGIN_AUTO=true
 
-    # By default, add the Node kit for the agents that run plugin hooks
-    # written in JavaScript. No agent image carries node, so those hooks
-    # fail without it. Set false to skip the install during mound creation.
+    # The agent images lack Node. By default, add the Node kit for agents
+    # with JavaScript hooks. Set false to skip installation in new mounds.
     DRAUGR_NODE_AUTO=true
 
     # List repositories whose mounds must run before this one.
@@ -2710,16 +2696,10 @@ dr_sandbox_image_safe() {
 #
 # sbx ls --json can print upgrade notices before or after its
 # list. Return a failure if the JSON itself is malformed.
-# dr_json_answered <text>: succeed when the text is an answer worth reading.
-#
-# A command that exits 0 and prints nothing has not told you there is
-# nothing. It has told you nothing, and the two need different replies. sbx
-# returns the same status for a query it ran and a query it could not run,
-# so every caller that reads emptiness as "no rules" will one day read a
-# failed query as permission to go ahead. Ask this first, and let an
-# unreadable answer be its own case.
-#
-# jq -e also fails for null and false, which a policy answer never is.
+# dr_json_answered <text> tests whether the command returned a JSON value.
+# An sbx command can exit with code 0 and print nothing. Do not mistake a
+# missing reply for an empty list of rules. jq -e also rejects null and
+# false.
 dr_json_answered() {
     [ -n "${1:-}" ] || return 1
     printf '%s\n' "$1" | jq -e . >/dev/null 2>&1
@@ -3468,59 +3448,43 @@ dr_kit_name_conflicts() {
     return 0
 }
 
-# dr_node_kit_ref: print the Node kit when this agent needs it, else return 1.
+# dr_node_kit_ref prints the path to the Node kit or returns 1.
 #
-# No agent image carries node, and a plugin hook written in JavaScript fails
-# without it. In a Claude mound the failure is printed; in a Codex mound the
-# hook is written to swallow its own error, so it fails silently. Every agent
-# image does carry python3, so hooks in Python have always worked.
+# The agent images include Python but lack Node. Without Node, Claude
+# reports JavaScript hook failures. A Codex hook can hide the error.
 #
-# The agent decides, through dr_agent_needs_node, rather than a list kept
-# here. A new agent that converts Claude plugin packages then says so in its
-# own module, beside the rest of what it declares.
-#
-# DRAUGR_NODE_AUTO=false turns it off for a project or for the machine. The
-# only thing it saves is one apt-get during mound creation.
+# Each agent declares its needs in dr_agent_needs_node. Set
+# DRAUGR_NODE_AUTO=false for a project or machine to skip the apt-get step
+# during mound creation.
 dr_node_kit_ref() {
     local dir
     dr_node_kit_wanted || return 1
     dir=$(dr_node_kit_dir)
-    # sbx.exe reads a kit on the host. A path that cannot be written for it
-    # makes the kit unusable to every command, not to one of them, so leave
-    # it out of the list instead of letting each command fail on it.
+    # If sbx.exe cannot read the automatic kit, omit it here. A missing kit
+    # that the user listed in DRAUGR_KIT still stops the build.
     #
-    # Draugr adds this kit by itself. The user did not ask for it, so it
-    # must not stop a command they did ask for. An entry they put in
-    # DRAUGR_KIT still stops the command, because that one they chose.
-    #
-    # Deciding here is what keeps the consumers consistent: dr-up's command
-    # line, the build record it writes, the drift report and dr-kit apply
-    # all read this same list. dr-kit apply in particular slices its kit
-    # arguments and its refs with one index, so a kit dropped from only one
-    # of the two would misalign them.
+    # Use the same list for creation, the build record, change reports and
+    # dr-kit apply. The latter uses one index for kit paths and arguments.
+    # Removing a kit from only one list pairs the wrong entries.
     dr_path_win_kit "$dir" >/dev/null 2>&1 || return 1
     printf '%s' "$dir"
 }
 
-# dr_node_kit_dir: print where the Node kit lives, whether it applies or not.
-# One definition, so the readers below cannot drift apart from each other.
+# dr_node_kit_dir prints the path even when this agent skips the kit.
 dr_node_kit_dir() {
     printf '%s' "${DR_NODE_KIT:-$DRAUGR_SHARE/node-kit}"
 }
 
-# dr_node_kit_wanted: true when this agent should get the Node kit and the
-# kit is on disk. It says nothing about whether sbx.exe can read the path.
+# dr_node_kit_wanted tests whether the agent needs the kit and the directory
+# exists. Test access from sbx.exe separately.
 dr_node_kit_wanted() {
     dr_is_true "${DRAUGR_NODE_AUTO:-}" || return 1
     dr_agent_needs_node || return 1
     [ -d "$(dr_node_kit_dir)" ]
 }
 
-# dr_node_kit_unreadable: true when the Node kit applies to this agent but
-# sbx.exe cannot be given its path, so dr_node_kit_ref leaves it out.
-#
-# dr-up reports this when it creates a mound, which is the one moment the
-# loss takes effect. Nothing else needs to ask.
+# dr_node_kit_unreadable identifies a requested Node kit whose path sbx.exe
+# cannot use. dr-up warns when it creates the mound.
 dr_node_kit_unreadable() {
     dr_node_kit_wanted || return 1
     ! dr_path_win_kit "$(dr_node_kit_dir)" >/dev/null 2>&1
@@ -3532,15 +3496,9 @@ dr_kit_refs() {
     local entry resolved auto rc=1
     local -a entries=()
 
-    # The Node kit comes FIRST, before the project's own kits.
-    #
-    # Two reasons. sbx applies later items over earlier ones, and this kit
-    # only installs a runtime, so a project kit should be able to override
-    # anything in it. More importantly, dr-kit apply requires the kits a
-    # mound was built with to stay at the START of the list, and can only
-    # append. A kit at the end would therefore make every later
-    # "dr-kit apply" fail: adding a project kit would insert it BEFORE this
-    # one, and the only remedy offered is dr-up --recreate.
+    # Put the Node kit first so project kits can override it. dr-kit apply
+    # can only append kits to the original list. A trailing Node kit forces
+    # new project kits into the middle and requires dr-up --recreate.
     if auto=$(dr_node_kit_ref); then
         printf '%s\n' "$auto"
         rc=0
@@ -3740,29 +3698,18 @@ dr_policy_denied() {
               | .host | sub(":[0-9]+$"; "")' 2>/dev/null         | sort -u
 }
 
-# dr_policy_rules <allow|deny>: print the hosts this mound's editable rules
-# name, for one decision.
+# dr_policy_rules <allow|deny> lists hosts from editable rules for one
+# decision. dr-policy creates editable rules. Kits supply fixed rules.
 #
-# A rule from a kit has editable=false. dr-policy --allow and
-# dr-policy --deny each write an editable rule. Return 2 if the
-# query fails. Collect the result before sorting because sort
-# accepts empty input. dr-rm and dr-up --recreate need to
-# distinguish a failed query from an empty list before they
-# remove a mound.
-#
-# One function for both decisions. The query differs by a single word, and a
-# second copy would be a second thing to remember when the shape changes.
+# Return 2 if the query fails. Capture the result before sorting because
+# sort accepts empty input. Both decisions use the same response format.
 dr_policy_rules() {
     local _want=$1 _json _hosts
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
-    # Return 2, not 0, for an answer that cannot be read. A 0 here means
-    # "this mound has no rule of that kind", which dr-up --recreate and
-    # dr-rm take as permission to throw the mound away. Losing a deny that
-    # way reopens a host somebody closed on purpose.
-    #
-    # Text that is not JSON was already caught below, where jq fails to
-    # parse it. This catches the answers that parse to nothing and so reach
-    # the caller as "no rules": no output at all, and a bare null.
+    # Reject empty output and null before reading the rules. Otherwise dr-rm
+    # and dr-up --recreate can mistake a missing answer for permission to
+    # discard temporary rules. Losing a deny rule can restore access to a
+    # blocked host.
     dr_json_answered "$_json" || return 2
     _hosts=$(printf '%s\n' "$_json" | jq -r \
             --arg s "sandbox:$DRAUGR_SANDBOX" --arg d "$_want" '
@@ -3777,10 +3724,8 @@ dr_policy_rules() {
 # dr_policy_adhoc: the hosts this mound allows through an editable rule.
 dr_policy_adhoc() { dr_policy_rules allow; }
 
-# dr_policy_adhoc_deny: the hosts this mound denies through an editable rule.
-#
-# Not the same thing as dr_policy_denied, which reads the proxy log and says
-# what was blocked. This says what the rules state.
+# dr_policy_adhoc_deny lists hosts that editable rules block.
+# dr_policy_denied reads blocked requests from the proxy log.
 dr_policy_adhoc_deny() { dr_policy_rules deny; }
 
 # ---------------------------------------------------------------------------
@@ -3817,15 +3762,10 @@ dr_policy_adhoc_deny() { dr_policy_rules deny; }
 dr_policy_pending() {
     local _json
     _json=$(dr_sbx policy approval ls --json 2>/dev/null) || return 2
-    # Empty output reads as an empty queue, which is the one case here that
-    # is not settled. What sbx prints for a queue with nothing in it has not
-    # been measured, and guessing the strict way would make dr-policy
-    # --pending fail on a machine with nothing waiting, which is most
-    # machines. Settle it by emptying a throwaway mound's queue and running
-    # the command, then make this match dr_policy_rules above.
-    #
-    # An answer that is there and is not JSON needs no check of its own:
-    # the jq read below returns 2 for it already.
+    # For now, treat empty output as an empty queue. Before requiring JSON
+    # as dr_policy_rules does, see what sbx returns for an empty queue in a
+    # test mound. The jq command below already reports invalid JSON with
+    # exit code 2.
     [ -n "$_json" ] || return 0
     printf '%s\n' "$_json" | jq -r '
         (. // [])[]
@@ -4152,33 +4092,22 @@ dr_reach_open() {
     printf '%s\n' "$_res" | sort -u
 }
 
-# dr_kit_rule_list <kit-dir> <allow|deny>: read the hosts one of the kit's
-# network lists names.
-#
-# Read the indented allow: or deny: list under network:. Stop at the first
-# line outside the list, so the other list and rules in other blocks, such as
-# publishedPorts:, stay out of the result. A sibling key sits at the same
-# indent as the one asked for, so the indent test ends the block at it.
-#
-# One parser for both keys. The two lists have identical shape, and the
-# earlier version hardcoded allow:, which is why a deny rule could be written
-# by dr-policy and then never saved by dr-kit adopt.
+# dr_kit_rule_list <kit-dir> <allow|deny> lists hosts from one network rule
+# list. Both lists use the same YAML format. Stop at the next key at the
+# same indentation to exclude other rules and publishedPorts.
 dr_kit_rule_list() {
     [ -f "$1/spec.yaml" ] || return 0
     awk -v key="${2:-allow}" '
-        # An inline list, "allow: [a.example, b.example]". YAML allows both
-        # forms for the same list. This parser read only the block form, so
-        # an inline list read as empty: every rule in it was reported as
-        # unsaved, and dr-kit adopt then wrote a SECOND key of the same name,
-        # after which one of the two lists was invisible to any reader.
-        # Found by the security review through 502285e.
+        # Read inline lists such as "allow: [a.example, b.example]". The
+        # review through 502285e found that ignoring them caused dr-kit
+        # adopt to write duplicate keys. A YAML reader can then lose one
+        # list.
         $0 ~ ("^[[:space:]]*" key ":[[:space:]]*\\[.*\\][[:space:]]*$") && innet {
             match($0, /^[[:space:]]*/); allow_indent = RLENGTH
             inline = $0
             sub(/^[^[]*\[/, "", inline)
             sub(/\][[:space:]]*$/, "", inline)
-            # An empty inline list is the key present and holding nothing,
-            # which is what the block-form rule below already treated it as.
+            # Treat an empty inline list like an empty block.
             if (inline ~ /^[[:space:]]*$/) { inallow = 1; next }
             inallow = 0
             nitem = split(inline, items, ",")
@@ -4190,8 +4119,8 @@ dr_kit_rule_list() {
             }
             next
         }
-        # Record the indent of the key, to find where its block ends. Built
-        # from a variable, so it cannot be written as a /regex/ literal.
+        # Save the indentation to find the end of the block. The pattern
+        # includes the key from the caller.
         $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") && innet {
             match($0, /^[[:space:]]*/); allow_indent = RLENGTH; inallow = 1; next
         }
@@ -4271,13 +4200,12 @@ dr_reach_managed() {
 # query cannot give an answer.
 dr_policy_unadopted() { dr_policy_unadopted_for allow; }
 
-# dr_policy_unadopted_deny: the same, for rules that close a host.
-#
-# Losing a deny is not the mirror of losing an allow: it reopens a host the
-# operator decided never to reach, and nothing else in Draugr would say so.
+# dr_policy_unadopted_deny lists deny rules missing from the kits. A rebuild
+# can restore access to these hosts.
 dr_policy_unadopted_deny() { dr_policy_unadopted_for deny; }
 
-# dr_policy_unadopted_for <allow|deny>: the shared body of the two above.
+# dr_policy_unadopted_for <allow|deny> compares editable rules with all
+# kits.
 dr_policy_unadopted_for() {
     local want=$1 kit have host adhoc
     # Check every kit. A host in any kit survives recreation.
@@ -4296,9 +4224,8 @@ $(dr_kit_rule_list "$kit" "$want")"
     adhoc=$(dr_policy_rules "$want") || return 2
     while IFS= read -r host; do
         [ -n "$host" ] || continue
-        # Skip dr-reach rules because Draugr restores them from
-        # configuration. Every reach rule is an allow, so this never applies
-        # to a deny, and running it there would be a test that cannot fire.
+        # Draugr restores dr-reach rules from configuration. Only allow
+        # rules can come from dr-reach.
         if [ "$want" = allow ] && dr_reach_managed "$host"; then continue; fi
         printf '%s
 ' "$have" | grep -qxF "$host" || printf '%s
@@ -5862,44 +5789,30 @@ dr_send_state() {
     fi
 }
 
-# dr_send_reflog_missing <branch>: true when the host branch has no reflog.
-#
-# git reflog show exits 0 and prints nothing when the reflog file is gone, so
-# the exit status cannot be used. It exits 128 for a branch that does not
-# exist, which also prints nothing and needs the same answer here. Test the
-# output, never the status.
+# dr_send_reflog_missing <branch> tests for a missing host reflog. Use the
+# output because git reflog show returns 0 for a missing reflog and 128 for
+# a missing branch. Both cases print nothing.
 dr_send_reflog_missing() {
     [ -z "$(git -C "$DR_REPO" reflog show --format='%H' "$1" 2>/dev/null)" ]
 }
 
-# dr_send_classify <branch> <clone>: say where the mound's extra commits
-# came from.
+# dr_send_classify <branch> <clone> lists the commits that the mound branch
+# has in addition to host/<branch>. Print one line per commit in the form
+# <sha> <class> <subject>.
 #
-# A fast-forward fails when the mound's branch holds commits the host's
-# branch does not. There are two very different reasons for that, and the
-# right advice is the opposite in each case.
+# dropped   The host reflog shows that the branch once pointed to this
+# commit. A rebase, an amended commit or a reset can drop it.
 #
-# Print one line per extra commit:
-#     <sha> <class> <subject>
+# new       The host lacks the object. A reset can discard the only copy of
+# the work.
 #
-#   dropped  the host's branch pointed at this commit and later moved off it.
-#            A rebase, an amend or a reset on the host does that.
-#   new      the host has never held this object, so it is the agent's own
-#            work. A reset in the mound would destroy the only copy.
-#   unknown  the host holds the object, but the branch's reflog never shows
-#            the branch pointing at it. dr-sync brings the agent's objects to
-#            the host without moving the branch, so unmerged agent work looks
-#            like this once a sync has run.
+# unknown   The host has the object, but the reflog does not list it. This
+# can happen after dr-sync fetches work that the user never merges.
 #
-# The object test has to come first. Without it, agent work the host has
-# never seen would fall through to the reflog test, find nothing, and be
-# reported as something Draugr cannot classify.
-#
-# The mound is asked once. An sbx exec round trip costs about 750 ms, so the
-# whole list arrives in one call and every test after it is a local Git call
-# on the host.
-#
-# Return 1 and print nothing if the mound cannot be asked.
+# Look for the object first to distinguish new commits from unknown ones.
+# Fetch the whole list once because each sbx exec takes about 750 ms. Run
+# the remaining Git commands on the host. If the query fails, return 1
+# without printing a list.
 dr_send_classify() {
     local branch=$1 clone=$2
     local ahead reflog sha subject class
@@ -5910,10 +5823,8 @@ dr_send_classify() {
 
     reflog=$(git -C "$DR_REPO" reflog show --format='%H' "$branch" 2>/dev/null) || reflog=
 
-    # sbx can end each line with a carriage return. %H comes first, so the
-    # sha is never the field that carries it and the reflog match is safe.
-    # The subject is the field that carries it, and the subject goes into
-    # the message the user reads. Strip it here, once.
+    # Strip the carriage return that sbx can append to the subject. The
+    # commit ID comes first and needs no change.
     printf '%s\n' "$ahead" | tr -d '\r' | while IFS=' ' read -r sha subject; do
         [ -n "$sha" ] || continue
         if ! git -C "$DR_REPO" cat-file -e "$sha^{commit}" 2>/dev/null; then
@@ -5927,8 +5838,8 @@ dr_send_classify() {
     done
 }
 
-# dr_send_class_list <class> <lines>: format the commits of one class as an
-# indented short sha and subject, one per line.
+# dr_send_class_list <class> <lines> prints one short commit ID and subject
+# per line for the selected group.
 dr_send_class_list() {
     printf '%s\n' "$2" | awk -v want="$1" '
         $2 == want {
@@ -5940,59 +5851,24 @@ dr_send_class_list() {
         }'
 }
 
-# dr_send_class_count <class> <lines>: how many commits are of one class.
+# dr_send_class_count <class> <lines> counts commits in one group.
 dr_send_class_count() {
     printf '%s\n' "$2" | awk -v want="$1" '$2 == want { n++ } END { print n + 0 }'
 }
 
-# dr_send_merge_step <clone> <branch> <mode>: the mound's half of a merge,
-# in ONE call.
+# dr_send_reset_step <clone> <branch> <expect_head> <expect_target> tests
+# the clone and resets it in one call.
 #
-# dr-send used to pay five sbx exec round trips for a --merge: the fetch, a
-# clean-tree test, the checked-out branch, the merge itself, and a rev-parse
-# of the result. One round trip from WSL costs about 750 ms, so the four
-# after the fetch cost about 3 s of waiting on a mound that is already warm.
-# They are one script, and this is it.
+# Reject a detached HEAD because a reset there leaves the named branch
+# unchanged. Use git status to include untracked files. A hard reset can
+# overwrite an untracked file if the new commit contains the same path. The
+# reflog has no copy of that file.
 #
-# Print one status line, which is all the caller parses:
+# Compare both commit IDs again after confirmation. Reset to the expected ID
+# so a later change to the tracking branch cannot change the target.
 #
-#   dirty            the clone has uncommitted changes
-#   other <branch>   a different branch is checked out
-#   checked          mode was not merge, and both tests passed
-#   noff             the fast-forward was refused
-#   ok <sha>         merged, and HEAD is now <sha>
-#
-# When the merge is refused, what Git said follows on later lines. The
-# caller may show it; nothing reads it.
-#
-# mode is "merge" to merge, or anything else to stop after the two tests,
-# which is what --reset needs before it classifies the commits itself.
-#
-# An empty result means the mound could not be asked. That is not the same
-# as any answer above, and the caller must not read it as one: treating a
-# failed call as "dirty" is how this used to report uncommitted changes in
-# a mound it had never reached.
-# dr_send_reset_step <clone> <branch> <expect_head> <expect_target>: check
-# and reset in one call, inside the mound.
-#
-# Every test here was separated from the reset by at least one round trip
-# before, and two of them did not exist at all:
-#
-#   - The tree test used diff --quiet HEAD, which does not see untracked
-#     files. A reset --hard replaces an untracked file that the incoming
-#     commit also carries, and nothing anywhere keeps a copy of it: not the
-#     reflog, which holds commits, and not the host, which never saw it.
-#   - symbolic-ref fails on a detached HEAD and the guard accepted the
-#     empty answer, so a reset moved the detached HEAD, left the named
-#     branch where it was, and reported that it had reset the branch.
-#
-# The commit ids are passed in and checked here, so a mound that moved
-# between the question and the answer is refused rather than reset. The
-# reset names the verified sha rather than the ref, which closes the last
-# gap between reading the ref and acting on it.
-#
-# One word on the first line, so the caller can tell the cases apart. An
-# empty answer means the mound was not reached, which is its own case.
+# The first word identifies the result. An empty reply means that the caller
+# has no result from the mound.
 dr_send_reset_step() {
     local clone=$1 branch=$2 expect_head=$3 expect_target=$4
     # shellcheck disable=SC2016  # the mound shell expands $1 to $4
@@ -6034,6 +5910,20 @@ dr_send_reset_step() {
     ' "$clone" "$branch" "$expect_head" "$expect_target"
 }
 
+# dr_send_merge_step <clone> <branch> <mode> inspects and updates the clone.
+# One sbx exec takes about 750 ms. Combining the four operations after
+# the fetch avoids three extra calls.
+#
+# The caller reads the first line only. Git diagnostics can follow it.
+#   dirty           The clone has uncommitted changes.
+#   other <branch>  The agent uses a different branch.
+#   checked         Both checks passed. The caller requested no merge.
+#   noff            Git refused the fast-forward.
+#   ok <sha>        The merge succeeded. HEAD points to <sha>.
+#
+# Only mode "merge" runs Git merge. For --reset, the caller classifies
+# the commits after the checks. An empty reply gives no information
+# about the working tree.
 dr_send_merge_step() {
     local clone=$1 branch=$2 mode=$3
     # shellcheck disable=SC2016  # the mound shell expands $1, $2 and $3
@@ -6179,22 +6069,13 @@ dr_auto_sync() { _dr_auto_sync; }
 
 dr_auto_sync_quiet() { _dr_auto_sync --quiet; }
 
-# dr_auto_merge_mode: set DR_AUTO_MERGE_MODE to off, ff-only or on.
+# dr_auto_merge_mode sets DR_AUTO_MERGE_MODE to off, ff-only or on. Accept
+# true and false for consistency with DRAUGR_AUTO_SYNC. Reject other values
+# so a typo cannot silently disable automatic merges.
 #
-# true and false are accepted because those are the words a user types next
-# to DRAUGR_AUTO_SYNC=true. Anything else is refused rather than read as
-# off, so a typo cannot quietly turn the feature off.
-#
-# It assigns to a variable instead of printing its answer, and that is
-# load-bearing. A caller writing mode=$(dr_auto_merge_mode) would run this
-# in the subshell a command substitution creates, where dr_die's exit ends
-# only that subshell. The refusal below would print its message, the caller
-# would carry on with an empty mode, and the typo would take effect anyway.
-#
-# Do not read this key with dr_is_true. That function already accepts "on",
-# so it would call ff-only false and on true. That happens to behave
-# correctly, which is what makes it dangerous: the mistake would stay
-# hidden until somebody wrote "yes".
+# Call this function directly. In a command substitution, dr_die exits only
+# the subshell and the caller can continue with an empty mode. Avoid
+# dr_is_true because it treats ff-only as false and accepts yes.
 dr_auto_merge_mode() {
     case "${DRAUGR_AUTO_MERGE:-off}" in
         off|false) DR_AUTO_MERGE_MODE=off ;;
@@ -6206,14 +6087,8 @@ dr_auto_merge_mode() {
     esac
 }
 
-# dr_auto_merge: merge the fetched commits into your branch at detach.
-#
-# Always returns 0. bin/dr-go ends with exit "$rc", the agent's own exit
-# code, and an automatic merge must never change it, not even on a
-# conflict.
-#
-# There is one merge implementation and this is not it: the work goes to
-# bin/dr-merge, which is the command the user would have typed.
+# dr_auto_merge runs bin/dr-merge when the agent session ends. Return 0 even
+# after a conflict so dr-go can return the exit code from the agent.
 dr_auto_merge() {
     local mode tracking before
     local -a args
@@ -6223,71 +6098,53 @@ dr_auto_merge() {
     if [ "$mode" = off ]; then return 0; fi
     if [ ! -x "${_dr_bin:-}/dr-merge" ]; then return 0; fi
 
-    # Each guard below is a state that is ordinary at detach time and that
-    # dr-merge, written for somebody who typed it and is watching, reports
-    # as an error. Test them here so a normal detach prints no error block.
+    # Handle routine cases here before dr-merge reports them as errors.
 
-    # A dirty tree is the one worth a line. The merge the user asked for
-    # did not happen, and only they can clear the way for it.
+    # Tell the user when local changes prevent the merge.
     if ! dr_repo_is_clean "$DR_REPO"; then
-        dr_info "not merging: your working tree has uncommitted changes"
-        printf '  %sRun dr-merge once it is clean.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
+        dr_info "Draugr skipped the merge. Your working tree has uncommitted changes."
+        printf '  %sAfter you commit or stash your changes, run dr-merge.%s\n' "$_DR_DIM" "$_DR_OFF" >&2
         return 0
     fi
 
     tracking=$(dr_tracking_ref)
 
-    # Nothing to merge, which covers two states at once: the ref holds no
-    # commit your branch lacks, and the ref does not exist at all because
-    # nothing has ever been fetched here. git rev-list fails for the second
-    # and the count reads 0, which is the same answer and the same silence.
-    # dr_auto_sync has already reported that it fetched nothing, so a line
-    # here would only repeat it.
+    # Skip the merge if the tracking branch has no new commits. If the
+    # branch is missing, git rev-list fails and the fallback count is zero.
     if [ "$(git -C "$DR_REPO" rev-list --count "HEAD..$tracking" 2>/dev/null \
             || printf 0)" -eq 0 ]; then
         return 0
     fi
 
-    # Where to go back to. git merge --abort cannot undo a merge that
-    # succeeded, and this one moves your branch while you are reading
-    # something else.
+    # Record the previous commit. git merge --abort cannot undo a successful
+    # merge.
     before=$(git -C "$DR_REPO" rev-parse HEAD 2>/dev/null) || before=
 
-    # --no-sync, deliberately. dr-merge stops when its own fetch moves the
-    # tracking ref, so that you can review the new commits first.
-    # dr_auto_sync has just fetched, so that guard would fire on every
-    # single detach. Turning this key on is the user saying they do not
-    # want to review before merging.
+    # Use the current tracking branch. A second fetch can make dr-merge stop
+    # for review. Automatic merge skips that review even if the earlier
+    # fetch failed or never ran.
     args=(--no-sync)
     if [ "$mode" = ff-only ]; then args+=(--ff-only); fi
 
     if "$_dr_bin/dr-merge" "${args[@]}"; then
         if [ -n "$before" ]; then
-            printf '  %sTo undo the merge: git reset --hard %s%s\n' \
+            printf '  %sSave your work first. A hard reset can discard local changes.\n  To undo the merge: git reset --hard %s%s\n' \
                 "$_DR_DIM" "$before" "$_DR_OFF" >&2
         fi
         return 0
     fi
 
-    # A conflict leaves the working tree mid-merge with markers in the
-    # files. That is right for somebody who is watching. It is wrong for a
-    # detach, where the user may have walked away and would come back to a
-    # repository in a state they did not ask for and cannot explain. The
-    # agent's commits are in the tracking ref either way, so undo the
-    # merge and let them run dr-merge with the full output in front of
-    # them.
-    #
-    # Test MERGE_HEAD first. In ff-only mode Git refuses without starting
-    # a merge, so there is nothing to abort and a bare merge --abort would
-    # print an error of its own.
+    # If Git left a merge in progress, try to abort it so the user can
+    # resolve conflicts later with dr-merge. The tracking branch still holds
+    # the commits. A refused fast-forward normally leaves no MERGE_HEAD.
     if git -C "$DR_REPO" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
         git -C "$DR_REPO" merge --abort 2>/dev/null || true
-        dr_warn "the automatic merge conflicted, and Draugr undid it"
-        printf '  %sYour commits are still in %s. Run dr-merge to resolve it.%s\n' \
+        dr_warn "The automatic merge conflicted. Draugr tried to abort the merge."
+        printf '  %sYour commits remain in %s. Run git status before you retry dr-merge.%s\n' \
             "$_DR_DIM" "$tracking" "$_DR_OFF" >&2
     else
-        dr_warn "the automatic merge did not happen"
-        printf '  %sThe lines above say why. Run dr-merge to see it again.%s\n' \
+        dr_warn "The automatic merge failed."
+        printf '  %sRead the error above. To retry, run dr-merge.%s\n' \
             "$_DR_DIM" "$_DR_OFF" >&2
     fi
     return 0
@@ -6309,11 +6166,9 @@ dr_auto_merge() {
 # separate directory.
 DR_RUN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/draugr/run"
 
-# dr_size_human <bytes>: print a size a person can read.
-#
-# Powers of 1024, one decimal above a kilobyte, because that is what du,
-# df and sbx df all report in. An empty or non-numeric input prints a dash,
-# so a size that could not be measured reads as absent rather than as zero.
+# dr_size_human <bytes> prints sizes in powers of 1024. Use one decimal
+# place for KB and larger units. Show a dash for missing or invalid input so
+# an unknown size differs from zero.
 dr_size_human() {
     case "${1:-}" in
         ''|*[!0-9]*) printf -- '-'; return 0 ;;
@@ -6328,27 +6183,17 @@ dr_size_human() {
         }'
 }
 
-# dr_disk_bytes <path> [seconds]: print the bytes a path occupies on disk,
-# within a time budget. Print nothing when the path is absent or the budget
-# runs out.
+# dr_disk_bytes <path> [seconds] reports allocated bytes. Print nothing if
+# the path is missing or the scan times out. Scanning the sbx directory on a
+# Windows drive from WSL can take a long time.
 #
-# Use --block-size=1, which counts the blocks actually allocated. Do NOT use
-# du -b: that reports apparent size, and a sparse file's apparent size is its
-# full declared length whatever it holds. Measured on this project's own sbx
-# tree: -b said 489 GB where the allocated figure was 26 GB, because the mound
-# disks are sparse images declared at 10 GiB apiece. The wrong flag overstates
-# the answer by seventeen times, which is worse than no answer.
-#
-# The sbx tree is tens of gigabytes and lives on a Windows drive, which WSL
-# reaches through a slow filesystem. A walk without a limit hangs, so the
-# caller reports the gap instead. An honest gap beats a number that is wrong
-# or a command that never returns.
+# Use --block-size=1. The -b flag counts the full length of a sparse file,
+# even when only part of it uses disk space. In a test with 10 GiB mound
+# images, -b reported 489 GB for 26 GB of allocated space.
 dr_disk_bytes() {
     local path=$1 budget=${2:-8} out
-    # GNU timeout reads 0 as "no limit", not as "expire immediately", so a
-    # caller passing 0 would silently turn the guard off and hang on the sbx
-    # tree. Clamp it. A fraction below 1 is left alone: that is a deliberate
-    # very short budget, and timeout accepts it.
+    # GNU timeout treats zero as unlimited. Replace it with one second. Keep
+    # positive fractions for callers that need shorter limits.
     case "$budget" in
         0|0s|'') budget=1 ;;
     esac
@@ -6357,15 +6202,12 @@ dr_disk_bytes() {
     printf '%s' "${out%%[[:space:]]*}"
 }
 
-# dr_sbx_home: print the directory sbx keeps its state in, or fail.
+# dr_sbx_home finds the sbx state directory from sbx.exe. Derive the path
+# because it contains the Windows account name.
 #
-# Derived from where sbx.exe is, never written down. The real path holds
-# the user's Windows account name, and this repository is public.
-#
-# WinGet can install a shim in Links/ rather than the program itself. Then
-# the directory two levels up holds no sandboxes/, and LOCALAPPDATA is
-# where to look instead. cmd.exe can answer nothing at all when the current
-# directory is in WSL, so an empty reply must not end the caller.
+# WinGet can put a shortcut in Links/. If the directory two levels up lacks
+# sandboxes/, try LOCALAPPDATA. Allow an empty reply because cmd.exe can
+# return nothing when the current directory is in WSL.
 dr_sbx_home() {
     local exe home lad
     exe=$(dr_find_sbx) || return 1

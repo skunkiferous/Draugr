@@ -1,11 +1,7 @@
 #!/usr/bin/env bats
-# Tests for dr-space, the inventory of everywhere Draugr's data ends up.
-#
-# The command only reads, so most of these check that it reads correctly: that
-# the table and --json describe the same set, that a size is measured the way
-# the filesystem means it, and above all that --orphans never calls live data
-# an orphan. The last is the only mistake here that costs the user something,
-# so it has the most tests.
+# Tests for the dr-space storage report. Compare the table with the JSON
+# output and make sure that --orphans never suggests deleting data from a
+# live project.
 
 load helper
 
@@ -16,8 +12,7 @@ setup() {
     export DR_MOCK_NAME="draugr-$(basename "$REPO")" DR_MOCK_STATE=running
     dr_fake_sbx_root
 
-    # Point every store at the test's own tree, so nothing reads or reports
-    # the real one.
+    # Use temporary stores so the tests never read user data.
     export DRAUGR_MEM_STORE="$DR_TMP/mem"
     export DRAUGR_CONFIG_HOME="$DR_TMP/config"
     mkdir -p "$DRAUGR_MEM_STORE" "$DRAUGR_CONFIG_HOME"
@@ -34,7 +29,7 @@ load_lib() {
 
 # --- the size figures -------------------------------------------------------
 
-@test "dr_size_human: reads in the units du and df use" {
+@test "dr_size_human: uses the same units as du and df" {
     load_lib
     [ "$(dr_size_human 0)" = "0 B" ]
     [ "$(dr_size_human 900)" = "900 B" ]
@@ -43,41 +38,36 @@ load_lib() {
     [ "$(dr_size_human 25000000000)" = "23.3 GB" ]
 }
 
-@test "dr_size_human: a size that was never measured is a dash, not a zero" {
-    # An empty input means the walk did not finish or the path was absent.
-    # Printing 0 B there would claim the directory is empty, which is a
-    # different and wrong statement.
+@test "dr_size_human: shows a dash for an unknown size" {
+    # Missing input means the path is absent or the scan failed. A size of
+    # zero means the scan found no data.
     load_lib
     [ "$(dr_size_human '')" = "-" ]
     [ "$(dr_size_human nonsense)" = "-" ]
 }
 
-@test "dr_disk_bytes: counts blocks on disk, not a sparse file's full length" {
-    # THE BUG THIS EXISTS FOR. du -b reports apparent size, and every mound
-    # disk is a sparse image declared at 10 GiB. Measured on the real sbx
-    # tree, -b said 489 GB where the allocated figure was 26 GB. A headline
-    # number seventeen times too large is worse than no number.
+@test "dr_disk_bytes: counts only allocated blocks in a sparse file" {
+    # A sparse disk image uses space only for allocated blocks. In a test,
+    # du -b reported 489 GB for 26 GB of disk usage.
     load_lib
     local f
     f="$DR_TMP/sparse.img"
-    # 256 MiB declared, nothing written.
+    # Declare a 256 MiB file without writing data.
     truncate -s 268435456 "$f" 2>/dev/null || skip "truncate is unavailable"
     local got
     got=$(dr_disk_bytes "$f")
     [ -n "$got" ]
-    # Allocated blocks for an empty sparse file: far below its declared size.
+    # An empty sparse file uses much less space than its declared length.
     [ "$got" -lt 1048576 ]
 }
 
-@test "dr_disk_bytes: says nothing for a path that is not there" {
+@test "dr_disk_bytes: prints nothing for a missing path" {
     load_lib
     [ -z "$(dr_disk_bytes "$DR_TMP/no-such-thing")" ]
 }
 
-@test "dr_disk_bytes: gives up on a budget rather than hanging" {
-    # Measured against a du that really is slow, because a short budget on a
-    # small directory finishes and proves nothing. The sbx tree is the real
-    # case: tens of gigabytes reached through a slow filesystem.
+@test "dr_disk_bytes: stops a slow scan at the time limit" {
+    # Use a slow mock du so the scan cannot finish before the time limit.
     load_lib
     mkdir -p "$DR_TMP/slowbin"
     printf '#!/bin/sh\nsleep 30\n' > "$DR_TMP/slowbin/du"
@@ -88,14 +78,13 @@ load_lib() {
     got=$(PATH="$DR_TMP/slowbin:$PATH" dr_disk_bytes "$DR_TMP" 1)
     after=$(date +%s)
     [ -z "$got" ]
-    # It gave up rather than waiting out the sleep.
+    # The scan must stop before the sleep ends.
     [ $((after - before)) -lt 10 ]
 }
 
-@test "dr_disk_bytes: a budget of 0 does not turn the guard off" {
-    # GNU timeout reads 0 as "no limit". Passed through, the walk of the sbx
-    # tree would never be interrupted, which is the thing the budget exists
-    # to prevent.
+@test "dr_disk_bytes: keeps a time limit when the caller passes zero" {
+    # GNU timeout treats zero as unlimited. The helper must still stop a
+    # slow scan.
     load_lib
     mkdir -p "$DR_TMP/slowbin"
     printf '#!/bin/sh\nsleep 30\n' > "$DR_TMP/slowbin/du"
@@ -110,7 +99,7 @@ load_lib() {
 
 # --- the table and --json agree ----------------------------------------------
 
-@test "dr-space: lists a location, its size and its safety word" {
+@test "dr-space: lists each location, its size and its safety label" {
     run dr-space
     [ "$status" -eq 0 ]
     [[ "$output" == *"ID"* ]]
@@ -119,7 +108,7 @@ load_lib() {
 }
 
 @test "dr-space: --json and the table name exactly the same locations" {
-    # One definition feeds both, and this is what proves they cannot drift.
+    # Compare the lists of IDs from both formats.
     local from_table from_json
     from_table=$(dr-space 2>/dev/null | awk 'NR > 1 && NF { print $1 }' | sort)
     from_json=$(dr-space --json 2>/dev/null | jq -r '.locations[].id' | sort)
@@ -127,25 +116,23 @@ load_lib() {
     [ "$from_table" = "$from_json" ]
 }
 
-@test "dr-space: --json says present false and no size for an absent path" {
-    # Absent and empty are different, and a reader deciding what to delete
-    # needs to tell them apart.
+@test "dr-space: --json reports an absent path with a null size" {
+    # Distinguish a missing directory from an empty one.
     run dr-space --json
     [ "$status" -eq 0 ]
     local absent
     absent=$(printf '%s' "$output" | jq -r '
         [.locations[] | select(.present == false)] | length')
     [ "$absent" -ge 0 ]
-    # Wherever present is false, bytes must be null rather than 0.
+    # If present is false, bytes must be null.
     local lying
     lying=$(printf '%s' "$output" | jq -r '
         [.locations[] | select(.present == false and .bytes != null)] | length')
     [ "$lying" -eq 0 ]
 }
 
-@test "dr-space: --json survives a path holding a backslash" {
-    # Every Windows path in this report has them. Building the JSON by hand
-    # would produce a document no parser accepts.
+@test "dr-space: --json preserves backslashes in paths" {
+    # The JSON output must escape the backslashes in Windows paths.
     run dr-space --json
     [ "$status" -eq 0 ]
     printf '%s' "$output" | jq -e '.locations | length > 0' >/dev/null
@@ -159,40 +146,39 @@ load_lib() {
     [[ "$output" != *"kit-store"* ]]
 }
 
-@test "dr-space: --detail explains what deleting a location costs" {
+@test "dr-space: --detail explains what deletion removes" {
     run dr-space --detail mem-store
     [ "$status" -eq 0 ]
-    # Not just a label: the reason the label is "keep".
+    # Explain why the memory store needs the keep label.
     [[ "$output" == *"only copy"* ]]
 }
 
-@test "dr-space: --detail refuses an id that does not exist" {
+@test "dr-space: --detail rejects an unknown ID" {
     run dr-space --detail nosuch
     [ "$status" -ne 0 ]
     [[ "$output" == *"nosuch"* ]]
 }
 
-@test "dr-space: --detail needs an id" {
+@test "dr-space: --detail requires an ID" {
     run dr-space --detail
     [ "$status" -ne 0 ]
 }
 
-@test "dr-space: every id in the table has a detail entry" {
-    # A row with no explanation is a safety word with nothing behind it.
+@test "dr-space: provides details for every ID in the table" {
+    # Every safety label needs an explanation.
     local id
     while read -r id; do
         [ -n "$id" ] || continue
         run dr-space --detail "$id"
         [ "$status" -eq 0 ] || {
-            printf 'no detail entry for id: %s\n' "$id" >&2
+            printf 'No details for location ID %s.\n' "$id" >&2
             return 1
         }
     done < <(dr-space 2>/dev/null | awk 'NR > 1 && NF { print $1 }')
 }
 
-@test "dr-space: uses only the three safety words" {
-    # A fourth word would be a judgement this command cannot make, and the
-    # whole point of three is that the reader learns them once.
+@test "dr-space: uses only the three safety labels" {
+    # Scripts rely on the same three safety labels.
     local bad
     bad=$(dr-space --json 2>/dev/null | jq -r '
         [.locations[].safety | select(. != "safe" and . != "review" and . != "keep")]
@@ -200,40 +186,34 @@ load_lib() {
     [ -z "$bad" ]
 }
 
-@test "dr-space: deletes nothing and offers no flag that would" {
-    # The command's promise, checked against its own source rather than its
-    # output, so a new branch cannot quietly add one.
+@test "dr-space: offers no deletion command of its own" {
+    # Inspect the source so the test also covers branches that do not run
+    # here.
     run grep -nE '^\s*(rm|rmdir|mv|sbx prune|dr_sbx prune)\s' "$DR_ROOT/bin/dr-space"
     [ "$status" -ne 0 ]
 }
 
-@test "dr-space: never calls sbx prune, even in its advice" {
-    # sbx prune deletes stopped sandboxes, and nearly every mound is stopped.
-    # The detail text names it as a thing never to run, which is the only way
-    # it may appear.
+@test "dr-space: mentions sbx prune only in a warning" {
+    # sbx prune deletes stopped sandboxes. Mention it only in a warning.
     run grep -n 'sbx prune' "$DR_ROOT/bin/dr-space"
     [ "$status" -eq 0 ]
     [[ "$output" == *"NEVER"* ]]
 }
 
 @test "dr-space: never starts AppSandbox" {
-    # It needs admin, and elevation drops a redirected ProgramData.
+    # Starting AppSandbox requires administrator rights and loses any
+    # redirection of ProgramData.
     run grep -ni 'AppSandbox.exe' "$DR_ROOT/bin/dr-space"
     [ "$status" -ne 0 ] || [[ "$output" == *"never"* ]]
 }
 
-# --- the store key --------------------------------------------------------
-#
-# These matter more than the rest. The key is an encoded Windows path whose
-# encoding cannot be inverted, and getting it wrong means telling someone to
-# delete the only copy of a live project's conversations.
+# A memory key encodes a Windows path. If decoding fails, the report can
+# suggest removing the only copy of a conversation.
 
-@test "space_key_repo: finds this project behind its own key" {
-    # THE BUG THIS EXISTS FOR. An absolute Windows path begins X:\, and both
-    # the colon and the backslash encode to a hyphen, so every key begins
-    # <letter>-- with an empty token between the hyphens. Reading that empty
-    # token as a path component made this repository's own key match nothing,
-    # and the command then reported a live project as an orphan.
+@test "space_key_repo: finds the current project from its key" {
+    # The colon and backslash after the drive letter both become hyphens.
+    # Treating the gap as a directory once made a live project appear
+    # missing.
     load_lib
     local key got
     key=$(dr_mem_key_win "$REPO")
@@ -246,7 +226,7 @@ load_lib() {
     [ "$(dr_mem_key "$got")" = "$key" ]
 }
 
-@test "space_key_repo: says nothing for a directory that is gone" {
+@test "space_key_repo: prints nothing for a missing directory" {
     load_lib
     local got
     got=$(cd "$DR_ROOT" && bash -c '
@@ -256,9 +236,9 @@ load_lib() {
     [ -z "$got" ]
 }
 
-@test "space_key_repo: cannot tell, rather than guess, past the limit" {
-    # Each hyphen doubles the candidates. Past the limit the answer costs more
-    # than it is worth, and the caller reports unknown instead.
+@test "space_key_repo: reports an unknown owner beyond the search limit" {
+    # Each hyphen doubles the number of paths. Beyond the limit, report an
+    # unknown owner.
     load_lib
     run bash -c "cd '$DR_ROOT' && . lib/common.sh && \
         eval \"\$(sed -n '/^space_key_repo()/,/^}/p' bin/dr-space)\" && \
@@ -276,13 +256,12 @@ load_lib() {
 
 # --- orphans ----------------------------------------------------------------
 
-@test "dr-space: --orphans reports nothing when nothing is left behind" {
-    # The memory store holds only this project, which exists. No sandbox
-    # either, so the only thing under test is the store.
+@test "dr-space: --orphans reports no entries for a live project" {
+    # The fixture contains one live project and no mound.
     mkdir -p "$DRAUGR_MEM_STORE/$(cd "$DR_ROOT" && . lib/common.sh && dr_mem_key "$(dr_path_win "$REPO")")"
     DR_MOCK_STATE=absent run dr-space --orphans
     [ "$status" -eq 0 ]
-    [[ "$output" == *"nothing is left behind"* ]]
+    [[ "$output" == *"Draugr found no data from missing projects"* ]]
 }
 
 @test "dr-space: --orphans finds a memory store whose project is gone" {
@@ -293,9 +272,8 @@ load_lib() {
     [[ "$output" == *"memory"* ]]
 }
 
-@test "dr-space: --orphans does not call THIS project's memory an orphan" {
-    # The test that would have caught the key bug. The store holds the live
-    # repository's own key, and it must not be listed.
+@test "dr-space: --orphans excludes the current project memory" {
+    # The key for the current repository must stay out of the report.
     local key
     key=$(cd "$DR_ROOT" && . lib/common.sh && dr_mem_key "$(dr_path_win "$REPO")")
     mkdir -p "$DRAUGR_MEM_STORE/$key"
@@ -303,32 +281,29 @@ load_lib() {
     [[ "$output" != *"$key"* ]]
 }
 
-@test "dr-space: --orphans exits 1 so a check can act on it" {
+@test "dr-space: --orphans returns 1 for a finding" {
     mkdir -p "$DRAUGR_MEM_STORE/c--Gone-Entirely"
     run dr-space --orphans
     [ "$status" -eq 1 ]
 }
 
-@test "dr-space: --orphans says unknown rather than guessing" {
-    # A key with too many hyphens to resolve. Reporting it as an orphan would
-    # be a guess about data that cannot be recreated.
+@test "dr-space: --orphans reports an unknown owner when the search exceeds its limit" {
+    # This key exceeds the search limit. Keep the data and report an unknown
+    # owner.
     mkdir -p "$DRAUGR_MEM_STORE/c--a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p"
     DR_MOCK_STATE=absent run dr-space --orphans
     [[ "$output" == *"cannot tell"* ]]
-    # No removal command anywhere, because the store holds nothing else and
-    # there is no sandbox to report either.
+    # The fixture contains no other entries, so the report must omit all
+    # removal commands.
     [[ "$output" != *"remove with"* ]] || {
-        printf 'an unresolvable key was given a removal command\n' >&2
+        printf 'Draugr suggested removal for a key with an unknown owner.\n' >&2
         return 1
     }
 }
 
-@test "space_mound_orphan: a mound keeps its place if one workspace remains" {
-    # THE SECOND BUG THIS EXISTS FOR. A mound usually has several workspaces:
-    # the project, and read-only mounts of shared trees. Judging each one
-    # separately printed the same mound four times and would have told the
-    # user to remove a mound they use daily, because one read-only mount had
-    # moved.
+@test "space_mound_orphan: keeps a mound if any workspace remains" {
+    # A mound can have several workspaces. Losing one shared directory must
+    # not trigger a removal suggestion while the project still exists.
     load_lib
     local got
     got=$(cd "$DR_ROOT" && DR_TEST_WS="$(dr_path_win "$REPO")" bash -c '
@@ -349,8 +324,8 @@ load_lib() {
 }
 
 @test "space_mound_orphan: strips the mount mode sbx appends" {
-    # sbx reports a workspace as C:\Code\shared:ro. Left in place, the path
-    # never exists and every read-only mount looks missing.
+    # Remove the :ro suffix from C:\Code\shared:ro before looking for the
+    # directory.
     load_lib
     local got
     got=$(cd "$DR_ROOT" && DR_TEST_WS="$(dr_path_win "$REPO"):ro" bash -c '
@@ -360,8 +335,8 @@ load_lib() {
     [ -z "$got" ]
 }
 
-@test "space_mound_orphan: a mound with no workspace is not Draugr's to judge" {
-    # sbx's own kit builder has none.
+@test "space_mound_orphan: skips mounds without workspaces" {
+    # The sbx kit builder has no workspace.
     load_lib
     local got
     got=$(cd "$DR_ROOT" && bash -c '
@@ -373,29 +348,22 @@ load_lib() {
 
 # --- reporting when the disk is full ------------------------------------------
 
-@test "dr-space: still reports while a project file is untrusted" {
-    # The disk filling up is exactly when a report that refuses to speak is
-    # useless. This command writes nothing, so it sets DR_CONFIG_REPORT_ONLY.
+@test "dr-space: reports disk usage even if the project file is untrusted" {
+    # A skipped project file must not prevent the user from reading the disk
+    # report.
     printf 'DRAUGR_MOUNTS=/etc\n' > "$REPO/.draugr.conf"
     run dr-space
     [ "$status" -eq 0 ]
     [[ "$output" == *"mem-store"* ]]
 }
 
-# --- what the security review through 502285e found ---------------------------
-#
-# Four separate ways this command could mislead someone about data that
-# cannot be recreated. Each test below names the one it holds.
+# The security review through 502285e identified cases where cleanup advice
+# can put project data or access rules at risk.
 
 @test "space_key_repo: finds a project whose name ends in a hyphen" {
-    # THE THIRD KEY BUG. Bash drops the empty field after a trailing
-    # delimiter and keeps leading and interior ones, so a directory whose
-    # name ends in a hyphen could never be rebuilt from its key: every
-    # candidate was rejected and --orphans called the live project gone.
-    #
-    # The sibling matters. C:\proj\ and C:\proj- encode to the same key, so
-    # without the rule that a real path has no empty component, the search
-    # would answer with the sibling that exists and name the wrong directory.
+    # Bash read drops the empty field after a trailing hyphen. The decoder
+    # must preserve that hyphen or the report can label a live project as
+    # missing.
     load_lib
     local base key got
     base=$(dirname "$REPO")
@@ -409,9 +377,9 @@ load_lib() {
     [ "$(cd "$DR_ROOT" && . lib/common.sh && dr_path_from_win "$got")" = "$base/spacekey-" ]
 }
 
-@test "space_key_repo: cannot tell when the drive is not mounted" {
-    # Every path on an unmounted drive reads as missing. Answering "gone"
-    # there would call a whole drive's worth of live projects orphans.
+@test "space_key_repo: reports an unknown owner for an unmounted drive" {
+    # An unavailable drive makes all paths appear missing. Report an unknown
+    # owner.
     [ ! -d /mnt/q ] || skip "drive q: is mounted on this machine"
     load_lib
     run bash -c "cd '$DR_ROOT' && . lib/common.sh && \
@@ -431,10 +399,9 @@ load_lib() {
     [ "$got" = unknown ]
 }
 
-@test "dr-space: run-state is keep, because deleting it leaves a port open" {
-    # It was labelled safe. It holds the record of which ports Draugr opened,
-    # and dr-up reads that record to know what to close when the configured
-    # list shrinks. Deleting the note does not close the port.
+@test "dr-space: marks run-state as keep to protect port records" {
+    # dr-up needs the run-state records to close ports that the user removes
+    # from the configuration. Deleting the records can leave ports open.
     local line
     run dr-space
     [ "$status" -eq 0 ]
@@ -444,17 +411,17 @@ load_lib() {
     [[ "$line" != *safe* ]]
 }
 
-@test "dr-space: --detail run-state says the port record does not come back" {
+@test "dr-space: --detail run-state explains why the port records matter" {
     run dr-space --detail run-state
     [ "$status" -eq 0 ]
     [[ "$output" == *port* ]]
+    [[ "$output" == *dr-reach* ]]
     [[ "$output" == *dr-ports* ]]
 }
 
-@test "space_shq: a path with a space or a quote survives being pasted" {
-    # The report printed paths into shell commands unquoted. A path with a
-    # space reads as several arguments, which is how advice acts on the
-    # wrong thing.
+@test "space_shq: preserves spaces and quotes in a shell argument" {
+    # A shell must read the quoted path as one argument even if the name
+    # contains spaces or quotes.
     load_lib
     local q
     eval "$(sed -n '/^space_shq()/,/^}/p' "$DR_ROOT/bin/dr-space")"
@@ -470,9 +437,8 @@ load_lib() {
     [[ "$output" == *"rm -rf '"* ]]
 }
 
-@test "dr-space: --orphans sends a gone mound to dr-rm, not to sbx rm" {
-    # sbx rm takes the mound away behind Draugr's back. dr-rm makes the
-    # checks it still can, and is the command the rest of Draugr documents.
+@test "dr-space: --orphans recommends dr-rm for a mound with a missing project" {
+    # Recommend dr-rm so Draugr can warn about skipped checks.
     run dr-space --orphans
     [ "$status" -eq 1 ]
     [[ "$output" == *"dr-rm"* ]]

@@ -601,16 +601,14 @@ A plugin can install hooks that run code inside the mound. In tests,
 `superpowers` installed 14 skills and one hook. `superlite` installed 11
 skills, seven agents and one hook.
 
-The mound is the boundary, the same as for Claude Code plugins. Draugr
-does not restrict what a plugin does once it is inside one. Judge a
-plugin by what it could do to that mound and to the files you mount into
-it, not by the fact that it carries a hook.
+As with Claude Code, the mound limits what a plugin can access.
+Draugr adds no restrictions inside the mound. Before you enable a
+plugin, review what it can do inside the mound and to mounted files.
 
-A hook written in JavaScript needs `node`, which no agent image carries.
-Draugr adds the Node kit by itself for Claude, Antigravity and Codex, so
-these hooks run. Hooks written in Python have always worked. Hermes does
-not get the kit, so a catalog plugin whose hook calls `node` would fail
-there.
+JavaScript hooks need `node`. Draugr adds the Node kit automatically
+for Claude, Antigravity and Codex. Hermes does not get the kit.
+A Hermes plugin that calls `node` fails without Node.
+All agent images include Python for Python hooks.
 [The Node kit](CONFIG.md#draugr_node_auto)
 
 Use `dr-plugin list` to see available packages. Only Hermes supports
@@ -642,10 +640,10 @@ one version. If the mounted library still lists an older commit,
 Draugr stops before installation. Run `dr-up --recreate` to mount the
 current library.
 
-Draugr stops because the alternative is permanent. An earlier version
-installed the older files and then saved the commit it had asked for.
-Every later attach compared those two values, found them equal, and
-skipped the package. A fix published at the same version never arrived.
+Earlier versions sometimes installed old files but recorded the requested
+commit. On later connections, Draugr saw a matching record and skipped
+installation. This prevented fixes with the same version number from
+reaching the mound.
 
 Draugr skips installation only if the record matches and `agy plugin list`
 shows the plugin. In tests, listing plugins took 0.2 seconds.
@@ -725,8 +723,8 @@ sbx policy inspect <the kit policy for that sandbox>
 ```
 
 The workload starts `agy` with `--dangerously-skip-permissions` by
-default. The agent approves its own tool calls inside the mound. The
-mound is the boundary, the same reasoning Draugr applies to Claude.
+default. The agent approves its own tool calls inside the mound.
+As with Claude, the mound limits what the agent can access.
 
 ### What the kit installs
 

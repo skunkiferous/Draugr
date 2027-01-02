@@ -272,32 +272,25 @@ dr_forge_mound_key_add() (
         draugr-forge-wsl|draugr_forge_wsl)
             dr_die "'$mound' is reserved for an existing forge key." ;;
     esac
-    # Check BOTH prerequisites before dying. Checking them one at a time sent
-    # the caller round a circle: this command said "run dr-up", the next run
-    # said "run dr-forge up", and by then the mound was down again, so the
-    # third run printed the first message.
-    #
-    # Report the fix as forge first, then mound. That order holds whether or
-    # not starting the Forge VM stops the mound: dr-up on a mound that already
-    # runs reports "already running" and changes nothing, so the pair is safe
-    # either way and the advice rests on no unmeasured claim.
+    # Test both the Forge VM and the mound before reporting an error.
+    # Separate messages once sent users back and forth between the two start
+    # commands. Start Forge first. If the mound still runs, dr-up reports
+    # that and leaves it alone.
     local mound_up=0 forge_up=0 forge_msg=''
     [ "$(dr_sandbox_state "$mound")" = running ] && mound_up=1
-    # Capture the reason instead of letting it print. The helper reports four
-    # different faults, three of them about the SSH tunnel and unrelated to the
-    # mound, so its own message is the right one whenever the mound is up. Only
-    # when both ends are down is it replaced by the combined line below.
+    # Save the Forge error for a running mound. It can identify an SSH
+    # tunnel problem. If both tests fail, show both start commands.
     forge_msg=$(dr_forge_far_end_running "$vm" 2>&1) && forge_up=1
     if [ "$mound_up" = 0 ] && [ "$forge_up" = 0 ]; then
-        dr_die "dr-forge key add needs the Forge VM '$vm' and the mound '$mound'; neither runs." \
-            "Start both, in this order, as one line:" \
+        dr_die "dr-forge key add needs both the Forge VM '$vm' and the mound '$mound' running." \
+            "Start Forge first, then start the mound." \
             "  dr-forge up && dr-up"
     elif [ "$mound_up" = 0 ]; then
         dr_die "the mound '$mound' is not running." \
-            "The Forge VM '$vm' is up, so this is the only step left:" \
+            "The Forge VM '$vm' is running. Start the mound." \
             "  dr-up"
     elif [ "$forge_up" = 0 ]; then
-        # The mound is up, so the helper's own reason is the whole story.
+        # The mound is running. Show the specific Forge error.
         [ -z "$forge_msg" ] || printf '%s\n' "$forge_msg" >&2
         exit 1
     fi

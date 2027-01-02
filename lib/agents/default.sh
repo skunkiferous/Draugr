@@ -256,9 +256,8 @@ dr_agent_skills_attach() { return 0; }
 # entry to dr_kit_refs.
 dr_agent_kit_ref() { return 1; }
 
-# Return 1 when the agent runs no plugin hook that needs Node. The default is
-# "no", so an agent gains the kit only by saying it needs one. See
-# dr_node_kit_ref in lib/common.sh.
+# By default, agents skip the Node kit. An agent that needs Node for plugin
+# hooks must override this function. See dr_node_kit_ref in lib/common.sh.
 dr_agent_needs_node() { return 1; }
 
 # By default the agent needs no setup commands in the startup file.

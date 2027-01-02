@@ -472,20 +472,18 @@ target of the link stayed intact. `tests/data.bats` guards against
 By default, `dr-up --recreate` transfers sign-in files from the old mound
 to the new one. To skip the transfer, set `DRAUGR_CRED_CARRY=off`.
 
-Treat the archive from the old mound as untrusted. Both ends belong to
-Draugr, but the sending end is the mound, which is the part Draugr does
-not trust. Earlier versions unpacked it directly into the new home
-directory. A name holding `../`, an absolute path or a link can then
-redirect a write to `.bashrc` or another file that runs when a shell
-starts.
+Treat the archive from the old mound as untrusted. The old mound
+controls its contents. Earlier versions extracted files directly into
+the new home directory. A link, an absolute path or a path with `../`
+can redirect a write to a startup file such as `.bashrc`.
 
 Draugr limits the archive size before and after decoding. The new mound
-lists the archive first and compares every name with the list the agent
-module supplies. One unexpected name rejects the whole archive, not just
-that entry. It extracts the listed files into a temporary directory. It
-rejects links and directories before it copies the files into the home
-directory.
-The new mound sets permissions for new files. If Draugr rejects the
+compares each file name with the list from the agent module. If any name
+is missing from the list, Draugr rejects the entire archive.
+
+The new mound extracts the files into a temporary directory.
+It rejects links and directories before copying files to the home
+directory. The new mound sets permissions for new files. If Draugr rejects the
 archive, sign in again.
 
 ## Archives from another machine
@@ -605,18 +603,21 @@ A deny rule takes priority over an allow rule.
 | `dr-policy --defaults` | Lists the default rules. |
 | `dr-policy --check <host>` | Reports whether the policy allows a host. |
 | `dr-policy --allow <host>` | Allows a host in a running sandbox. |
-| `dr-policy --deny <host>` | Refuses a host in a running sandbox, and clears its waiting requests. |
+| `dr-policy --deny <host>` | Blocks access to a host for this mound and tries to dismiss its pending requests. |
 
 Use `--allow` for a temporary rule. If the project needs the host again,
 add the rule to its kit.
 
-A deny takes priority over every allow, including the defaults and the
-rules a kit declares. It is scoped to the running mound, so it dies with
-that mound; `dr-kit adopt` writes it into the kit's `deny:` list to keep
-it, and `dr-up --recreate` and `dr-rm` refuse while one is unsaved. A kit's
-deny also closes the install phase, so denying a package host stops the kit
-building. A denied host and a host with a request still waiting both answer
-HTTP 403 through the proxy, so the mound cannot tell them apart.
+A deny rule overrides allow rules from kits and machine defaults.
+Removing the mound deletes its temporary rules. To keep a deny rule,
+run `dr-kit adopt`. This saves the host under `deny:` in the kit.
+By default, `dr-up --recreate` and `dr-rm` stop if a project rule is missing
+from the kit.
+
+A kit also blocks the host during installation. If the kit needs
+packages from that host, the build fails. The proxy returns HTTP 403
+for both blocked requests and requests that need approval. Use
+`dr-policy --check <host>` to see which rule applies.
 
 ---
 

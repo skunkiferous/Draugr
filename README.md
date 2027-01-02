@@ -377,9 +377,9 @@ DRAUGR_BRANCH=main
 DRAUGR_REMOTE=draugr                 # name of the git remote pointing at the sandbox
 DRAUGR_REQUIRE_CLEAN=true            # refuse dr-go with a dirty tree — the clone only sees commits
 DRAUGR_AUTO_SYNC=true                # fetch on detach, before and after dr-merge, and after dr-send
-DRAUGR_SEND_MERGE=false              # true makes a plain dr-send fast-forward the agent's branch too
-DRAUGR_AUTO_SEND=false               # true sends your commits into the mound when dr-go starts
-DRAUGR_AUTO_MERGE=off                # off, ff-only or on: merge the agent's commits when you detach
+DRAUGR_SEND_MERGE=false              # true also fast-forwards the agent's branch on dr-send
+DRAUGR_AUTO_SEND=false               # true sends host commits before dr-go starts the agent
+DRAUGR_AUTO_MERGE=off                # off, ff-only or on. Merge into your branch when you leave the agent.
 ```
 
 The mound clones committed history. The clean-tree check catches
@@ -604,44 +604,40 @@ Review edits to them with the rest of the agent's work.
 > | Sandbox | `/c/src/myproject` | `-c-src-myproject` |
 
 
-### Where the disk goes
+### Disk usage
 
-Draugr writes little. sbx writes a great deal on Draugr's behalf: a mound's
-disk, the image layers under it, and the blobs those came from. On this
-project's own machine that tree reached 26 GB while everything Draugr itself
-wrote came to under a gigabyte.
+Run `dr-space` to see where Draugr and sbx store data. The largest
+directory appears first. On the development machine, sbx used 26 GB
+for mound disks, image layers and the files that supply those layers.
+Draugr used less than 1 GB.
 
-`dr-space` lists every location, largest first, with a safety word:
-
-| Word | Meaning |
+| Safety label | What to do |
 |---|---|
-| `safe` | delete it; Draugr builds it again |
-| `review` | it can go, but read what you lose first |
-| `keep` | deleting it loses something no command can recreate |
+| `safe` | You can delete these files. Draugr creates them again when needed. |
+| `review` | Read the details before you decide what to delete. |
+| `keep` | Keep these files. Draugr cannot restore all the data. |
 
-`dr-space --detail <id>` says what one location holds and what deleting it
-costs. `dr-space --json` gives the same report to a script.
+Use `dr-space --detail <id>` to see what you lose if you delete a
+directory. For scripts, use `dr-space --json`. The report can suggest
+commands, but `dr-space` never deletes files.
 
-The command reads. It never deletes anything and has no flag that would.
-Where a location can be removed it prints the command and leaves the typing
-to you.
-
-**Never run `sbx prune`.** It deletes stopped sandboxes, and nearly every
-mound is stopped. To remove one mound and its storage together, run `dr-rm`
+Never run `sbx prune`. It deletes stopped sandboxes. Most mounds spend
+their time stopped. To remove one mound and its storage, run `dr-rm`
 in that project.
 
-#### What gets left behind
+#### Data left after you move or delete a project
 
-A memory store outlives the project it came from, and a mound outlives the
-directory it was built for. Nothing else reports either, so:
+A mound and its saved conversations can remain after you delete the
+project directory. To find this data, run the following command.
 
 ```
 dr-space --orphans
 ```
 
-It exits 1 when it finds something, so a periodic check can use it. Where it
-cannot tell who owns a store it says so rather than guessing: a memory store
-holds whole conversations, and it is the only copy.
+The command exits with code 1 if it finds an entry, even if it cannot
+identify the project. A scheduled task can use this exit code.
+Before you delete any data, make sure that you have a copy of the
+conversations you need. The memory store can hold the only copy.
 
 ### Operations
 
@@ -650,8 +646,8 @@ holds whole conversations, and it is the only copy.
 | `dr-doctor` | Test each condition, and say exactly what to fix |
 | `dr-config` | The merged configuration, with the origin of each value |
 | `dr-scan` | Find files that look like credentials, which the agent can read |
-| `dr-space` | Every place data ends up because Draugr is installed, its size, and what deleting it costs |
-| `dr-space --orphans` | Data whose owner is gone: memory for a deleted project, a mound whose project moved |
+| `dr-space` | List storage locations, their sizes and what you lose if you delete them. |
+| `dr-space --orphans` | Find data that can remain after you move or delete a project. |
 | `dr-kit` | `validate` and `show` the kits of this project, warn about drift, and `apply` kits added to the end of the list |
 | `dr-kit save`/`list` | keep a library of named kits, shared between repositories |
 | `dr-policy` | Show the current network rules. Use `--allow <host>` to allow all ports on that host for this mound. |

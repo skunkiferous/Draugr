@@ -197,7 +197,7 @@ dr_antigravity_plugins() {
         ;;
     add|update|search|remove)
         dr_die "$action does not apply to the Antigravity library" \
-            "Antigravity installs the Claude packages and keeps none of its own." \
+            "Antigravity uses the shared Claude packages." \
             "Run dr-plugin list to see them. Only Hermes supports search." \
             "To change packages, use DRAUGR_AGENT=claude dr-plugin with add, update or remove." \
             "To enable a plugin for Antigravity, run dr-plugin enable <plugin>@<marketplace>"

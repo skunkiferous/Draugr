@@ -20,32 +20,22 @@ teardown() { dr_test_teardown; }
 
 # --- DRAUGR_AUTO_MERGE -------------------------------------------------------
 #
-# dr_auto_sync fetches the agent's commits when you leave the agent;
-# dr_auto_merge merges what it fetched. These call the helper directly
-# rather than through dr-go, which needs a pseudo-terminal to reach it.
+# Call the merge helper directly. dr-go needs a terminal. The attachment
+# tests cover that path.
 
-# Fetch the agent's commits, then call the helper the way dr-go does.
-#
-# dr_load_common leaves DRAUGR_BRANCH empty, because it is dr_context that
-# fills that in from the checked-out branch. Without it dr_tracking_ref
-# reads "draugr/", which resolves to nothing, and the helper returns at its
-# no-tracking-ref guard rather than merging anything.
+# Set the current branch as dr_context does. An empty DRAUGR_BRANCH leaves
+# dr_tracking_ref with only the remote name and the helper skips the merge.
 auto_merge_ready() {
     dr_load_common
-    # Sourcing the library DEFINES the defaults; it does not apply them.
-    # dr_context is what applies them, and it wants a mound. Apply them
-    # here, so DRAUGR_REMOTE and the rest hold what a real command sees.
+    # Loading the library defines the defaults. Apply them here because this
+    # fixture skips dr_context.
     _dr_defaults
     _dr_bin="$DR_ROOT/bin"
     DRAUGR_BRANCH=$(git -C "$REPO" rev-parse --abbrev-ref HEAD)
 }
 
-# auto_merge [mode]: fetch, then run the helper as dr-go does.
-#
-# The mode is set AFTER dr_load_common, never exported before it. Sourcing
-# lib/common.sh applies the defaults with a plain assignment, so a value
-# exported first is overwritten and every test reads "off". With no
-# argument the library's own default runs, which is what pins it.
+# Fetch the commits before calling the helper, as dr-go does. Set the mode
+# after the defaults. Omit the argument to test the default.
 auto_merge() {
     dr-sync >/dev/null 2>&1
     auto_merge_ready
@@ -54,8 +44,7 @@ auto_merge() {
 }
 
 @test "dr_auto_merge: merges nothing by default" {
-    # Pinned on its own. Every other test here sets the key, so all of them
-    # would still pass if the default were on.
+    # Other tests set a mode explicitly. This test protects the default.
     dr_mound_commit "$MOUND"
     local before
     before=$(git -C "$REPO" rev-parse HEAD)
@@ -72,10 +61,9 @@ auto_merge() {
       = "$(git -C "$REPO" rev-parse refs/remotes/draugr/main)" ]
 }
 
-@test "dr_auto_merge: ff-only is not read as false" {
-    # dr_is_true accepts "on" already, so reading this key with it would
-    # call ff-only false and on true. That behaves correctly by accident,
-    # which is what would keep the mistake hidden.
+@test "dr_auto_merge: accepts ff-only as a separate merge mode" {
+    # A Boolean parser can treat ff-only as false. Make sure that this mode
+    # still moves the branch.
     dr_mound_commit "$MOUND"
     local before
     before=$(git -C "$REPO" rev-parse HEAD)
@@ -83,7 +71,7 @@ auto_merge() {
     [ "$(git -C "$REPO" rev-parse HEAD)" != "$before" ]
 }
 
-@test "dr_auto_merge: ff-only merges nothing once the host branch has moved too" {
+@test "dr_auto_merge: ff-only skips a merge when both branches diverge" {
     dr_mound_commit "$MOUND"
     host_commit
     local before
@@ -93,17 +81,17 @@ auto_merge() {
     [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]
 }
 
-@test "dr_auto_merge: on writes a merge commit once the host branch has moved too" {
+@test "dr_auto_merge: on creates a merge commit when the branches diverge" {
     dr_mound_commit "$MOUND"
     host_commit
     run auto_merge on
     [ "$status" -eq 0 ]
-    # Two parents is what makes it a merge commit.
+    # Two parents identify a merge commit.
     [ "$(git -C "$REPO" rev-list --parents -1 HEAD | wc -w)" -eq 3 ]
 }
 
-@test "dr_auto_merge: refuses a value it does not know" {
-    # Read as off, a typo would turn the feature off and say nothing.
+@test "dr_auto_merge: rejects an unknown mode" {
+    # Reject a typo so it cannot silently turn automatic merging off.
     dr_mound_commit "$MOUND"
     run auto_merge yes
     [ "$status" -ne 0 ]
@@ -112,7 +100,7 @@ auto_merge() {
 }
 
 @test "dr_auto_merge: reads true as on and false as off" {
-    # These are the words someone types next to DRAUGR_AUTO_SYNC=true.
+    # Accept the Boolean values that DRAUGR_AUTO_SYNC uses.
     dr_mound_commit "$MOUND"
     run auto_merge true
     [ "$status" -eq 0 ]
@@ -120,9 +108,9 @@ auto_merge() {
       = "$(git -C "$REPO" rev-parse refs/remotes/draugr/main)" ]
 }
 
-@test "dr_auto_merge: says one line and merges nothing on a dirty tree" {
-    # dr-merge prints an error block here, which is right for someone who
-    # typed it and wrong for a detach.
+@test "dr_auto_merge: reports uncommitted changes and skips the merge" {
+    # Explain why local changes prevented the merge. Skip the full error
+    # from the manual command.
     dr_mound_commit "$MOUND"
     printf 'uncommitted\n' >> "$REPO/README.md"
     local before
@@ -135,36 +123,36 @@ auto_merge() {
     [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]
 }
 
-@test "dr_auto_merge: is silent when nothing has been fetched" {
-    # A first session, before any dr-sync. dr-merge would die here, through
-    # dr_require_tracking_ref. No dr-sync in this one, deliberately.
+@test "dr_auto_merge: prints nothing before the first fetch" {
+    # Before the first fetch, the tracking branch is missing. Skip the merge
+    # without a manual dr-merge error.
     auto_merge_ready
     DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
 
-@test "dr_auto_merge: is silent when there is nothing to merge" {
-    # dr_auto_sync has already said it fetched nothing. A line here would
-    # only repeat it.
+@test "dr_auto_merge: prints nothing when the host already has every commit" {
+    # Avoid a second message when the fetch brings no new commits.
     run auto_merge ff-only
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }
 
-@test "dr_auto_merge: prints the commit to reset to" {
-    # git merge --abort cannot undo a merge that worked, and this one moves
-    # the branch while the user is reading something else.
+@test "dr_auto_merge: prints the previous commit ID" {
+    # After a successful merge, git merge --abort no longer works. Show the
+    # previous commit ID.
     dr_mound_commit "$MOUND"
     local before
     before=$(git -C "$REPO" rev-parse HEAD)
     run auto_merge ff-only
+    [[ "$output" == *"A hard reset can discard local changes."* ]]
     [[ "$output" == *"To undo the merge: git reset --hard $before"* ]]
 }
 
-@test "dr_auto_merge: undoes a merge that conflicted" {
-    # Coming back to a repository mid-merge, with markers in the files and
-    # no memory of asking for one, is worse than not merging.
+@test "dr_auto_merge: aborts a conflicting merge" {
+    # A conflict during an automatic merge must not leave the user with
+    # conflict markers.
     printf 'host line\n' > "$REPO/clash.txt"
     git -C "$REPO" add clash.txt
     git -C "$REPO" commit -qm "host adds clash.txt"
@@ -178,7 +166,7 @@ auto_merge() {
     run auto_merge on
     [ "$status" -eq 0 ]
     [[ "$output" == *"conflicted"* ]]
-    # No merge left in progress, and no conflict markers on disk.
+    # Require both a clean working tree and no merge in progress.
     run git -C "$REPO" rev-parse -q --verify MERGE_HEAD
     [ "$status" -ne 0 ]
     run grep -c '<<<<<<<' "$REPO/clash.txt"
@@ -186,29 +174,27 @@ auto_merge() {
 }
 
 @test "dr_auto_merge: a failed merge still returns 0" {
-    # dr-go ends with exit "$rc", the agent's own code. An automatic merge
-    # must never change it, not even on a conflict.
+    # Keep the exit code from the agent even if the automatic merge fails.
     dr_mound_commit "$MOUND"
     dr-sync >/dev/null 2>&1
     auto_merge_ready
-    # A dr-merge that always fails, standing in for a conflict.
+    # Use a mock dr-merge that always fails.
     mkdir -p "$BATS_TEST_TMPDIR/failbin"
     printf '#!/bin/sh\nexit 1\n' > "$BATS_TEST_TMPDIR/failbin/dr-merge"
     chmod +x "$BATS_TEST_TMPDIR/failbin/dr-merge"
     _dr_bin="$BATS_TEST_TMPDIR/failbin"
     DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
     [ "$status" -eq 0 ]
-    [[ "$output" == *"did not happen"* ]]
+    [[ "$output" == *"The automatic merge failed."* ]]
 }
 
-@test "dr_auto_merge: does not let dr-merge's review guard fire" {
-    # dr-merge stops when its OWN fetch moves the tracking ref, so you can
-    # read the new commits first. At detach the agent has just committed,
-    # so that guard would stop every session. The helper passes --no-sync.
+@test "dr_auto_merge: skips the second fetch that can trigger a review" {
+    # A fetch that changes the tracking branch makes dr-merge stop for
+    # review. Automatic merges skip that fetch.
     dr_mound_commit "$MOUND" "first"
     dr-sync >/dev/null 2>&1
-    # A second commit the host has not fetched: a fetch here WOULD move the
-    # ref, which is exactly what the guard refuses to merge through.
+    # Add a commit after the first fetch so a second fetch changes the
+    # tracking branch.
     dr_mound_commit "$MOUND" "second, unfetched"
     auto_merge_ready
     DRAUGR_AUTO_MERGE=ff-only DR_REPO=$REPO run dr_auto_merge
@@ -899,9 +885,8 @@ fake_mound_source() {
     run dr-send --merge
     [ "$status" -ne 0 ]
     [[ "$output" == *"The mound has simple-english checked out. Draugr skipped the fast-forward of main."* ]]
-    # Assert the EFFECT, not the command log. The mound side of a merge is
-    # one sh -c script now, so its text names "merge --ff-only" on every
-    # call and a log match would pass whether or not the merge ran.
+    # Inspect HEAD. The logged script contains merge --ff-only even if the
+    # command never runs.
     [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" = "$before" ]
 }
 
@@ -912,21 +897,19 @@ fake_mound_source() {
     run dr-send --merge
     [ "$status" -eq 0 ]
     [[ "$output" == *"The mound fast-forwarded main to the sent commit"* ]]
-    # The effect, for the reason given in the test above.
+    # Compare the resulting commits because the log alone cannot prove that
+    # Git ran the merge.
     [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" \
       = "$(git -C "$MOUND_CLONE" rev-parse refs/remotes/host/main)" ]
 }
 
 # --- DRAUGR_SEND_MERGE -------------------------------------------------------
 #
-# The key makes a plain dr-send behave as dr-send --merge. Each test below
-# asserts the EFFECT in the mound, not the message, because the message is
-# the same for a merge the flag asked for and a merge the key asked for.
+# DRAUGR_SEND_MERGE controls whether a send also updates the agent branch.
+# An explicit flag overrides the configuration.
 
 @test "dr-send: does not merge by default" {
-    # The default has to be pinned on its own. Every other test here would
-    # still pass if the key defaulted to true, because they all ask for a
-    # merge anyway.
+    # Test the default without any flags or configuration overrides.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -947,9 +930,8 @@ fake_mound_source() {
       = "$(git -C "$MOUND_CLONE" rev-parse refs/remotes/host/main)" ]
 }
 
-@test "dr-send --no-merge: the flag beats the key for one run" {
-    # Without this there is no way to send plainly on a project configured
-    # for merges, which is what you want while the agent is mid-task.
+@test "dr-send --no-merge: overrides DRAUGR_SEND_MERGE for one send" {
+    # Allow a single send to skip the merge while the agent edits files.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -961,17 +943,16 @@ fake_mound_source() {
 }
 
 @test "dr-send --no-merge: is listed in the help" {
-    # dr_help prints the header block verbatim, so a flag the parser
-    # accepts and the header omits is a flag nobody can find.
+    # dr_help prints the header directly. Include every flag that the parser
+    # accepts.
     run dr-send --help
     [ "$status" -eq 0 ]
     [[ "$output" == *"--no-merge"* ]]
 }
 
-@test "dr-send --no-merge --reset: is one request, not two" {
-    # The --merge/--reset conflict is about what you typed. --no-merge and
-    # --reset both say "do not fast-forward", so refusing the pair would
-    # reject a request that is not ambiguous at all.
+@test "dr-send --no-merge --reset: allows both flags together" {
+    # Only an explicit --merge conflicts with --reset. The --no-merge flag
+    # also skips the fast-forward.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -979,10 +960,9 @@ fake_mound_source() {
     [[ "$output" != *"Use either --merge or --reset"* ]]
 }
 
-@test "dr-send --reset: the key does not switch on a merge underneath it" {
-    # --reset replaces the merge rather than adding to it. With the key on
-    # and nothing to reset, a merge seeded from the key would move the
-    # agent's branch while the command reported it changed nothing.
+@test "dr-send --reset: skips the configured merge" {
+    # A reset takes priority over the configured merge. If there are no
+    # extra commits, leave the branch unchanged.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -996,9 +976,9 @@ fake_mound_source() {
 
 # --- --quiet, and what the exit code means -----------------------------------
 
-@test "dr-send --quiet: says nothing when nothing moved" {
-    # dr-go runs this on every session. A send that delivers work the mound
-    # already has must produce no output at all, or the key is unusable.
+@test "dr-send --quiet: prints nothing for an unchanged branch" {
+    # dr-go can send on every session. Skip the report when the mound
+    # already has these commits.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1008,18 +988,18 @@ fake_mound_source() {
     [ -z "$output" ]
 }
 
-@test "dr-send --quiet: says one line when the send moved the record" {
+@test "dr-send --quiet: prints one line for a new delivery" {
     start_mound_clone main
     host_commit
     fake_mound_source
     run dr-send --quiet --no-sync
     [ "$status" -eq 0 ]
     [[ "$output" == *"Your commits are on host/main"* ]]
-    # One line, not three: Git's own fetch progress is noise here too.
+    # Show the result without the Git fetch progress.
     [ "$(printf '%s\n' "$output" | wc -l)" -eq 1 ]
 }
 
-@test "dr-send --quiet: still reports a merge that moved the branch" {
+@test "dr-send --quiet: reports a merge that moved the branch" {
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1029,8 +1009,8 @@ fake_mound_source() {
 }
 
 @test "dr-send: exits 3 when the commits arrive but the merge is refused" {
-    # 3 and 1 are different answers. At 3 your work IS on host/<branch> and
-    # the agent can merge it; at 1 nothing arrived. dr-go says which.
+    # Exit code 3 tells dr-go that the commits reached host/<branch> even
+    # though the merge failed.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1039,7 +1019,7 @@ fake_mound_source() {
     [[ "$output" == *"uncommitted changes"* ]]
 }
 
-@test "dr-send: exits 3 when the mound cannot be asked to merge" {
+@test "dr-send: exits 3 if the mound does not answer the merge request" {
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1055,8 +1035,7 @@ fake_mound_source() {
 }
 
 @test "dr-send: exits 1 when the send itself fails" {
-    # Nothing reached host/<branch> here, so this is not the same failure
-    # and must not share the code.
+    # If the send fails before delivery, return 1.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1064,10 +1043,9 @@ fake_mound_source() {
     [ "$status" -eq 1 ]
 }
 
-@test "dr-send --merge: asks the mound twice, the fetch and one merge step" {
-    # The whole point of the collapse. Five round trips at about 750 ms
-    # each became two: the fetch, then one script for the clean-tree test,
-    # the checked-out branch, the merge and the rev-parse.
+@test "dr-send --merge: uses one request for the fetch and one for the merge" {
+    # Expect two requests, one for the fetch and one for the merge. The old
+    # implementation needed five calls at about 750 ms each.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1077,27 +1055,20 @@ fake_mound_source() {
     [ "$(grep -c '^exec ' "$DR_MOCK_LOG")" -eq 2 ]
 }
 
-# --- A fast-forward that cannot happen ---------------------------------------
-#
-# The mound's branch holds commits the host's does not. Two very different
-# things look identical here, and the right advice is the opposite in each:
-# commits a rewrite on the host dropped, and the agent's own work.
-#
-# Draugr used to answer both with "use dr-shell to merge in the mound". After
-# a rewrite that is the one move to avoid: merging host/<branch> in the mound
-# restores the dropped commit, and any file the rewrite removed with it.
+# When branches diverge, the mound can hold new work or commits that the
+# host dropped. Only offer a reset if the host reflog identifies every extra
+# commit as dropped.
 
-# Drop the host's last commit, which puts its sha in the branch reflog, then
-# replace it so the branches really have diverged.
+# Replace the last host commit to force the branches to diverge. Its ID
+# stays in the reflog.
 rewrite_host() {
     git -C "$REPO" reset -q --hard HEAD~1
     host_commit "replacement after the rewrite"
 }
 
-# fake_mound_clone exports DR_MOCK_MOUND and prints the clone path. A
-# command substitution would run it in a subshell, where that export cannot
-# survive, and every later call would then write to the real /run. Call it
-# directly and read the clone path back from the exported root.
+# Call fake_mound_clone directly so the export of DR_MOCK_MOUND survives.
+# Command substitution runs in a subshell and can leave later calls pointing
+# at the real /run.
 start_mound_clone() {
     fake_mound_clone "$1" >/dev/null
     MOUND_CLONE="$DR_MOCK_MOUND${REPO#/mnt}"
@@ -1118,7 +1089,7 @@ dropped_case() {
     fake_mound_source
 }
 
-# The mound holds work the host has never seen.
+# The host lacks the new commits in the mound.
 new_case() {
     start_mound_clone main
     agent_commit "only in the mound"
@@ -1133,12 +1104,12 @@ new_case() {
     [[ "$output" == *"that your branch no longer has"* ]]
     [[ "$output" == *"to be dropped"* ]]
     [[ "$output" == *"dr-send --reset"* ]]
-    # The advice it replaced. Merging in the mound is what restores the file
-    # a rewrite removed, so the old wording must not survive here.
+    # Old advice to merge inside the mound can restore files that a history
+    # rewrite removed.
     [[ "$output" != *"use dr-shell to merge in the mound"* ]]
 }
 
-@test "dr-send --merge: calls the agent's own work new, and offers no reset" {
+@test "dr-send --merge: identifies new agent commits and offers no reset" {
     new_case
     run dr-send --merge
     [ "$status" -ne 0 ]
@@ -1149,49 +1120,42 @@ new_case() {
 }
 
 @test "dr-send --merge: offers no reset for work the host fetched but never merged" {
-    # The case the reflog test exists for. After dr-sync the host HOLDS the
-    # agent's commit, so object presence alone would call it dropped and
-    # offer to destroy the only copy. The branch never pointed at it.
+    # After dr-sync, the host has the commit but the branch never pointed to
+    # it. Only the reflog can distinguish this case from a dropped commit.
     new_case
-    # dr-sync fetches from $MOUND, which is a different fixture from the one
-    # sbx exec runs against, so fetch from the clone the mound itself uses.
-    # The effect is what dr-sync has on a real mound: the objects reach the
-    # host and the branch stays where it was.
+    # The mock dr-sync uses $MOUND. Fetch from the clone that sbx exec uses
+    # here. This copies the objects to the host without moving the branch.
     git -C "$REPO" fetch -q "$MOUND_CLONE" main
     git -C "$REPO" cat-file -e "$(git -C "$MOUND_CLONE" rev-parse HEAD)^{commit}"
     run dr-send --merge
     [ "$status" -ne 0 ]
     [[ "$output" != *"--reset"* ]]
-    [[ "$output" == *"Cannot tell"* ]]
+    [[ "$output" == *"Commits of unknown origin"* ]]
 }
 
-@test "dr-send --merge: lists all three kinds and offers no reset when they are mixed" {
-    # One commit of each class, which is what makes this worth a test: a
-    # set of dropped and unclassifiable commits, read as all dropped, would
-    # be offered a reset that destroys the unclassifiable one.
+@test "dr-send --merge: lists all three groups and offers no reset for mixed commits" {
+    # Include one commit of each type. A reset can lose work if the host
+    # cannot identify every commit as dropped.
     dropped_case
     agent_commit "fetched but never merged"
     git -C "$REPO" fetch -q "$MOUND_CLONE" main
     agent_commit "the agent's own work too"
     run dr-send --merge
     [ "$status" -ne 0 ]
-    [[ "$output" == *"not all of one kind"* ]]
+    [[ "$output" == *"cannot confirm that your branch dropped every extra commit"* ]]
     [[ "$output" == *"Dropped from your history (1)"* ]]
-    [[ "$output" == *"never held (1)"* ]]
-    [[ "$output" == *"Cannot tell (1)"* ]]
+    [[ "$output" == *"New commits missing from the host (1)"* ]]
+    [[ "$output" == *"Commits of unknown origin (1)"* ]]
     [[ "$output" != *"dr-send --reset"* ]]
 }
 
 @test "dr_send_classify: keeps a carriage return out of the subject" {
-    # sbx can end each line with a carriage return, and the mock does not,
-    # so stand in for it here. %H comes first, so the sha never carries the
-    # carriage return and the reflog match is safe either way. The subject
-    # does carry it, and the subject is printed to the user.
+    # Simulate the trailing carriage return that sbx can add. It affects the
+    # displayed subject because the commit ID comes first.
     dropped_case
     dr_load_common
-    # Not named sha. dr_send_classify declares `local sha`, and Bash scopes
-    # that dynamically, so a stub called from inside it would read the
-    # function's own empty local instead of this one.
+    # Use cr_sha because dr_send_classify declares a local sha. Bash makes
+    # that variable visible to the stub called from the function.
     local cr_sha
     cr_sha=$(git -C "$MOUND_CLONE" rev-parse HEAD)
     dr_sbx() { printf '%s a subject\r\n' "$cr_sha"; }
@@ -1199,19 +1163,19 @@ new_case() {
     [ "$output" = "$cr_sha dropped a subject" ]
 }
 
-@test "dr-send --merge: says it cannot tell when the branch has no reflog" {
+@test "dr-send --merge: reports a missing reflog and offers no reset" {
     dropped_case
     rm -f "$REPO/.git/logs/refs/heads/main"
     run dr-send --merge
     [ "$status" -ne 0 ]
     [[ "$output" == *"no reflog"* ]]
-    [[ "$output" == *"your judgement"* ]]
+    [[ "$output" == *"Review the list."* ]]
     [[ "$output" != *"dr-send --reset"* ]]
 }
 
 @test "dr-send: asks the mound for the commit list exactly once" {
-    # An sbx exec round trip costs about 750 ms, so the whole list comes in
-    # one call and every test after it is a local Git call on the host.
+    # Each sbx exec takes about 750 ms. Request the entire list once and
+    # compare commits locally.
     dropped_case
     run dr-send --merge
     [ "$status" -ne 0 ]
@@ -1225,33 +1189,33 @@ new_case() {
     run dr-send --reset --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"now matches host/main"* ]]
-    # The mound's branch really moved, which is the whole point.
+    # Inspect the branch after the reset.
     [ "$(git -C "$MOUND_CLONE" rev-parse HEAD)" \
       = "$(git -C "$MOUND_CLONE" rev-parse refs/remotes/host/main)" ]
 }
 
-@test "dr-send --reset: says that the objects and the reflog survive it" {
-    # Someone who rewrote history to take a file out of it would otherwise
-    # believe a reset finished the job. It does not.
+@test "dr-send --reset: warns that Git keeps the old commit objects and reflog" {
+    # A reset leaves the old commit objects and reflog in the mound. Warn
+    # users who removed files from their history.
     dropped_case
     run dr-send --reset --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"dr-up --recreate"* ]]
-    [[ "$output" == *"does not finish a history rewrite"* ]]
+    [[ "$output" == *"Git keeps the discarded commits"* ]]
 }
 
-@test "dr-send --reset: refuses when the mound also has work of its own" {
+@test "dr-send --reset: protects commits that exist only in the mound" {
     dropped_case
     agent_commit "work only the mound has"
     run dr-send --reset --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"not ones your branch dropped"* ]]
+    [[ "$output" == *"cannot confirm that your branch dropped these"* ]]
     [[ "$output" == *"dr-sync"* ]]
     [[ "$(cat "$DR_MOCK_LOG")" != *"reset --hard"* ]]
 }
 
 @test "dr-send --reset: refuses when the branch has no reflog" {
-    # Without a reflog every commit is unclassifiable, so none is dropped.
+    # Without a reflog, Draugr cannot identify dropped commits.
     dropped_case
     rm -f "$REPO/.git/logs/refs/heads/main"
     run dr-send --reset --yes
@@ -1261,9 +1225,8 @@ new_case() {
 
 @test "dr-send --reset: refuses while the agent has uncommitted changes" {
     dropped_case
-    # A TRACKED file. git reset --hard leaves an untracked file alone, so
-    # the clean-tree check reads `diff --quiet HEAD` and ignores untracked
-    # files on purpose. Editing one would prove nothing.
+    # Edit a tracked file to exercise the initial diff. A separate test
+    # covers untracked files at reset time.
     printf 'unsaved\n' >> "$MOUND_CLONE/README.md"
     run dr-send --reset --yes
     [ "$status" -ne 0 ]
@@ -1272,12 +1235,9 @@ new_case() {
     [[ "$(cat "$DR_MOCK_LOG")" != *"reset --hard"* ]]
 }
 
-@test "dr-send --reset: moves nothing when the mound has nothing to reset" {
-    # --reset is not --merge. The mound here is simply behind, so there is
-    # no divergence to discard and the answer is to do nothing. The mound
-    # side of the step must therefore stop after its two tests: a step
-    # that merged regardless would fast-forward the agent's branch while
-    # reporting that it had changed nothing.
+@test "dr-send --reset: leaves a branch that is behind the host unchanged" {
+    # The mound is behind the host and has no extra commits. A reset must
+    # leave the branch in place even though a fast-forward is possible.
     start_mound_clone main
     host_commit
     fake_mound_source
@@ -1290,8 +1250,8 @@ new_case() {
 }
 
 @test "dr-send --reset: does nothing without a confirmation" {
-    # dr_confirm refuses without a terminal, and the tests have none. That
-    # is the behaviour to keep: a reset must never be assumed.
+    # Without --yes, dr_confirm requires a terminal. The tests have none, so
+    # the reset must stop.
     dropped_case
     run dr-send --reset
     [ "$status" -ne 0 ]
@@ -1459,10 +1419,8 @@ HOOK
     # The merge succeeded, but Draugr could not read back the result.
     # Warn the user and leave out the unverified receipt.
     #
-    # The merge and the rev-parse are one call now, so DR_MOCK_FAIL_AT
-    # cannot fail only the rev-parse: it would fail the merge with it.
-    # Answer the step with a bare "ok" instead, which is exactly what the
-    # mound sends when the merge worked and the rev-parse did not.
+    # The merge and rev-parse share one call. Return a bare "ok" to simulate
+    # a successful merge followed by a failed rev-parse.
     fake_mound_clone main >/dev/null
     dr-sync >/dev/null 2>&1
     host_commit
@@ -1475,11 +1433,9 @@ HOOK
     [ "$status" -ne 0 ]
 }
 
-@test "dr-send --merge: stops when the mound gives no answer at all" {
-    # An unreachable mound is not the same as any answer the step can
-    # give. Reading an empty result as "dirty" is what the five separate
-    # calls used to do: it reported uncommitted changes in a clone Draugr
-    # had never reached.
+@test "dr-send --merge: reports a missing response from the mound" {
+    # A missing reply gives no information about the working tree. Report a
+    # connection failure without claiming that the agent edited files.
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
@@ -1490,10 +1446,8 @@ HOOK
 }
 
 @test "dr-send --merge: reads a status line that ends in a carriage return" {
-    # sbx can end each line with a carriage return. The status word is the
-    # whole line here, so the return would be part of it and no case would
-    # match: a clone Draugr reached and understood would report as one it
-    # could not reach at all.
+    # sbx can append a carriage return to a status line. Remove it before
+    # comparing the status word.
     fake_mound_clone main >/dev/null
     host_commit
     fake_mound_source
@@ -1758,11 +1712,10 @@ HOOK
 
 # --- what the security review through 502285e found in --reset ---------------
 
-@test "dr-send --reset: keeps an untracked file it would otherwise replace" {
-    # The tree test was git diff --quiet HEAD, which does not see untracked
-    # files. git reset --hard overwrites an untracked file that the target
-    # commit also carries, and there is no copy of one anywhere: the reflog
-    # holds commits, and the host never had the file at all.
+@test "dr-send --reset: protects an untracked file at the same path as an incoming file" {
+    # git diff --quiet HEAD misses untracked files. A hard reset can
+    # overwrite one if the target commit contains the same path. The reflog
+    # holds no copy.
     dropped_case
     local before
     before=$(git -C "$MOUND_CLONE" rev-parse main)
@@ -1772,45 +1725,41 @@ HOOK
     [[ "$output" == *"untracked"* ]]
     [ -f "$MOUND_CLONE/draft.txt" ]
     [ "$(cat "$MOUND_CLONE/draft.txt")" = "a draft nobody else has" ]
-    # Not the mock log: the script Draugr sends names reset --hard whether
-    # or not it reaches it, so the branch is what says nothing happened.
+    # Inspect the file directly. The logged script always mentions reset
+    # --hard.
     [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
 }
 
-@test "dr-send --reset: refuses while the mound's clone is not on a branch" {
-    # symbolic-ref fails on a detached HEAD, and the guard read the empty
-    # answer as "the branch matches". The reset then moved the detached
-    # HEAD, left main where it was, and reported that it had reset main.
+@test "dr-send --reset: rejects a detached HEAD" {
+    # A detached HEAD makes symbolic-ref fail. A reset here can move HEAD
+    # without updating the named branch.
     dropped_case
     local before
     before=$(git -C "$MOUND_CLONE" rev-parse main)
     git -C "$MOUND_CLONE" checkout --detach --quiet
     run dr-send --reset --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"not on a branch"* ]]
+    [[ "$output" == *"detached HEAD"* ]]
     [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
 }
 
-@test "dr-send --reset: resets to the commit it checked, not to the ref" {
-    # The success path still has to work, and it has to land exactly on the
-    # commit the host holds rather than on whatever the ref says by then.
+@test "dr-send --reset: resets to the expected commit ID" {
+    # Require the exact commit ID from the host after the reset.
     dropped_case
     run dr-send --reset --yes
     [ "$status" -eq 0 ]
     [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$(git -C "$REPO" rev-parse main)" ]
 }
 
-@test "dr-send --reset: refuses when the host has moved on since the send" {
-    # The commit ids are checked inside the mound, in the same call that
-    # resets. Here the host commits after the send, so host/main in the
-    # mound is no longer the commit this host holds, and resetting to it
-    # would put the clone on a tip the host has already left behind.
+@test "dr-send --reset: stops if the host branch changes after the send" {
+    # Advance the host after the send. The mound must reject a reset when
+    # host/main no longer matches the host branch.
     dropped_case
     local before
     before=$(git -C "$MOUND_CLONE" rev-parse main)
     host_commit "written after the send"
     run dr-send --no-merge --reset --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"not the commit this host has"* ]]
+    [[ "$output" == *"point to different commits"* ]]
     [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
 }

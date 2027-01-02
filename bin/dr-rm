@@ -42,13 +42,9 @@ if [ -z "$name" ]; then
     name=$DRAUGR_SANDBOX
     repo=$DR_REPO
 elif _root=$(git rev-parse --show-toplevel 2>/dev/null); then
-    # Read the project's configuration before deciding, because a project
-    # may CHOOSE its mound name with DRAUGR_SANDBOX, and then neither
-    # derived name matches it. Comparing only the derived names meant that
-    # dr-rm <that name>, run inside its own project, took the path for a
-    # name belonging to nowhere: the checks for unfetched commits,
-    # unexported memory and unsaved policy rules were all skipped, for the
-    # very project they are there to protect.
+    # A project can choose a custom name with DRAUGR_SANDBOX. Compare it
+    # with the requested name as well as both generated names. Otherwise
+    # removal can skip the checks for commits, memory and policy rules.
     dr_context
     if [ "$name" = "${DRAUGR_SANDBOX:-}" ] ||
        [ "$name" = "$(dr_sandbox_name "$_root")" ] ||
@@ -138,11 +134,10 @@ if [ -z "$force" ] && [ -n "$repo" ]; then
                "Use dr-rm --force if you want to delete them."
     fi
 
-    # The same for a rule that CLOSES a host. Losing one is not the mirror of
-    # losing an allow: it reopens a host that was deliberately closed, and the
-    # next mound reaches it with nothing said.
+    # Warn about unsaved deny rules. Removing the mound can restore access
+    # to a host that the user blocked.
     _closed_list=$(dr_policy_unadopted_deny) || dr_die \
-        "Could not check which hosts are closed for $name. No mound was removed." \
+        "Draugr cannot list the hosts that $name blocks. It did not remove the mound." \
         "Removing the mound also deletes its temporary network rules." \
         "Retry when sbx responds, or run dr-rm --force to remove the mound and rules."
     _closed=()
@@ -153,22 +148,20 @@ if [ -z "$force" ] && [ -n "$repo" ]; then
     if [ ${#_closed[@]} -gt 0 ]; then
         dr_die "$name denies ${#_closed[@]} host(s) that the kit does not list." \
                "$(printf '%s ' "${_closed[@]}")" \
-               "Removing the mound reopens them. Run dr-kit adopt to keep them." \
+               "Removal can restore access to these hosts. Run dr-kit adopt to save the deny rules." \
                "Use dr-rm --force if you want to delete them."
     fi
 fi
 
-# A name that belongs to no project here leaves three checks unavailable,
-# and the question below would otherwise look the same as the one asked
-# when all three have passed. Name them, so what is being accepted is
-# visible rather than implied.
+# If the name does not match this project, explain which checks Draugr skips
+# before asking for confirmation.
 if [ -z "$force" ] && [ -z "$repo" ]; then
-    dr_warn "$name is not this project's mound, so three checks cannot run"
-    printf '  %scommits the host has not fetched, memory and conversations%s\n' \
+    dr_warn "$name does not match this project. Draugr cannot run three checks."
+    printf '  %sYou can lose commits that the host never fetched, memory and%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %snot yet exported, and network rules the kit does not list.%s\n' \
+    printf '  %sconversations you never exported, and rules missing from the kit.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
-    printf '  %sRun dr-rm from that project to have all three checked.%s\n' \
+    printf '  %sTo run all three checks, run dr-rm in the project that owns the mound.%s\n' \
         "$_DR_DIM" "$_DR_OFF" >&2
 fi
 
