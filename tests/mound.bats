@@ -1862,3 +1862,37 @@ cred_receiver() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"sign-in"* ]]
 }
+
+# --- removing by name, from the security review through 502285e --------------
+
+@test "dr-rm: a configured mound name still gets the project's checks" {
+    # dr-rm compared an explicit name against the two names it DERIVES from
+    # the directory. A project that chooses its own name matched neither, so
+    # every check that needs the project was skipped for the one project
+    # that should have had them. Here an unsaved deny rule must stop the
+    # removal; before the fix it went through.
+    local repo
+    repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
+    cd "$repo" || return 1
+    export DRAUGR_SANDBOX=draugr-chosen
+    dr_fake_mound "$repo" draugr-chosen >/dev/null
+    # The mock tags a rule with DR_MOCK_NAME, and the query filters on
+    # the sandbox it is asking about, so the two have to agree.
+    export DR_MOCK_NAMES="draugr-chosen" DR_MOCK_NAME=draugr-chosen DR_MOCK_STATE=running
+    export DR_MOCK_ADHOC_DENY="telemetry.bad.example"
+    run dr-rm draugr-chosen -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"telemetry.bad.example"* ]]
+    [ -z "$(calls rm)" ]
+}
+
+@test "dr-rm: says which checks cannot run for a name from elsewhere" {
+    local repo
+    repo=$(dr_make_win_repo MyApp) || skip "no writable path under /mnt/<drive>"
+    cd "$repo" || return 1
+    export DR_MOCK_NAMES="draugr-somewhere-else" DR_MOCK_STATE=running
+    run dr-rm draugr-somewhere-else -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"three checks cannot run"* ]]
+    [[ "$output" == *"has not fetched"* ]]
+}

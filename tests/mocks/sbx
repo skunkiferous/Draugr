@@ -17,6 +17,13 @@
 #   DR_MOCK_SECRETS     Space-separated service names that `secret ls` reports.
 #   DR_MOCK_FAIL_AFTER  With DR_MOCK_FAIL_AT, let the first N matching calls
 #                       succeed and fail the rest.
+#   DR_MOCK_SILENT_AT   Exit 0 with no output at all if the argument list
+#                       contains the string. sbx answers this way for a
+#                       query it could not run, and the zero status makes it
+#                       look like a query that found nothing.
+#   DR_MOCK_NOISE_AT    Exit 0 with a line of plain text if the argument
+#                       list contains the string. The other half of the
+#                       same state: an answer that is there and is not JSON.
 #   DR_MOCK_DENY_FAIL   Refuse 'policy deny', as sbx does while a rule in
 #                       the same scope allows the host. Writes nothing.
 #   DR_MOCK_POLICY_UNINIT  Answer 'policy ls' as a machine with no global
@@ -85,6 +92,23 @@ fi
 case " ${DR_MOCK_FAIL:-} " in
     *" $sub "*) printf 'mock sbx: %s failed\n' "$sub" >&2; exit 1 ;;
 esac
+
+# Succeed while saying nothing. Separate from DR_MOCK_FAIL_AT because the
+# point is the zero exit status beside the empty output.
+if [ -n "${DR_MOCK_SILENT_AT:-}" ]; then
+    case "$*" in
+        *"$DR_MOCK_SILENT_AT"*) exit 0 ;;
+    esac
+fi
+
+# The other half: an answer that is there and is not JSON. sbx prints a
+# diagnostic like this and still exits 0 for some failures.
+if [ -n "${DR_MOCK_NOISE_AT:-}" ]; then
+    case "$*" in
+        *"$DR_MOCK_NOISE_AT"*)
+            printf 'mock sbx: the daemon is not running\n'; exit 0 ;;
+    esac
+fi
 
 # Match a fragment only when DR_MOCK_FAIL_AT contains text.
 if [ -n "${DR_MOCK_FAIL_AT:-}" ]; then

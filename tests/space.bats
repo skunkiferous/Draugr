@@ -381,3 +381,100 @@ load_lib() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"mem-store"* ]]
 }
+
+# --- what the security review through 502285e found ---------------------------
+#
+# Four separate ways this command could mislead someone about data that
+# cannot be recreated. Each test below names the one it holds.
+
+@test "space_key_repo: finds a project whose name ends in a hyphen" {
+    # THE THIRD KEY BUG. Bash drops the empty field after a trailing
+    # delimiter and keeps leading and interior ones, so a directory whose
+    # name ends in a hyphen could never be rebuilt from its key: every
+    # candidate was rejected and --orphans called the live project gone.
+    #
+    # The sibling matters. C:\proj\ and C:\proj- encode to the same key, so
+    # without the rule that a real path has no empty component, the search
+    # would answer with the sibling that exists and name the wrong directory.
+    load_lib
+    local base key got
+    base=$(dirname "$REPO")
+    mkdir -p "$base/spacekey" "$base/spacekey-"
+    key=$(cd "$DR_ROOT" && . lib/common.sh && dr_mem_key "$(dr_path_win "$base/spacekey-")")
+    got=$(cd "$DR_ROOT" && DR_TEST_KEY=$key bash -c '
+        . lib/common.sh
+        eval "$(sed -n "/^space_key_repo()/,/^}/p" bin/dr-space)"
+        space_key_repo "$DR_TEST_KEY"')
+    [ -n "$got" ]
+    [ "$(cd "$DR_ROOT" && . lib/common.sh && dr_path_from_win "$got")" = "$base/spacekey-" ]
+}
+
+@test "space_key_repo: cannot tell when the drive is not mounted" {
+    # Every path on an unmounted drive reads as missing. Answering "gone"
+    # there would call a whole drive's worth of live projects orphans.
+    [ ! -d /mnt/q ] || skip "drive q: is mounted on this machine"
+    load_lib
+    run bash -c "cd '$DR_ROOT' && . lib/common.sh && \
+        eval \"\$(sed -n '/^space_key_repo()/,/^}/p' bin/dr-space)\" && \
+        space_key_repo 'q--Nope'"
+    [ "$status" -eq 1 ]
+}
+
+@test "space_mound_orphan: a workspace on an absent drive is unknown" {
+    [ ! -d /mnt/q ] || skip "drive q: is mounted on this machine"
+    load_lib
+    local got
+    got=$(cd "$DR_ROOT" && bash -c '
+        . lib/common.sh
+        eval "$(sed -n "/^space_mound_orphan()/,/^}/p" bin/dr-space)"
+        space_mound_orphan m "Q:\\Nope\\Gone"')
+    [ "$got" = unknown ]
+}
+
+@test "dr-space: run-state is keep, because deleting it leaves a port open" {
+    # It was labelled safe. It holds the record of which ports Draugr opened,
+    # and dr-up reads that record to know what to close when the configured
+    # list shrinks. Deleting the note does not close the port.
+    local line
+    run dr-space
+    [ "$status" -eq 0 ]
+    line=$(printf '%s\n' "$output" | awk '$1 == "run-state"')
+    [ -n "$line" ]
+    [[ "$line" == *keep* ]]
+    [[ "$line" != *safe* ]]
+}
+
+@test "dr-space: --detail run-state says the port record does not come back" {
+    run dr-space --detail run-state
+    [ "$status" -eq 0 ]
+    [[ "$output" == *port* ]]
+    [[ "$output" == *dr-ports* ]]
+}
+
+@test "space_shq: a path with a space or a quote survives being pasted" {
+    # The report printed paths into shell commands unquoted. A path with a
+    # space reads as several arguments, which is how advice acts on the
+    # wrong thing.
+    load_lib
+    local q
+    eval "$(sed -n '/^space_shq()/,/^}/p' "$DR_ROOT/bin/dr-space")"
+    [ "$(space_shq "/a b/c")" = "'/a b/c'" ]
+    q=$(space_shq "/a b/it's")
+    [ "$(eval "printf '%s' $q")" = "/a b/it's" ]
+}
+
+@test "dr-space: --orphans quotes the path in the command it prints" {
+    mkdir -p "$DRAUGR_MEM_STORE/c--No Such-Project"
+    DR_MOCK_STATE=absent run dr-space --orphans
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"rm -rf '"* ]]
+}
+
+@test "dr-space: --orphans sends a gone mound to dr-rm, not to sbx rm" {
+    # sbx rm takes the mound away behind Draugr's back. dr-rm makes the
+    # checks it still can, and is the command the rest of Draugr documents.
+    run dr-space --orphans
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"dr-rm"* ]]
+    [[ "$output" != *"sbx rm"* ]]
+}

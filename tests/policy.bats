@@ -1227,3 +1227,196 @@ SPEC
     [ "$status" -ne 0 ]
     [ ! -s "$DR_MOCK_LOG" ] || ! grep -qF 'policy deny' "$DR_MOCK_LOG"
 }
+
+# --- the inline list, from the security review through 502285e ----------------
+#
+# YAML writes a list two ways. This reader knew one of them, so a kit whose
+# allow: or deny: was written inline read as empty. Every rule in it was
+# reported unsaved, and adopt then wrote a SECOND key of the same name, after
+# which a reader sees one of the two lists and which one depends on the
+# reader. dr-up --recreate and dr-rm read the same check to decide whether a
+# deny is safe to lose, so the rule could read as saved and be gone.
+
+make_kit_inline() {
+    # $1 is the allow list, $2 the deny list, each already in [...] form.
+    mkdir -p "$REPO/.draugr/kit"
+    printf 'schemaVersion: "2"\nkind: mixin\nname: k\ncaps:\n  network:\n' \
+        > "$REPO/.draugr/kit/spec.yaml"
+    printf '    allow: %s\n    deny: %s\n' "$1" "$2" \
+        >> "$REPO/.draugr/kit/spec.yaml"
+    printf 'publishedPorts:\n  - container: 5173\n' \
+        >> "$REPO/.draugr/kit/spec.yaml"
+}
+
+@test "dr_kit_allow_list: reads a list written inline" {
+    make_kit_inline '[a.example, "b.example"]' '[]'
+    run dr_kit_allow_list "$REPO/.draugr/kit"
+    [[ "$output" == *"a.example"* ]]
+    [[ "$output" == *"b.example"* ]]
+}
+
+@test "dr_kit_deny_list: reads a list written inline" {
+    make_kit_inline '[]' '["bad.example", worse.example]'
+    run dr_kit_deny_list "$REPO/.draugr/kit"
+    [[ "$output" == *"bad.example"* ]]
+    [[ "$output" == *"worse.example"* ]]
+}
+
+@test "dr_kit_rule_list: an empty inline list reads as empty, not as a host" {
+    make_kit_inline '[]' '[]'
+    run dr_kit_deny_list "$REPO/.draugr/kit"
+    [ -z "$output" ]
+}
+
+@test "dr_policy_unadopted_deny: skips a deny the kit lists inline" {
+    # The consequence where it mattered: the guard that decides whether a
+    # recreate would lose the rule.
+    make_kit_inline '[]' '[telemetry.bad.example]'
+    export DR_MOCK_ADHOC_DENY="telemetry.bad.example"
+    run dr_policy_unadopted_deny
+    [ -z "$output" ]
+}
+
+@test "dr-kit adopt: an inline list becomes one block list, not a second key" {
+    make_kit_inline '[]' '[old.example]'
+    export DR_MOCK_ADHOC_DENY="new.example"
+    run dr-kit adopt -y
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^[[:space:]]*deny:' "$REPO/.draugr/kit/spec.yaml")" -eq 1 ]
+    run dr_kit_deny_list "$REPO/.draugr/kit"
+    [[ "$output" == *"old.example"* ]]
+    [[ "$output" == *"new.example"* ]]
+}
+
+@test "dr-kit adopt: still creates a runtime list when only install has one" {
+    # The guard against a second key must ask about the mapping it would
+    # write into, not about the whole file. This kit has a deny: under
+    # install: and none under runtime:, which is the shape that tells the
+    # two apart: a file-wide scan sees that key and refuses, where the right
+    # answer is to create the runtime list. share/cpp-kit.example carries
+    # install-phase rules like these.
+    mkdir -p "$REPO/.draugr/kit"
+    cat > "$REPO/.draugr/kit/spec.yaml" <<'SPEC'
+schemaVersion: "3"
+kind: mixin
+name: k
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          - deb.debian.org
+        deny:
+          - install-only.example
+      runtime:
+        allow:
+          - a.example
+SPEC
+    export DR_MOCK_ADHOC_DENY="new.example"
+    run dr-kit adopt -y
+    [ "$status" -eq 0 ]
+    run dr_kit_deny_list "$REPO/.draugr/kit"
+    [[ "$output" == *"new.example"* ]]
+}
+
+@test "dr-kit adopt: refuses a layout it cannot edit, and changes nothing" {
+    # A trailing comment puts the list in a form neither pass reads. The
+    # wrong answer is a second deny: key; the right one is to say so.
+    make_kit_inline '[]' '[old.example] # keep'
+    cp "$REPO/.draugr/kit/spec.yaml" "$DR_TMP/spec.before"
+    export DR_MOCK_ADHOC_DENY="new.example"
+    run dr-kit adopt -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"layout"* ]]
+    cmp -s "$DR_TMP/spec.before" "$REPO/.draugr/kit/spec.yaml"
+}
+
+@test "dr-kit adopt: replaces the kit only with an edit that reads back" {
+    # The invariant, whichever way it goes: if adopt says it saved the rule
+    # then the rule is readable in the kit, and if it could not then the kit
+    # is byte for byte what it was. There is no third outcome where the file
+    # changed and the rule is not there.
+    make_kit_with
+    cp "$REPO/.draugr/kit/spec.yaml" "$DR_TMP/spec.before"
+    export DR_MOCK_ADHOC_DENY="new.example"
+    run dr-kit adopt -y
+    if [ "$status" -eq 0 ]; then
+        run dr_kit_deny_list "$REPO/.draugr/kit"
+        [[ "$output" == *"new.example"* ]]
+    else
+        cmp -s "$DR_TMP/spec.before" "$REPO/.draugr/kit/spec.yaml"
+    fi
+}
+
+# --- a silent success is not an empty answer ---------------------------------
+#
+# sbx returns the same status for a query it ran and a query it could not
+# run. Reading "no output" as "no rules" turns a failed query into
+# permission to throw a mound away, and with it a deny rule that somebody
+# wrote on purpose. Found by the security review through 502285e.
+
+@test "dr_json_answered: an empty or unreadable answer is not an answer" {
+    run dr_json_answered '{"a":1}'
+    [ "$status" -eq 0 ]
+    run dr_json_answered ''
+    [ "$status" -ne 0 ]
+    run dr_json_answered 'mock sbx: the daemon is not running'
+    [ "$status" -ne 0 ]
+    run dr_json_answered 'null'
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_policy_adhoc: a query that says nothing is not one that found nothing" {
+    export DR_MOCK_SILENT_AT="policy ls"
+    run dr_policy_adhoc
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_policy_adhoc_deny: a query that says nothing reports that it cannot tell" {
+    export DR_MOCK_SILENT_AT="policy ls"
+    run dr_policy_adhoc_deny
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_policy_unadopted_deny: stops when the policy query says nothing" {
+    make_kit_with
+    export DR_MOCK_SILENT_AT="policy ls"
+    run dr_policy_unadopted_deny
+    [ "$status" -eq 2 ]
+}
+
+@test "dr-rm: refuses when the policy query answers nothing at all" {
+    # The guard exists to stop a mound going while a rule is only in it.
+    # A query that cannot be read must reach the same answer as a query
+    # that found a rule, not the same answer as one that found none.
+    make_kit_with
+    dr_mound_answers
+    export DR_MOCK_SILENT_AT="policy ls"
+    run dr-rm -y
+    [ "$status" -ne 0 ]
+}
+
+@test "dr-up --recreate: refuses when the policy query answers nothing at all" {
+    make_kit_with
+    dr_mound_answers
+    export DR_MOCK_SILENT_AT="policy ls"
+    run dr-up --recreate -y
+    [ "$status" -ne 0 ]
+}
+
+@test "dr_policy_adhoc: an answer that is not JSON is not an empty rule list" {
+    # The other half of the same state. sbx can print a diagnostic and
+    # still exit 0, and jq reading it produces nothing at all.
+    export DR_MOCK_NOISE_AT="policy ls"
+    run dr_policy_adhoc
+    [ "$status" -eq 2 ]
+}
+
+@test "dr_policy_pending: refuses an answer it cannot read" {
+    # The pending queue decides what dr-policy --deny dismisses. An
+    # unreadable answer reported as an empty queue would have it say it
+    # cleared requests it never saw.
+    export DR_MOCK_NOISE_AT="policy approval ls"
+    run dr_policy_pending
+    [ "$status" -eq 2 ]
+}

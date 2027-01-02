@@ -87,7 +87,7 @@ space_rows() {
         [ -z "${DRAUGR_PLUGIN_STORE:-}" ] || \
             printf 'plugin-store\tkeep\twsl\t%s\n' "${DRAUGR_PLUGIN_STORE%/}"
         printf 'kit-store\treview\twsl\t%s\n' "$DRAUGR_KIT_STORE"
-        printf 'run-state\tsafe\twsl\t%s\n' "$DR_RUN_DIR"
+        printf 'run-state\tkeep\twsl\t%s\n' "$DR_RUN_DIR"
         printf 'cache\tsafe\twsl\t%s\n' "$HOME/.cache/draugr"
 
         # sbx writes this because Draugr asked it to, so it belongs in the
@@ -147,9 +147,13 @@ space_detail() {
         ;;
     run-state)
         printf '%s\n' \
-            "Markers saying which project currently needs which resource." \
-            "Draugr writes these again as commands run. Deleting them while" \
-            "a mound is up only makes a dependency look unclaimed."
+            "Markers saying which project currently needs which resource," \
+            "and the record of which Windows and WSL ports Draugr opened." \
+            "The claims are written again as commands run. The port record" \
+            "is not: dr-up reads it to know which ports to close when your" \
+            "configured list shrinks, so deleting it leaves a port open with" \
+            "nothing left that says to close it. The rule outlives the note." \
+            "Close the ports first if you mean to clear this:  dr-ports"
         ;;
     cache)
         printf '%s\n' \
@@ -218,6 +222,15 @@ space_detail() {
 # cannot tell, it says unknown instead, because calling a live project's
 # conversations an orphan is the one mistake here that costs something.
 
+# space_shq <string>: single-quote a string for display in a shell command.
+#
+# Every path here can hold a space, and a Windows path holds backslashes.
+# An unquoted one reads as several arguments when it is pasted, which is how
+# advice turns into a command that acts on the wrong thing.
+space_shq() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 # space_key_repo <key>: print the Windows path a memory store key came from,
 # or nothing when the key names no directory that exists.
 #
@@ -239,7 +252,7 @@ space_detail() {
 # limit. The caller reports unknown.
 # shellcheck disable=SC1003  # '\' is one literal backslash, not an escape
 space_key_repo() {
-    local key=$1 drive rest n i mask parts out seg p
+    local key=$1 drive rest n i mask parts out seg p ok
     local bs='\'
 
     # Require the <letter>-- prefix. Anything else was not written by
@@ -251,7 +264,20 @@ space_key_repo() {
     drive=${key:0:1}
     rest=${key:3}
 
+    # A drive that is not mounted cannot answer whether anything on it
+    # exists. Every project on it would otherwise read as gone. Ask once:
+    # the drive is the same for every candidate.
+    if ! p=$(dr_path_from_win "$drive:$bs" 2>/dev/null) || [ ! -d "$p" ]; then
+        return 1
+    fi
+
     IFS='-' read -ra parts <<< "$rest"
+    # read drops the empty field that follows a trailing delimiter, and only
+    # that one: a leading or interior empty field survives. A Windows
+    # directory name may end in a hyphen, so put the dropped field back.
+    # Without it no candidate can round-trip to such a key, the search ends
+    # empty, and a live project is reported as an orphan.
+    case "$rest" in *-) parts+=("") ;; esac
     n=${#parts[@]}
     [ "$n" -ge 1 ] || return 1
     # Each hyphen doubles the candidates. Twelve tokens is 2048 of them, each
@@ -261,10 +287,17 @@ space_key_repo() {
 
     for (( mask = 0; mask < (1 << (n - 1)); mask++ )); do
         out="$drive:$bs${parts[0]}"
+        ok=1
         for (( i = 1; i < n; i++ )); do
             if (( (mask >> (i - 1)) & 1 )); then seg='-'; else seg=$bs; fi
+            # A real directory path has no empty component and does not end
+            # in a separator. Both C:\Code\x\ and C:\Code\x- encode to the
+            # same key, so without this the first would be reported for a
+            # project that is really the second.
+            if [ -z "${parts[$i]}" ] && [ "$seg" = "$bs" ]; then ok=; break; fi
             out="$out$seg${parts[$i]}"
         done
+        [ -n "$ok" ] || continue
         # Only a candidate the encoder maps back to this exact key, and that
         # exists, is an answer.
         [ "$(dr_mem_key "$out")" = "$key" ] || continue
@@ -288,7 +321,7 @@ space_key_repo() {
 # sbx reports a workspace with its mount mode appended, as in
 # "C:\Code\shared:ro". Strip that, or every read-only mount looks missing.
 space_mound_orphan() {
-    local name=$1 ws p any=
+    local name=$1 ws p root any='' unsure=''
     shift
     for ws in "$@"; do
         [ -n "$ws" ] || continue
@@ -296,7 +329,20 @@ space_mound_orphan() {
             *:ro|*:rw) ws=${ws%:*} ;;
         esac
         any=1
-        p=$(dr_path_from_win "$ws" 2>/dev/null) || continue
+        # Ask the drive before asking the path. On a drive that is not
+        # mounted every path reads as missing, which would call a whole
+        # machine's worth of live mounds orphans. A missing directory on a
+        # drive that IS mounted is genuinely missing, including when its
+        # parents went with it.
+        root=
+        case "$ws" in
+            [A-Za-z]:*) root=$(dr_path_from_win "${ws:0:1}:" 2>/dev/null) || root= ;;
+        esac
+        if ! p=$(dr_path_from_win "$ws" 2>/dev/null) ||
+           [ -z "$root" ] || [ ! -d "$root" ]; then
+            unsure=1
+            continue
+        fi
         # One workspace still on disk is enough: the mound has somewhere to
         # belong, and dr-rm in that project is the way to remove it.
         [ ! -d "$p" ] || return 0
@@ -304,6 +350,7 @@ space_mound_orphan() {
     # A mound with no workspace at all, such as sbx's own kit builder, is not
     # Draugr's to judge.
     [ -n "$any" ] || return 0
+    [ -z "$unsure" ] || { printf 'unknown'; return 0; }
     printf 'orphan'
 }
 
@@ -321,7 +368,8 @@ space_orphans() {
                 continue
             fi
             [ -z "$repo" ] || continue
-            printf 'memory\tmemory and conversations for %s\trm -rf %s\n' "$key" "$d"
+            printf 'memory\tmemory and conversations for %s\trm -rf %s\n' \
+                "$key" "$(space_shq "$d")"
         done
     fi
 
@@ -335,8 +383,18 @@ space_orphans() {
             [ "${#_row[@]}" -gt 0 ] || continue
             name=${_row[0]}
             [ -n "$name" ] || continue
-            [ "$(space_mound_orphan "${_row[@]}")" = orphan ] || continue
-            printf 'mound\t%s, whose project directory is gone\tsbx rm %s\n' "$name" "$name"
+            # dr-rm, not sbx rm: it goes through Draugr, so the checks it
+            # can still make are made. The ones that need the project
+            # directory cannot run, because that is what is missing.
+            case "$(space_mound_orphan "${_row[@]}")" in
+                orphan)
+                    printf 'mound\t%s, whose project directory is gone\tdr-rm %s\n' \
+                        "$name" "$name" ;;
+                unknown)
+                    printf 'unknown\tmound %s, whose workspace Draugr could not read\t-\n' \
+                        "$name" ;;
+                *) continue ;;
+            esac
         done < <(printf '%s' "$json" | jq -r '
             (.sandboxes // [])[]
             | [.name] + (.workspaces // []) | @tsv' 2>/dev/null)
@@ -349,7 +407,7 @@ space_orphans() {
         [ "${DR_NAME_TYPE[$name]}" = path ] || continue
         [ -d "${DR_NAME_VALUE[$name]}" ] && continue
         printf 'name\t@%s, bound to the missing %s\tedit %s\n' \
-            "$name" "${DR_NAME_VALUE[$name]}" "$DR_NAMES_FILE"
+            "$name" "${DR_NAME_VALUE[$name]}" "$(space_shq "$DR_NAMES_FILE")"
     done
 }
 

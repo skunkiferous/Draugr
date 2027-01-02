@@ -847,6 +847,10 @@ declare -gra DR_KEYS_BOUNDARY=(
     DRAUGR_NODE_AUTO                     # whether a kit with install-phase
                                          # network access is applied
     DRAUGR_CRED_CARRY                    # copy sign-in files during dr-up --recreate
+    DRAUGR_AUTO_MERGE DRAUGR_AUTO_SEND   # whether agent commits reach your tree
+    DRAUGR_SEND_MERGE                    # whether your commits merge in the mound
+    DRAUGR_MEM_SYNC                      # whether conversations leave the mound
+    DRAUGR_MEM_TRANSCRIPTS               # and which of them leave
 )
 
 # Allow commands that report the configuration or remove a mound.
@@ -2706,6 +2710,21 @@ dr_sandbox_image_safe() {
 #
 # sbx ls --json can print upgrade notices before or after its
 # list. Return a failure if the JSON itself is malformed.
+# dr_json_answered <text>: succeed when the text is an answer worth reading.
+#
+# A command that exits 0 and prints nothing has not told you there is
+# nothing. It has told you nothing, and the two need different replies. sbx
+# returns the same status for a query it ran and a query it could not run,
+# so every caller that reads emptiness as "no rules" will one day read a
+# failed query as permission to go ahead. Ask this first, and let an
+# unreadable answer be its own case.
+#
+# jq -e also fails for null and false, which a policy answer never is.
+dr_json_answered() {
+    [ -n "${1:-}" ] || return 1
+    printf '%s\n' "$1" | jq -e . >/dev/null 2>&1
+}
+
 dr_sbx_json() {
     local text=$1
     # Older versions wrap the list in an object. sbx 0.53 returns
@@ -3736,6 +3755,15 @@ dr_policy_denied() {
 dr_policy_rules() {
     local _want=$1 _json _hosts
     _json=$(dr_sbx policy ls "$DRAUGR_SANDBOX" --wide --json 2>/dev/null) || return 2
+    # Return 2, not 0, for an answer that cannot be read. A 0 here means
+    # "this mound has no rule of that kind", which dr-up --recreate and
+    # dr-rm take as permission to throw the mound away. Losing a deny that
+    # way reopens a host somebody closed on purpose.
+    #
+    # Text that is not JSON was already caught below, where jq fails to
+    # parse it. This catches the answers that parse to nothing and so reach
+    # the caller as "no rules": no output at all, and a bare null.
+    dr_json_answered "$_json" || return 2
     _hosts=$(printf '%s\n' "$_json" | jq -r \
             --arg s "sandbox:$DRAUGR_SANDBOX" --arg d "$_want" '
               .. | objects
@@ -3789,6 +3817,15 @@ dr_policy_adhoc_deny() { dr_policy_rules deny; }
 dr_policy_pending() {
     local _json
     _json=$(dr_sbx policy approval ls --json 2>/dev/null) || return 2
+    # Empty output reads as an empty queue, which is the one case here that
+    # is not settled. What sbx prints for a queue with nothing in it has not
+    # been measured, and guessing the strict way would make dr-policy
+    # --pending fail on a machine with nothing waiting, which is most
+    # machines. Settle it by emptying a throwaway mound's queue and running
+    # the command, then make this match dr_policy_rules above.
+    #
+    # An answer that is there and is not JSON needs no check of its own:
+    # the jq read below returns 2 for it already.
     [ -n "$_json" ] || return 0
     printf '%s\n' "$_json" | jq -r '
         (. // [])[]
@@ -4129,6 +4166,30 @@ dr_reach_open() {
 dr_kit_rule_list() {
     [ -f "$1/spec.yaml" ] || return 0
     awk -v key="${2:-allow}" '
+        # An inline list, "allow: [a.example, b.example]". YAML allows both
+        # forms for the same list. This parser read only the block form, so
+        # an inline list read as empty: every rule in it was reported as
+        # unsaved, and dr-kit adopt then wrote a SECOND key of the same name,
+        # after which one of the two lists was invisible to any reader.
+        # Found by the security review through 502285e.
+        $0 ~ ("^[[:space:]]*" key ":[[:space:]]*\\[.*\\][[:space:]]*$") && innet {
+            match($0, /^[[:space:]]*/); allow_indent = RLENGTH
+            inline = $0
+            sub(/^[^[]*\[/, "", inline)
+            sub(/\][[:space:]]*$/, "", inline)
+            # An empty inline list is the key present and holding nothing,
+            # which is what the block-form rule below already treated it as.
+            if (inline ~ /^[[:space:]]*$/) { inallow = 1; next }
+            inallow = 0
+            nitem = split(inline, items, ",")
+            for (j = 1; j <= nitem; j++) {
+                it = items[j]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", it)
+                gsub(/^["'"'"']|["'"'"']$/, "", it)
+                if (it != "") print it
+            }
+            next
+        }
         # Record the indent of the key, to find where its block ends. Built
         # from a variable, so it cannot be written as a /regex/ literal.
         $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") && innet {
@@ -5911,6 +5972,68 @@ dr_send_class_count() {
 # as any answer above, and the caller must not read it as one: treating a
 # failed call as "dirty" is how this used to report uncommitted changes in
 # a mound it had never reached.
+# dr_send_reset_step <clone> <branch> <expect_head> <expect_target>: check
+# and reset in one call, inside the mound.
+#
+# Every test here was separated from the reset by at least one round trip
+# before, and two of them did not exist at all:
+#
+#   - The tree test used diff --quiet HEAD, which does not see untracked
+#     files. A reset --hard replaces an untracked file that the incoming
+#     commit also carries, and nothing anywhere keeps a copy of it: not the
+#     reflog, which holds commits, and not the host, which never saw it.
+#   - symbolic-ref fails on a detached HEAD and the guard accepted the
+#     empty answer, so a reset moved the detached HEAD, left the named
+#     branch where it was, and reported that it had reset the branch.
+#
+# The commit ids are passed in and checked here, so a mound that moved
+# between the question and the answer is refused rather than reset. The
+# reset names the verified sha rather than the ref, which closes the last
+# gap between reading the ref and acting on it.
+#
+# One word on the first line, so the caller can tell the cases apart. An
+# empty answer means the mound was not reached, which is its own case.
+dr_send_reset_step() {
+    local clone=$1 branch=$2 expect_head=$3 expect_target=$4
+    # shellcheck disable=SC2016  # the mound shell expands $1 to $4
+    dr_mound_sh '
+        : dr_send_reset_step
+        clone=$1
+        branch=$2
+        expect_head=$3
+        expect_target=$4
+        head=$(git -C "$clone" symbolic-ref --short HEAD 2>/dev/null) || head=
+        if [ -z "$head" ]; then
+            echo detached
+            exit 0
+        fi
+        if [ "$head" != "$branch" ]; then
+            echo "other $head"
+            exit 0
+        fi
+        if [ -n "$(git -C "$clone" status --porcelain 2>/dev/null)" ]; then
+            echo dirty
+            exit 0
+        fi
+        now=$(git -C "$clone" rev-parse HEAD 2>/dev/null) || now=
+        if [ "$now" != "$expect_head" ]; then
+            echo "moved $now"
+            exit 0
+        fi
+        target=$(git -C "$clone" rev-parse "host/$branch" 2>/dev/null) || target=
+        if [ "$target" != "$expect_target" ]; then
+            echo "target $target"
+            exit 0
+        fi
+        if ! git -C "$clone" reset --hard "$expect_target" >/dev/null 2>&1; then
+            echo failed
+            exit 0
+        fi
+        after=$(git -C "$clone" rev-parse HEAD 2>/dev/null) || after=
+        echo "ok $after"
+    ' "$clone" "$branch" "$expect_head" "$expect_target"
+}
+
 dr_send_merge_step() {
     local clone=$1 branch=$2 mode=$3
     # shellcheck disable=SC2016  # the mound shell expands $1, $2 and $3

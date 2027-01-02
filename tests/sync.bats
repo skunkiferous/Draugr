@@ -1756,4 +1756,61 @@ HOOK
     [[ "$output" == *"reviewed work"* ]]
 }
 
+# --- what the security review through 502285e found in --reset ---------------
 
+@test "dr-send --reset: keeps an untracked file it would otherwise replace" {
+    # The tree test was git diff --quiet HEAD, which does not see untracked
+    # files. git reset --hard overwrites an untracked file that the target
+    # commit also carries, and there is no copy of one anywhere: the reflog
+    # holds commits, and the host never had the file at all.
+    dropped_case
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse main)
+    printf 'a draft nobody else has\n' > "$MOUND_CLONE/draft.txt"
+    run dr-send --reset --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"untracked"* ]]
+    [ -f "$MOUND_CLONE/draft.txt" ]
+    [ "$(cat "$MOUND_CLONE/draft.txt")" = "a draft nobody else has" ]
+    # Not the mock log: the script Draugr sends names reset --hard whether
+    # or not it reaches it, so the branch is what says nothing happened.
+    [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
+}
+
+@test "dr-send --reset: refuses while the mound's clone is not on a branch" {
+    # symbolic-ref fails on a detached HEAD, and the guard read the empty
+    # answer as "the branch matches". The reset then moved the detached
+    # HEAD, left main where it was, and reported that it had reset main.
+    dropped_case
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse main)
+    git -C "$MOUND_CLONE" checkout --detach --quiet
+    run dr-send --reset --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not on a branch"* ]]
+    [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
+}
+
+@test "dr-send --reset: resets to the commit it checked, not to the ref" {
+    # The success path still has to work, and it has to land exactly on the
+    # commit the host holds rather than on whatever the ref says by then.
+    dropped_case
+    run dr-send --reset --yes
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$(git -C "$REPO" rev-parse main)" ]
+}
+
+@test "dr-send --reset: refuses when the host has moved on since the send" {
+    # The commit ids are checked inside the mound, in the same call that
+    # resets. Here the host commits after the send, so host/main in the
+    # mound is no longer the commit this host holds, and resetting to it
+    # would put the clone on a tip the host has already left behind.
+    dropped_case
+    local before
+    before=$(git -C "$MOUND_CLONE" rev-parse main)
+    host_commit "written after the send"
+    run dr-send --no-merge --reset --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not the commit this host has"* ]]
+    [ "$(git -C "$MOUND_CLONE" rev-parse main)" = "$before" ]
+}

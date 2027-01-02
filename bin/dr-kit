@@ -534,8 +534,27 @@ adopt)
     # both schema versions.
     _dr_adopt_into() {
         local mode=$1 key=$2 add=$3
+        # The file is given twice. The create pass uses the first read to
+        # look for the key; the append pass ignores it.
         awk -v add="$add" -v mode="$mode" -v key="$key" '
             BEGIN { n = split(add, want, "\n") }
+
+            # First pass, create mode only: does the mapping this edit would
+            # write into already hold the key? Creating a second one of the
+            # same name leaves a reader seeing one list and not the other.
+            NR == FNR && mode != "create" { next }
+            NR == FNR {
+                if ($0 ~ /^[[:space:]]*-[[:space:]]*type:([[:space:]]|$)/) {
+                    scancap = ($0 ~ /com\.docker\.sandbox\/network-policy@1/); scannet = 0
+                }
+                if (scancap && $0 ~ /^[[:space:]]*runtime:[[:space:]]*$/) scannet = 1
+                if (scancap && $0 ~ /^[[:space:]]*install:[[:space:]]*$/) scannet = 0
+                if ($0 ~ /^[[:space:]]*network:[[:space:]]*$/) scannet = 1
+                if (scannet && $0 ~ ("^[[:space:]]*" key ":")) seen = 1
+                next
+            }
+            # Nothing has been printed yet, so the file is left alone.
+            mode == "create" && seen { bail = 4; exit 4 }
 
             # Quote wildcard hosts because YAML reads an unquoted * as an alias.
             # Plain hosts need no quotes. The validation above rejects values
@@ -559,6 +578,27 @@ adopt)
                     next
                 }
             }
+            # An inline list, which YAML allows for the same list. Rewrite
+            # it as a block list holding what it had and what is being added,
+            # so there is one key and one list. Entries are copied across as
+            # written, keeping whatever quoting they came with.
+            !done && mode == "append" && innet \
+            && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*\\[.*.\\][[:space:]]*$") {
+                match($0, /^[[:space:]]*/); ind = substr($0, 1, RLENGTH)
+                inline = $0
+                sub(/^[^[]*\[/, "", inline)
+                sub(/\][[:space:]]*$/, "", inline)
+                print ind key ":"
+                m = split(inline, have, ",")
+                for (i = 1; i <= m; i++) {
+                    h = have[i]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", h)
+                    if (h != "") print ind "  - " h
+                }
+                for (i = 1; i <= n; i++) if (want[i] != "") print ind "  - " yq(want[i])
+                done = 1
+                next
+            }
             # Built from a variable, so it cannot be a /regex/ literal.
             !done && mode == "append" && innet \
             && $0 ~ ("^[[:space:]]*" key ":[[:space:]]*(\\[\\])?[[:space:]]*$") {
@@ -570,8 +610,10 @@ adopt)
                 next
             }
             { print }
-            END { if (!done) exit 3 }
-        ' "$kit/spec.yaml"
+            # exit above jumps here, and an exit in END replaces the
+            # status, so carry the reason rather than let 3 overwrite it.
+            END { if (bail) exit bail; if (!done) exit 3 }
+        ' "$kit/spec.yaml" "$kit/spec.yaml"
     }
 
     # Apply one list: the append pass, then the create pass. Each writes the
@@ -580,18 +622,83 @@ adopt)
     #
     # Sets _dr_adopt_created to 1 when the key had to be created, so the
     # caller can tell the reader to review a new list.
+    #
+    # Three ways to fail, and the caller says something different for each:
+    #   3  no caps.network to write into
+    #   4  the key is there in a layout this editor does not understand
+    #   5  the edit was written and reads back as something else
     _dr_adopt_apply() {
-        local key=$1 add=$2 out
+        local key=$1 add=$2 out other before_t before_o after_t after_o d _w _rc
         out="$kit/.spec.yaml.$$"
         _dr_adopt_created=
+        case "$key" in allow) other=deny ;; *) other=allow ;; esac
+        before_t=$(dr_kit_rule_list "$kit" "$key")
+        before_o=$(dr_kit_rule_list "$kit" "$other")
+
         if ! _dr_adopt_into append "$key" "$add" > "$out"; then
+            # The create pass refuses with 4 when the mapping already holds
+            # the key in a layout the append pass could not take. A second
+            # key of the same name would leave one of the two lists
+            # invisible, and which one depends on the reader.
             _dr_adopt_created=1
-            if ! _dr_adopt_into create "$key" "$add" > "$out"; then
-                rm -f "$out"
-                return 3
-            fi
+            _dr_adopt_into create "$key" "$add" > "$out"
+            _rc=$?
+            if [ "$_rc" -eq 4 ]; then rm -f "$out"; return 4; fi
+            if [ "$_rc" -ne 0 ]; then rm -f "$out"; return 3; fi
         fi
+
+        # Read the edit back before it replaces the kit. This is a text edit
+        # on a YAML file, and the failure worth catching is the one where the
+        # text looks right and the parsed result is not.
+        d=$(mktemp -d) || { rm -f "$out"; return 5; }
+        cp "$out" "$d/spec.yaml" 2>/dev/null || { rm -rf "$d"; rm -f "$out"; return 5; }
+        after_t=$(dr_kit_rule_list "$d" "$key")
+        after_o=$(dr_kit_rule_list "$d" "$other")
+        rm -rf "$d"
+
+        # The other list must come through untouched, and this one must hold
+        # everything it held before plus everything being added.
+        [ "$after_o" = "$before_o" ] || { rm -f "$out"; return 5; }
+        while IFS= read -r _w; do
+            [ -n "$_w" ] || continue
+            printf '%s\n' "$after_t" | grep -qxF -- "$_w" ||
+                { rm -f "$out"; return 5; }
+        done < <(printf '%s\n%s\n' "$add" "$before_t")
+
         mv "$out" "$kit/spec.yaml"
+    }
+
+    # One report for the three ways an edit can fail. Each says what state
+    # the kit is in, which is "unchanged" in every case, and what to do.
+    _dr_adopt_failed() {
+        local rc=$1 key=$2
+        shift 2
+        case "$rc" in
+        4)
+            dr_warn "the $key list in $kit/spec.yaml is in a layout Draugr will not edit"
+            printf '  %sDraugr edits a block list and an empty inline list. It will not%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            printf '  %sadd a second %s: key, because a reader would then see one list%s\n' \
+                "$_DR_DIM" "$key" "$_DR_OFF" >&2
+            printf '  %sand not the other. Nothing changed. Add these yourself:%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            ;;
+        5)
+            dr_warn "Draugr read its own edit to $kit/spec.yaml back and it was wrong"
+            printf '  %sThe kit is unchanged. This is a bug in dr-kit: please report it%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            printf '  %swith the spec.yaml. Meanwhile, add these yourself:%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            ;;
+        *)
+            dr_warn "could not find caps.network in $kit/spec.yaml"
+            printf '  %sNothing changed. Add this block yourself:%s\n' \
+                "$_DR_DIM" "$_DR_OFF" >&2
+            ;;
+        esac
+        printf '\n  caps:\n    network:\n      %s:\n' "$key" >&2
+        printf '        - %s\n' "$@" >&2
+        exit 1
     }
 
     # The allow list first, so a kit that gains both keys gets them in the
@@ -599,25 +706,13 @@ adopt)
     _made_allow=
     _made_deny=
     if [ ${#hosts[@]} -gt 0 ]; then
-        if ! _dr_adopt_apply allow "$(printf '%s\n' "${hosts[@]}")"; then
-            dr_warn "could not find caps.network in $kit/spec.yaml"
-            printf '  %sNothing changed. Add this block yourself:%s\n' \
-                "$_DR_DIM" "$_DR_OFF" >&2
-            printf '\n  caps:\n    network:\n      allow:\n' >&2
-            printf '        - %s\n' "${hosts[@]}" >&2
-            exit 1
-        fi
+        _dr_adopt_apply allow "$(printf '%s\n' "${hosts[@]}")" || \
+            _dr_adopt_failed $? allow "${hosts[@]}"
         _made_allow=$_dr_adopt_created
     fi
     if [ ${#denies[@]} -gt 0 ]; then
-        if ! _dr_adopt_apply deny "$(printf '%s\n' "${denies[@]}")"; then
-            dr_warn "could not find caps.network in $kit/spec.yaml"
-            printf '  %sNothing changed for the deny list. Add this block yourself:%s\n' \
-                "$_DR_DIM" "$_DR_OFF" >&2
-            printf '\n  caps:\n    network:\n      deny:\n' >&2
-            printf '        - %s\n' "${denies[@]}" >&2
-            exit 1
-        fi
+        _dr_adopt_apply deny "$(printf '%s\n' "${denies[@]}")" || \
+            _dr_adopt_failed $? deny "${denies[@]}"
         _made_deny=$_dr_adopt_created
     fi
 

@@ -360,6 +360,29 @@ h6_repo() {
     return 0
 }
 
+@test "untrusted config: the keys that move code and conversations are guarded" {
+    # DRAUGR_AUTO_MERGE and DRAUGR_AUTO_SEND can put an agent's commits in
+    # your tree, DRAUGR_SEND_MERGE can merge yours inside the mound, and the
+    # two memory keys decide whether whole conversations leave it. A project
+    # that turns any of them off must not be overruled by a file Draugr
+    # skipped: that is how a skipped file moves a host branch, or copies
+    # conversations the project had asked to keep in the mound.
+    h6_repo 'DRAUGR_AUTO_MERGE=off
+DRAUGR_AUTO_SEND=false
+DRAUGR_SEND_MERGE=false
+DRAUGR_MEM_SYNC=manual
+DRAUGR_MEM_TRANSCRIPTS=none
+' || skip "no writable Windows drive path"
+
+    run dr-scan
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DRAUGR_AUTO_MERGE"* ]]
+    [[ "$output" == *"DRAUGR_AUTO_SEND"* ]]
+    [[ "$output" == *"DRAUGR_SEND_MERGE"* ]]
+    [[ "$output" == *"DRAUGR_MEM_SYNC"* ]]
+    [[ "$output" == *"DRAUGR_MEM_TRANSCRIPTS"* ]]
+}
+
 @test "untrusted config: stops an action and names the guarded keys" {
     h6_repo 'DRAUGR_MOUNTS="/mnt/c/secret:ro"
 DRAUGR_EXCLUSIVE=true

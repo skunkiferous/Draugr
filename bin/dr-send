@@ -184,6 +184,7 @@ dr_send_explain() {
 dr_send_reset() {
     local branch=$1 clone=$2
     local lines n_dropped n_other
+    local _expect_head _expect_target _reset_out _reset_word
     local -a _msg=()
 
     lines=$(dr_send_classify "$branch" "$clone") || send_die \
@@ -219,9 +220,60 @@ dr_send_reset() {
     dr_confirm "Reset the mound's $branch to host/$branch?" \
         || send_die "Draugr made no change."
 
-    dr_sbx exec "$DRAUGR_SANDBOX" git -C "$clone" reset --hard "host/$branch" >/dev/null \
-        || send_die "The reset failed inside the mound." \
-                     "Run dr-status to check the mound."
+    # The mound's tip as the classification above saw it, and the commit
+    # the host expects it to end on. Both are checked inside the mound, in
+    # the same call that resets, so nothing can move in between.
+    _expect_head=$(printf '%s\n' "$lines" | head -1 | cut -d' ' -f1)
+    _expect_target=$(git -C "$DR_REPO" rev-parse "$branch" 2>/dev/null) || _expect_target=
+    [ -n "$_expect_target" ] || send_die \
+        "Draugr could not read $branch on the host, so it will not reset." \
+        "Run git status in your checkout."
+
+    _reset_out=$(dr_send_reset_step "$clone" "$branch" "$_expect_head" "$_expect_target") \
+        || _reset_out=
+    _reset_out=$(printf '%s' "$_reset_out" | tr -d '\r')
+    _reset_word=${_reset_out%%$'\n'*}
+
+    case "$_reset_word" in
+    "ok "*)
+        # Say it worked only after reading back where the branch landed.
+        [ "${_reset_word#ok }" = "$_expect_target" ] || send_die \
+            "The reset ran, but $branch in the mound is not at host/$branch." \
+            "Run dr-status to check the mound."
+        ;;
+    detached)
+        send_die "The mound's clone is not on a branch, so Draugr will not reset." \
+                 "A reset would move the detached HEAD and leave $branch alone." \
+                 "Run dr-shell and check out $branch there first."
+        ;;
+    "other "*)
+        send_die "The mound's clone is on ${_reset_word#other }, not $branch." \
+                 "Draugr resets the branch you named, and only while it is the one checked out."
+        ;;
+    dirty)
+        send_die "The agent has uncommitted or untracked changes, so Draugr will not reset." \
+                 "A reset would replace an untracked file that the incoming commits also carry," \
+                 "and nothing keeps a copy of one: not the reflog, and not the host." \
+                 "Run dr-shell and commit or move them first."
+        ;;
+    "moved "*)
+        send_die "The mound's $branch moved while Draugr was asking." \
+                 "It is at ${_reset_word#moved } now, not where the list above was taken." \
+                 "Run dr-send --reset again to see the current list."
+        ;;
+    "target "*)
+        send_die "host/$branch in the mound is not the commit this host has." \
+                 "Send your commits again before resetting:  dr-send"
+        ;;
+    failed)
+        send_die "The reset failed inside the mound." \
+                 "Run dr-status to check the mound."
+        ;;
+    *)
+        send_die "Could not run the reset in $DRAUGR_SANDBOX." \
+                 "Nothing was reset. Run dr-status to check the mound."
+        ;;
+    esac
 }
 
 dr_context

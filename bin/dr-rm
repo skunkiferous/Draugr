@@ -41,12 +41,21 @@ if [ -z "$name" ]; then
     dr_context
     name=$DRAUGR_SANDBOX
     repo=$DR_REPO
-elif _root=$(git rev-parse --show-toplevel 2>/dev/null) &&
-     { [ "$name" = "$(dr_sandbox_name "$_root")" ] ||
-       [ "$name" = "$(dr_sandbox_name_legacy "$_root")" ]; }; then
+elif _root=$(git rev-parse --show-toplevel 2>/dev/null); then
+    # Read the project's configuration before deciding, because a project
+    # may CHOOSE its mound name with DRAUGR_SANDBOX, and then neither
+    # derived name matches it. Comparing only the derived names meant that
+    # dr-rm <that name>, run inside its own project, took the path for a
+    # name belonging to nowhere: the checks for unfetched commits,
+    # unexported memory and unsaved policy rules were all skipped, for the
+    # very project they are there to protect.
     dr_context
-    repo=$DR_REPO
-    export DRAUGR_SANDBOX=$name
+    if [ "$name" = "${DRAUGR_SANDBOX:-}" ] ||
+       [ "$name" = "$(dr_sandbox_name "$_root")" ] ||
+       [ "$name" = "$(dr_sandbox_name_legacy "$_root")" ]; then
+        repo=$DR_REPO
+        export DRAUGR_SANDBOX=$name
+    fi
 fi
 
 # Check that the status command succeeded before comparing its output.
@@ -147,6 +156,20 @@ if [ -z "$force" ] && [ -n "$repo" ]; then
                "Removing the mound reopens them. Run dr-kit adopt to keep them." \
                "Use dr-rm --force if you want to delete them."
     fi
+fi
+
+# A name that belongs to no project here leaves three checks unavailable,
+# and the question below would otherwise look the same as the one asked
+# when all three have passed. Name them, so what is being accepted is
+# visible rather than implied.
+if [ -z "$force" ] && [ -z "$repo" ]; then
+    dr_warn "$name is not this project's mound, so three checks cannot run"
+    printf '  %scommits the host has not fetched, memory and conversations%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %snot yet exported, and network rules the kit does not list.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
+    printf '  %sRun dr-rm from that project to have all three checked.%s\n' \
+        "$_DR_DIM" "$_DR_OFF" >&2
 fi
 
 dr_confirm "Remove $name and its clone? This deletes any work you have not saved to the host." \

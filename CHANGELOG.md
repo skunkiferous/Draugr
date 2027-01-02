@@ -102,8 +102,16 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   nothing. [Workflow](docs/WORKFLOW.md)
 - `dr-send --reset` discards mound commits that your own history dropped. It
   classifies the commits again rather than trust the message you read,
-  refuses unless every commit ahead is one your branch dropped, needs a
-  clean tree in the mound, and asks before it moves anything. It then says
+  refuses unless every commit ahead is one your branch dropped, and asks
+  before it moves anything. Every other test happens inside the mound, in
+  the same call that resets, so nothing can change in between: the clone
+  must be on the branch you named and not on a detached HEAD, its tree
+  must hold nothing uncommitted and nothing untracked, and both its tip
+  and the commit it is being reset to must still be the ones you were
+  shown. Untracked files are the reason that list is strict. A reset
+  replaces an untracked file that the incoming commits also carry, and
+  there is no copy of one: the reflog holds commits, and the host never
+  had the file. It then says
   that the commits remain in the mound as objects and in its reflog, so a
   reset does not finish a history rewrite; only `dr-up --recreate` does.
 - `dr-send -y`, `--yes`, answers the `--reset` confirmation in advance.
@@ -185,6 +193,21 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
 
 ### Fixed
 
+- A kit whose `allow:` or `deny:` was written as an inline list, as in
+  `allow: [a.example, b.example]`, read as empty. YAML writes a list two
+  ways and Draugr's reader knew only the indented one, so every rule in an
+  inline list was reported as unsaved however many times you adopted it.
+  `dr-kit adopt` then wrote a second key of the same name, after which a
+  reader sees one of the two lists and which one it sees depends on the
+  reader. That made `dr-up --recreate` and `dr-rm` report a deny rule as
+  saved when the kit had lost it, which is the case worth naming: a deny
+  that disappears reopens a host somebody closed on purpose, and nothing
+  said so. The reader now takes both forms, adopt rewrites an inline list
+  as one indented list holding what it had and what is being added, and it
+  refuses outright rather than write a second key when the layout is one it
+  does not edit. Every edit is now read back before it replaces the kit, so
+  adopt either reports the rule saved and the rule is there, or it changes
+  nothing. Found by a security review. [Workflow](docs/WORKFLOW.md)
 - `dr-send --merge` reported "The agent has uncommitted changes" for a mound
   it had never reached. It asked whether the clone was clean and read a
   failed call as a dirty tree, so an unreachable mound and a mound in the
@@ -213,6 +236,34 @@ Semantic versioning applies to the `dr-*` commands, their exit codes,
   change it either, because Debian packages `npm` separately.
 
 ### Security
+
+- A project file Draugr skipped could turn automatic actions back on.
+  `DRAUGR_MEM_SYNC` and `DRAUGR_MEM_TRANSCRIPTS` were not among the keys the
+  trust guard watches, so a project that set them was overruled by the
+  machine's values and by Draugr's own defaults, and the default for
+  transcripts carries whole conversations out of the mound. The keys added
+  this release that decide whether an agent's commits reach your working
+  tree are guarded the same way. All five now stop the action until you
+  resolve the skipped file, while the commands that only report, and the
+  ones that only take a mound away, keep working as before.
+  [Configuration](docs/CONFIG.md)
+- `dr-rm <name>` skipped the project's checks when the project chose its
+  own mound name. It compared the name you gave against the two names it
+  derives from the directory, and a project that sets `DRAUGR_SANDBOX`
+  matches neither, so removing it by the name it actually uses skipped the
+  checks for unfetched commits, unexported memory and conversations, and
+  network rules the kit does not list. The help said `--yes` keeps those
+  checks, and for that project it did not. Draugr now reads the project's
+  own name as well, and when a name belongs to no project here it says
+  which three checks cannot run before it asks. Found by a security review.
+- A policy query that could not be run read as a mound with no rules. sbx
+  answers with the same exit status whether it listed the rules or failed
+  to, so an empty answer and an empty rule set were the same thing to
+  Draugr. The guards in `dr-up --recreate` and `dr-rm` exist to stop a
+  mound being thrown away while a rule lives only inside it, and an
+  unreadable answer let them through. They now stop and say they could not
+  tell, which is the same answer they give when a rule really is missing.
+  Found by a security review.
 
 ## [0.20.0] — 2026-12-30
 
